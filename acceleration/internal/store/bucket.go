@@ -94,8 +94,7 @@ type Buckets struct {
 }
 
 // Rollup aggregates the requests in [from, to) into the rollup tables for the given
-// granularity, both the provider breakdown and the cost-tag breakdown, and returns how
-// many buckets were written across the two. The window is widened to whole buckets, from
+// granularity, and returns how many buckets were written. The window is widened to whole buckets, from
 // the start of the one holding from to the end of the one holding the last instant before
 // to, because a bucket is written whole: summed over part of it, it would replace the
 // totals of the rest. It is idempotent: re-running it recomputes the buckets it touches,
@@ -120,11 +119,7 @@ func (r *Buckets) Rollup(ctx context.Context, granularity Granularity, from, to 
 		if err != nil {
 			return written, err
 		}
-		tags, err := r.store.TagBuckets.rollup(ctx, granularity, start, end)
-		if err != nil {
-			return written, err
-		}
-		written += providers + tags
+		written += providers
 		start = end
 	}
 	return written, nil
