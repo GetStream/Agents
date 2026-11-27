@@ -2230,11 +2230,11 @@ Four things fall out of this that are worth stating.
 
 **Cost tags are the customer's own labels.** Any keys they like, up to sixteen per request,
 carried onto every row a session produces. The breakdown is summed from the request rows (with
-shards, from the copies each shard ships), because a request carries a set of labels rather than
-one more dimension: a request tagged `{project, environment}` is unrolled into both breakdowns. Ask
-what drives spend with `GET /v1/{modality}/stats/tags?key=project`, or narrow the ordinary
-stats with a repeatable `tag=project:support`. Filtering reads the raw request rows, since a
-rollup bucket has already forgotten which labels its requests carried.
+shards, from the copies each shard ships). A request carries a set of labels, so a request
+tagged `{project, environment}` is unrolled into both breakdowns. Ask what drives spend with
+`GET /v1/{modality}/stats/tags?key=project`, or narrow the ordinary stats with a repeatable
+`tag=project:support`. Filtering reads the raw request rows, since a rollup bucket has already
+forgotten which labels its requests carried.
 
 A session's `project_id` is also its `project` tag when a backend sent it. An end user's device
 may send one too, which groups and filters its sessions and is no tag.

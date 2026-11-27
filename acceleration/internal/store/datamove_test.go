@@ -6430,7 +6430,8 @@ func (s *DataMoveSuite) TestAnImportSkipsTheRowsOfARetiredTable() {
 		"only the retired tables are skipped")
 }
 
-// Catches a release N router whose move list still names a table release N+1 drops.
+// An export carries no tag rollup rows: the tables are to be dropped, and a router whose
+// move list names a dropped table fails to start.
 func (s *DataMoveSuite) TestAnExportCarriesNoTagRollupRows() {
 	s.execute(s.source.ShardDB(), "TRUNCATE stats_tags_hourly, stats_tags_daily")
 	_, err := s.source.ShardDB().ExecContext(s.ctx, `INSERT INTO stats_tags_hourly
