@@ -185,6 +185,7 @@ func (s *CustomModelKeySuite) TestAKeyMovedFromAnotherModelDoesNotOpen() {
 	_, _, err := NewCustomModels(s.store, s.sealer, nil, false).CustomModel(s.ctx, s.customerID, model.Name)
 
 	s.ErrorIs(err, ErrCustomModelKey)
+	s.NotErrorIs(err, routing.ErrCustomerKeyUnavailable, "a key under the router's key is no fault of the data key")
 	s.Contains(keyFaultLogged(s.T(), logs, model.ID), "auth: open secret")
 }
 

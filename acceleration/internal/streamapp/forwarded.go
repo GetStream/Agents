@@ -38,6 +38,13 @@ func init() { appkeys.StartCounting(tokenRecordKind) }
 // name the KMS key or a setting, so it goes to the log and not into this error.
 var errTokenDoesNotOpen = errors.New("streamapp: cannot open the token held for this app, see the router log for the cause")
 
+// ErrTokenKeyUnavailable means the token is under the app's data key and could not be opened for a
+// reason other than being sealed for another app, for example because KMS does not answer. It is
+// always joined with errTokenDoesNotOpen. The API answers it with fixed text, since the cause can
+// name the KMS key or a setting.
+var ErrTokenKeyUnavailable = errors.New("streamapp: the token held for this app cannot be opened just now, " +
+	"since the key that protects it is unavailable")
+
 // ForwardedOptions configures Forwarded. Store and Sealer are required.
 type ForwardedOptions struct {
 	Store  *store.Store
@@ -217,6 +224,9 @@ func (f *Forwarded) read(ctx context.Context, app int64) (heldToken, error) {
 		})
 	if err != nil {
 		f.logger.ErrorContext(ctx, "stream: could not open the token held for an app", "stream_app", app, "error", err)
+		if dataKeyVersion != nil && !errors.Is(err, appkeys.ErrDoesNotOpen) {
+			return heldToken{}, stack.Wrap(fmt.Errorf("%w: %w", errTokenDoesNotOpen, ErrTokenKeyUnavailable))
+		}
 		return heldToken{}, stack.Wrap(errTokenDoesNotOpen)
 	}
 	if dataKeyVersion == nil {

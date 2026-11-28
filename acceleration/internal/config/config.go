@@ -329,8 +329,9 @@ type Auth struct {
 	// write or a move. Records still under the router's key move there on their next use, except the
 	// ones the README names as used once.
 	// It needs AppKeysKMSKey.
-	// Turn it on only after every replica runs a build that opens credentials under a data key. An older
-	// build cannot open them and fails every use of those connections.
+	// Turn it on only after every replica, and every job that runs a router command, runs a build that
+	// opens those records under a data key. An older build cannot open them. The README section says what
+	// fails for each record.
 	// When KMS is unavailable, the write seals under the router's key instead, so it still succeeds;
 	// router_app_key_seal_fallbacks_total counts these. Turning AppKeysSeal off keeps existing data-key
 	// credentials readable and seals new ones under the router's key.

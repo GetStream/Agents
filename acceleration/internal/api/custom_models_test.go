@@ -221,7 +221,8 @@ func (s *CustomModelsSuite) TestARouterConfigMayNameAModelOfTheCustomersOwn() {
 }
 
 // This router has no data keys, so the open fails with appkeys.ErrNoKeys, whose text names a
-// setting. A session that names the model is told only that something went wrong.
+// setting. A session that names the model is told only the fixed answer for a key that is
+// unavailable.
 func (s *CustomModelsSuite) TestAKeyUnderADataKeyThisRouterCannotOpenFailsTheSessionWithoutSayingWhy() {
 	version := 1
 	model := store.CustomModel{CustomerID: s.customerID(), Name: "sealed-elsewhere", BaseURL: "https://8.8.8.8/v1",
@@ -233,7 +234,7 @@ func (s *CustomModelsSuite) TestAKeyUnderADataKeyThisRouterCannotOpenFailsTheSes
 	s.Require().NoError(answering.WriteJSON(map[string]any{"type": "start", "target": "custom/sealed-elsewhere"}))
 
 	refused := s.await(answering, "error")
-	s.Equal(somethingWentWrong, refused["error"])
+	s.Equal(errProviderKeyUnavailable.Message, refused["error"])
 }
 
 // In a priority list whose other entry is refused, the answer and the error frame repeat the
@@ -446,6 +447,81 @@ func (s *CustomModelDataKeysSuite) TestAKeyUnderTheAppsDataKeySaysNothingOfKMSIn
 			s.NotContains(answer, leaked)
 		}
 	}
+}
+
+// keyUnderTheDataKey is the name of a model of the app's, with its key sealed under the app's data
+// key by keys of another router, so this one has to ask KMS for the data key to open it.
+func (s *CustomModelDataKeysSuite) keyUnderTheDataKey(version *int) string {
+	created := s.createModel(map[string]any{"name": "own-" + s.utils.uuid(), "base_url": "https://8.8.8.8/v1", "model": "a"})
+	options := appkeystest.Options()
+	options.Seal = true
+	another, err := appkeys.New(s.store, s.kms, options)
+	s.Require().NoError(err)
+	row := s.stored(created.Id)
+	s.Require().NoError(llmrouter.SealKey(context.Background(), s.sealer, another, &row, "sk-own"))
+	if version != nil {
+		row.DataKeyVersion = version
+	}
+	s.Require().NoError(s.store.CustomModels.Update(context.Background(), &row))
+	return created.Name
+}
+
+// failureOf is the status and the error the router answered, and the whole body to search it.
+func (s *CustomModelDataKeysSuite) failureOf(method, path string, body any) (int, ErrorDetail, string) {
+	status, payload := s.serverClient.call(method, path, body)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	return status, answered.Error, string(payload)
+}
+
+// A model whose key cannot be unwrapped is answered like a provider key that cannot be: a 503 to
+// try again, in words of ours. The cause names the KMS key, so only the log has it.
+func (s *CustomModelDataKeysSuite) TestAModelKeyThatKMSCannotOpenIsAnswered503WithoutSayingWhy() {
+	name := s.keyUnderTheDataKey(nil)
+	opened := s.serverClient.createSession(textSession(nil))
+	s.kms.Fail(errors.New("kms: projects/acme/keyRings/ring/cryptoKeys/k is unavailable"))
+	s.T().Cleanup(func() { s.kms.Fail(nil) })
+	created := textSession(nil)
+	created.Llm = pointerTo("custom/" + name)
+	moved := SessionSettingsRequest{Llm: pointerTo("custom/" + name)}
+
+	for path, ask := range map[string]func() (int, ErrorDetail, string){
+		"create a session": func() (int, ErrorDetail, string) {
+			return s.failureOf(http.MethodPost, "/v1/agents/sessions", created)
+		},
+		"change the model": func() (int, ErrorDetail, string) {
+			return s.failureOf(http.MethodPatch, "/v1/agents/sessions/"+opened.Id+"/settings", moved)
+		},
+		"update the session": func() (int, ErrorDetail, string) {
+			return s.failureOf(http.MethodPatch, "/v1/agents/sessions/"+opened.Id, moved)
+		},
+	} {
+		status, failure, body := ask()
+
+		s.Equal(http.StatusServiceUnavailable, status, path)
+		s.Equal(errProviderKeyUnavailable.Code, failure.Code, path)
+		s.Equal(errProviderKeyUnavailable.Message, failure.Message, path)
+		for _, leaked := range []string{"kms", "cryptoKeys", "app_keys_kms_key", "acme"} {
+			s.NotContains(body, leaked, path)
+		}
+	}
+	answering := s.serverClient.opens("/v1/llm/stream")
+	defer answering.Close() //nolint:errcheck // the test is done with it
+	s.Require().NoError(answering.WriteJSON(map[string]any{"type": "start", "target": "custom/" + name}))
+	s.Equal(errProviderKeyUnavailable.Message, s.await(answering, "error")["error"])
+}
+
+// A key sealed under a version of the data key the app does not have is no fault of KMS: trying
+// again changes nothing, so it keeps the answer it had before a fault of KMS was told apart.
+func (s *CustomModelDataKeysSuite) TestAModelKeyUnderAVersionTheAppLacksIsStillAnInternalError() {
+	name := s.keyUnderTheDataKey(pointerTo(9))
+	created := textSession(nil)
+	created.Llm = pointerTo("custom/" + name)
+
+	status, failure, _ := s.failureOf(http.MethodPost, "/v1/agents/sessions", created)
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal("internal_error", failure.Code)
 }
 
 func (s *CustomModelDataKeysSuite) createModel(body map[string]any) CustomModel {
