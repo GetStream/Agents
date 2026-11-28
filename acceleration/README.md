@@ -249,8 +249,9 @@ key to fall back to.
 
 #### Each app's data key
 
-A hosted router can also seal each app's connector credentials under a data key of that app's
-own. Cloud KMS wraps every data key with a second key. The router uses an unwrapped data key for
+A hosted router can also seal the secrets each app keeps with it under a data key of that app's
+own: connector credentials, provider keys, custom model keys and the other records in the table
+below. Cloud KMS wraps every data key with a second key. The router uses an unwrapped data key for
 `ROUTER_AUTH_APP_KEYS_TTL`, then asks Cloud KMS to unwrap it again. It keeps up to 10,000
 unwrapped data keys in memory, and drops the least recently used one first. Every unwrap shows
 in the Cloud KMS audit log, once Data Access audit logs are on for Cloud KMS.
@@ -264,12 +265,16 @@ in the Cloud KMS audit log, once Data Access audit logs are on for Cloud KMS.
      --member=serviceAccount:ROUTER_SERVICE_ACCOUNT --role=roles/cloudkms.cryptoKeyEncrypterDecrypter
    ```
 
-2. Set `ROUTER_AUTH_APP_KEYS_KMS_KEY` to the key's resource name, and deploy that build to
-   every router of the deployment. Nothing is sealed under a data key yet: the routers only
-   become able to open such credentials.
-3. Once every router runs that build, set `ROUTER_AUTH_APP_KEYS_SEAL=true`. New credentials go
-   under the app's data key, and credentials still under the keyring move there on their next
-   use. A router that cannot open data-key credentials fails every use of them, which is why
+2. Set `ROUTER_AUTH_APP_KEYS_KMS_KEY` to the key's resource name on every router of the
+   deployment and on every job that runs a router command, and give each job's service account
+   the same role on the data key. The jobs are `router usage storage`, `router usage sandboxes`,
+   `router phone move-twilio`, `router replicate`, `router stream-apps` and `router conversations`.
+   Each builds its own data keys from the setting, so a job without it cannot open a secret under
+   a data key. Deploy that build. Nothing is sealed under a data key yet: the routers and jobs only
+   become able to open such secrets.
+3. Once every router and job runs that build, set `ROUTER_AUTH_APP_KEYS_SEAL=true`. New secrets go
+   under the app's data key, and secrets still under the keyring move there on their next
+   use. A router that cannot open a data-key secret fails every use of it, which is why
    this step waits for step 2 to finish everywhere.
 
 While Cloud KMS is down, a write seals under the keyring instead, so it still succeeds, and
@@ -342,8 +347,9 @@ WHERE octet_length(api_key_sealed) > 0 AND (api_key_data_key_version IS NULL OR 
 ```
 
 When a custom model's key under a data key cannot be opened, the session that uses the model
-fails to start. If the session names a priority list, it moves on to the next entry instead.
-The router logs why the key did not open, with the app and model ids.
+fails to start. If Cloud KMS, the router's setting or a database error reading the data key is
+the cause, the answer is a 503 that asks the caller to try again in a few minutes. If the session names a priority list, it moves on to
+the next entry instead. The router logs why the key did not open, with the app and model ids.
 
 A call placed through a vendor that fetches its call plan when the person answers keeps the
 trunk password in a call bridge for at most 10 minutes. With `ROUTER_AUTH_APP_KEYS_SEAL=true`,
@@ -1368,7 +1374,9 @@ no keys.
   is never the deployment organization's, even where one key reaches both.
 
 `router usage storage` and `router usage sandboxes` open the customers' keys with the same keyring
-as the router, so their CronJobs need its variables too.
+as the router, so their CronJobs need its variables too. That includes
+`ROUTER_AUTH_APP_KEYS_KMS_KEY`, with Decrypt on the data key for the CronJob's service account,
+since a customer's key can be under an app's data key.
 
 ## Pictures
 

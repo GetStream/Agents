@@ -324,16 +324,9 @@ type Auth struct {
 	// data key» lists them. It seals new ones that way only with AppKeysSeal on. Leave it empty to
 	// keep only the router's own key, as before.
 	AppKeysKMSKey string `koanf:"app_keys_kms_key"`
-	// AppKeysSeal seals each new record listed in the README section «Each app's data key» under the
-	// app's data key. The router makes that key the first time it seals one of the app's secrets, on a
-	// write or a move. Records still under the router's key move there on their next use, except the
-	// ones the README names as used once.
-	// It needs AppKeysKMSKey.
-	// Turn it on only after every replica runs a build that opens credentials under a data key. An older
-	// build cannot open them and fails every use of those connections.
-	// When KMS is unavailable, the write seals under the router's key instead, so it still succeeds;
-	// router_app_key_seal_fallbacks_total counts these. Turning AppKeysSeal off keeps existing data-key
-	// credentials readable and seals new ones under the router's key.
+	// AppKeysSeal seals each new record listed in the README section «Each app's data key» under the app's data key. It needs AppKeysKMSKey.
+	// Turn it on only after every replica and every job that runs a router command runs a build that can open those records, since an older build cannot.
+	// While KMS is down a write seals under the router's key instead, and router_app_key_seal_fallbacks_total counts these.
 	AppKeysSeal bool `koanf:"app_keys_seal"`
 	// AppKeysTTL is how long the router keeps using an app's data key after KMS unwrapped it,
 	// before it asks KMS again.

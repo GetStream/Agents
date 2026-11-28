@@ -226,6 +226,7 @@ func (s *StoredSuite) TestATokenUnderTheAppsDataKeyThatDoesNotOpenFailsWithoutSa
 		_, err := s.tokenOf(keys)
 
 		s.ErrorIs(err, errTokenDoesNotOpen, name)
+		s.ErrorIs(err, ErrTokenKeyUnavailable, "%s: a fault of KMS or of the settings is the retryable kind", name)
 		s.ErrorContains(err, "see the router log for the cause", name)
 		s.NotErrorIs(err, ErrNoIdentity, "%s: an app with a token is not one with none", name)
 		s.NotContains(err.Error(), "app_keys_kms_key", name)
@@ -237,6 +238,7 @@ func (s *StoredSuite) TestATokenUnderTheAppsDataKeyThatDoesNotOpenFailsWithoutSa
 	s.Require().NoError(err)
 	_, err = s.tokenOf(s.dataKeys(kms, true))
 	s.ErrorIs(err, errTokenDoesNotOpen, "a row that names a data key the app lacks does not open")
+	s.NotErrorIs(err, ErrTokenKeyUnavailable, "it is the row's fault, so a retry changes nothing")
 }
 
 func (s *StoredSuite) TestATokenMovedToAnotherAppDoesNotOpen() {
@@ -251,7 +253,23 @@ func (s *StoredSuite) TestATokenMovedToAnotherAppDoesNotOpen() {
 	_, err = s.tokenOf(keys)
 
 	s.ErrorIs(err, errTokenDoesNotOpen, "a token is bound to the key it was kept with")
+	s.NotErrorIs(err, ErrTokenKeyUnavailable, "it is the row's fault, so a retry changes nothing")
 	s.Equal(sealed, s.row(s.app).Sealed)
+}
+
+// A token under the router's key that does not open is no fault of KMS or of the data keys, so the
+// caller is not told to try again.
+func (s *StoredSuite) TestATokenUnderTheRoutersKeyThatDoesNotOpenIsNoFaultOfTheDataKey() {
+	_, err := s.replica(nil).Keep(s.ctx, s.customer, forwardedKey, s.serverToken(24*time.Hour))
+	s.Require().NoError(err)
+	s.Require().NotZero(s.row(s.app).KEKVersion)
+	_, err = s.store.GlobalDB().ExecContext(s.ctx, "UPDATE stream_app_tokens SET api_key = 'another-key' WHERE stream_app_pk = ?", s.app)
+	s.Require().NoError(err)
+
+	_, err = s.tokenOf(s.dataKeys(appkeystest.NewKMS(), true))
+
+	s.ErrorIs(err, errTokenDoesNotOpen)
+	s.NotErrorIs(err, ErrTokenKeyUnavailable)
 }
 
 func (s *StoredSuite) TestATokenAnOlderBuildKeptOverOneUnderTheDataKeyOpensAndMovesToTheDataKey() {

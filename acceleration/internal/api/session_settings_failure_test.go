@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
 func TestAModelKeyTheDeploymentCannotOpenIsNoRefusalOfTheCaller(t *testing.T) {
@@ -37,4 +38,19 @@ func TestASettingTheCallerGotWrongIsRefusedWithItsWords(t *testing.T) {
 	require.True(t, refused)
 	require.Equal(t, http.StatusBadRequest, refusal.GetStatus())
 	require.Contains(t, refusal.Message, `"fast" is no turn detection mode`)
+}
+
+func TestAProviderKeyThatKMSCannotOpenIsAnswered503WithoutSayingWhy(t *testing.T) {
+	cause := errors.New("kms: projects/p/keyRings/r/cryptoKeys/k: ROUTER_AUTH_APP_KEYS_KMS_KEY timed out")
+	failure := fmt.Errorf("providerkeys: openai key of app a does not open: %w: %w", routing.ErrCustomerKeyUnavailable, cause)
+
+	answered := settingsRefused(failure)
+
+	refusal, ok := errors.AsType[APIError](answered)
+	require.True(t, ok)
+	require.Equal(t, http.StatusServiceUnavailable, refusal.GetStatus())
+	require.Equal(t, ErrorTypeUnavailable, refusal.Type)
+	for _, hidden := range []string{"cryptoKeys", "ROUTER_AUTH_APP_KEYS_KMS_KEY", "timed out"} {
+		require.NotContains(t, refusal.Message, hidden)
+	}
 }

@@ -191,8 +191,27 @@ func (s *AppsSuite) TestAnAnswerWhileKMSCannotUnwrapTheAppsDataKeyFails() {
 	_, err := service.Answer(s.ctx, token)
 
 	s.ErrorIs(err, appkeys.ErrUnavailable)
+	s.ErrorIs(err, ErrTrunkKeyUnavailable)
 	s.NotErrorIs(err, ErrNoSealer)
 	s.Empty(plivo.rendered.Password)
+}
+
+// A bridge under the router's key that does not open is a bad row, and KMS has no part in it, so
+// the error is not a key fault the caller could retry.
+func (s *AppsSuite) TestAParkedBridgeUnderTheRoutersKeyThatDoesNotOpenIsNotAKeyFault() {
+	plivo, service, e164 := s.onAPlanVendor("plivo", s.config(), s.rotatedSealer())
+	service.dataKeys = s.dataKeys(appkeystest.NewKMS(), false)
+	token, _ := s.placeParked(plivo, service, e164)
+	s.Require().Nil(s.parkedBridge().TrunkDataKeyVersion)
+	_, err := s.store.ShardDB().NewUpdate().Table("call_bridges").
+		Set("trunk_password_sealed = ?", []byte("neutral-bytes-that-do-not-open")).
+		Where("customer_id = ?", s.customer).Exec(s.ctx)
+	s.Require().NoError(err)
+
+	_, err = service.Answer(s.ctx, token)
+
+	s.Require().Error(err)
+	s.NotErrorIs(err, ErrTrunkKeyUnavailable)
 }
 
 // A row counts as under the data key only with a data key version and kek version 0. A row with

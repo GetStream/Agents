@@ -86,7 +86,15 @@ func (m *CustomModels) CustomModel(ctx context.Context, customerID, name string)
 		// entry of a priority list can serve the request and drop this error.
 		if err != nil {
 			slog.ErrorContext(ctx, "could not open a custom model's key", "app_id", customerID, "model_id", stored.ID, "error", err)
-			return routing.ProviderConfig{}, routing.Endpoint{}, stack.Wrap(fmt.Errorf("%w: %s", ErrCustomModelKey, routing.CustomProvider+"/"+name))
+			model := routing.CustomProvider + "/" + name
+			// A key that is not sealed for this row is a bad row. Any other failure is KMS, the router's
+			// settings or a database error reading the app's data key. The caller can retry that later,
+			// so it is answered as a provider key under the data key is, with routing.ErrCustomerKeyUnavailable.
+			if dataKeyVersion != nil && !errors.Is(err, appkeys.ErrDoesNotOpen) {
+				return routing.ProviderConfig{}, routing.Endpoint{}, stack.Wrap(
+					fmt.Errorf("%w: %s: %w", ErrCustomModelKey, model, routing.ErrCustomerKeyUnavailable))
+			}
+			return routing.ProviderConfig{}, routing.Endpoint{}, stack.Wrap(fmt.Errorf("%w: %s", ErrCustomModelKey, model))
 		}
 		endpoint.APIKey = string(key)
 		if dataKeyVersion == nil {

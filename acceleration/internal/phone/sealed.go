@@ -2,9 +2,12 @@ package phone
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -40,13 +43,29 @@ func (s *Service) sealTrunkPassword(ctx context.Context, customerID, trunkID, pa
 		})
 }
 
+// ErrTrunkKeyUnavailable means a trunk password is under the app's data key and could not be opened
+// for a reason other than being sealed for another row, for example because KMS does not answer.
+// The API answers it with fixed text, since the cause can name the KMS key or a setting.
+var ErrTrunkKeyUnavailable = errors.New("phone: the trunk password cannot be opened just now, " +
+	"since the key that protects it is unavailable")
+
+// keyFault wraps a failure to open a password under the app's data key in ErrTrunkKeyUnavailable, so the caller can retry.
+// A password sealed for another row is a bad row, and it is returned as it is.
+func keyFault(err error, underDataKey bool) error {
+	if err == nil || !underDataKey || errors.Is(err, appkeys.ErrDoesNotOpen) {
+		return err
+	}
+	return stack.Wrap(fmt.Errorf("%w: %w", ErrTrunkKeyUnavailable, err))
+}
+
 // openTrunkPassword opens the password under the key its row names: the app's data key at
 // dataKeyVersion, or the router's key at kekVersion when dataKeyVersion is nil. A password sealed
 // under the data key never falls back to the router's key, so any failure to open it is an error.
 // The error can name the KMS key: log it and never return it to a caller.
 func (s *Service) openTrunkPassword(ctx context.Context, customerID, trunkID string, sealed []byte, kekVersion int,
 	dataKeyVersion *int, aad []byte) (string, error) {
-	if !underDataKey(kekVersion, dataKeyVersion) {
+	sealedUnderDataKey := underDataKey(kekVersion, dataKeyVersion)
+	if !sealedUnderDataKey {
 		dataKeyVersion = nil
 	}
 	plain, err := s.dataKeys.OpenRecord(ctx, trunkPasswordRecord(customerID, trunkID), dataKeyVersion, sealed, aad,
@@ -54,7 +73,7 @@ func (s *Service) openTrunkPassword(ctx context.Context, customerID, trunkID str
 			password, err := s.sealer.OpenWithAADVersion(sealed, aad, kekVersion)
 			return []byte(password), err
 		})
-	return string(plain), err
+	return string(plain), keyFault(err, sealedUnderDataKey)
 }
 
 // underDataKey says whether the app's data key sealed a trunk password. A data key seal stores
@@ -127,7 +146,8 @@ func (s *Service) sealParkedPassword(ctx context.Context, customerID, callID, to
 // sealed again. Like openTrunkPassword, the error can name the KMS key and goes to the log only.
 func (s *Service) openParkedPassword(ctx context.Context, bridge store.CallBridge, token string) (string, error) {
 	dataKeyVersion := bridge.TrunkDataKeyVersion
-	if !underDataKey(bridge.TrunkKEKVersion, dataKeyVersion) {
+	sealedUnderDataKey := underDataKey(bridge.TrunkKEKVersion, dataKeyVersion)
+	if !sealedUnderDataKey {
 		dataKeyVersion = nil
 	}
 	aad := callBridgeAAD(bridge.CustomerID, token)
@@ -136,5 +156,5 @@ func (s *Service) openParkedPassword(ctx context.Context, bridge store.CallBridg
 			password, err := s.sealer.OpenWithAADVersion(bridge.TrunkPasswordSealed, aad, bridge.TrunkKEKVersion)
 			return []byte(password), err
 		})
-	return string(plain), err
+	return string(plain), keyFault(err, sealedUnderDataKey)
 }

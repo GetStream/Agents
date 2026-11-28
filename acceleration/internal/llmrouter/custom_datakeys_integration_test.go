@@ -128,6 +128,7 @@ func (s *CustomModelDataKeysSuite) TestWithSealingOnAKeyIsSealedUnderTheAppsData
 
 	_, err = s.keyOf(keys, other)
 	s.ErrorIs(err, ErrCustomModelKey, "a key moved to another model of the same app does not open")
+	s.NotErrorIs(err, routing.ErrCustomerKeyUnavailable, "it is the row's fault, so a retry changes nothing")
 	s.Contains(keyFaultLogged(s.T(), logs, other.ID), appkeys.ErrDoesNotOpen.Error())
 	s.Equal(before, appkeystest.KEKOpens(s.T(), KeyRecord), "an open under a data key is no KEK open")
 }
@@ -202,10 +203,13 @@ func (s *CustomModelDataKeysSuite) TestAKeyUnderTheAppsDataKeyThatDoesNotOpenFai
 		model store.CustomModel
 		keys  *appkeys.Keys
 		cause string
+		// retryable is a fault of KMS or of the router's settings, which the caller can try again
+		// later. A row sealed for another row, or under a version the app lacks, is not.
+		retryable bool
 	}{
-		"kms fails":        {model, cold, "cryptoKeys/k is unavailable"},
-		"no data keys":     {model, nil, "app_keys_kms_key"},
-		"data key is gone": {unknown, s.keys(true), "appkeys"},
+		"kms fails":        {model, cold, "cryptoKeys/k is unavailable", true},
+		"no data keys":     {model, nil, "app_keys_kms_key", true},
+		"data key is gone": {unknown, s.keys(true), "appkeys", false},
 	} {
 		s.Run(name, func() {
 			logs := captureLogs(s.T())
@@ -213,8 +217,14 @@ func (s *CustomModelDataKeysSuite) TestAKeyUnderTheAppsDataKeyThatDoesNotOpenFai
 			s.Require().ErrorIs(err, ErrCustomModelKey)
 			s.NotErrorIs(err, routing.ErrRequest, "the caller can do nothing about it")
 			s.Empty(key)
-			s.Equal(ErrCustomModelKey.Error()+": "+routing.CustomProvider+"/"+fault.model.Name, err.Error(),
-				"the error names the model and nothing of the key")
+			named := ErrCustomModelKey.Error() + ": " + routing.CustomProvider + "/" + fault.model.Name
+			if fault.retryable {
+				s.ErrorIs(err, routing.ErrCustomerKeyUnavailable)
+				named += ": " + routing.ErrCustomerKeyUnavailable.Error()
+			} else {
+				s.NotErrorIs(err, routing.ErrCustomerKeyUnavailable)
+			}
+			s.Equal(named, err.Error(), "the error names the model and nothing of the key")
 			s.Contains(keyFaultLogged(s.T(), logs, fault.model.ID), fault.cause)
 		})
 	}
