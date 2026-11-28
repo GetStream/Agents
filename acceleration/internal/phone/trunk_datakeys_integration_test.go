@@ -320,6 +320,24 @@ func (s *AppsSuite) TestAnInboundCallOnATrunkNamingADataKeyTheAppLacksFails() {
 	s.Empty(bridge.Password)
 }
 
+// A password under the router's key that does not open is not a key fault to retry: KMS is not
+// involved, so the answer stays the router's own failure.
+func (s *AppsSuite) TestATrunkPasswordUnderTheRoutersKeyThatDoesNotOpenIsNotAKeyFault() {
+	kms := appkeystest.NewKMS()
+	s.withDataKeys(kms, false)
+	_, err := s.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: s.e164})
+	s.Require().NoError(err)
+	s.Require().Nil(s.trunk().BridgePasswordDataKeyVersion)
+	_, err = s.store.GlobalDB().NewUpdate().Table("stream_trunks").Set("bridge_password_sealed = ?", []byte("neutral-bytes")).
+		Where("id = ?", s.trunk().ID).Exec(s.ctx)
+	s.Require().NoError(err)
+
+	_, err = s.anotherRouter(kms).InboundBridge(s.ctx, "twilio", s.e164)
+
+	s.Require().Error(err)
+	s.NotErrorIs(err, ErrTrunkKeyUnavailable)
+}
+
 // The data keys failing to read their database fail the open too, with no fallback.
 func (s *AppsSuite) TestAnInboundCallFailsWhenTheDataKeysCannotReadTheirDatabase() {
 	kms := appkeystest.NewKMS()
