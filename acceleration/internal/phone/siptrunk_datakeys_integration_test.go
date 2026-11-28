@@ -116,6 +116,7 @@ func (s *SIPTrunkSuite) TestAPasswordSealedUnderTheDataKeyOpensOnlyOnItsOwnTrunk
 	s.Equal(customerTrunkPassword, password)
 	_, err = s.dial(s.service, s.number(customer, theirs.ID, "+15550000303"))
 	s.ErrorIs(err, appkeys.ErrDoesNotOpen, "a blob copied onto another trunk of the app does not open there")
+	s.NotErrorIs(err, ErrTrunkKeyUnavailable, "a bad row is no fault to try again")
 	s.ErrorIs(unsent(err), ErrCannotDial, "a password no key opens fails every later try too")
 }
 
