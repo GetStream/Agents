@@ -191,6 +191,7 @@ func (s *AppsSuite) TestAnAnswerWhileKMSCannotUnwrapTheAppsDataKeyFails() {
 	_, err := service.Answer(s.ctx, token)
 
 	s.ErrorIs(err, appkeys.ErrUnavailable)
+	s.ErrorIs(err, ErrTrunkKeyUnavailable)
 	s.NotErrorIs(err, ErrNoSealer)
 	s.Empty(plivo.rendered.Password)
 }

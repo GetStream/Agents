@@ -90,6 +90,7 @@ func (s *AppsSuite) TestAnInboundCallFailsWhileKMSCannotUnwrapTheAppsDataKey() {
 	_, err = other.InboundBridge(s.ctx, "twilio", s.e164)
 
 	s.ErrorIs(err, appkeys.ErrUnavailable)
+	s.ErrorIs(err, ErrTrunkKeyUnavailable, "the API answers it with fixed text")
 	s.NotErrorIs(err, ErrNoSealer, "a KMS fault is not a missing keyring, which tells the operator to attach again")
 	s.NotErrorIs(err, store.ErrNoStoredBridge, "nor a number to attach again")
 	kms.Fail(nil)
@@ -229,6 +230,34 @@ func (s *AppsSuite) TestAnOwnTrunkUnderTheAppsDataKeyIsAdoptedUnderIt() {
 	s.Equal(bridge.Password, inbound.Password)
 }
 
+// Adopting an own trunk whose password KMS cannot open fails with the key fault, and leaves
+// the number on its own trunk.
+func (s *AppsSuite) TestAnOwnTrunkWhosePasswordKMSCannotOpenIsNotAdopted() {
+	kms := appkeystest.NewKMS()
+	s.withDataKeys(kms, true)
+	_, attached, bridge := s.onItsOwnTrunk()
+	key := appkeystest.AddKey(s.T(), s.store, kms, s.customer, 1)
+	ownAAD := appkeystest.RecordAAD(trunkRecord, s.customer, []byte("phone_numbers/"+s.customer+"/"+s.e164))
+	version := 1
+	group := store.TrunkGroup{CustomerID: s.customer, StreamAppPK: attached.StreamAppPK, Vendor: s.vendor.vendor}
+	s.Require().NoError(s.store.StreamTrunks.InGroup(s.ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
+		return tx.SaveTrunk(store.StreamTrunk{
+			ID: attached.TrunkID, BridgeURI: bridge.URI, BridgeUsername: bridge.Username, Own: true,
+			BridgePasswordSealed:         appkeystest.Seal(s.T(), key, []byte(bridge.Password), ownAAD),
+			BridgePasswordDataKeyVersion: &version,
+		})
+	}))
+	s.service = s.anotherRouter(kms)
+	kms.Fail(errors.New("kms is down"))
+
+	_, err := s.lineFor(s.customer, s.e164)
+
+	s.ErrorIs(err, ErrTrunkKeyUnavailable)
+	s.ErrorIs(err, appkeys.ErrUnavailable)
+	kept := s.trunk()
+	s.True(kept.Own, "the trunk is still the number's own")
+}
+
 // openUnder opens a blob sealed under a data key the test holds, in the layout appkeystest.Seal
 // writes, so the test reads what was sealed without the code under test opening it.
 func (s *AppsSuite) openUnder(key, sealed, aad []byte) string {
@@ -256,6 +285,7 @@ func (s *AppsSuite) TestANumberDoesNotJoinATrunkWhosePasswordKMSCannotOpen() {
 	_, err = s.lineFor(s.customer, second)
 
 	s.ErrorIs(err, appkeys.ErrUnavailable)
+	s.ErrorIs(err, ErrTrunkKeyUnavailable, "the API answers it with fixed text")
 	s.Equal([]string{s.e164}, s.deployment.TrunkNumbers(first.TrunkID), "the trunk at Stream is left as it was")
 	held, err := s.store.PhoneNumbers.GetByE164(s.ctx, s.customer, second)
 	s.Require().NoError(err)
@@ -286,6 +316,7 @@ func (s *AppsSuite) TestAnInboundCallOnATrunkNamingADataKeyTheAppLacksFails() {
 	bridge, err := s.anotherRouter(kms).InboundBridge(s.ctx, "twilio", s.e164)
 
 	s.ErrorIs(err, appkeys.ErrDoesNotOpen)
+	s.NotErrorIs(err, ErrTrunkKeyUnavailable, "a row sealed for another row is a bad row, not a fault to retry")
 	s.Empty(bridge.Password)
 }
 
