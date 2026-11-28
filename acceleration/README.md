@@ -347,8 +347,8 @@ WHERE octet_length(api_key_sealed) > 0 AND (api_key_data_key_version IS NULL OR 
 ```
 
 When a custom model's key under a data key cannot be opened, the session that uses the model
-fails to start. If Cloud KMS or the router's setting is the cause, the answer is a 503 that asks
-the caller to try again in a few minutes. If the session names a priority list, it moves on to
+fails to start. If Cloud KMS, the router's setting or a database error reading the data key is
+the cause, the answer is a 503 that asks the caller to try again in a few minutes. If the session names a priority list, it moves on to
 the next entry instead. The router logs why the key did not open, with the app and model ids.
 
 A call placed through a vendor that fetches its call plan when the person answers keeps the
