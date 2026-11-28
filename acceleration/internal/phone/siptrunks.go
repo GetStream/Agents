@@ -378,7 +378,7 @@ func (s *Service) openSIPTrunk(ctx context.Context, customerID, id string) (*SIP
 		// The error can name the KMS key, so it goes to the log only: callers of a dial answer with
 		// text of their own. A KMS or database failure says nothing about the trunk, so a later try
 		// can work. A password that no key opens fails every time, so that error is lasting.
-		err = fmt.Errorf("phone: open sip trunk password: %w", err)
+		err = fmt.Errorf("phone: open sip trunk password: %w", keyFault(err, trunk.DataKeyVersion() != nil))
 		if trunk.DataKeyVersion() == nil || errors.Is(err, appkeys.ErrDoesNotOpen) || errors.Is(err, appkeys.ErrNoKeys) {
 			err = lastingError{err}
 		}
