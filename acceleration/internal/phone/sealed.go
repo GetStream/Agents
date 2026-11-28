@@ -49,8 +49,8 @@ func (s *Service) sealTrunkPassword(ctx context.Context, customerID, trunkID, pa
 var ErrTrunkKeyUnavailable = errors.New("phone: the trunk password cannot be opened just now, " +
 	"since the key that protects it is unavailable")
 
-// keyFault joins ErrTrunkKeyUnavailable to the failure to open a password under the app's data key,
-// unless the password was sealed for another row, which is a bad row and not a fault to retry.
+// keyFault wraps a failure to open a password under the app's data key in ErrTrunkKeyUnavailable, so the caller can retry.
+// A password sealed for another row is a bad row, and it is returned as it is.
 func keyFault(err error, underDataKey bool) error {
 	if err == nil || !underDataKey || errors.Is(err, appkeys.ErrDoesNotOpen) {
 		return err
