@@ -120,7 +120,7 @@ func (r *childRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Content
 
 	config, err := r.manager.options.Store.AgentConfigs.GetByName(ctx, r.spec.CustomerID, child.Config)
 	if err != nil && !errors.Is(err, store.ErrNoAgentConfig) {
-		return nil, err
+		return nil, r.unreachable(ctx, call, "read the agent's config", err)
 	}
 	// Checked again as the child runs, since it may have changed since the parent was saved.
 	switch {
@@ -132,7 +132,7 @@ func (r *childRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Content
 		return nil, fmt.Errorf("the agent %q behind %s calls agents of its own", child.Config, call.Name)
 	}
 	if message, ok, err := r.sensitiveComplaint(ctx, config); err != nil {
-		return nil, err
+		return nil, r.unreachable(ctx, call, "read the agents and connectors the sensitive rule weighs", err)
 	} else if !ok {
 		// The complaint names bindings, connectors and tools of server-side configs: only the
 		// log has it. The model, whose words the end user reads, is told only that the tool
@@ -174,6 +174,19 @@ func (r *childRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Content
 		return nil, fmt.Errorf("%s gave no answer", call.Name)
 	}
 	return llm.TextParts(run.FinalText), nil
+}
+
+// unreachable is the tool error for a child the store could not be read for. The model and the end
+// user read a sentence that holds nothing of the store's error: the log keeps it, with the
+// session's ids. The sentence is the router's own, so the model may say it as it is
+// (harness.Correctable). A read cut short because the call ended is that ending.
+func (r *childRunner) unreachable(ctx context.Context, call llm.ToolCall, reading string, err error) error {
+	if ctx.Err() != nil {
+		return childEnded(call.Name, ctx.Err())
+	}
+	r.manager.logger.Error("a delegation did not run: could not "+reading,
+		"app_id", r.spec.CustomerID, "session", r.parent.id, "tool", call.Name, "error", err)
+	return harness.Correctable(fmt.Errorf("%s could not reach its agent", call.Name))
 }
 
 // sensitiveComplaint is sensitive.GraphComplaint over the parent as it runs, called and every

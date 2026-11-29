@@ -44,6 +44,7 @@ type childProbeLLM struct {
 // probed is one request the model was asked, by the session of the config it ran for.
 type probed struct {
 	tools []string
+	input []llm.Message
 	child *Spec
 }
 
@@ -54,7 +55,7 @@ func (p *childProbeLLM) Create(_ context.Context, params llm.ResponseParams) (*l
 	for _, tool := range params.Tools {
 		tools = append(tools, tool.Name)
 	}
-	request := probed{tools: tools}
+	request := probed{tools: tools, input: params.Input}
 	p.manager.mu.Lock()
 	for _, held := range p.manager.sessions {
 		if held.spec.ConfigID == p.childID {
@@ -98,7 +99,8 @@ func (p *childProbeLLM) child() (probed, bool) {
 
 // ChildConversationSuite is what a child agent a session hands work to keeps of the
 // conversation it was handed from: who it answers for, and whether the conversation is one
-// person's or everyone's in a thread.
+// person's or everyone's in a thread. It is also what the parent's model, a watcher and the stored
+// items read of a call whose reads of the store failed (child_read_failure_test.go).
 type ChildConversationSuite struct {
 	connectorFixture
 	model *childProbeLLM
