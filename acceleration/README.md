@@ -154,8 +154,8 @@ the other commands that read them there.
 | `ROUTER_MOCK_PROVIDERS` | `true` adds `mock/mock-stt`, `mock/mock-tts` and `mock/mock-llm`, which answer from nothing, reach no vendor and bill nothing, for load testing the router itself (see `performance_benchmark/`). No capability alias routes to one, so a session only gets a mock by naming it. Off by default |
 | `ROUTER_TRUSTED_PROXIES` | CIDR ranges your own proxies sit in, comma separated, e.g. `10.0.0.0/8`. Decides how much of `X-Forwarded-For` is believed. Unset means none of it is, and the connection's address is used |
 | `ROUTER_DATA_MOVE_RETENTION` | How long recorded changes are kept while a customer moves between deployments, defaults to `168h`. See [Moving a customer](#moving-a-customer) |
-| `ROUTER_SHARD_ROUTING_DEFAULT`, `ROUTER_SHARD_ROUTING_COUNTRIES`, `ROUTER_SHARD_ROUTING_REGIONS` | Which shard a hook's work is done in (`shard_routing`): the shard for a country not listed, a dialled number's country to its shard (`DE=europe-west4,US=us-east4`), and an agent region other than `us` to its shard (`eu=europe-west4`). Every router of a deployment holds the same. Unset: every hook is done where it lands. See [Shards](#shards) |
-| `ROUTER_SHARD_ROUTING_HOME`, `ROUTER_SHARD_ROUTING_RESIDENCY` | Where an app's or agent's `routing_policy` places its work: the shard holding the configs, which `us_east` sends everything to (`us-east4`), and each geography `us`, `eu` or `ca` to its shards in order of preference, which `us_only`, `eu_only` and `canada_only` keep work in and never leave (`us=us-east4\|us-west1,eu=europe-west4,ca=northamerica-northeast1`). Every shard named must be in `ROUTER_SHARDS` |
+| `ROUTER_SHARD_ROUTING_DEFAULT`, `ROUTER_SHARD_ROUTING_COUNTRIES`, `ROUTER_SHARD_ROUTING_REGIONS` | Which shard a hook's work is done in (`shard_routing`): the shard for a country not listed, a dialled number's country to its shard (`DE=eu-1,US=us-1`), and an agent region other than `us` to its shard (`eu=eu-1`). Every router of a deployment holds the same. Unset: every hook is done where it lands. See [Shards](#shards) |
+| `ROUTER_SHARD_ROUTING_HOME`, `ROUTER_SHARD_ROUTING_RESIDENCY` | Where an app's or agent's `routing_policy` places its work: the shard holding the configs, which `us_east` sends everything to (`us-1`), and each geography `us`, `eu` or `ca` to its shards in order of preference, which `us_only`, `eu_only` and `canada_only` keep work in and never leave (`us=us-1\|us-2,eu=eu-1,ca=ca-1`). Every shard named must be in `ROUTER_SHARDS` |
 | `ROUTER_LOG_LEVEL`      | `debug`, `info` (default), `warn` or `error`               |
 | `HARNESS_SKILLS`        | Path to a skill set; defaults to the built-in one          |
 | `MEM0_API_KEY`          | mem0 credentials. Without it the agent remembers nothing   |
@@ -1911,15 +1911,15 @@ responses, requests and their rollups in Postgres, provider health and the sessi
 in Redis. Any shard serves any app.
 
 ```yaml
-shard: us-west1
-shards: [us-east4, us-west1, europe-west4] # every shard's name, this one's included
+shard: us-2
+shards: [us-1, us-2, eu-1] # every shard's name, this one's included
 postgres:
   dsn: postgres://global/router
-  shard_dsn: postgres://usw1/router
+  shard_dsn: postgres://us2/router
 redis:
   addr: global:6379
   shard:
-    addr: usw1:6379
+    addr: us2:6379
 ```
 
 A shard reads and writes its own database and the global one, never another shard's. A request
@@ -1934,7 +1934,7 @@ fall back to the global ones, which is the single-node setup.
 
 `shard_dsn` without `shards` is refused, and so is `postgres.shards` (`ROUTER_POSTGRES_SHARDS`),
 the list of every shard's DSN routers once read: set `shards` (`ROUTER_SHARDS`, such as
-`us-east4,us-west1,europe-west4`) to the names instead. The routers sharing a global Redis keep
+`us-1,us-2,eu-1`) to the names instead. The routers sharing a global Redis keep
 the shard names they agree on there (`node:shards`), and a router naming others refuses to start
 with `shards differs from the running routers'`. A changed list starts 30 seconds after the
 last router with the old one stopped, so roll a change out by stopping every router first.
@@ -2551,14 +2551,13 @@ keeps those lines too. The line names the app in `app_id`, including a request t
 was accepted (for example a caller refused for its user level). A request refused for its usage categories names no app, so this query does not list it.
 ClickHouse holds these lines in `logs.agent_access_logs`. It takes `app_id` from the line's
 `app_id`, and from `customer`, the key older routers named it under, when that is missing. The status is `response`. It keeps 14 days.
-Each cluster has its own ClickHouse: staging is `us-east1-acceleration`, and prod has three clusters, so run the query on
-each. Find the organization's apps in Postgres first
+Each cluster has its own ClickHouse, so run the query on each. Find the organization's apps in Postgres first
 (`SELECT app_id FROM app_organizations WHERE organization_id = '<org>'`), then:
 
 ```sql
 SELECT error_code, operation_type, response AS status, count() AS refused, max(timestamp) AS last
 FROM logs.agent_access_logs
-WHERE k8s_namespace = 'accelerate-prod'  -- accelerate-staging on staging
+WHERE k8s_namespace = '<router namespace>'  -- the Kubernetes namespace the router runs in
   AND app_id IN (<app ids>)
   AND (response >= 400 OR error_code != '')
   AND timestamp > now() - INTERVAL 7 DAY
@@ -3085,13 +3084,13 @@ By default every start migrates, so the role in `postgres.dsn` owns the schema. 
 role that cannot change it, give `router migrate` a DSN of the owner's:
 
 ```yaml
-shard: us-west1 # a hosted deployment's only, as are shards and the two shard DSNs
-shards: [us-east4, us-west1, europe-west4]
+shard: us-2 # a hosted deployment's only, as are shards and the two shard DSNs
+shards: [us-1, us-2, eu-1]
 postgres:
   dsn: postgres://router_serving@global/router
   migrate_dsn: postgres://router_owner@global/router
-  shard_dsn: postgres://router_serving@usw1/router
-  shard_migrate_dsn: postgres://router_owner@usw1/router
+  shard_dsn: postgres://router_serving@us2/router
+  shard_migrate_dsn: postgres://router_owner@us2/router
 ```
 
 `router migrate` brings both databases up to date as the owner, then checks them as the serving
