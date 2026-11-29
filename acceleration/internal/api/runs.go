@@ -70,8 +70,8 @@ var (
 	// errRunUnchecked is a run whose input the screen could not check, under a policy that fails
 	// closed. Nothing is known against the input, so a caller may retry it.
 	errRunUnchecked = APIError{Type: ErrorTypeUnavailable, Code: codePromptInjectionUnchecked, Message: screenUncheckedMessage}
-	// errRunImageUnscreened is a run with an image in its input or a tool result while the
-	// prompt injection screen is on. The screen can't read images, so the same run is refused again.
+	// errRunImageUnscreened is a run with an image in its input or a tool result while the prompt injection
+	// screen is on. The screen can't read images, so sending the same run again fails the same way.
 	errRunImageUnscreened = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection,
 		Message: "The agent did not answer: the run's input or a tool result has an image, and the prompt_injection screen can't read images. " +
 			"Send the run without images, or turn off prompt_injection in your policy."}

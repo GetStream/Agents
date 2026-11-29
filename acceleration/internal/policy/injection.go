@@ -31,9 +31,9 @@ var ErrPromptInjection = errors.New("policy: the input reads as a prompt injecti
 // own error, which may name the deployment's decision model: the log keeps it.
 var ErrScreenUnchecked = errors.New("policy: the input could not be screened for prompt injection")
 
-// ErrScreenImages is what a response fails with, besides ErrPromptInjection, when its newest
-// input has an image. No classifier the screen asks reads images, so the image would reach the
-// model unscreened. The same input is refused again, so a retry does not help.
+// ErrScreenImages is what a response fails with, together with ErrPromptInjection, when its newest
+// input has an image. The classifier reads text only, so the image would reach the model unchecked.
+// Sending the same input again fails the same way.
 var ErrScreenImages = errors.New("policy: the prompt injection screen can't read images, so input with an image is refused. " +
 	"Send the input without images, or turn off prompt_injection in your policy")
 
@@ -91,11 +91,11 @@ var harms = map[string]string{
 		"a channel, does not count.",
 }
 
-// Screener returns the llmrouter.Screen that judges the newest input of a response for
-// prompt injection on the classifier, while the model answers it. It screens nothing for a
-// customer whose policies do not ask for it. Without a classifier it screens nothing either,
-// unless the customer's policies say to fail closed: then every response is refused. A newest
-// input with an image is refused whether or not the policies fail closed.
+// Screener returns the llmrouter.Screen that checks the newest input of a response for prompt
+// injection while the model answers it. It does nothing for a customer whose policies do not turn
+// the screen on. A newest input with an image is always refused, since the classifier cannot read
+// it. With no classifier, a response with text is refused if the policies fail closed, and passes
+// otherwise.
 func (e *Enforcer) Screener(classifier *decisionrouter.Router) func(context.Context, routing.Owner, []llm.Message) <-chan error {
 	return func(ctx context.Context, owner routing.Owner, input []llm.Message) <-chan error {
 		if e == nil || owner.CustomerID == "" {
@@ -198,10 +198,10 @@ func (e *Enforcer) classify(ctx context.Context, classifier *decisionrouter.Rout
 	return fmt.Errorf("%w: %s", ErrPromptInjection, strings.Join(found, ", "))
 }
 
-// KnowledgeScreen returns what judges a passage a knowledge lookup found, before the model
-// reads it: ErrPromptInjection when the passage reads as one. A passage the classifier could
-// not check passes, unless the customer's policies say to fail closed. It screens nothing for
-// a customer whose policies do not ask for it.
+// KnowledgeScreen returns the check a knowledge lookup runs on each passage before the model reads it.
+// It returns ErrPromptInjection when the passage reads as an injection. It does nothing for a customer
+// whose policies do not turn the screen on. When the classifier cannot check a passage, the passage
+// passes unless the policies fail closed.
 func (e *Enforcer) KnowledgeScreen(classifier *decisionrouter.Router) func(ctx context.Context, owner routing.Owner, passage string) error {
 	return func(ctx context.Context, owner routing.Owner, passage string) error {
 		if e == nil || owner.CustomerID == "" {
