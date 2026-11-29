@@ -334,8 +334,8 @@ func unrecordedOwner(ctx context.Context, client *getstream.Stream, customer, ci
 	}
 	custom := found.Data.Channels[0].Channel.Custom
 	owner, _ := custom["support_owner_id"].(string)
-	// A row may name a conversation in an app another customer shares, as an import may bring
-	// one: the channel says whose it is, as ownedBy reads it.
+	// Two customers can share an app, and an imported row can name the other one's conversation,
+	// so the channel's own customer field decides whose it is.
 	if custom[CustomerField] != customer || owner == "" {
 		return "", OwnerKindNoOwner, nil
 	}
