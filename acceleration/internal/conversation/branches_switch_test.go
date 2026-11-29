@@ -2,6 +2,7 @@ package conversation_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -845,4 +846,81 @@ func (s *BranchesSuite) TestACopySentAgainThatTheAgentWroteAddsItsCommand() {
 	s.Equal(conversation.ResentID("sw-2", original), receipt.AssistantMessageID)
 	s.Equal("assistant", out.Resent[1].Role)
 	s.Equal(llm.Message{Role: llm.Assistant, Content: "Rain."}, out.History[len(out.History)-1])
+}
+
+// memberWrites writes, as the user "member", a message under id that carries the fields of the
+// message from, changed by change.
+func (s *BranchesSuite) memberWrites(id, from string, change func(custom map[string]any)) {
+	// Through JSON, so the message from keeps its own fields.
+	encoded, err := json.Marshal(s.stored(from)["custom"])
+	s.Require().NoError(err)
+	var custom map[string]any
+	s.Require().NoError(json.Unmarshal(encoded, &custom))
+	change(custom)
+	user, text, skip := "member", "Not the agent's.", true
+	_, err = s.chat.Client.Chat().SendMessage(s.ctx, "agent", s.session, &getstream.SendMessageRequest{Message: getstream.MessageRequest{
+		ID: &id, UserID: &user, Text: &text, Custom: custom}, SkipPush: &skip})
+	s.Require().NoError(err)
+}
+
+// Only the agent's own message is a response's reply, so a regenerate rewinds to the question
+// the agent answered.
+func (s *BranchesSuite) TestAResponseIsFoundByTheAgentsOwnReply() {
+	first, second := s.twoTurns()
+	s.memberWrites("member-reply", second.AssistantMessageID, func(custom map[string]any) {
+		custom["support_runtime"].(map[string]any)["question_id"] = first.UserMessageID
+	})
+
+	found, err := s.conv.ResponseMessages(s.ctx, "resp-2", "resp-2")
+
+	s.Require().NoError(err)
+	s.Equal(second.AssistantMessageID, found.Reply)
+	s.Equal(second.UserMessageID, found.Question)
+}
+
+// A hidden message somebody else wrote is kept under the response of the turn it was written
+// during, whatever response its fields name.
+func (s *BranchesSuite) TestAHiddenMessageSomebodyElseWroteIsCopiedUnderItsTurn() {
+	_, second := s.twoTurns()
+	s.memberWrites("member-reply", second.AssistantMessageID, func(custom map[string]any) {
+		custom[conversation.BranchField].(map[string]any)["response_id"] = "resp-9"
+	})
+
+	_, err := s.conv.Rewind(s.ctx, edit("sw-1", second))
+
+	s.Require().NoError(err)
+	copies, err := s.branches.Select(s.ctx, "customer", s.session, []string{"resp-2"})
+	s.Require().NoError(err)
+	var ids []string
+	for _, c := range copies {
+		ids = append(ids, c.OriginalMessageID)
+	}
+	s.Equal([]string{second.UserMessageID, second.AssistantMessageID, "member-reply"}, ids)
+}
+
+// The agent's regenerated reply is kept under its own response, and the question it answers
+// under the question's.
+func (s *BranchesSuite) TestAHiddenRegeneratedReplyIsCopiedUnderItsOwnResponse() {
+	_, second := s.twoTurns()
+	_, err := s.conv.Rewind(s.ctx, regenerate("sw-1", second))
+	s.Require().NoError(err)
+	again, err := s.conv.BeginRegenerate(turn("resp-3", "resp-1"), "again-2", second.UserMessageID)
+	s.Require().NoError(err)
+	s.replied("again-2", "Sun.")
+	s.Require().NoError(s.conv.FinishSwitch(s.ctx, "sw-1"))
+
+	_, err = s.conv.Rewind(s.ctx, edit("sw-2", second))
+
+	s.Require().NoError(err)
+	for response, want := range map[string]string{"resp-2": second.UserMessageID, "resp-3": again.AssistantMessageID} {
+		copies, err := s.branches.Select(s.ctx, "customer", s.session, []string{response})
+		s.Require().NoError(err)
+		var ids []string
+		for _, c := range copies {
+			if c.SwitchID == "sw-2" {
+				ids = append(ids, c.OriginalMessageID)
+			}
+		}
+		s.Equal([]string{want}, ids, response)
+	}
 }

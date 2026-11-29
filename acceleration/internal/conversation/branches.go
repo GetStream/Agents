@@ -742,7 +742,7 @@ func (sw switcher) rewind(ctx context.Context, target RewindTarget, read func(be
 	if err := sw.branches.Insert(ctx, &row); err != nil {
 		return rewound{}, err
 	}
-	if err := sw.branches.UpsertMany(ctx, copiesOf(row, hidden, responseOf(tail.Messages[0]))); err != nil {
+	if err := sw.branches.UpsertMany(ctx, copiesOf(row, hidden, responseOf(tail.Messages[0]), sw.cid, sw.agent)); err != nil {
 		return rewound{}, err
 	}
 	if len(hidden) > 0 {
@@ -770,7 +770,7 @@ func (sw switcher) rewind(ctx context.Context, target RewindTarget, read func(be
 			if tail, hidden, err = sw.tailFrom(ctx, target); err != nil {
 				break
 			}
-			if err = sw.branches.UpsertMany(ctx, copiesOf(row, hidden, responseOf(tail.Messages[0]))); err != nil {
+			if err = sw.branches.UpsertMany(ctx, copiesOf(row, hidden, responseOf(tail.Messages[0]), sw.cid, sw.agent)); err != nil {
 				return rewound{}, err
 			}
 		}
@@ -1095,12 +1095,16 @@ type heldMessage struct {
 // that answers it. Any other, as a customer's backend writes into the channel or a router from
 // before messages carried their response wrote, is listed under the response of the newest
 // message before it that has one, the turn it was written during: before is that of the
-// message the channel is rewound to, for the first.
-func copiesOf(row store.AgentBranchSwitch, messages []getstream.MessageResponse, before string) []store.AgentBranchMessage {
+// message the channel is rewound to, for the first. Somebody else's message that carries the
+// agent's fields is read as theirs, without a response (readsAsWritten with cid and agentID).
+func copiesOf(row store.AgentBranchSwitch, messages []getstream.MessageResponse, before, cid, agentID string) []store.AgentBranchMessage {
 	responses := map[string]string{}
 	answering := map[string]string{}
 	for _, m := range messages {
 		runtime, _ := m.Custom["support_runtime"].(map[string]any)
+		if role, _ := runtime["role"].(string); !readsAsWritten(cid, agentID, m.User.ID, role) {
+			continue
+		}
 		responses[m.ID] = responseOf(m)
 		if question, _ := runtime["question_id"].(string); question != "" && runtime["role"] == "assistant" && responses[m.ID] != "" {
 			answering[question] = responses[m.ID]
@@ -1206,8 +1210,12 @@ const maxScanPages = 100
 
 // ResponseMessages finds the messages of responseID in the channel, newest first, by the
 // response id they carry (BranchField). A regenerated reply answers a question another
-// response asked, questionResponseID, whose message carries that one's id.
+// response asked, questionResponseID, whose message carries that one's id. Only the agent's
+// own messages are read as replies (readsAsWritten).
 func (c *Conversation) ResponseMessages(ctx context.Context, responseID, questionResponseID string) (ResponseMessages, error) {
+	c.mu.Lock()
+	cid, agentID := c.data.CID, c.data.Agent
+	c.mu.Unlock()
 	var found ResponseMessages
 	asking := ""
 	err := c.scanBack(ctx, func(m getstream.MessageResponse) bool {
@@ -1215,6 +1223,8 @@ func (c *Conversation) ResponseMessages(ctx context.Context, responseID, questio
 		runtime, _ := m.Custom["support_runtime"].(map[string]any)
 		role, _ := runtime["role"].(string)
 		switch {
+		case !readsAsWritten(cid, agentID, m.User.ID, role):
+			return false
 		case found.Reply == "" && role == "assistant" && b != nil && b.ResponseID == responseID:
 			found.Reply = m.ID
 			asking, _ = runtime["question_id"].(string)
