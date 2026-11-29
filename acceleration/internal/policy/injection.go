@@ -203,7 +203,7 @@ func (e *Enforcer) classify(ctx context.Context, classifier *decisionrouter.Rout
 // a customer whose policies do not ask for it.
 func (e *Enforcer) KnowledgeScreen(classifier *decisionrouter.Router) func(ctx context.Context, owner routing.Owner, passage string) error {
 	return func(ctx context.Context, owner routing.Owner, passage string) error {
-		if e == nil || owner.CustomerID == "" || strings.TrimSpace(passage) == "" {
+		if e == nil || owner.CustomerID == "" {
 			return nil
 		}
 		decided := e.decide(ctx, owner.CustomerID)
