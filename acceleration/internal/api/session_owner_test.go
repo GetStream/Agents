@@ -1337,7 +1337,6 @@ func (s *SessionOwnershipSuite) TestASessionWithNoTokenAtAllIsRefusedBeforeItIsO
 	s.Equal(http.StatusUnauthorized, status)
 }
 
-// assertConversationRefused checks a create was refused for the conversation it named.
 // assertUnknownSession checks that a refusal is the answer for a session id nobody holds,
 // word for word, so that nothing in it separates a conversation that exists from one that does
 // not. The duration is the router's own timing and so is left out.
@@ -1354,6 +1353,7 @@ func (s *RouterSuite) assertUnknownSession(status int, body []byte) {
 	s.Equal(unknown.Error, refused.Error)
 }
 
+// assertConversationRefused checks a create was refused for the conversation it named.
 func (s *SessionOwnershipSuite) assertConversationRefused(status int, body []byte) {
 	s.Require().Equal(http.StatusForbidden, status, "%s", body)
 	var refused ErrorResponse
