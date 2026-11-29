@@ -1374,6 +1374,11 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 		return &scriptedLLM{refuses: fmt.Errorf("%w: instruction_override", policy.ErrPromptInjection)}, nil
 	})
 
+	// A model whose every request fails as a response with an image does while the screen is on.
+	reasoning.Register("unreadable", func(routing.Spec) (llmrouter.Provider, error) {
+		return &scriptedLLM{refuses: fmt.Errorf("%w: %w", policy.ErrPromptInjection, policy.ErrScreenImages)}, nil
+	})
+
 	// A model whose every request fails as a response does when the screen could not check
 	// its input under a policy that fails closed.
 	reasoning.Register("unchecked", func(routing.Spec) (llmrouter.Provider, error) {

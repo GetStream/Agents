@@ -44,7 +44,8 @@ class Policy:
             prompt_injection (bool | Unset): Screen what every LLM response is asked for prompt injection. The newest input
                 - the user's turn and any tool results - goes to a decision model beside the model call, so it adds nothing to
                 time to first token. The end of the response is held until the verdict, and a response whose input reads as an
-                injection fails with prompt_injection before its tool calls can be acted on.
+                injection fails with prompt_injection before its tool calls can be acted on. The screen can't read images, so a
+                response whose newest input has an image fails with prompt_injection too.
             quota (Quota | Unset): What one end user may spend in a UTC day. Each number is the first set of the user's own
                 (/v1/policies/users/{user_id}), the app's, the organization's and the router's default. A quota set here counts
                 everything recorded with the user: what their devices ask for and what the app's backend asks for in their name.
