@@ -1686,3 +1686,43 @@ func TestAConversationChatDoesNotHaveIsNotYours(t *testing.T) {
 		}
 	}
 }
+
+func TestAnotherUsersHeldConversationIsNotYoursNotAlreadyOpen(t *testing.T) {
+	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+	_, client := newChat(t)
+	s := NewForChat(client)
+	t.Cleanup(s.Close)
+	backend, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "")
+	require.NoError(t, err)
+	_, _, _, err = s.OpenForCaller(ctx, "customer", "agent", backend.CID(), "mallory")
+	require.ErrorIs(t, err, ErrNotYours)
+	require.NotErrorIs(t, err, ErrAlreadyOpen)
+}
+
+func TestASharedConversationIsNotYoursToAStrangerHeldOrNot(t *testing.T) {
+	for _, held := range []bool{true, false} {
+		ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+		db, client := newChat(t)
+		s := NewForChat(client)
+		t.Cleanup(s.Close)
+		alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
+		require.NoError(t, err)
+		cid := alice.CID()
+		db.mu.Lock()
+		custom := db.channels[strings.TrimPrefix(cid, "agent:")]["custom"].(map[string]any)
+		custom["support_access"] = "members"
+		custom[TriggerField] = SessionCommandTrigger
+		db.mu.Unlock()
+		if !held {
+			alice.Release()
+			s.Close()
+			s = NewForChat(client)
+			t.Cleanup(s.Close)
+		}
+		_, _, _, err = s.OpenForCaller(ctx, "customer", "agent", cid, "mallory")
+		require.ErrorIs(t, err, ErrNotYours, "non-member, held=%v: %v", held, err)
+		guest := WithCallerKind(t.Context(), auth.KindAnonymous)
+		_, _, _, err = s.OpenForCaller(guest, "customer", "agent", cid, "mallory")
+		require.ErrorIs(t, err, ErrNotYours, "unverified, held=%v: %v", held, err)
+	}
+}
