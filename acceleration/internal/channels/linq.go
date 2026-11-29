@@ -125,14 +125,18 @@ func (p *linqProvider) Parse(body []byte) ([]Message, error) {
 	}}, nil
 }
 
-// Send writes the reply back as one message of several parts: the text, then each file.
-// iMessage previews a URL, so a login goes in the text.
+// Send writes the reply as one message of several parts: a text part, then a media part for
+// each file. A connector login has no button on iMessage, so its URL goes at the end of the
+// text part.
 //
-// Linq has no field that turns the preview off: its message takes parts, reply_to, effect and
-// idempotency_key, and a URL in a text part is previewed inline
-// (https://docs.linqapp.com/channel/imessage/guides/messaging/rich-link-previews/index.md,
-// opened November 29, 2026). So the router sends no "link" part, which is the one that asks for
-// a rich card, and a link in the agent's text can still be previewed.
+// Linq has no field that turns a link preview off, because its message takes only parts,
+// reply_to, effect and idempotency_key. The router never sends a "link" part, which asks for
+// a rich card, and always puts a URL in a text part. Linq's own pages disagree on whether a
+// text part gets a preview. The guide says iMessage previews the URL inline
+// (https://docs.linqapp.com/channel/imessage/guides/messaging/rich-link-previews/index.md),
+// and the OpenAPI spec says a text part sends a URL with no preview card
+// (https://cdn.linqapp.com/openapi/linq-api-v3.yaml, "To send a URL without a preview card,
+// include it in a `text` part instead"). Both were opened on November 29, 2026.
 func (p *linqProvider) Send(ctx context.Context, account Account, thread string, reply Reply) (Sent, error) {
 	text := reply.Text
 	if link := reply.Link; link != nil {
