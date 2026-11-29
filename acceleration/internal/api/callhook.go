@@ -81,8 +81,9 @@ func (s *Server) markCall(ctx context.Context, plans callPlans, sid string) (boo
 	return err == nil, err
 }
 
-// forgetCall removes the mark of a call whose answer did not reach the vendor. It ignores the
-// request's context, because the vendor may have hung up and so ended it.
+// forgetCall removes the mark of a call whose answer the router failed to send, or whose request
+// the vendor ended before the answer went out. It ignores the request's context, because the
+// vendor may have hung up and so ended it.
 func (s *Server) forgetCall(ctx context.Context, logger *slog.Logger, plans callPlans, sid string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), callMarkTimeout)
 	defer cancel()
