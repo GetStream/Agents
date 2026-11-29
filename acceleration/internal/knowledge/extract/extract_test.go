@@ -1624,6 +1624,34 @@ func (s *ExtractSuite) TestAWordOrOpenDocumentPartNestedPastTheLimitIsRefusedBef
 	}
 }
 
+// The body of an OpenDocument text is counted by its own reader, whatever the list styles read
+// of it before. A reader that went on without its cap would hold every level that is open.
+func (s *ExtractSuite) TestTheOpenDocumentBodyReaderRefusesABodyNestedPastTheLimit() {
+	body := `<office:document-content ` + odfNS + `><office:body><office:text>` + s.deep(1<<18) + `</office:text></office:body></office:document-content>`
+
+	err := (&odtReader{}).read(context.Background(), []byte(body))
+
+	var over overLimit
+	s.Require().ErrorAs(err, &over)
+	s.Contains(err.Error(), "nested")
+}
+
+// A reader that went on after the limit was passed would read the rest of the part as if the
+// elements that follow were within it.
+func (s *ExtractSuite) TestAPartStaysRefusedOnceItIsNestedPastTheLimit() {
+	tokens := &depthTokens{raw: xml.NewDecoder(strings.NewReader(strings.Repeat("<x>", maxXMLDepth+1) + "</x>")), nesting: nesting{what: "document", writer: "a word processor"}}
+	var first error
+	for first == nil {
+		_, first = tokens.Token()
+	}
+
+	for range 3 {
+		_, err := tokens.Token()
+
+		s.Equal(first, err)
+	}
+}
+
 // A part that is broken, and not nested too deep, is a corrupt file: only nesting is too large.
 func (s *ExtractSuite) TestABrokenWordOrOpenDocumentPartIsRefusedAsCorrupt() {
 	for name, test := range map[string]struct {

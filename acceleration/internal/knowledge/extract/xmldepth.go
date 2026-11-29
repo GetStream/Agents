@@ -36,14 +36,19 @@ func (n *nesting) leave() {
 type depthTokens struct {
 	raw *xml.Decoder
 	nesting
+	// err is the first error, kept so that a reader that goes on after it is refused again.
+	err error
 }
 
 func (d *depthTokens) Token() (xml.Token, error) {
+	if d.err != nil {
+		return nil, d.err
+	}
 	token, err := d.raw.RawToken()
 	switch token.(type) {
 	case xml.StartElement:
-		if err := d.enter(); err != nil {
-			return nil, err
+		if d.err = d.enter(); d.err != nil {
+			return nil, d.err
 		}
 	case xml.EndElement:
 		d.leave()
