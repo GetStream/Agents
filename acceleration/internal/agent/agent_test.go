@@ -196,6 +196,10 @@ type stubSTT struct {
 	// holdClose, if set, is waited on by Close, as a provider that flushes a final transcript
 	// before it lets go of its socket.
 	holdClose <-chan struct{}
+	// holdRetune, if set, is waited on by SetKeyterms once the terms are kept. The agent
+	// retunes after the model has finished a reply and before it reports it, so this holds
+	// a finished reply unreported.
+	holdRetune <-chan struct{}
 	// closes counts the times it was closed.
 	closes atomic.Int64
 	// panics, if set, is the value that a goroutine from Start panics with. It is like a bug
@@ -207,8 +211,12 @@ func newStubSTT() *stubSTT { return &stubSTT{emitter: stt.NewEmitter(64)} }
 
 func (s *stubSTT) SetKeyterms(terms []string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.terms = append([]string(nil), terms...)
+	hold := s.holdRetune
+	s.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
 	return nil
 }
 
@@ -2814,6 +2822,41 @@ func (s *AgentSuite) TestANameBothSidesHaveSaidIsExpectedFromThenOn() {
 	s.NotContains(terms, "Mia", "a name only the agent said is not reinforced")
 	s.NotContains(terms, "Three", "a word that only opens a sentence is not a name")
 	s.NotContains(terms, "I", "nor is a contraction")
+}
+
+func (s *AgentSuite) TestFinishWaitsForAFinishedReplyToBeReported() {
+	// A session that ends closes the agent once Finish returns, and a reply reported after
+	// that is dropped, so the turn it answered would be recorded as cancelled.
+	s.join(true)
+	release := make(chan struct{})
+	s.ears.mu.Lock()
+	s.ears.holdRetune = release
+	s.ears.mu.Unlock()
+	s.T().Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	s.model.reply = []string{"Three at 6:15 for Moreau."}
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "a table for three at six fifteen, name Moreau")
+	s.eventually(func() bool { return len(s.ears.keyterms()) > 0 && !s.agent.Busy() },
+		"the reply was never finished")
+
+	ctx, cancel := context.WithTimeout(s.ctx, 50*time.Millisecond)
+	defer cancel()
+	s.Error(s.agent.Finish(ctx), "the reply has not been reported yet, so finishing waits")
+	s.Zero(countOf[Responded](s.reported()))
+
+	close(release)
+	s.NoError(s.agent.Finish(s.ctx))
+	s.Require().NoError(s.agent.Close())
+	s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 },
+		"the reply was dropped when the agent closed")
 }
 
 func (s *AgentSuite) TestADirectionIsTakenOutOfWhatAVoiceCannotAct() {
