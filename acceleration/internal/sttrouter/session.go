@@ -130,6 +130,7 @@ func (s *Session) ProcessAudio(pcm stt.PcmData, participant stt.Participant) err
 	err := provider.ProcessAudio(pcm, participant)
 	if err == nil {
 		s.took(provider, config, pcm.DurationMs())
+		lease.Used(pricing.AudioMs, pcm.DurationMs())
 	}
 	if err != nil && s.toldOf(provider) {
 		// The provider failed while this frame was on its way to it. The caller hears of

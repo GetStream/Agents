@@ -20,7 +20,8 @@ const (
 
 // Lease sets aside what a minute of a stream may cost while it runs, so the other routers
 // count a stream in progress before its units are recorded: one hold under the stream's own
-// usage id, renewed every LeaseRenew and let go when the stream ends. Each unit the stream
+// usage id, renewed every LeaseRenew and let go when the stream ends, or sooner when the stream
+// reports (Used) that it used the minute already. Each unit the stream
 // records settles a hold of its own. A renewal that is refused keeps the hold there was until it
 // expires on its own, and stops nothing by itself: Err says the last renewal was refused, and
 // Refusals how many in a row were, for a stream that ends on it. A nil Lease holds nothing.
@@ -44,6 +45,10 @@ type Lease struct {
 
 	mu      sync.Mutex
 	refused error
+	// used is what the stream reported it used since the last renewal started. Once it reaches the
+	// minute, early asks keep for the next renewal before the ticker does.
+	used  map[pricing.Meter]float64
+	early chan struct{}
 	// refusal, refusals and refusedSince are the last refusal of the run of them since a renewal
 	// was last granted, how many there are and when the first was. One that could not be checked
 	// is neither.
@@ -91,6 +96,7 @@ func startLease(recorder *Recorder, config ProviderConfig, owner Owner, kind, id
 	l := &Lease{
 		recorder: recorder, config: config, owner: owner, id: UsageID("lease", kind, id), minute: minute,
 		attributes: maps.Clone(attributes), every: every, ttl: ttl, settle: settle, stop: make(chan struct{}), done: make(chan struct{}),
+		used: map[pricing.Meter]float64{}, early: make(chan struct{}, 1),
 	}
 	l.renew()
 	go l.keep()
@@ -104,15 +110,42 @@ func (l *Lease) keep() {
 	for {
 		select {
 		case <-ticker.C:
-			// Before holding is taken: settle may wait on the stream's own lock, which is held
-			// while Move takes holding.
-			if l.settle != nil && l.bills() {
-				l.settle()
-			}
-			l.renew()
+		case <-l.early:
+			ticker.Reset(l.every)
 		case <-l.stop:
 			return
 		}
+		l.mu.Lock()
+		clear(l.used)
+		l.mu.Unlock()
+		// Before holding is taken: settle may wait on the stream's own lock, which is held
+		// while Move takes holding.
+		if l.settle != nil && l.bills() {
+			l.settle()
+		}
+		l.renew()
+	}
+}
+
+// Used counts amount of meter the stream used. Once what it used since the last renewal reaches
+// what the lease holds of that meter, the next renewal starts at once instead of at the next
+// tick, so a stream sent faster than real time is refused as soon as it spent the money. Used
+// does not wait for the renewal.
+func (l *Lease) Used(meter pricing.Meter, amount float64) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.used[meter] += amount
+	full := l.minute[meter] > 0 && l.used[meter] >= float64(l.minute[meter])
+	l.mu.Unlock()
+	if !full {
+		return
+	}
+	select {
+	case l.early <- struct{}{}:
+	default:
+		// A renewal was asked for already and has not started yet.
 	}
 }
 

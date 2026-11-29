@@ -20,6 +20,15 @@ type Answers struct {
 	held map[uuid.UUID]int64
 	// admitted is how many times it was asked for an admission.
 	admitted int
+	// reserved is how many times it was asked to reserve, granted or not.
+	reserved int
+}
+
+// Reserved is how many reservations it was asked for, granted or not.
+func (a *Answers) Reserved() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.reserved
 }
 
 // Admitted is how many admissions it was asked for.
@@ -62,6 +71,7 @@ func (a *Answers) Admit(context.Context, routing.Owner) (routing.Admission, erro
 func (a *Answers) Reserve(_ routing.Owner, usageID uuid.UUID, micros int64, _ time.Duration) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.reserved++
 	if a.err != nil {
 		return a.err
 	}

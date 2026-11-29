@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing/gatetest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -265,5 +266,73 @@ func (s *RefusalsSuite) TestAPaidModelTakingOverFromOneThatBillsNothingIsHeldAnd
 		s.goesOn(session)
 		s.renewals(gate, policy.ErrNoCredits)
 		s.Require().ErrorIs(session.ProcessAudio(speech(20), stt.Participant{}), policy.ErrNoCredits)
+	})
+}
+
+// streams sends ms of audio in frames of a second, with no time passing, and lets a renewal it
+// asked for run.
+func (s *RefusalsSuite) streams(session *Session, ms int) {
+	for ; ms > 0; ms -= 1_000 {
+		s.Require().NoError(session.ProcessAudio(speech(min(ms, 1_000)), stt.Participant{}))
+	}
+	synctest.Wait()
+}
+
+func (s *RefusalsSuite) TestAudioAtRealTimeIsRenewedEveryThirtySeconds() {
+	s.asked(paidModel, nil, func(gate *gatetest.Answers, session *Session) {
+		// Three minutes of audio in 20 ms frames, as a call sends them.
+		for range 9_000 {
+			s.Require().NoError(session.ProcessAudio(speech(20), stt.Participant{}))
+			time.Sleep(20 * time.Millisecond)
+		}
+		synctest.Wait()
+		// The lease is asked for as the session opens and at each of the six 30 s ticks after.
+		s.Equal(7, gate.Reserved())
+	})
+}
+
+func (s *RefusalsSuite) TestAMinuteOfAudioSentAtOnceIsRenewedAtOnce() {
+	s.asked(paidModel, nil, func(gate *gatetest.Answers, session *Session) {
+		s.streams(session, 59_980)
+		s.Equal(1, gate.Reserved(), "less than a minute waits for the tick")
+		s.streams(session, 20)
+		s.Equal(2, gate.Reserved(), "a full minute renews without waiting")
+		s.streams(session, 59_980)
+		s.Equal(2, gate.Reserved(), "the count starts again at the renewal")
+		s.streams(session, 20)
+		s.Equal(3, gate.Reserved())
+	})
+}
+
+func (s *RefusalsSuite) TestAudioSentFasterThanRealTimeEndsItOnceTwoMinutesWereRefused() {
+	s.asked(paidModel, nil, func(gate *gatetest.Answers, session *Session) {
+		gate.Refuse(policy.ErrNoCredits)
+		s.streams(session, 60_000)
+		s.goesOn(session)
+		s.streams(session, 60_000)
+		s.ends(session, policy.ErrNoCredits)
+	})
+}
+
+func (s *RefusalsSuite) TestARenewalForTheAudioPutsOffTheNextTick() {
+	s.asked(paidModel, nil, func(gate *gatetest.Answers, session *Session) {
+		time.Sleep(10 * time.Second)
+		s.streams(session, 60_000)
+		s.Require().Equal(2, gate.Reserved())
+		// 30 s after the session opened, where the tick was before the audio renewed it.
+		time.Sleep(25 * time.Second)
+		synctest.Wait()
+		s.Equal(2, gate.Reserved(), "the next tick is 30 s after the renewal")
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		s.Equal(3, gate.Reserved())
+	})
+}
+
+func (s *RefusalsSuite) TestAMeterTheLeaseDoesNotHoldRenewsNothingEarly() {
+	s.asked(paidModel, nil, func(gate *gatetest.Answers, session *Session) {
+		session.lease.Used(pricing.Meter("characters"), 120_000)
+		synctest.Wait()
+		s.Equal(1, gate.Reserved())
 	})
 }

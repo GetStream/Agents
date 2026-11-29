@@ -313,19 +313,43 @@ func (s *MoneySuite) TestAStreamThatStartedOnTheCustomersOwnKeyAndFailedOverToAP
 func (s *MoneySuite) TestTheRenewalAfterTheAudioSpentTheCreditIsRefused() {
 	leaseRenew = 2 * time.Second
 	money := policytest.Start(s.T(), "sttrouter_reserve")
-	owner := money.Owner(s.T(), 50_000)
+	// Forty seconds of audio.
+	owner := money.Owner(s.T(), 11_111)
 	provider := &lastWordsSTT{emitter: stt.NewEmitter(64)}
 	session := s.on(money, owner, paidModel, provider, nil, routing.ProviderConfig{})
 	opened := s.renewals.asked.Load()
 
-	// More than the credit pays for, before the first renewal.
-	for range 200 {
+	// More than the credit pays for, but less than the minute that would renew the lease early.
+	for range 50 {
 		s.Require().NoError(session.ProcessAudio(speech(1_000), stt.Participant{}))
 	}
 	s.Require().Equal(opened, s.renewals.asked.Load(), "the audio was taken before the first renewal")
 	s.Require().Eventually(func() bool { return session.lease.Err() != nil }, 10*time.Second, time.Millisecond)
 	s.Require().ErrorIs(session.lease.Err(), policy.ErrNoCredits)
 	s.Equal(opened+1, s.renewals.asked.Load(), "the first renewal counts the audio, not the one after")
+}
+
+func (s *MoneySuite) TestAStreamSentFasterThanRealTimeEndsNearWhatTheCreditPaysFor() {
+	// No renewal on the clock, so only the audio asks for them.
+	leaseRenew = time.Hour
+	money := policytest.Start(s.T(), "sttrouter_reserve")
+	// Three minutes of audio.
+	owner := money.Owner(s.T(), 50_000)
+	provider := &lastWordsSTT{emitter: stt.NewEmitter(64)}
+	session := listening(s.T(), money, owner, provider)
+
+	// A second of audio every 5 ms is 200 times real time, up to ten times what the credit pays for.
+	var refused error
+	for sent := 0; refused == nil && sent < 1_800; sent++ {
+		refused = session.ProcessAudio(speech(1_000), stt.Participant{})
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.Require().ErrorIs(refused, policy.ErrNoCredits)
+	// The credit, plus the minute the renewal refused first lets through and the minute the second
+	// renewal is asked for at.
+	s.LessOrEqual(provider.frames(), 3*60+2*60, "seconds taken")
+	s.said(session)
+	s.EqualValues(provider.frames()*1_000, s.billed(money, owner), "every second it took is billed, once")
 }
 
 func (s *MoneySuite) TestTurnsSettledBetweenRenewalsAreBilledAsTheyWere() {
