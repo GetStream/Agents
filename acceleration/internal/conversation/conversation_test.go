@@ -1583,3 +1583,44 @@ func TestAStrangerIsToldNotYoursWhetherOrNotAnotherSessionHoldsTheConversation(t
 		require.ErrorIs(t, open(), ErrNotYours, "%s once it is not held open", name)
 	}
 }
+
+// A conversation the service holds under one owner while Chat says another owns it is the first
+// owner's to read, so the second is told it is not theirs rather than that it is theirs to open.
+func TestAConversationHeldUnderAnotherOwnerThanChatNamesIsNotYours(t *testing.T) {
+	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+	db, client := newChat(t)
+	s := NewForChat(client)
+	t.Cleanup(s.Close)
+	alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
+	require.NoError(t, err)
+	cid := alice.CID()
+	alice.Release()
+	db.mu.Lock()
+	channel := db.channels[strings.TrimPrefix(cid, "agent:")]
+	channel["custom"].(map[string]any)["support_owner_id"] = "mallory"
+	channel["members"] = append(channel["members"].([]any), map[string]any{"user_id": "mallory"})
+	db.mu.Unlock()
+
+	_, _, _, err = s.OpenForCaller(ctx, "customer", "agent", cid, "mallory")
+
+	require.ErrorIs(t, err, ErrNotYours)
+}
+
+// A caller with no user id has no place among the members of a shared conversation, so it is told
+// the conversation is not theirs while another session holds it open.
+func TestACallerWithNoUserIsToldASharedConversationIsNotTheirs(t *testing.T) {
+	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+	db, client := newChat(t)
+	s := NewForChat(client)
+	t.Cleanup(s.Close)
+	alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
+	require.NoError(t, err)
+	db.mu.Lock()
+	db.channels[strings.TrimPrefix(alice.CID(), "agent:")]["custom"].(map[string]any)["support_access"] = "members"
+	db.mu.Unlock()
+
+	_, _, _, err = s.OpenForCaller(ctx, "customer", "agent", alice.CID(), "")
+
+	require.ErrorIs(t, err, ErrNotYours)
+	require.NotErrorIs(t, err, ErrAlreadyOpen)
+}

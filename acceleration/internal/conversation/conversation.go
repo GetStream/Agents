@@ -1088,12 +1088,12 @@ func ownedBy(custom map[string]any, customer, agentID, caller string, kind auth.
 		switch mode {
 		case "members":
 			if owner == "" || caller == "" {
-				return stack.Wrap(RefusedRead("shared conversations require a verified user"))
+				return stack.Wrap(notYours("shared conversations require a verified user"))
 			}
 			// A member is known by id alone, so only a caller whose id was checked is one.
 			if owner != caller {
 				if !kind.Verified() {
-					return stack.Wrap(RefusedRead("shared conversations require a verified user"))
+					return stack.Wrap(notYours("shared conversations require a verified user"))
 				}
 				return nil
 			}
@@ -1332,7 +1332,7 @@ func (s *Service) readPage(ctx context.Context, client *getstream.Stream, custom
 			}
 		}
 		if !member {
-			return Page{}, stack.Wrap(RefusedRead("conversation caller is not a channel member"))
+			return Page{}, stack.Wrap(notYours("conversation caller is not a channel member"))
 		}
 	}
 	p := Page{agent: stored, shared: Shared(r.Data.Channel.Custom), thread: thread, named: channelType != streamapp.AgentChannelType, dispatched: dispatched, empty: len(r.Data.Messages) == 0, Messages: []Message{}, Truncated: len(r.Data.Messages) == limit,
