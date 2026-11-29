@@ -722,6 +722,7 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 		a.speakingTurn = ""
 	}
 	a.generating = false
+	a.reporting = true
 	a.saying = ""
 	a.repliedLocked(complete.ResponseID, complete.Interrupted, complete.AudioDurationMs > 0)
 	// A goodbye cut short is either the caller talking, which SpeechStarted cancels, or a
@@ -772,6 +773,9 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 			TimeToFirstByteMs: complete.TimeToFirstByteMs,
 		})
 	}
+	a.mu.Lock()
+	a.reporting = false
+	a.mu.Unlock()
 	a.followUp()
 }
 
