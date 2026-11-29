@@ -37,16 +37,16 @@ func (a allowingOnly) Admit(context.Context, routing.Owner) (routing.Admission, 
 	return routing.Admission{Models: a}, nil
 }
 
-// failingSearch is a search vendor that answers every query with err.
-type failingSearch struct{ err error }
+// erringSearch is a search vendor that fails every query with err.
+type erringSearch struct{ err error }
 
-func (f failingSearch) Search(context.Context, search.Query) (search.Result, error) {
+func (f erringSearch) Search(context.Context, search.Query) (search.Result, error) {
 	return search.Result{}, f.err
 }
-func (failingSearch) Start(context.Context) error { return nil }
-func (failingSearch) Close() error                { return nil }
-func (failingSearch) Provider() string            { return "stub" }
-func (failingSearch) Model() string               { return "fast" }
+func (erringSearch) Start(context.Context) error { return nil }
+func (erringSearch) Close() error                { return nil }
+func (erringSearch) Provider() string            { return "stub" }
+func (erringSearch) Model() string               { return "fast" }
 
 func (s *FallbackAnswerSuite) TestATurnWhoseFallbackThePolicyDoesNotAllowAnswersSomethingWentWrong() {
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -85,8 +85,8 @@ func (s *FallbackAnswerSuite) TestATurnWhoseFallbackThePolicyDoesNotAllowAnswers
 // customer's policies allow.
 func (s *FallbackAnswerSuite) searched(quickErr, spareErr error, allowed ...string) error {
 	registry := searchrouter.NewRegistry()
-	registry.Register("quick", func(routing.Spec) (search.Provider, error) { return failingSearch{err: quickErr}, nil })
-	registry.Register("spare", func(routing.Spec) (search.Provider, error) { return failingSearch{err: spareErr}, nil })
+	registry.Register("quick", func(routing.Spec) (search.Provider, error) { return erringSearch{err: quickErr}, nil })
+	registry.Register("spare", func(routing.Spec) (search.Provider, error) { return erringSearch{err: spareErr}, nil })
 	opts := searchrouter.Options{Registry: registry, Config: routing.ModalityConfig{
 		Providers: []routing.ProviderConfig{
 			{Provider: "quick", Model: "fast", Languages: []string{"en"}},
