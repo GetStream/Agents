@@ -134,6 +134,11 @@ func (p *whatsAppProvider) Parse(body []byte) ([]Message, error) {
 
 // Send writes the reply back, one request per part: the text, then each file, then the
 // button for a login. Meta takes one thing per message.
+//
+// The text message has no preview_url on purpose. Meta renders a link preview only when it is
+// true, and a client "renders a clickable link instead if you omit preview_url"
+// (https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/text-messages.md,
+// opened November 29, 2026).
 func (p *whatsAppProvider) Send(ctx context.Context, account Account, thread string, reply Reply) (Sent, error) {
 	var bodies []map[string]any
 	if reply.Text != "" {

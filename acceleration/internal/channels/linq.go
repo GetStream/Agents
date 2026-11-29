@@ -127,6 +127,12 @@ func (p *linqProvider) Parse(body []byte) ([]Message, error) {
 
 // Send writes the reply back as one message of several parts: the text, then each file.
 // iMessage previews a URL, so a login goes in the text.
+//
+// Linq has no field that turns the preview off: its message takes parts, reply_to, effect and
+// idempotency_key, and a URL in a text part is previewed inline
+// (https://docs.linqapp.com/channel/imessage/guides/messaging/rich-link-previews/index.md,
+// opened November 29, 2026). So the router sends no "link" part, which is the one that asks for
+// a rich card, and a link in the agent's text can still be previewed.
 func (p *linqProvider) Send(ctx context.Context, account Account, thread string, reply Reply) (Sent, error) {
 	text := reply.Text
 	if link := reply.Link; link != nil {
