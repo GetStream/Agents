@@ -539,13 +539,16 @@ func (s *Server) setSessionSettings(ctx context.Context, request *setSessionSett
 	return &setSessionSettingsResponse{Body: sessionOf(ctx, found)}, nil
 }
 
-// settingsRefused answers a move onto other models or another voice that failed with err.
-// Opening a model reads a customer's own model from the database and asks the vendor for a
-// word, and either failing is the router's; what is left is the move asked for.
+// settingsRefused turns an error from a settings move into the answer sent to the caller.
+// Opening a model reads the customer's model from the database and asks the vendor for a word, so a failure there is the router's and not the caller's.
+// Any other failure means the move itself was refused.
+// A key under the app's data key that cannot be opened gets the same 503 as in refusedRequest.
 func settingsRefused(err error) error {
 	switch {
 	case errors.Is(err, session.ErrCardedToNative):
 		return errCardedSessionToNative
+	case errors.Is(err, routing.ErrCustomerKeyUnavailable):
+		return errProviderKeyUnavailable
 	case dependencyFailed(err), errors.Is(err, llmrouter.ErrCustomModelKey):
 		return err
 	default:
