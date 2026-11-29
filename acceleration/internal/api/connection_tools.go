@@ -21,6 +21,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/credentialstores/pgsealed"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/resolver"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/none"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -54,6 +55,11 @@ var errStaleRevision = conflict("the connection's credentials changed since expe
 
 // providerUnreachable is a validate's error when the provider did not answer.
 const providerUnreachable = "the provider could not be reached; validate again later"
+
+// connectionFault is a validate's error when the router failed to get the connection's credential
+// for a reason the caller cannot correct, such as a store error. The request log has the cause.
+const connectionFault = "The router could not validate this connection because of an internal error. " +
+	"The connection is unchanged. Try again in a few minutes."
 
 // ConnectionCredentials is what a credentials write sends. Values never come back: no
 // response carries them.
@@ -416,7 +422,7 @@ func (s *Server) validateConnection(ctx context.Context, request *validateConnec
 	var response *validationResponse
 	moved := false
 	if err != nil {
-		response, err = s.validationAfter(ctx, connection, err)
+		response, err = s.validationAfter(ctx, connection, err, true)
 	} else {
 		revision = credential.Revision
 		response, err = s.checkConnection(ctx, connection, credential, request.Body, answered)
@@ -514,7 +520,7 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 					return nil, moveErr
 				}
 			}
-			return s.validationAfter(ctx, connection, err)
+			return s.validationAfter(ctx, connection, err, false)
 		}
 		specs = append(specs, listed...)
 		if says {
@@ -757,8 +763,10 @@ func refusedStatic(schemes map[string]core.Scheme, scheme string, status int) bo
 
 // validationAfter is what a validate reports after the resolver or a source failed: the
 // connection's status when the failure moved it off connected (a refused credential, which
-// the transport invalidated), and failed with why otherwise.
-func (s *Server) validationAfter(ctx context.Context, connection store.ConnectorConnection, cause error) (*validationResponse, error) {
+// the transport invalidated), and failed with why otherwise. fromResolver says the cause came
+// from getting the credential, not from the provider's answer to a request.
+func (s *Server) validationAfter(ctx context.Context, connection store.ConnectorConnection, cause error,
+	fromResolver bool) (*validationResponse, error) {
 	// A key that cannot be used says nothing about the connection, so nothing is recorded:
 	// the last validation stays as it was.
 	if errors.Is(cause, pgsealed.ErrKeyUnavailable) {
@@ -804,9 +812,21 @@ func (s *Server) validationAfter(ctx context.Context, connection store.Connector
 		recordFailure(ctx, cause, stack.Trace(cause))
 		return failed(now, providerUnreachable), nil
 	}
+	// A fault of the router's own, such as a store error, is nothing the caller can act on, and its
+	// text names tables and keys, so the answer is a fixed sentence and the request log has the cause.
+	if fromResolver && !credentialAdvice(cause) {
+		recordFailure(ctx, cause, stack.Trace(cause))
+		return failed(now, connectionFault), nil
+	}
 	// The error says what failed and where, never a credential: the transport applies those
 	// below everything that writes an error (core AGENTS.md, «Secrets never print»).
 	return failed(now, cause.Error()), nil
+}
+
+// credentialAdvice says whether a resolver's error tells the caller something to act on: the
+// connection needs a reconnect, or the provider could not renew the credential just now.
+func credentialAdvice(err error) bool {
+	return errors.Is(err, resolver.ErrNotConnected) || errors.Is(err, resolver.ErrTemporarilyUnavailable)
 }
 
 // listConnectionTools reads back the tools a validate stored.
