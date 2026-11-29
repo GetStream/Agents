@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"slices"
 	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
@@ -660,14 +659,10 @@ func (c *Conversation) readUpTo(ctx context.Context, client *getstream.Stream, b
 }
 
 // resent takes the commands of messages sent again into the ledger, so a retry of one is
-// known as it is after a reopen. A message is read for its agent fields only when the agent wrote
-// it, as after a reopen, since anybody in the channel can write a message that carries them.
+// known as it is after a reopen.
 func (c *Conversation) resent(messages []Message) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	messages = slices.DeleteFunc(slices.Clone(messages), func(m Message) bool {
-		return !readsAsWritten(c.data.CID, c.data.Agent, m.authorID, m.Role)
-	})
 	if c.data.Commands == nil {
 		c.data.Commands = map[string]commandRecord{}
 	}
@@ -1054,6 +1049,14 @@ func (sw switcher) resend(ctx context.Context, row store.AgentBranchSwitch, chos
 			if _, err := sw.branches.CountResent(ctx, sw.customer, row.ID); err != nil {
 				return out, err
 			}
+		}
+		if readable && !readsAsWritten(sw.cid, sw.agent, *req.UserID, read.Role) {
+			// Anybody in the channel can write a message that carries the agent's fields. A copy of
+			// one somebody else wrote is that person's message, as a reopen reads it (readPage).
+			created := m.ChatCreatedAt
+			read, readable = messageFromPerson(getstream.MessageResponse{ID: *req.ID, Text: *req.Text,
+				User: getstream.UserResponse{ID: *req.UserID}, CreatedAt: getstream.Timestamp{Time: &created},
+				Attachments: req.Attachments})
 		}
 		if readable {
 			out = append(out, read)

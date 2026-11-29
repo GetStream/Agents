@@ -775,8 +775,9 @@ func (s *BranchesSuite) TestAnEditRetriedWhoseCheckOfTheChannelFailsKeepsItsCopi
 }
 
 // activatedWithReplyBy activates a branch whose held reply was written by author and carries the
-// command id "unheld-command", which no message of the channel's ledger holds.
-func (s *BranchesSuite) activatedWithReplyBy(author string) (receipt conversation.CommandReceipt, original string) {
+// command id "unheld-command", which no message of the channel's ledger holds, and the refused
+// flag when refused is set.
+func (s *BranchesSuite) activatedWithReplyBy(author string, refused bool) (out conversation.RewindOutcome, receipt conversation.CommandReceipt, original string) {
 	_, second := s.twoTurns()
 	_, err := s.conv.Rewind(s.ctx, edit("sw-1", second))
 	s.Require().NoError(err)
@@ -789,11 +790,15 @@ func (s *BranchesSuite) activatedWithReplyBy(author string) (receipt conversatio
 			continue
 		}
 		chosen[i].AuthorID = author
-		runtime := held.Message["custom"].(map[string]any)["support_runtime"].(map[string]any)
+		custom := held.Message["custom"].(map[string]any)
+		runtime := custom["support_runtime"].(map[string]any)
 		runtime["command_id"], runtime["question_id"] = "unheld-command", "unheld-command"
+		if refused {
+			custom[conversation.RefusedField] = true
+		}
 	}
 
-	_, err = s.conv.Activate(s.ctx, conversation.RewindTarget{SwitchID: "sw-2", TargetResponseID: "resp-2",
+	out, err = s.conv.Activate(s.ctx, conversation.RewindTarget{SwitchID: "sw-2", TargetResponseID: "resp-2",
 		MessageID: edited.UserMessageID, Inclusive: true}, chosen)
 
 	s.Require().NoError(err)
@@ -801,20 +806,42 @@ func (s *BranchesSuite) activatedWithReplyBy(author string) (receipt conversatio
 	if err != nil {
 		s.ErrorIs(err, conversation.ErrCommandNotFound)
 	}
-	return receipt, second.AssistantMessageID
+	return out, receipt, second.AssistantMessageID
 }
 
 // Anybody in the channel can write a message that carries the agent's fields, so a copy sent
 // again is read as a reply only when the agent wrote it.
 func (s *BranchesSuite) TestACopySentAgainThatAnotherUserWroteAddsNoCommand() {
-	receipt, _ := s.activatedWithReplyBy("member")
+	_, receipt, _ := s.activatedWithReplyBy("member", false)
 
 	s.Empty(receipt.CommandID, "the member's copy is no command of the ledger")
 }
 
+// The switch hands back a copy somebody else wrote as that person's message, as a reopen reads
+// it, so the next model call does not take it for the agent's reply or for a refusal.
+func (s *BranchesSuite) TestACopySentAgainThatAnotherUserWroteIsTheirMessage() {
+	out, _, original := s.activatedWithReplyBy("member", true)
+
+	copied := out.Resent[1]
+	s.Equal(conversation.ResentID("sw-2", original), copied.ID)
+	s.Equal("user", copied.Role)
+	s.Equal("Rain.", copied.Text)
+	s.False(copied.Refused)
+	s.Equal(copied, out.Page.Messages[len(out.Page.Messages)-1])
+	// A person's message after the last reply is not history yet, and no turn is withheld.
+	s.Equal([]llm.Message{{Role: llm.User, Content: "Is it raining?"}, {Role: llm.Assistant, Content: "No."},
+		{Role: llm.User, Content: "And tomorrow?"}}, out.History)
+	reopened, err := s.service.History(s.ctx, "customer", "agent", s.cid, "")
+	s.Require().NoError(err)
+	last := reopened.Messages[len(reopened.Messages)-1]
+	s.Equal([]string{copied.ID, copied.Role, copied.Text}, []string{last.ID, last.Role, last.Text}, "a reopen reads the copy the same")
+}
+
 func (s *BranchesSuite) TestACopySentAgainThatTheAgentWroteAddsItsCommand() {
-	receipt, original := s.activatedWithReplyBy("agent")
+	out, receipt, original := s.activatedWithReplyBy("agent", false)
 
 	s.Equal("unheld-command", receipt.CommandID)
 	s.Equal(conversation.ResentID("sw-2", original), receipt.AssistantMessageID)
+	s.Equal("assistant", out.Resent[1].Role)
+	s.Equal(llm.Message{Role: llm.Assistant, Content: "Rain."}, out.History[len(out.History)-1])
 }
