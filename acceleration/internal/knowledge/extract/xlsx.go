@@ -367,7 +367,7 @@ func (c *cellCount) part(file *zip.File, counts *tally, read func(*xml.Decoder) 
 		return err
 	}
 	defer r.Close()
-	tokens := &limitedTokens{guard: newTagGuard(r), counts: counts, tick: c.tick, nesting: nesting{what: "workbook"}}
+	tokens := &limitedTokens{guard: newTagGuard(r), counts: counts, tick: c.tick, nesting: nesting{what: "workbook", writer: "a spreadsheet program"}}
 	tokens.raw = xml.NewDecoder(tokens.guard)
 	tokens.raw.CharsetReader = func(label string, input io.Reader) (io.Reader, error) {
 		// The decoder reads the decoded text from here on, so a new guard reads that text: a byte in

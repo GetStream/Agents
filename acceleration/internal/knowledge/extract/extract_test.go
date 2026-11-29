@@ -1568,7 +1568,7 @@ func (s *ExtractSuite) TestAPartNestedPastTheLimitIsRefusedBeforeItIsDecoded() {
 		runtime.ReadMemStats(&after)
 
 		s.requireReason(err, TooLarge)
-		s.Contains(err.Error(), "nested", name)
+		s.Contains(err.Error(), "deeper than a spreadsheet program writes them", name)
 		// The refused read allocates for the levels it reads up to the limit, a few KiB, and
 		// reading every level allocates more than a hundred bytes for each. The length of the part
 		// is far between the two.
@@ -1616,7 +1616,7 @@ func (s *ExtractSuite) TestAWordOrOpenDocumentPartNestedPastTheLimitIsRefusedBef
 		runtime.ReadMemStats(&after)
 
 		s.requireReason(err, TooLarge)
-		s.Contains(err.Error(), "nested", name)
+		s.Contains(err.Error(), "deeper than a word processor writes them", name)
 		// Reading the part out of the archive and the rest of the file allocates two to three times the
 		// part's length. Reading every level of it allocates more than a hundred bytes for each, which
 		// is over fourteen times it.

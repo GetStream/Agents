@@ -10,8 +10,9 @@ import (
 // maxXMLDepth can be refused. The workbook reader and the Word and OpenDocument readers count with it.
 type nesting struct {
 	depth int
-	// what is the file named in the error, such as "workbook".
-	what string
+	// what names the file in the error message, such as "workbook", and writer the program that
+	// writes such files, such as "a spreadsheet program".
+	what, writer string
 }
 
 // enter counts an element that opens. It returns an overLimit error once the element is nested
@@ -19,7 +20,7 @@ type nesting struct {
 func (n *nesting) enter() error {
 	n.depth++
 	if n.depth > maxXMLDepth {
-		return overLimit{fmt.Errorf("the %s has XML elements nested more than %d deep, deeper than a program writes them", n.what, maxXMLDepth)}
+		return overLimit{fmt.Errorf("the %s has XML elements nested more than %d deep, deeper than %s writes them", n.what, maxXMLDepth, n.writer)}
 	}
 	return nil
 }
@@ -53,5 +54,5 @@ func (d *depthTokens) Token() (xml.Token, error) {
 // newDocumentDecoder reads a part of a Word or OpenDocument file as XML. A part nested deeper than
 // maxXMLDepth fails with an overLimit error, which unreadable and xmlFailure report as too large.
 func newDocumentDecoder(part []byte) *xml.Decoder {
-	return xml.NewTokenDecoder(&depthTokens{raw: xml.NewDecoder(bytes.NewReader(part)), nesting: nesting{what: "document"}})
+	return xml.NewTokenDecoder(&depthTokens{raw: xml.NewDecoder(bytes.NewReader(part)), nesting: nesting{what: "document", writer: "a word processor"}})
 }
