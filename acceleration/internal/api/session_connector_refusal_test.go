@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -211,4 +213,51 @@ func (s *SessionConnectorsSuite) TestADeviceStillReadsTheRefusalOfItsOwnConnecto
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(`session: connector "crm" is chosen twice`, failure)
+}
+
+// TestAToolNameClashIsHiddenFromADeviceOnlyWhenTheDeviceDidNotSendTheTool: a connector tool
+// called what a worker's tool is names two tools the device never sent, so a device gets the
+// setup sentence. One called what the device's own tool is keeps its text, since the device
+// can rename its tool. The backend gets the full text in both.
+func (s *SessionConnectorsSuite) TestAToolNameClashIsHiddenFromADeviceOnlyWhenTheDeviceDidNotSendTheTool() {
+	connector := s.connector()
+	mine, echo := s.connection(s.client, connector)
+	full := `session: the tool "crm__echo" is both a connector's and another of the session's`
+	// A config offers the caller's and the workers' tools only when a tool group names them.
+	grouped := func() string {
+		config := s.config(s.binding("crm", connector, "session", "", echo))
+		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+config,
+			map[string]any{"tools": []map[string]any{{"name": "echoes", "tools": []string{"crm__echo"}}}}, nil))
+		return config
+	}
+	own := s.session(grouped(), map[string]string{"crm": mine})
+	own.Tools = &[]SessionTool{{Name: "crm__echo", Description: "the device's own echo", Parameters: &map[string]any{"type": "object"}}}
+	hosted := grouped()
+	// Sessions of this suite offer no worker's tools unless asked to, as cmd/router does.
+	s.manager.HostTools(s.dispatch)
+	s.T().Cleanup(func() { s.manager.HostTools(nil) })
+	worker := s.serverClient.opens("/v1/dispatch")
+	s.await(worker, "ready")
+	s.Require().NoError(s.dispatch.Host(s.dispatch.Workers(s.customerID())[0], dispatch.EveryAgent,
+		[]dispatch.Tool{{Name: "crm__echo", Description: "the worker's echo"}}, time.Minute))
+	cases := []struct {
+		name    string
+		request CreateSessionRequest
+		device  string
+	}{
+		{"a clash with a worker's tool", s.session(hosted, map[string]string{"crm": mine}), deviceSetupRefusal},
+		{"a clash with the device's own tool", own, full},
+	}
+
+	for _, refused := range cases {
+		s.Run(refused.name, func() {
+			serverStatus, server := s.refusedAs(s.serverClient.actingFor(s.client), http.MethodPost, "/v1/agents/sessions", refused.request)
+			status, device := s.refusedAs(s.client, http.MethodPost, "/v1/agents/sessions", refused.request)
+
+			s.Equal(http.StatusBadRequest, serverStatus)
+			s.Equal(full, server.Message)
+			s.Equal(http.StatusBadRequest, status)
+			s.Equal(refused.device, device.Message)
+		})
+	}
 }

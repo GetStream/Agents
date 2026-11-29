@@ -744,11 +744,23 @@ func verifiedCaller(spec Spec) bool {
 
 // connectorCollision is a connector tool called what another of the session's tools is.
 // A caller's own tool can be called what a binding's is.
-func connectorCollision(connectors, others []harness.Tool) error {
+//
+// own are the caller's own tools. A clash with one of them is the caller's to fix, so its text
+// reaches the caller as is. A clash with any other tool names a tool the caller never sent, so
+// it is marked as the agent config's (ErrConnectorSetup).
+func connectorCollision(connectors, others, own []harness.Tool) error {
+	named := func(name string) func(harness.Tool) bool {
+		return func(other harness.Tool) bool { return other.Name == name }
+	}
 	for _, tool := range connectors {
-		if slices.ContainsFunc(others, func(other harness.Tool) bool { return other.Name == tool.Name }) {
-			return stack.Wrap(invalid(fmt.Errorf("session: the tool %q is both a connector's and another of the session's", tool.Name)))
+		if !slices.ContainsFunc(others, named(tool.Name)) {
+			continue
 		}
+		err := fmt.Errorf("session: the tool %q is both a connector's and another of the session's", tool.Name)
+		if slices.ContainsFunc(own, named(tool.Name)) {
+			return stack.Wrap(invalid(err))
+		}
+		return stack.Wrap(connectorSetup(err))
 	}
 	return nil
 }
