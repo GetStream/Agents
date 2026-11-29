@@ -157,6 +157,9 @@ func (s *AgentSuite) TestALookupLeavesOutAPassageTheScreenRefusedAndSaysSo() {
 	s.NotContains(ran.Result, "Returns are accepted", "the refused passage never reaches the model")
 	s.NotContains(ran.Result, "planted.md")
 	s.Contains(ran.Result, "The prompt injection screen withheld one passage that matched.")
+	s.eventually(func() bool { return countOf[LookedUp](s.reported()) == 1 }, "nothing was looked up")
+	looked, _ := firstOf[LookedUp](s.reported())
+	s.Equal(2, looked.Documents, "only the passages the model reads are counted")
 }
 
 func (s *AgentSuite) TestALookupWithholdsAPassageTheScreenRefusedForItsText() {
