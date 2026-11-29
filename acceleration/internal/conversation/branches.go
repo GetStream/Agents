@@ -658,8 +658,8 @@ func (c *Conversation) readUpTo(ctx context.Context, client *getstream.Stream, b
 	return page, nil
 }
 
-// resent takes the commands of messages sent again into the ledger, so a retry of one is
-// known as it is after a reopen.
+// resent records the commands of the messages a branch switch sent again, as a reopen reads
+// them, so a command sent again with the same id is answered as a duplicate.
 func (c *Conversation) resent(messages []Message) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1095,8 +1095,8 @@ type heldMessage struct {
 // that answers it. Any other, as a customer's backend writes into the channel or a router from
 // before messages carried their response wrote, is listed under the response of the newest
 // message before it that has one, the turn it was written during: before is that of the
-// message the channel is rewound to, for the first. Somebody else's message that carries the
-// agent's fields is read as theirs, without a response (readsAsWritten with cid and agentID).
+// message the channel is rewound to, for the first. A message somebody other than the agent
+// wrote as a reply is one of those others, whatever response it names (readsAsWritten).
 func copiesOf(row store.AgentBranchSwitch, messages []getstream.MessageResponse, before, cid, agentID string) []store.AgentBranchMessage {
 	responses := map[string]string{}
 	answering := map[string]string{}
