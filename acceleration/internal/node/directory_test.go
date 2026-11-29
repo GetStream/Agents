@@ -656,6 +656,25 @@ func (s *DirectorySuite) TestAReleasedHoldStaysMarkedUntilItWouldHaveLapsed() {
 	}
 }
 
+// A late renewal of a released hold is told it was released, also after another customer took the
+// call, so it is not logged as a refusal by another customer.
+func (s *DirectorySuite) TestALateRenewalOfAReleasedHoldIsToldItWasReleasedWhenAnotherCustomerHasTheCall() {
+	a := s.directoryAt("node-a:1")
+	release, err := a.HoldCall(s.ctx, "acme", 7, "order-42", nil)
+	s.Require().NoError(err)
+	var call heldCall
+	for c := range a.onCalls {
+		call = c
+	}
+	release(s.ctx)
+	s.callOf(s.directoryAt("node-b:1"), "globex")
+
+	held, err := s.client.Do(s.ctx, a.holdCall(call)).AsInt64()
+	s.Require().NoError(err)
+	s.Equal(int64(-1), held)
+	s.Equal("globex", s.holder(7, "order-42"))
+}
+
 // Releasing one session's hold leaves another session's hold on the same call renewing as it did
 // before: for 30 seconds from the renewal, under its customer. The values are those of the base.
 func (s *DirectorySuite) TestAHoldBesideAReleasedOneRenewsAsBefore() {

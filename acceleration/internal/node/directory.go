@@ -91,8 +91,8 @@ type Directory struct {
 	// writes as and the conversation it answers in, the last two empty for a session without one.
 	held map[heldSession]claim
 	// onCalls are the calls the sessions running here are on, each with what to call if
-	// another customer takes the call before it is released. holds counts the holds said and starts
-	// at a random number, so a node that restarts at the same address does not reuse the name of a
+	// another customer takes the call before it is released. holds numbers the holds taken here. It
+	// starts at a random number, so a node that restarts at the same address never reuses the id of a
 	// hold its previous run released.
 	onCalls map[heldCall]func()
 	holds   uint64
@@ -282,15 +282,19 @@ func InTime[T any](ctx context.Context, do func() (T, error)) (T, error) {
 	}
 }
 
-// A call is a hash with a field for each session on it. The value is when the hold lapses, then its
-// customer, since a hash cannot expire its fields one at a time. A release writes the lapse time with
-// a minus sign instead of deleting the field. Such a hold belongs to nobody, and it stays for holdFor
-// so that a renewal or a late hold that reaches Redis after the release is refused. A router of the
-// previous release deletes it as lapsed. liveCall walks the fields, deletes the lapsed ones and runs
-// what it is given for the customer of each live hold.
+// A call is a hash with a field for each session on it. The value is the time the hold lapses, then
+// its customer, since a hash cannot expire its fields one at a time.
+// A release writes that time as a negative number instead of deleting the field. A renewal or a late
+// hold for that field then finds the mark and is refused, and the mark belongs to no customer, so it
+// never keeps the call held.
+// The mark is deleted like any lapsed hold once holdFor has passed. A router of the previous release
+// deletes it at once.
+// liveCall deletes the lapsed fields and runs what it is given for the customer of each live hold. The
+// first piece runs before the walk, the second for each live hold.
 const liveCall = `
 local time = redis.call('TIME')
 local now = time[1] * 1000 + math.floor(time[2] / 1000)
+%s
 local fields = redis.call('HGETALL', KEYS[1])
 for i = 1, #fields, 2 do
   local space = string.find(fields[i + 1], ' ', 1, true)
@@ -302,13 +306,15 @@ for i = 1, #fields, 2 do
 end
 `
 
-// holdCallScript says a session of a customer's is on a call for holdFor. It answers 1, 0 when another
-// customer's session is on the call, or -1 when this hold was already released. releaseCallScript marks
-// a hold as released for holdFor. callHolderScript is the customer whose session is on a call, or empty.
+// holdCallScript records that a customer's session is on a call for holdFor. It returns 1, 0 when
+// another customer's session is on the call, or -1 when this hold was already released, even if
+// another customer has the call since. releaseCallScript marks a hold as released for holdFor.
+// callHolderScript returns the customer whose session is on a call, or an empty string.
 var (
-	holdCallScript = fmt.Sprintf(liveCall, `if customer ~= ARGV[2] then return 0 end`) + `
+	holdCallScript = fmt.Sprintf(liveCall, `
 local said = redis.call('HGET', KEYS[1], ARGV[1])
-if said and string.sub(said, 1, 1) == '-' then return -1 end
+if said and tonumber(string.sub(said, 1, string.find(said, ' ', 1, true) - 1)) < -now then return -1 end`,
+		`if customer ~= ARGV[2] then return 0 end`) + `
 redis.call('HSET', KEYS[1], ARGV[1], string.format('%d %s', now + ARGV[3], ARGV[2]))
 redis.call('PEXPIRE', KEYS[1], ARGV[3])
 return 1`
@@ -318,7 +324,7 @@ local now = time[1] * 1000 + math.floor(time[2] / 1000)
 redis.call('HSET', KEYS[1], ARGV[1], string.format('-%d %s', now + ARGV[3], ARGV[2]))
 redis.call('PEXPIRE', KEYS[1], ARGV[3])
 return 1`
-	callHolderScript = fmt.Sprintf(liveCall, `return customer`) + `
+	callHolderScript = fmt.Sprintf(liveCall, ``, `return customer`) + `
 return ''`
 )
 
@@ -355,9 +361,9 @@ func (d *Directory) releaseCall(ctx context.Context, call heldCall) {
 	d.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	// The release is retryable because a hold that timed out breaks the client's connection and the
-	// next command fails without being sent, which would leave the call held for up to holdFor and
-	// refuse another customer's session with the same id. Sending it twice does no harm.
+	// The release is retryable because a hold that timed out breaks the client's connection, and the
+	// next command then fails without being sent. Without the retry the call stays held for up to
+	// holdFor, and another customer's session with the same id is refused. Sending it twice does no harm.
 	_, err := InTime(ctx, func() (int64, error) {
 		return d.redis.Do(ctx, d.redis.B().Eval().Script(releaseCallScript).Numkeys(1).Key(call.key).
 			Arg(call.field, call.customerID, strconv.FormatInt(holdFor.Milliseconds(), 10)).Build().ToRetryable()).AsInt64()
