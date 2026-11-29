@@ -700,12 +700,14 @@ text follows (what it already holds counts toward the room that text needs; text
 sent, what was sent before it is spoken and billed, and money that could not be checked lets an
 utterance already speaking finish), and a stream
 (STT, STS, `routing.Slices`) a lease of one minute of its meters, renewed every 30 s and
-released when it ends. A speech-to-speech session whose lease is refused because its money ran
-out refuses its next turn with the money error and closes; nothing else stops a voice model
+released when it ends. A transcription is also renewed after each minute of audio it takes, so
+audio sent faster than real time is checked as fast as it arrives. A speech-to-speech session
+whose lease is refused because its money ran out refuses its next turn with the money error and closes; nothing else stops a voice model
 replying. One refused because the money could not be checked (holds unshared, a balance
 unread; `policy.Transient`) refuses that turn and stays open until a renewal lands. A transcription
-ends once two renewals of its lease in a row, 30 s apart, are refused because money ran out, and
-at the first refused because the organization is suspended. A renewal granted in between starts
+ends once two renewals of its lease in a row are refused because money ran out, and at the first
+refused because the organization is suspended. At real time the two refusals are 30 s apart;
+with audio sent faster they can come much closer together. A renewal granted in between starts
 the count again; one whose money could not be checked neither counts nor does so, and one refusal
 alone changes nothing. The count is the session's: it is kept when another model takes the session
 over, and forgotten when that model bills nothing (free, or on the customer's own key), which ends
