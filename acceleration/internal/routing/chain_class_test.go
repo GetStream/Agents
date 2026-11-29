@@ -6,8 +6,8 @@ import (
 	"log/slog"
 )
 
-// heldModels is a customer whose model "held" is fine, whose "unreadable" fails on the
-// deployment's side, and who has no other.
+// heldModels is a customer with two models: "held" works, and "unreadable" fails because its
+// lookup breaks on the deployment's side. Every other name is refused.
 type heldModels struct{}
 
 var errStoreDown = errors.New("store: custom model: connection refused to db.internal:5432")

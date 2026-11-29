@@ -594,7 +594,7 @@ func (s *StreamsSuite) TestAnotherCustomersModelIsNotOneThisCustomerCanName() {
 	s.Contains(refused["error"], "not one of this customer's models")
 }
 
-// brokenKeyModel stores a custom model whose key was sealed under another key, so opening it fails.
+// brokenKeyModel stores a custom model whose key was sealed for another row, so opening it fails.
 func (s *StreamsSuite) brokenKeyModel() string {
 	name := "broken-" + s.utils.uuid()
 	sealed, err := s.sealer.SealWithAAD("sk-own", []byte(s.utils.uuid()))
