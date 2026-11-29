@@ -191,6 +191,11 @@ func ReasonOf(err error) (Reason, bool) {
 	return "", false
 }
 
+// PageLimit is the error of a file with more pages than are allowed, among the TooLarge ones.
+type PageLimit struct{ error }
+
+func (p PageLimit) Unwrap() error { return p.error }
+
 func fail(reason Reason, format Format, err error) error {
 	return stack.Wrap(&Error{Reason: reason, Format: format, Err: err})
 }
@@ -312,7 +317,7 @@ func (e *Extractor) Extract(ctx context.Context, name string, data []byte) (Docu
 		return Document{}, err
 	}
 	if len(document.Pages) > e.options.MaxPages {
-		return Document{}, fail(TooLarge, format, fmt.Errorf("%s has %d pages, more than the %d allowed", name, len(document.Pages), e.options.MaxPages))
+		return Document{}, fail(TooLarge, format, PageLimit{fmt.Errorf("%s has %d pages, more than the %d allowed", name, len(document.Pages), e.options.MaxPages)})
 	}
 	document.Format = format
 	return document, nil
