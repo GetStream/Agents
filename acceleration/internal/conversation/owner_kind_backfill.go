@@ -317,10 +317,10 @@ func (s *Service) backfillOwnerKind(ctx context.Context, held *store.Store, run 
 	return OwnerKindStamped, kind, nil
 }
 
-// unrecordedOwner reads the channel cid of a customer's and says who owns it, when the channel is
-// the customer's, has an owner and records no kind of one. Otherwise the outcome says why there is
-// nothing to record: no channel, no owner or another customer's (OwnerKindNoOwner), or a kind
-// recorded already (OwnerKindRecorded).
+// unrecordedOwner returns the owner of channel cid when the channel belongs to customer, has an
+// owner and has no kind recorded yet. Otherwise it returns an outcome that says why there is
+// nothing to write: OwnerKindNoOwner (no channel, no owner, or another customer's channel) or
+// OwnerKindRecorded (a kind is already there).
 func unrecordedOwner(ctx context.Context, client *getstream.Stream, customer, cid string) (string, OwnerKindBackfill, error) {
 	one, none := 1, 0
 	found, err := client.Chat().QueryChannels(ctx, &getstream.QueryChannelsRequest{
