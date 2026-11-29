@@ -1,9 +1,13 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
+
+	"github.com/redis/rueidis"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
@@ -13,10 +17,80 @@ import (
 // callPlans are the answers a vendor's call webhook gives, each in that vendor's dialect.
 type callPlans struct {
 	// vendor names the vendor in the store and in every line logged about its calls.
-	vendor       string
+	vendor string
+	// brand is the vendor's name as its own docs write it, for a line that quotes them.
+	brand string
+	// answeredFor is how long an answered call is remembered, so how long a copy of a signed call is refused.
+	answeredFor time.Duration
+	// sidLimit is the longest CallSid that is marked; a call with a longer one, or none, is hung up.
+	sidLimit     int
 	renderDial   func(phone.Bridge) (phone.Plan, error)
 	renderReject func() phone.Plan
 	renderHangup func() phone.Plan
+}
+
+// callMarkTimeout bounds marking or forgetting a CallSid, as twilioAlertMarkTimeout does an
+// alert's: one SET of one key is answered in well under a millisecond by a Redis that is up.
+const callMarkTimeout = time.Second
+
+// answerCallOnce answers a vendor's signed call as answerCall does, but only the first time its
+// CallSid is seen. A signed call may be sent again by anyone who holds a copy, and each answer
+// holds the trunk's credentials. A vendor sends a call again itself only when it got no answer,
+// so the CallSid is marked before the answer and forgotten when the answer did not reach the
+// vendor. A copy of a call whose answer did reach it is hung up.
+func (s *Server) answerCallOnce(w http.ResponseWriter, r *http.Request, logger *slog.Logger, plans callPlans, sid, to string) {
+	if s.callSids == nil {
+		plans.hangUp(w, logger, "hung up a "+plans.vendor+" call: there is no Redis to answer each call once")
+		return
+	}
+	if sid == "" || len(sid) > plans.sidLimit {
+		plans.hangUp(w, logger, "hung up a "+plans.vendor+" call that names no CallSid, or one too long to mark")
+		return
+	}
+	first, err := s.markCall(r.Context(), plans, sid)
+	if err != nil {
+		plans.hangUp(w, logger, "hung up a "+plans.vendor+" call: could not mark it answered", "error", err)
+		return
+	}
+	if !first {
+		plans.hangUp(w, logger, "hung up a "+plans.vendor+" call that was answered already")
+		return
+	}
+	s.answerCall(w, r, logger, plans, to)
+	// The vendor, gone before the answer reached it, sends the call again; that copy is answered.
+	if err := http.NewResponseController(w).Flush(); err != nil || r.Context().Err() != nil {
+		s.forgetCall(r.Context(), logger, plans, sid)
+	}
+}
+
+// callKey is the Redis key that marks a call's CallSid as answered. The key holds only the
+// CallSid, which names the call at the vendor and no customer.
+func callKey(plans callPlans, sid string) string { return "phone:" + plans.vendor + ":call:" + sid }
+
+// markCall marks the CallSid as answered for plans.answeredFor, and reports whether it was not
+// marked already.
+func (s *Server) markCall(ctx context.Context, plans callPlans, sid string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, callMarkTimeout)
+	defer cancel()
+	mark := s.callSids.B().Set().Key(callKey(plans, sid)).Value("1").Nx().Ex(plans.answeredFor).Build()
+	err := s.callSids.Do(ctx, mark).Error()
+	if rueidis.IsRedisNil(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// forgetCall drops the mark of a call whose answer did not reach the vendor. The vendor may have
+// hung up, which ends the request's context, so the mark is dropped without it.
+func (s *Server) forgetCall(ctx context.Context, logger *slog.Logger, plans callPlans, sid string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), callMarkTimeout)
+	defer cancel()
+	if err := s.callSids.Do(ctx, s.callSids.B().Del().Key(callKey(plans, sid)).Build()).Error(); err != nil {
+		logger.Warn("could not forget a "+plans.vendor+" call whose answer did not reach "+plans.brand+"; its retry is hung up",
+			"error", err)
+		return
+	}
+	logger.Warn("the answer to a " + plans.vendor + " call did not reach " + plans.brand + "; its retry is answered")
 }
 
 // answerCall answers a vendor's signed call to the number to: it runs the checks a call to the

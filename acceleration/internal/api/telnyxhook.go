@@ -15,9 +15,21 @@ import (
 // Telnyx number is on. Telnyx asks it what to do with each call to one of them.
 const telnyxCallHookPath = "/v1/phone/hooks/telnyx"
 
+// telnyxCallAnsweredFor is how long an answered CallSid is remembered, so how long a copy of a
+// signed call is refused. Telnyx signs the time, and a request is believed for telnyxsig.Tolerance
+// either side of it, so a copy can arrive for twice that after the first answer. The extra minute
+// covers clock skew between the two deliveries.
+const telnyxCallAnsweredFor = 2*telnyxsig.Tolerance + time.Minute
+
+// telnyxCallSidLimit is the longest CallSid that is marked. Telnyx documents no length for it
+// (the ones seen are about 60 bytes, such as "v3:" and a base64url string), so the limit leaves
+// room to grow and keeps every key small; a call with a longer one, or none, is hung up.
+const telnyxCallSidLimit = 256
+
 // telnyxPlans are the TeXML answers to a Telnyx call.
 var telnyxPlans = callPlans{
-	vendor: "telnyx", renderDial: phonetelnyx.RenderInbound,
+	vendor: "telnyx", brand: "Telnyx", answeredFor: telnyxCallAnsweredFor, sidLimit: telnyxCallSidLimit,
+	renderDial:   phonetelnyx.RenderInbound,
 	renderReject: phonetelnyx.RenderReject, renderHangup: phonetelnyx.RenderHangup,
 }
 
@@ -30,6 +42,13 @@ const telnyxCallLimit = 64 << 10
 // Once the request is known to be Telnyx's, every failure is a hangup rather than an HTTP
 // error: Telnyx would otherwise play its own error to the caller, and a hangup is also
 // what stops one number's call from ever being sent anywhere but its own trunk.
+//
+// Each CallSid is answered once: the signature is good for telnyxsig.Tolerance, so a copy of a
+// signed call would get the trunk's credentials again. Telnyx sends a call again when its voice
+// URL gave an error response (a failed delivery goes to the fallback URL after two attempts,
+// https://support.telnyx.com/en/articles/4374050-configuring-call-control-texml-applications-voice-api),
+// so the CallSid is marked before the answer and forgotten when the answer did not reach Telnyx,
+// as for a Twilio call. A copy of a call whose answer did reach Telnyx is hung up.
 func (s *Server) receiveTelnyxCall(w http.ResponseWriter, r *http.Request) {
 	if s.telnyxPublicKey == nil {
 		// Without the key anyone could ask this path for a number's trunk credentials.
@@ -83,5 +102,5 @@ func (s *Server) receiveTelnyxCall(w http.ResponseWriter, r *http.Request) {
 		telnyxPlans.hangUp(w, logger, "hung up a telnyx call that names no number")
 		return
 	}
-	s.answerCall(w, r, logger, telnyxPlans, to)
+	s.answerCallOnce(w, r, logger, telnyxPlans, form.Get("CallSid"), to)
 }
