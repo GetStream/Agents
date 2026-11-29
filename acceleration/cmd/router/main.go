@@ -31,6 +31,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -472,7 +473,7 @@ func loadKeyring(ctx context.Context, settings config.Config, needs string) (*au
 	if settings.Auth.KMSKey == "" {
 		return readKeyring(ctx, nil, needs)
 	}
-	unwrapper, err := newKEKUnwrapper(ctx, settings.Auth.KMSKey)
+	unwrapper, err := newKEKUnwrapper(ctx, "auth.kms_key", settings.Auth.KMSKey)
 	if err != nil {
 		return nil, err
 	}
@@ -729,14 +730,21 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	} else {
 		logUnpriced(fallbackPrices, billed, logger)
 	}
-	// After the store, which holds the apps' own OAuth clients oauth2_code looks up.
-	connectors, err := newConnectorRegistry(settings, api.ConnectorClients(pgStore, connectorSecrets, os.Getenv))
+	// The resolver and the API open connector credentials through the same data keys.
+	connectorDataKeys, closeDataKeys, err := newAppKeys(ctx, settings, pgStore)
+	if err != nil {
+		return err
+	}
+	defer closeDataKeys()
+	// Build this after the store and the data keys: oauth2_code reads the apps' own OAuth
+	// clients from the store, and the data keys open their secrets.
+	connectors, err := newConnectorRegistry(settings, api.ConnectorClients(pgStore, connectorSecrets, connectorDataKeys, os.Getenv))
 	if err != nil {
 		return err
 	}
 	// The validate endpoint and the session's dispatcher ask it for a credential. The events
 	// endpoint revokes through it.
-	connectorResolver, err := newConnectorResolver(connectors, pgStore, connectorSecrets)
+	connectorResolver, err := newConnectorResolver(connectors, pgStore, connectorSecrets, connectorDataKeys)
 	if err != nil {
 		return err
 	}
@@ -798,8 +806,9 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	// deployment's own keys alone.
 	var customerKeys routing.CustomerKeys
 	if configs != nil && secrets != nil {
-		customerKeys = providerkeys.NewKeyring(configs.ProviderKeys, secrets)
+		customerKeys = providerkeys.NewKeyring(configs.ProviderKeys, secrets, connectorDataKeys)
 	}
+	safetyKey := routing.SafetyKey(secrets)
 
 	// The activity record counts every request an app makes, by area and client, and writes
 	// the sums once a minute. It closes after the listeners do, so the last requests are
@@ -1080,7 +1089,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		}
 		var models routing.ModelResolver
 		if configs != nil {
-			models = llmrouter.NewCustomModels(pgStore, secrets, settings.Models.PrivateEndpoints)
+			models = llmrouter.NewCustomModels(pgStore, secrets, connectorDataKeys, settings.Models.PrivateEndpoints)
 		}
 		thinkers := llmrouter.DefaultRegistry()
 		if settings.MockProviders {
@@ -1100,6 +1109,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			ReplyHedge: settings.Agent.ReplyHedge,
 			FlowHedge:  settings.Agent.FlowHedge,
 			Writer:     usageWriter,
+			SafetyKey:  safetyKey,
 			Logger:     logger,
 		})
 		if err != nil {
@@ -1112,15 +1122,16 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 
 	if section, ok := capabilities[routing.STS]; ok {
 		conversing, err := stsrouter.New(stsrouter.Options{
-			Config:   section,
-			Registry: stsrouter.DefaultRegistry(),
-			Store:    pgStore,
-			Live:     liveClient,
-			Quota:    limiter,
-			Gate:     gate,
-			Pricer:   prices,
-			Writer:   usageWriter,
-			Logger:   logger,
+			Config:    section,
+			Registry:  stsrouter.DefaultRegistry(),
+			Store:     pgStore,
+			Live:      liveClient,
+			Quota:     limiter,
+			Gate:      gate,
+			Pricer:    prices,
+			Writer:    usageWriter,
+			SafetyKey: safetyKey,
+			Logger:    logger,
 		})
 		if err != nil {
 			return err
@@ -1200,14 +1211,15 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	// router builds them, so they read the same keys.
 	if section, ok := capabilities[routing.OCR]; ok {
 		reading, err := ocrrouter.New(ocrrouter.Options{
-			Config:   section,
-			Registry: ocrrouter.DefaultRegistry(),
-			Store:    pgStore,
-			Live:     liveClient,
-			Gate:     gate,
-			Pricer:   prices,
-			Writer:   usageWriter,
-			Logger:   logger,
+			Config:    section,
+			Registry:  ocrrouter.DefaultRegistry(),
+			Store:     pgStore,
+			Live:      liveClient,
+			Gate:      gate,
+			Pricer:    prices,
+			Writer:    usageWriter,
+			SafetyKey: safetyKey,
+			Logger:    logger,
 		})
 		if err != nil {
 			return err
@@ -1219,7 +1231,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 
 	// Every Stream action taken for a customer, a call joined, a line made, a transcript
 	// written, a token minted, is taken in the app this resolves for them.
-	streamClients, err := newStreamClients(settings, pgStore, secrets, logger)
+	streamClients, err := newStreamClients(settings, pgStore, secrets, connectorDataKeys, logger)
 	if err != nil {
 		return err
 	}
@@ -1249,7 +1261,8 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	if policies != nil {
 		dlcGate.Charging(policies).Limiting(settings.Limits.Mode)
 	}
-	telephony, stopTakingTrunkCalls, err := buildPhone(settings, vendorConfig, pgStore, liveClient, phoneRecorder, streamClients, dlcGate, secrets, logger)
+	telephony, stopTakingTrunkCalls, err := buildPhone(settings, vendorConfig, pgStore, liveClient, phoneRecorder, streamClients, dlcGate, secrets,
+		connectorDataKeys, logger)
 	if err != nil {
 		return err
 	}
@@ -1282,7 +1295,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	if directory != nil {
 		defer directory.Close()
 	}
-	daytonaSweeper, err := secretSweeper(settings.CodeSandbox, liveClient, directory, customerDaytonaKeys(pgStore, secrets), logger)
+	daytonaSweeper, err := secretSweeper(settings.CodeSandbox, liveClient, directory, customerDaytonaKeys(pgStore, secrets, connectorDataKeys), logger)
 	if err != nil {
 		return err
 	}
@@ -1291,7 +1304,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	// speech dependencies before a call is opened.
 	sessionConnectors := session.Connectors{Registry: connectors, Transports: connectorTransports,
 		// Nil with connectors off: no secrets to seal an attempt with.
-		Consents: api.ConnectorConsents(pgStore, connectors, connectorSecrets, settings.PublicURL),
+		Consents: api.ConnectorConsents(pgStore, connectors, connectorSecrets, connectorDataKeys, settings.PublicURL),
 		Limiter:  connectorLimiter}
 	// A nil *resolver.Resolver in the interface would not be a nil interface.
 	if connectorResolver != nil {
@@ -1321,6 +1334,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	}
 	if sessions != nil {
 		defer sessions.Shutdown()
+		startMemoryMover(ctx, sessions, logger)
 	}
 	// A picture is posted into its conversation, which only sessions reach Stream Chat for.
 	if drawings != nil && sessions != nil {
@@ -1556,6 +1570,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		Policies:              policies,
 		Connectors:            connectors,
 		ConnectorSecrets:      connectorSecrets,
+		ConnectorDataKeys:     connectorDataKeys,
 		TrustedProxies:        trustedProxies,
 		AuthMode:              authMode,
 		DataRetention:         settings.DataMove.Retention,
@@ -1574,7 +1589,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	if connectorSecrets != nil && pgStore != nil {
 		// The activity record closes after it, so a forward it ends while it drains is counted.
 		forwarder, err = eventforward.New(eventforward.Options{
-			Store: pgStore, Secrets: connectorSecrets, Activity: activityRecord, Dispatcher: asyncDispatcher, Logger: logger,
+			Store: pgStore, Secrets: connectorSecrets, DataKeys: connectorDataKeys, Activity: activityRecord, Dispatcher: asyncDispatcher, Logger: logger,
 		})
 		if err != nil {
 			return err
@@ -1633,7 +1648,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		strings.HasPrefix(settings.PublicURL, "https://") {
 		mcpEventsService, err = mcpevents.New(mcpevents.Options{
 			Store: pgStore, Sessions: sessions, Registry: connectors, Transports: connectorTransports,
-			Secrets: connectorSecrets, PublicURL: settings.PublicURL, Dispatcher: asyncDispatcher, Logger: logger,
+			Secrets: connectorSecrets, DataKeys: connectorDataKeys, PublicURL: settings.PublicURL, Dispatcher: asyncDispatcher, Logger: logger,
 		})
 		if err != nil {
 			return err
@@ -1687,6 +1702,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 				Store:      pgStore,
 				Sessions:   sessions,
 				Secrets:    options.Secrets,
+				DataKeys:   connectorDataKeys,
 				Gate:       dlcGate,
 				Recorder:   phoneRecorder,
 				Dispatcher: asyncDispatcher,
@@ -2657,6 +2673,7 @@ func buildPhone(
 	stream *streamapp.Clients,
 	gate *dlc.Gate,
 	secrets *auth.Sealer,
+	dataKeys *appkeys.Keys,
 	logger *slog.Logger,
 ) (service *phone.Service, stopTaking func(), err error) {
 	if settings.Stream.APIKey == "" || settings.Stream.APISecret == "" {
@@ -2689,6 +2706,7 @@ func buildPhone(
 		PublicURL: settings.PublicURL,
 		Logger:    logger,
 		Sealer:    secrets,
+		DataKeys:  dataKeys,
 		SIPTrunks: trunks,
 
 		AgentJoinTimeout: settings.Phone.AgentJoinTimeout,

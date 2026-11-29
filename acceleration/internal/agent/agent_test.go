@@ -868,6 +868,18 @@ func (m *stubMemory) ForgetRun(context.Context, string, string) (memory.Billed, 
 	return memory.Billed{Requests: 1}, nil
 }
 
+func (m *stubMemory) MoveUser(context.Context, string, string, string, func(context.Context) error) (memory.Moved, error) {
+	return memory.Moved{}, nil
+}
+
+func (m *stubMemory) DeleteMemories(context.Context, string, []string) (memory.Billed, error) {
+	return memory.Billed{}, nil
+}
+
+func (m *stubMemory) ForgetTurns(context.Context, string, string, []string) (memory.Billed, error) {
+	return memory.Billed{Requests: 1}, nil
+}
+
 func (m *stubMemory) Provider() string { return "stub" }
 func (m *stubMemory) Close() error     { return nil }
 
@@ -983,6 +995,10 @@ type AgentSuite struct {
 	line *stubTelephony
 	// destinations are who the agent may transfer to, by name, when a test gives it any.
 	destinations []Destination
+	// readsOutside and operatorWrote are Options.ReadsOutsideText and
+	// Options.OperatorInstructions.
+	readsOutside  bool
+	operatorWrote string
 	// ender hangs up the call, present only when a test lets the agent end it, and
 	// endCallWhen is when the agent is told to.
 	ender       *stubEnder
@@ -1096,6 +1112,7 @@ func (s *AgentSuite) SetupTest() {
 	s.shelf = nil
 	s.line = nil
 	s.destinations = nil
+	s.readsOutside, s.operatorWrote = false, ""
 	s.ender = nil
 	s.endCallWhen = ""
 	s.tools = harness.Tools{}
@@ -1243,6 +1260,9 @@ func (s *AgentSuite) joinText() {
 		KnowledgeNamespace: s.namespace,
 		Guardrail:          s.screening(),
 		Logger:             logger,
+
+		ReadsOutsideText:     s.readsOutside,
+		OperatorInstructions: s.operatorWrote,
 	})
 	s.Require().NoError(err)
 	s.agent = agent
@@ -1435,6 +1455,9 @@ func (s *AgentSuite) joinWithVoice(streamingVoice bool, wrapVoice func(*stubTTS)
 		SearchTarget:       searchTarget,
 		Guardrail:          s.screening(),
 		Logger:             logger,
+
+		ReadsOutsideText:     s.readsOutside,
+		OperatorInstructions: s.operatorWrote,
 	})
 	s.Require().NoError(err)
 	s.agent = agent
@@ -2892,10 +2915,13 @@ func (s *AgentSuite) TestAFinishedExchangeIsRemembered() {
 	s.says(participant, "I moved to Austin")
 
 	s.eventually(func() bool { return len(s.remembers.remembered()) == 1 }, "nothing was remembered")
+	written := s.remembers.writtenAs()
+	s.NotEmpty(written.TurnID, "written under the turn it was said in, so an edit can forget it")
+	written.TurnID = ""
 	s.Equal(memory.Scope{
 		AppID: "acme", UserID: "acme", AgentID: s.agentID, RunID: "session-1",
 		Extra: map[string]string{"app_id": "router"},
-	}, s.remembers.writtenAs())
+	}, written)
 	exchange := s.remembers.remembered()[0]
 	s.Require().Len(exchange, 2, "what was asked and what was answered")
 	s.Equal(llm.Message{Role: llm.User, Content: "I moved to Austin"}, exchange[0])

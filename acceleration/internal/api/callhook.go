@@ -58,7 +58,9 @@ func (s *Server) answerCall(w http.ResponseWriter, r *http.Request, logger *slog
 			"attach the number again", "to", to)
 		return
 	}
-	// The router's own failure, which an API route answers 500: refused, once noted.
+	// Any other failure of the router's own, such as a database error or a trunk password that KMS
+	// cannot open, hangs up the call and is noted as an internal error. The webhook cannot ask the
+	// caller to try again, so it does not answer 503 as an API route does for a key fault.
 	if err != nil {
 		noteRefusal(w, internalError().Code)
 		plans.hangUp(w, logger, "hung up a "+plans.vendor+" call: could not find its trunk", "to", to, "error", err)

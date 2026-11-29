@@ -120,6 +120,10 @@ func answerFailure(ctx huma.Context, status int, message string, errs ...error) 
 		}
 		return waiting
 	}
+	if errors.Is(errors.Join(errs...), streamapp.ErrTokenKeyUnavailable) {
+		recordFailure(ctx.Context(), errors.Join(errs...), "")
+		return errStreamTokenUnavailable
+	}
 	if answer, ok := moneyError(errors.Join(errs...)); ok {
 		recordFailure(ctx.Context(), errors.Join(errs...), "")
 		for name, values := range moneyHeaders(errors.Join(errs...)) {
@@ -163,6 +167,11 @@ func answerFailure(ctx huma.Context, status int, message string, errs ...error) 
 // writeFailure answers a request served by hand that failed in a way that is not the
 // caller's, the way answerFailure answers an operation that did.
 func writeFailure(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, streamapp.ErrTokenKeyUnavailable) {
+		recordFailure(r.Context(), err, "")
+		writeError(w, errStreamTokenUnavailable)
+		return
+	}
 	if answer, ok := moneyError(err); ok {
 		recordFailure(r.Context(), err, "")
 		for name, values := range moneyHeaders(err) {

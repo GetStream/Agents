@@ -3,6 +3,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -217,6 +218,16 @@ func (s *RunsSuite) TestARunWhoseInputTheScreenRefusedIsARefusalNotAModelFailure
 	s.Equal(codePromptInjection, failure.Code)
 }
 
+func (s *RunsSuite) TestARunTheScreenCouldNotCheckIsARetryableUnavailableNotARefusal() {
+	status, failure := s.runFails(CreateRunRequest{ConfigId: s.config("unchecked/unchecked-model"), Input: "hello"})
+
+	s.Equal(http.StatusServiceUnavailable, status, "nothing is known against the input, so a retry may pass")
+	s.Equal(ErrorTypeUnavailable, failure.Type)
+	s.Equal(codePromptInjectionUnchecked, failure.Code)
+	s.Contains(failure.Message, "try the request again")
+	s.NotContains(failure.Message, "reads as a prompt injection")
+}
+
 func (s *RunsSuite) TestASpentLimitIsAPaymentRequired() {
 	s.useApp(s.data.createApp())
 	s.limitApp(usage.Daily, 1_000)
@@ -393,6 +404,16 @@ func (s *RunsSuite) TestAnImageThatIsNoImageIsRefused() {
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal("invalid_request", failure.Code)
+}
+
+func (s *RunsSuite) TestImageBytesThatAreNotAnImageAreRefusedAsAnInvalidImage() {
+	page := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString([]byte("<!doctype html><html><body>Not found</body></html>"))
+
+	status, failure := s.runFails(CreateRunRequest{ConfigId: s.config("vision/vision-model"), Input: "hello",
+		Images: &[]ImageSource{{Url: page}}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeInvalidImage, failure.Code)
 }
 
 func (s *RunsSuite) TestARunWithTooManyImagesIsRefused() {

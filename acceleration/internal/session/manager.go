@@ -39,6 +39,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/egress"
@@ -98,6 +99,9 @@ type ManagerOptions struct {
 	Transcript TranscriptFactory
 	// Memory is optional. Without it every session starts knowing nothing.
 	Memory *metered.Memory
+	// MemoryMoves paces moving a claimed guest's memories (MoveGuestMemories). Zero is
+	// memoryMovePacing.
+	MemoryMoves MemoryMovePacing
 	// Knowledge is optional, and is what a session with a namespace looks things up in.
 	Knowledge *metered.Knowledge
 	// Search is optional, and is what every session finds out what is true now with.
@@ -195,6 +199,10 @@ const defaultDetachedGrace = 5 * time.Minute
 
 // Manager owns the sessions this process is running.
 type Manager struct {
+	// forkReadLogs throttles the line a reopened fork whose parent's channel cannot be read
+	// logs, to once a minute per app: every reopen of its forks would say so.
+	forkReadLogs quota.Throttle
+
 	// hookPins are the apps hooks came from, by the call or channel they named.
 	hookPinsMu sync.Mutex
 	hookPins   map[string]hookPinned
@@ -383,7 +391,7 @@ func (m *Manager) newSession(ctx context.Context, spec Spec, conv *persistent.Co
 		logger:        m.logger,
 		watchers:      map[uint64]*watcher{},
 		detachedGrace: m.options.DetachedGrace,
-		state:         Live,
+		state:         Starting,
 		modality:      store.ModalityVoice,
 		runtime:       runtime,
 		runtimeMode:   store.ModalityVoice,
@@ -629,7 +637,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 				return nil, err
 			}
 		}
-		spec.ConversationID = conv.CID()
+		spec.ConversationID, spec.MembersShared = conv.CID(), conv.Shared()
 		conv.ShowTools(spec.VisibleTools)
 		// A resume was deliberately not given an agent id, because only the conversation
 		// knows the one its transcript was written under.
@@ -642,12 +650,19 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		if spec.Recall != nil && spec.Recall.Messages == nil {
 			recalled, cut, err := service.ContextForCaller(reading, spec.CustomerID,
 				spec.Recall.AgentID, spec.Recall.ConversationID, spec.Caller.UserID)
-			if err != nil {
+			switch {
+			case err != nil && !spec.Reopened.IsZero():
+				if m.forkReadLogs.Due(spec.CustomerID, time.Minute) {
+					m.logger.WarnContext(ctx, "could not read a reopened fork's parent conversation; it goes on without its parent's turns",
+						"session", spec.ID, "conversation", spec.Recall.ConversationID, "error", err)
+				}
+			case err != nil:
 				conv.Release()
 				return nil, stack.Wrap(fmt.Errorf("session: reading the conversation being forked: %w", err))
+			default:
+				previous = append(recalled, previous...)
+				spec.ContextTruncated = spec.ContextTruncated || cut
 			}
-			previous = append(recalled, previous...)
-			spec.ContextTruncated = spec.ContextTruncated || cut
 		}
 		defer func() {
 			if !opened {
@@ -667,7 +682,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			}
 		}
 		var truncated bool
-		previous, truncated, err = service.ContextForCaller(reading, spec.CustomerID, spec.AgentID, spec.ConversationID, spec.Caller.UserID, spec.UserID)
+		previous, truncated, spec.MembersShared, err = service.SharedContextForCaller(reading, spec.CustomerID, spec.AgentID, spec.ConversationID, spec.Caller.UserID, spec.UserID)
 		if unkept := unkeptIn(err, m.options.Stream != nil && m.options.Stream.PerApp()); unkept != nil {
 			return nil, stack.Wrap(unkept)
 		}
@@ -857,6 +872,14 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	if err != nil {
 		return nil, stack.Wrap(err)
 	}
+	if spec.Memory.UserID != "" && !spec.Incognito {
+		// After the agent closed, so the memory writer has handed over all it was going to.
+		created.closers = append(created.closers, func() {
+			ending, done := context.WithTimeout(context.WithoutCancel(created.ctx), memoryMoveWrite)
+			defer done()
+			m.requeueClaimedGuest(ending, spec)
+		})
+	}
 	if screening != nil {
 		created.closers = append(created.closers, func() {
 			if err := screening.Close(); err != nil {
@@ -892,6 +915,15 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		}
 		// What controls the floor: the spec's own choice, else the router's default.
 		ruling := m.floorControl(spec)
+		// Only a session on a phone line is offered transfer, so only one asks the database.
+		var outside bool
+		if line != nil {
+			read, err := m.readsOutsideText(ctx, spec)
+			if err != nil {
+				return nil, err
+			}
+			outside = read
+		}
 		return agent.New(agent.Options{
 			OnToolStarted: toolStarted,
 			OnHeard:       created.heardCaller,
@@ -963,6 +995,11 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			MemoryFilter:       spec.Memory.Filter,
 			Store:              m.options.Store,
 			Logger:             m.logger,
+
+			// With no Destinations, the agent uses these two fields to decide which numbers a
+			// transfer may dial.
+			ReadsOutsideText:     outside,
+			OperatorInstructions: spec.Instructions,
 		})
 	}
 	built, err := created.build(ctx, spec)
@@ -1167,8 +1204,9 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		return nil, stack.Wrap(ErrSessionExists)
 	}
 	m.sessions[created.Key()] = created
-	sessionsActive.Inc()
-	created.active.Store(true)
+	if created.activate() {
+		sessionsActive.Inc()
+	}
 	m.mu.Unlock()
 
 	// Said after the session is here to be found, so a peer that forwards a request on
@@ -1295,7 +1333,7 @@ const retirePoll = 50 * time.Millisecond
 // session opened on its conversation meanwhile waits for it to end (awaitRetiring), its close
 // included: Close takes it off the map before its conversation is let go.
 func (m *Manager) Retire(found *Session) bool {
-	if !found.retiring.CompareAndSwap(false, true) {
+	if !found.beginRetire() {
 		return false
 	}
 	m.mu.Lock()
@@ -1732,11 +1770,8 @@ func livePosition(live *Session) store.SessionPosition {
 // among the caller's sessions and never reaches another's.
 func matchesLive(live *Session, filter store.SessionFilter) bool {
 	spec := live.Spec()
-	var state string
-	switch live.State() {
-	case Live:
-		state = store.SessionRunning
-	case Ended:
+	state := store.SessionRunning
+	if live.State() == Ended {
 		state = store.SessionClosed
 	}
 	switch {
@@ -2164,12 +2199,52 @@ func (m *Manager) TruncateMemories(ctx context.Context, customerID, userID strin
 	if m.options.Memory == nil {
 		return stack.Wrap(ErrNoMemory)
 	}
+	// A claimed guest's memories are the account's, moved or not: the guests of the moves
+	// naming the user are truncated with the user's. The moves are deleted only once that
+	// worked, so a truncate that failed is run again with the same guests; a pass that copied
+	// meanwhile takes its copies back once it finds its move gone.
+	truncating := []string{userID}
 	if m.options.Store != nil {
 		if _, err := m.options.Store.BranchMessages.DeleteUser(ctx, customerID, userID); err != nil {
 			return err
 		}
+		guests, err := m.options.Store.GuestMemoryMoves.Naming(ctx, customerID, userID)
+		if err != nil {
+			return err
+		}
+		for _, guest := range guests {
+			if !slices.Contains(truncating, guest) {
+				truncating = append(truncating, guest)
+			}
+		}
 	}
-	return memoryFailed(ctx, m.options.Memory.For(forgetting(ctx, customerID)).Truncate(ctx, customerID, userID))
+	owned := m.options.Memory.For(forgetting(ctx, customerID))
+	for _, truncated := range truncating {
+		if err := owned.Truncate(ctx, customerID, truncated); err != nil {
+			return memoryFailed(ctx, err)
+		}
+	}
+	if m.options.Store == nil {
+		return nil
+	}
+	// A pass that held its move through the truncate may have copied under the account since,
+	// and a move queued meanwhile names a guest not truncated yet: once the moves are gone,
+	// what they named is truncated again.
+	deleted, err := m.options.Store.GuestMemoryMoves.DeleteFor(ctx, customerID, userID)
+	if err != nil || len(deleted) == 0 {
+		return err
+	}
+	for _, guest := range deleted {
+		if !slices.Contains(truncating, guest) {
+			truncating = append(truncating, guest)
+		}
+	}
+	for _, truncated := range truncating {
+		if err := owned.Truncate(ctx, customerID, truncated); err != nil {
+			return memoryFailed(ctx, err)
+		}
+	}
+	return nil
 }
 
 // ForgetSession deletes what one session learned. Whoever asks has to have checked the
@@ -2279,6 +2354,20 @@ func (m *Manager) box(ctx context.Context, spec Spec, connectors *dispatcher) (s
 // knowledge store and a namespace to read out of it.
 func (m *Manager) reading(spec Spec) bool {
 	return m.options.Knowledge != nil && spec.KnowledgeNamespace != ""
+}
+
+// readsOutsideText gives agent.Options.ReadsOutsideText for a session. It is true when the
+// session's config has a connector, when its sandbox lets code reach the internet, or when its
+// knowledge base is filled from web pages. Web search is not checked here: the agent sets that
+// itself once a search answers.
+func (m *Manager) readsOutsideText(ctx context.Context, spec Spec) (bool, error) {
+	if len(spec.ConnectorBindings) > 0 || spec.Sandbox != "" && !spec.SandboxOptions.Isolated() {
+		return true, nil
+	}
+	if !m.reading(spec) || m.options.Store == nil {
+		return false, nil
+	}
+	return m.options.Store.KnowledgeURLs.Any(ctx, spec.CustomerID, spec.KnowledgeNamespace)
 }
 
 // searching reports whether this session can find out what is true now. Unlike a handbook
