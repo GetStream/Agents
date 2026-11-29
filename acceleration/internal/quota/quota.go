@@ -804,8 +804,8 @@ func deviceKeys(customerID string, caller routing.Caller, now time.Time) []strin
 	return keys
 }
 
-// userKey is a device caller's bucket by user id. A name nobody vouched for counts in a bucket
-// of its own, so that whoever claims a user's id cannot spend that user's day.
+// userKey is a device caller's bucket by user id. An unverified name gets a bucket of its own,
+// since anyone can claim a user's id, and a claim must not spend that user's day.
 func userKey(customerID, userID string, verified bool, now time.Time) string {
 	if customerID == "" || userID == "" {
 		return ""
@@ -816,9 +816,9 @@ func userKey(customerID, userID string, verified bool, now time.Time) string {
 	return "quota:" + day(now) + ":user:" + customerID + ":" + userID
 }
 
-// UserKeys are the buckets one of a customer's users is counted in, for every day whose
-// buckets may not have expired by now, by name. That includes the bucket of an unverified caller
-// who used the same name, since forgetting a user has to remove every count kept under their id.
+// UserKeys returns the buckets a customer's user id is counted in, for each day still within
+// retention. That is the customer's bucket, the verified bucket and the unverified bucket with
+// the same id, since forgetting a user has to remove every count kept under that id.
 func UserKeys(customerID, userID string, now time.Time) []string {
 	var keys []string
 	for back := retention; back >= 0; back -= 24 * time.Hour {
