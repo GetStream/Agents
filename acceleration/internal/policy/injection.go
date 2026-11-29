@@ -207,7 +207,7 @@ func (e *Enforcer) KnowledgeScreen(classifier *decisionrouter.Router) func(ctx c
 			return nil
 		}
 		decided := e.decide(ctx, owner.CustomerID)
-		if !decided.screen {
+		if !decided.screen || classifier == nil && !decided.failClosed {
 			return nil
 		}
 		return e.judge(ctx, classifier, owner, passage, decided.failClosed)

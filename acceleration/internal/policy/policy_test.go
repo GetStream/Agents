@@ -3,6 +3,7 @@
 package policy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -961,6 +962,16 @@ func (s *PolicySuite) TestAKnowledgePassageTheScreenCouldNotCheckFollowsFailClos
 		s.ErrorIs(err, ErrPromptInjection, "%s, fail closed", name)
 		s.ErrorIs(err, ErrScreenUnchecked, "%s, fail closed", name)
 	}
+}
+
+func (s *PolicySuite) TestAPassageIsLetThroughQuietlyWithNoClassifierWhenTheScreenFailsOpen() {
+	var logs bytes.Buffer
+	enforcer := s.newEnforcer(s.store, slog.New(slog.NewTextHandler(&logs, nil)))
+	yes := true
+	s.Require().NoError(enforcer.Save(s.ctx, store.ScopeApp, s.app, store.PolicyDocument{PromptInjection: &yes}))
+
+	s.NoError(enforcer.KnowledgeScreen(nil)(s.ctx, ownerOf(s.app), "shipping.md\n\nDelivery is free over $50."))
+	s.NotContains(logs.String(), "could not screen", "a deployment with no classifier is not warned about on every lookup")
 }
 
 func (s *PolicySuite) TestNoKnowledgePassageIsScreenedUnlessAPolicyTurnsItOn() {
