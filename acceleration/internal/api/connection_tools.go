@@ -25,6 +25,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/credentialstores/pgsealed"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/resolver"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/none"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -865,10 +866,13 @@ func routerFault(cause error, fromResolver bool) bool {
 
 // credentialAdvice says whether a resolver's error tells the caller something to act on: the
 // connection needs a reconnect, the provider could not renew the credential just now, or the
-// router refused an endpoint the connector names, which the app can correct in a custom one.
+// router refused an endpoint the connector names, which the app can correct in a custom one, or
+// the connector's manifest or OAuth client cannot be used as configured.
 func credentialAdvice(err error) bool {
 	_, refused := errors.AsType[*core.EndpointError](err)
-	return refused || errors.Is(err, resolver.ErrNotConnected) || errors.Is(err, resolver.ErrTemporarilyUnavailable)
+	_, manifest := errors.AsType[*oauth2code.ManifestError](err)
+	_, client := errors.AsType[*oauth2code.ClientError](err)
+	return refused || manifest || client || errors.Is(err, resolver.ErrNotConnected) || errors.Is(err, resolver.ErrTemporarilyUnavailable)
 }
 
 // listConnectionTools reads back the tools a validate stored.
