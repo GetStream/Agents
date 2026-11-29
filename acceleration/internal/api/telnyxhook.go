@@ -18,7 +18,7 @@ const telnyxCallHookPath = "/v1/phone/hooks/telnyx"
 // telnyxCallAnsweredFor is how long an answered CallSid is remembered, and so how long a copy of a
 // signed call is refused. Telnyx signs the time, and the router accepts a request up to
 // telnyxsig.Tolerance (5 minutes) before or after it, so a copy can arrive up to 10 minutes after
-// the first answer. One more minute covers clock skew between Telnyx and this router.
+// the first answer. The extra minute is margin: the key is timed from the mark, which comes after the check.
 const telnyxCallAnsweredFor = 2*telnyxsig.Tolerance + time.Minute
 
 // telnyxCallSidLimit is the longest CallSid that is marked. Telnyx documents no length for it, so
@@ -42,13 +42,13 @@ const telnyxCallLimit = 64 << 10
 // error: Telnyx would otherwise play its own error to the caller, and a hangup is also
 // what stops one number's call from ever being sent anywhere but its own trunk.
 //
-// Each CallSid is answered once. A signed call is believed for telnyxsig.Tolerance either side of its
+// Each CallSid is answered once. A signed call is accepted up to telnyxsig.Tolerance either side of its
 // timestamp, so a copy of it would get the trunk's credentials again. Telnyx's docs do not say when it
 // sends a call again, only that it uses the application's fallback URL when the voice URL gives an error
 // response (https://support.telnyx.com/en/articles/4374050-configuring-call-control-texml-applications-voice-api).
-// So the CallSid is marked before the answer and forgotten if the answer did not reach Telnyx,
-// as for a Twilio call. A copy that Telnyx sends after a lost answer is then answered, and a copy
-// of a call whose answer did reach Telnyx is hung up.
+// So the CallSid is marked before the answer. It is forgotten when the router sees the answer fail,
+// or Telnyx ends the request first, as for a Twilio call, and a copy of it is then answered. An answer
+// that was written and then lost is not seen, so its copy is hung up.
 func (s *Server) receiveTelnyxCall(w http.ResponseWriter, r *http.Request) {
 	if s.telnyxPublicKey == nil {
 		// Without the key anyone could ask this path for a number's trunk credentials.

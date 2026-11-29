@@ -35,9 +35,9 @@ const callMarkTimeout = time.Second
 
 // answerCallOnce answers a vendor's signed call as answerCall does, but only the first time its
 // CallSid is seen. A signed call may be sent again by anyone who holds a copy, and each answer
-// holds the trunk's credentials. A vendor sends a call again itself only when it got no answer,
-// so the CallSid is marked before the answer and forgotten when the answer did not reach the
-// vendor. A copy of a call whose answer did reach it is hung up.
+// holds the trunk's credentials. A vendor may send a call again, for example when its voice URL
+// returns an error. So the CallSid is marked before the answer and forgotten when the router sees the
+// answer fail or the vendor ends the request first. A copy of any other call is hung up.
 func (s *Server) answerCallOnce(w http.ResponseWriter, r *http.Request, logger *slog.Logger, plans callPlans, sid, to string) {
 	if s.callSids == nil {
 		// Without Redis a copy cannot be told from a first call, so hang up rather than hand out the trunk's credentials twice.
