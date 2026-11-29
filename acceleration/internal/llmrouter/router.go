@@ -242,7 +242,9 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 				}
 			}), nil
 		}
-		return nil, stack.Wrap(errors.Join(append(failures, errors.New("llmrouter: no fallback provider available"))...))
+		// The last line is no candidate's error, so it stays out of the join that decides
+		// whether the candidates refused the request or failed it.
+		return nil, stack.Wrap(errors.Join(routing.Join(failures...), errors.New("llmrouter: no fallback provider available")))
 	}
 	return session, nil
 }
