@@ -204,6 +204,31 @@ func (s *SessionOwnershipSuite) TestABackendNamingTheWrongAgentForItsConversatio
 	}
 }
 
+// The app's own backend acting for another user is told why it may not carry on a user's
+// conversation, since whether the conversation exists is no secret from it.
+func (s *SessionOwnershipSuite) TestABackendCarryingOnAnotherUsersConversationIsToldWhy() {
+	alice := s.data.createUser()
+	running := alice.createSession(textSession(nil))
+	watching := alice.opens("/v1/agents/sessions/" + running.Id + "/events")
+	defer func() { _ = watching.Close() }()
+	ended := alice.createSession(textSession(nil))
+	alice.stopSession(ended.Id)
+	backend := s.serverClient.actingFor(s.data.createUser())
+	reopen := func(opened Session) CreateSessionRequest {
+		request := textSession(nil)
+		request.LegacyConversationId = opened.ConversationId
+		return request
+	}
+
+	status, message := backend.failure(http.MethodPost, "/v1/agents/sessions", reopen(running))
+	s.Equal(http.StatusConflict, status, message)
+	s.True(s.manager.Running(s.customerID(), running.Id), "alice's session is still running")
+
+	status, message = backend.failure(http.MethodPost, "/v1/agents/sessions", reopen(ended))
+	s.Equal(http.StatusBadRequest, status, message)
+	s.Equal("conversation belongs to another user", message)
+}
+
 // The owner is still told that another session holds the conversation open, since they are
 // the one who can end it.
 func (s *SessionOwnershipSuite) TestReopeningYourOwnWatchedConversationIsAConflict() {

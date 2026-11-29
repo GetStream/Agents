@@ -225,14 +225,13 @@ func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAServerSideField() {
 	}
 }
 
-// A start frame naming a conversation another session holds open is told so when it is the
-// owner's, as createSession is.
+// A start frame naming a conversation another session holds open is told so, as createSession is.
 func (s *SocketSessionSuite) TestAStartFrameForAConversationHeldOpenIsAConflict() {
 	alice := s.data.createUser()
 	opened := alice.createSession(textSession(nil))
 	s.Require().NotNil(opened.ConversationId)
 
-	connection := s.serverClient.actingFor(alice).opens("/v1/agents/socket")
+	connection := s.serverClient.actingFor(s.data.createUser()).opens("/v1/agents/socket")
 	watching := alice.opens("/v1/agents/sessions/" + opened.Id + "/events")
 	defer func() { _ = watching.Close() }()
 	s.Require().NoError(connection.WriteJSON(map[string]any{
@@ -245,18 +244,18 @@ func (s *SocketSessionSuite) TestAStartFrameForAConversationHeldOpenIsAConflict(
 	s.True(s.manager.Running(s.customerID(), opened.Id))
 }
 
-// A start frame naming another user's conversation is told there is no such session, whether or
-// not it is held open, as createSession is.
+// A start frame from another user's device naming a conversation is told there is no such
+// session, whether or not it is held open, as createSession is.
 func (s *SocketSessionSuite) TestAStartFrameForAnotherUsersConversationIsAnUnknownSession() {
 	alice := s.data.createUser()
 	opened := alice.createSession(textSession(nil))
 	s.Require().NotNil(opened.ConversationId)
 
-	connection := s.serverClient.actingFor(s.data.createUser()).opens("/v1/agents/socket")
+	connection := s.data.createUser().opens("/v1/agents/socket")
 	watching := alice.opens("/v1/agents/sessions/" + opened.Id + "/events")
 	defer func() { _ = watching.Close() }()
 	s.Require().NoError(connection.WriteJSON(map[string]any{
-		"type": "start", "session": map[string]any{"conversation_id": *opened.ConversationId, "agent_id": opened.AgentId},
+		"type": "start", "session": map[string]any{"conversation_id": *opened.ConversationId},
 	}))
 	refused := s.readFrame(connection)
 
@@ -268,7 +267,7 @@ func (s *SocketSessionSuite) TestAStartFrameForAnotherUsersConversationIsAnUnkno
 // A start frame naming a conversation id that no conversation has gets the same answer as one
 // naming another user's conversation.
 func (s *SocketSessionSuite) TestAStartFrameForAConversationNobodyHoldsIsAnUnknownSession() {
-	connection := s.serverClient.actingFor(s.data.createUser()).opens("/v1/agents/socket")
+	connection := s.data.createUser().opens("/v1/agents/socket")
 	defer func() { _ = connection.Close() }()
 	s.Require().NoError(connection.WriteJSON(map[string]any{
 		"type": "start", "session": map[string]any{"conversation_id": "agent:" + s.utils.uuid()},

@@ -196,9 +196,15 @@ var ErrInvalid = errors.New("conversation: invalid request")
 // invalid marks err as ErrInvalid without changing its message.
 func invalid(err error) error { return marked{err, ErrInvalid} }
 
-// notYours is a refusal to read a conversation that is somebody else's: a RefusedRead that is
-// also ErrNotYours.
-func notYours(text string) error { return marked{RefusedRead(text), ErrNotYours} }
+// notYours is refused, the refusal of a conversation that is somebody else's, for a caller of
+// kind. The app's own backend gets refused as it is, since whether a conversation exists is no
+// secret from it. Anybody else gets it marked ErrNotYours, to be answered as an unknown one.
+func notYours(kind auth.Kind, refused error) error {
+	if kind == auth.KindServer {
+		return refused
+	}
+	return marked{refused, ErrNotYours}
+}
 
 // marked is err that is also kind, with err's own message.
 type marked struct{ err, kind error }
@@ -763,18 +769,19 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 	}
 	if c := held; c != nil {
 		c.mu.Lock()
-		if c.data.Customer != customer || c.data.Owner == "" && caller != "" {
+		if c.data.Customer != customer || (agentID != "" && c.data.Agent != agentID) || c.data.Owner == "" && caller != "" {
 			c.mu.Unlock()
-			return nil, nil, false, stack.Wrap(notYours("conversation belongs to another customer or agent"))
-		}
-		// Only the app's backend sends an agent id, so a wrong one is its own mistake to correct.
-		if agentID != "" && c.data.Agent != agentID {
-			c.mu.Unlock()
-			return nil, nil, false, stack.Wrap(invalid(errors.New("conversation belongs to another customer or agent")))
+			return nil, nil, false, stack.Wrap(notYours(callerKind(ctx), invalid(errors.New("conversation belongs to another customer or agent"))))
 		}
 		agentID = c.data.Agent
 		in := c.data.StreamApp
+		// The app's own backend is told the conversation is open before anything is read, as it
+		// always was: whether a conversation exists is no secret from it.
+		openToBackend := c.active && callerKind(ctx) == auth.KindServer
 		c.mu.Unlock()
+		if openToBackend {
+			return nil, nil, false, stack.Wrap(ErrAlreadyOpen)
+		}
 
 		client, err := s.chats.ForApp(ctx, customer, in)
 		if err != nil {
@@ -811,7 +818,7 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.data.Owner != caller && !page.shared {
-			return nil, nil, false, stack.Wrap(notYours("conversation belongs to another user"))
+			return nil, nil, false, stack.Wrap(notYours(callerKind(ctx), invalid(errors.New("conversation belongs to another user"))))
 		}
 		c.data.Owner, c.data.OwnerKind = caller, callerKind(ctx)
 		c.shared, c.thread, c.dispatched, c.sessionCommand = page.shared, page.thread, page.dispatched, page.sessionCommand
@@ -859,7 +866,7 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 	// Chat answers 400 or 404 for a channel it does not have, as in history. That caller gets
 	// the same refusal as one who names somebody else's conversation, so the two look alike.
 	if refused, ok := errors.AsType[*getstream.StreamError](err); ok && !fresh && (refused.StatusCode == http.StatusBadRequest || refused.StatusCode == http.StatusNotFound) {
-		return nil, nil, false, stack.Wrap(notYours("invalid conversation channel"))
+		return nil, nil, false, stack.Wrap(marked{RefusedRead("invalid conversation channel"), ErrNotYours})
 	}
 	if err != nil {
 		return nil, nil, false, stack.Wrap(err)
@@ -1078,12 +1085,8 @@ func (r RefusedRead) Error() string { return string(r) }
 // the access it had to its owner's id: its channel does not say which kind made it, and refusing
 // one would shut its owner out. Another member of a shared one is verified whether or not it has a kind.
 func ownedBy(custom map[string]any, customer, agentID, caller string, kind auth.Kind) error {
-	if custom[CustomerField] != customer {
-		return stack.Wrap(notYours("conversation belongs to another customer or agent"))
-	}
-	// Only the app's backend sends an agent id, so a wrong one is its own mistake to correct.
-	if agentID != "" && custom["support_agent_id"] != agentID {
-		return stack.Wrap(RefusedRead("conversation belongs to another customer or agent"))
+	if custom[CustomerField] != customer || (agentID != "" && custom["support_agent_id"] != agentID) {
+		return stack.Wrap(notYours(kind, RefusedRead("conversation belongs to another customer or agent")))
 	}
 	rawOwner, bound := custom["support_owner_id"]
 	owner, valid := rawOwner.(string)
@@ -1102,12 +1105,12 @@ func ownedBy(custom map[string]any, customer, agentID, caller string, kind auth.
 		switch mode {
 		case "members":
 			if owner == "" || caller == "" {
-				return stack.Wrap(notYours("shared conversations require a verified user"))
+				return stack.Wrap(notYours(kind, RefusedRead("shared conversations require a verified user")))
 			}
 			// A member is known by id alone, so only a caller whose id was checked is one.
 			if owner != caller {
 				if !kind.Verified() {
-					return stack.Wrap(notYours("shared conversations require a verified user"))
+					return stack.Wrap(notYours(kind, RefusedRead("shared conversations require a verified user")))
 				}
 				return nil
 			}
@@ -1117,7 +1120,7 @@ func ownedBy(custom map[string]any, customer, agentID, caller string, kind auth.
 		}
 	}
 	if owner != caller || !kind.Reaches(ownerKind, caller) {
-		return stack.Wrap(notYours("conversation belongs to another user"))
+		return stack.Wrap(notYours(kind, RefusedRead("conversation belongs to another user")))
 	}
 	return nil
 }
@@ -1346,7 +1349,7 @@ func (s *Service) readPage(ctx context.Context, client *getstream.Stream, custom
 			}
 		}
 		if !member {
-			return Page{}, stack.Wrap(notYours("conversation caller is not a channel member"))
+			return Page{}, stack.Wrap(notYours(callerKind(ctx), RefusedRead("conversation caller is not a channel member")))
 		}
 	}
 	p := Page{agent: stored, shared: Shared(r.Data.Channel.Custom), thread: thread, named: channelType != streamapp.AgentChannelType, dispatched: dispatched, empty: len(r.Data.Messages) == 0, Messages: []Message{}, Truncated: len(r.Data.Messages) == limit,
