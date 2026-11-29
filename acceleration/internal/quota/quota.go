@@ -817,7 +817,8 @@ func userKey(customerID, userID string, verified bool, now time.Time) string {
 }
 
 // UserKeys are the buckets one of a customer's users is counted in, for every day whose
-// buckets may not have expired by now, by name.
+// buckets may not have expired by now, by name. That includes the bucket of an unverified caller
+// who used the same name, since forgetting a user has to remove every count kept under their id.
 func UserKeys(customerID, userID string, now time.Time) []string {
 	var keys []string
 	for back := retention; back >= 0; back -= 24 * time.Hour {
