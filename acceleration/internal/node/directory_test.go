@@ -631,6 +631,31 @@ func (s *DirectorySuite) TestAHoldThatRunsAfterItsReleaseStaysReleased() {
 	s.InDelta(30000, ttl, 5000, "what the release leaves behind lapses with the hold")
 }
 
+// A released hold stays marked for as long as the hold would have lasted, and every script keeps
+// the mark until then.
+func (s *DirectorySuite) TestAReleasedHoldStaysMarkedUntilItWouldHaveLapsed() {
+	s.callOf(s.directoryAt("node-a:1"), "acme")()
+	key := s.prefix + ":call:7:order-42"
+	fields, err := s.client.Do(s.ctx, s.client.B().Hgetall().Key(key).Build()).AsStrMap()
+	s.Require().NoError(err)
+	s.Require().Len(fields, 1)
+	for field, said := range fields {
+		until, customer, _ := strings.Cut(said, " ")
+		at, err := strconv.ParseInt(until, 10, 64)
+		s.Require().NoError(err)
+		s.InDelta(-time.Now().Add(30*time.Second).UnixMilli(), at, 2000)
+		s.Equal("acme", customer)
+		// A mark 25 seconds old still refuses a late hold.
+		soon := strconv.FormatInt(-time.Now().Add(5*time.Second).UnixMilli(), 10)
+		s.Require().NoError(s.client.Do(s.ctx, s.client.B().Hset().Key(key).FieldValue().FieldValue(field, soon+" acme").Build()).Error())
+		s.Empty(s.holder(7, "order-42"))
+		held, err := s.client.Do(s.ctx, s.client.B().Eval().Script(holdCallScript).Numkeys(1).Key(key).Arg(field, "acme", "30000").Build()).AsInt64()
+		s.Require().NoError(err)
+		s.Equal(int64(-1), held)
+		s.Empty(s.holder(7, "order-42"))
+	}
+}
+
 // Releasing one session's hold leaves another session's hold on the same call renewing as it did
 // before: for 30 seconds from the renewal, under its customer. The values are those of the base.
 func (s *DirectorySuite) TestAHoldBesideAReleasedOneRenewsAsBefore() {
