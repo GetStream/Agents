@@ -20,11 +20,11 @@ const (
 
 // Lease sets aside what a minute of a stream may cost while it runs, so the other routers
 // count a stream in progress before its units are recorded: one hold under the stream's own
-// usage id, renewed every LeaseRenew and let go when the stream ends, or sooner when the stream
-// reports (Used) that it used the minute already. Each unit the stream
-// records settles a hold of its own. A renewal that is refused keeps the hold there was until it
-// expires on its own, and stops nothing by itself: Err says the last renewal was refused, and
-// Refusals how many in a row were, for a stream that ends on it. A nil Lease holds nothing.
+// usage id, renewed every LeaseRenew and let go when the stream ends. A stream that reports what
+// it uses (Used) is also renewed as soon as it used the minute. Each unit the stream records
+// settles a hold of its own. A renewal that is refused keeps the hold there was until it expires
+// on its own, and stops nothing by itself: Err says the last renewal was refused, and Refusals
+// how many in a row were, for a stream that ends on it. A nil Lease holds nothing.
 type Lease struct {
 	recorder *Recorder
 	// holding is held while a minute is reserved or let go of, so a frame that reads why the
@@ -127,10 +127,10 @@ func (l *Lease) keep() {
 	}
 }
 
-// Used counts amount of meter the stream used. Once what it used since the last renewal reaches
-// what the lease holds of that meter, the next renewal starts at once instead of at the next
-// tick, so a stream sent faster than real time is refused as soon as it spent the money. Used
-// does not wait for the renewal.
+// Used adds what the stream used of a meter. Once the stream has used as much of it as the lease
+// holds since the last renewal, the next renewal starts at once instead of at the next tick. A
+// stream sent faster than real time is then refused soon after it spent the money, not after
+// two renewals of wall time. Used does not wait for the renewal.
 func (l *Lease) Used(meter pricing.Meter, amount float64) {
 	if l == nil {
 		return

@@ -313,7 +313,7 @@ func (s *MoneySuite) TestAStreamThatStartedOnTheCustomersOwnKeyAndFailedOverToAP
 func (s *MoneySuite) TestTheRenewalAfterTheAudioSpentTheCreditIsRefused() {
 	leaseRenew = 2 * time.Second
 	money := policytest.Start(s.T(), "sttrouter_reserve")
-	// Forty seconds of audio.
+	// A credit that pays for forty seconds of audio.
 	owner := money.Owner(s.T(), 11_111)
 	provider := &lastWordsSTT{emitter: stt.NewEmitter(64)}
 	session := s.on(money, owner, paidModel, provider, nil, routing.ProviderConfig{})
@@ -345,8 +345,8 @@ func (s *MoneySuite) TestAStreamSentFasterThanRealTimeEndsNearWhatTheCreditPaysF
 		time.Sleep(5 * time.Millisecond)
 	}
 	s.Require().ErrorIs(refused, policy.ErrNoCredits)
-	// The credit, plus the minute the renewal refused first lets through and the minute the second
-	// renewal is asked for at.
+	// The bound is the credit, the minute of audio until the second refused renewal, and one more
+	// minute for the frames that arrive while a renewal is under way.
 	s.LessOrEqual(provider.frames(), 3*60+2*60, "seconds taken")
 	s.said(session)
 	s.EqualValues(provider.frames()*1_000, s.billed(money, owner), "every second it took is billed, once")

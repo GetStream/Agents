@@ -319,7 +319,7 @@ func (s *RefusalsSuite) TestARenewalForTheAudioPutsOffTheNextTick() {
 		time.Sleep(10 * time.Second)
 		s.streams(session, 60_000)
 		s.Require().Equal(2, gate.Reserved())
-		// 30 s after the session opened, where the tick was before the audio renewed it.
+		// This is 35 s after the session opened, past the tick it had before the early renewal.
 		time.Sleep(25 * time.Second)
 		synctest.Wait()
 		s.Equal(2, gate.Reserved(), "the next tick is 30 s after the renewal")
