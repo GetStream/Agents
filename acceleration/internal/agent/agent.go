@@ -557,9 +557,9 @@ type Agent struct {
 	gaveWay string
 	// generating is true while the voice model is still writing the current reply.
 	generating bool
-	// reporting is true from the moment the model finishes a reply until the agent has sent
-	// Responded for it. Finish waits for it, because an emitter closed in between drops the
-	// reply and the session records a turn that was answered as cancelled.
+	// reporting is true from the moment the model finishes a reply until the agent has told
+	// the session about it with a Responded event. Finish waits for it. A session that closes
+	// the agent in that gap never gets the reply, so it records the answered turn as cancelled.
 	reporting bool
 	// composing is true from asking for a line the agent chose to say (compose) until it
 	// is said or dropped.
