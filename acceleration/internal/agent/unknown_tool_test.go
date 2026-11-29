@@ -3,6 +3,7 @@ package agent
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -267,4 +268,36 @@ func (s *AgentSuite) TestTwoNativeCallsSharingAnIDForAToolNotOfferedNeverRun() {
 	ran := s.awaitToolRan()
 	s.ErrorContains(ran.Err, "refund_order is not one of your tools")
 	s.never(func() bool { return len(runner.asked()) > 0 }, "a tool the model is not offered was run")
+}
+
+func (s *AgentSuite) TestACallForAToolLoadedWhileItWaitsIsRefused() {
+	// The refused call waits until the load has made the tool available, then runs its
+	// check. It must still be refused, because the reply was never offered the tool.
+	s.defersRefunds()
+	s.joinText()
+	s.agent.options.OnToolStarted = func(started ToolStarted) {
+		if started.Tool != "refund_last_order" {
+			return
+		}
+		deadline := time.Now().Add(settleFor)
+		for time.Now().Before(deadline) {
+			if slices.Contains(offeredNames(s.agent.availableTools().Tools), "refund_last_order") {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	s.model.reply = []string{"Refunding."}
+	s.model.then = []string{"I can't refund those yet."}
+	s.model.calls = []llm.ToolCall{
+		{ID: "call-1", Name: harness.LoadToolName, Arguments: `{"names":["refund_last_order"]}`},
+		{ID: "call-2", Name: "refund_last_order", Arguments: `{"order":"2"}`},
+	}
+
+	_, err := s.agent.RespondTo(s.ctx, "I want my money back", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	s.eventually(func() bool { return len(s.model.requests()) >= 2 }, "the model was never answered")
+	s.eventually(func() bool { return !s.agent.Busy() }, "the agent still had work after the turn ended")
+	s.Empty(s.runner.asked(), "a tool the reply was not offered ran")
 }
