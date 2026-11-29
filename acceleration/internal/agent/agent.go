@@ -3897,18 +3897,25 @@ func (a *Agent) finish(response llm.Response) {
 	// The reply's calls are checked against the tools it was offered, taken while it is still
 	// generating, when no change of tools can be under way (SetTools waits for a quiet turn),
 	// and counted pending under the lock that ends it, so a change waits for them to settle.
+	//
+	// A call for a tool the reply was not offered is refused rather than dropped: the reply is
+	// recorded with the call on it, and until a result answers it no request follows and the
+	// turn never ends.
 	offered := a.availableTools()
-	pending := 0
+	var unknown []llm.ToolCall
 	for _, call := range calls {
-		if _, known := offered.Lookup(call.Name); known {
-			pending++
+		if _, known := offered.Lookup(call.Name); !known {
+			unknown = append(unknown, call)
 		}
 	}
 	a.mu.Lock()
 	a.generating = false
 	currentHarness := a.harness
 	if currentHarness != nil {
-		a.pendingTools += pending
+		a.pendingTools += len(calls)
+		for _, call := range unknown {
+			a.refuseCallLocked(call.ID, notOffered(call.Name))
+		}
 	}
 	// What the reply was sent after the conversation, the notes it delivered and anything it
 	// was told, is what the model read before writing it, so it joins the conversation ahead
@@ -3979,6 +3986,9 @@ func (a *Agent) finish(response llm.Response) {
 	// speaks and a transfer is several seconds of network the caller would hear as silence.
 	if currentHarness != nil && len(calls) > 0 {
 		currentHarness.Requested(response.ID, calls, offered)
+		for _, call := range unknown {
+			a.startTool(harness.ToolRequested{TurnID: response.ID, Call: call})
+		}
 	}
 	if hold {
 		a.mu.Lock()
@@ -4296,18 +4306,7 @@ func (a *Agent) consumeHarness(current *harness.Harness, drained chan struct{}) 
 		case harness.ToolRequested:
 			// Flow decisions arrive on this same event stream. A tool waiting for
 			// an external result must not prevent the caller from interrupting it.
-			a.mu.Lock()
-			if a.closed {
-				a.mu.Unlock()
-				continue
-			}
-			a.running.Add(1)
-			a.mu.Unlock()
-			ctx, cancel := a.prepareTool(typed)
-			goroutine.Go(a.ctx, func() {
-				defer a.running.Done()
-				a.executeTool(ctx, cancel, typed)
-			})
+			a.startTool(typed)
 
 		case harness.ToolDropped:
 			a.dropTool(typed.Name)
@@ -4495,6 +4494,22 @@ func (a *Agent) followUp() {
 	if err := a.follow(); err != nil {
 		a.fail(err, "llm")
 	}
+}
+
+// startTool runs a call on a goroutine of its own, unless the agent has closed.
+func (a *Agent) startTool(requested harness.ToolRequested) {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	a.running.Add(1)
+	a.mu.Unlock()
+	ctx, cancel := a.prepareTool(requested)
+	goroutine.Go(a.ctx, func() {
+		defer a.running.Done()
+		a.executeTool(ctx, cancel, requested)
+	})
 }
 
 // Busy reports whether the agent still has something to finish: a reply it is writing,

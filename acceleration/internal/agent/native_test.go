@@ -856,7 +856,7 @@ func (s *AgentSuite) TestANativeCallOfAToolTheModelIsNotOfferedIsNotRun() {
 	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"refund_order","arguments":"{}"}`)
 
 	ran := s.awaitToolRan()
-	s.ErrorContains(ran.Err, "not one of the model's tools")
+	s.ErrorContains(ran.Err, "not one of your tools")
 	s.Empty(runner.asked(), "a tool the model is not offered, and so asks no approval for, was run")
 }
 

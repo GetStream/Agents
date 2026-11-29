@@ -215,7 +215,7 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 				requested.Tool = tool
 			} else if !unsure {
 				a.mu.Lock()
-				a.refuseCallLocked(call.ID, harness.Correctable(fmt.Errorf("agent: %s is not one of the model's tools", call.Name)))
+				a.refuseCallLocked(call.ID, notOffered(call.Name))
 				a.mu.Unlock()
 			}
 			ctx, cancel := a.prepareTool(requested)

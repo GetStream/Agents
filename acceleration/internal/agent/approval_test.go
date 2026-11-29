@@ -714,7 +714,7 @@ func (s *AgentSuite) TestANativeConfirmationTheRouterRefusedKeepsItsError() {
 	s.Require().Len(lines, 1)
 	s.Equal(false, lines[0]["success"])
 	s.Equal("error", lines[0]["error_code"])
-	s.Contains(lines[0]["error"], "is not one of the model's tools")
+	s.Contains(lines[0]["error"], "is not one of your tools")
 }
 
 func (s *AgentSuite) TestACallersToolNamedConfirmToolCallKeepsItsError() {

@@ -1,0 +1,120 @@
+package agent
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
+)
+
+// resultFor returns the tool result a request carried for the call with this id.
+func resultFor(request llm.ResponseParams, callID string) (llm.Message, bool) {
+	at := slices.IndexFunc(request.Input, func(message llm.Message) bool {
+		return message.Role == llm.ToolResult && message.ToolCallID == callID
+	})
+	if at < 0 {
+		return llm.Message{}, false
+	}
+	return request.Input[at], true
+}
+
+// endsWithAnswer reports whether the agent's history ends with a reply that calls nothing.
+func (s *AgentSuite) endsWithAnswer() bool {
+	history := s.history()
+	return len(history) > 0 && history[len(history)-1].Role == llm.Assistant &&
+		len(history[len(history)-1].ToolCalls) == 0
+}
+
+func (s *AgentSuite) TestACallForAHiddenToolIsAnsweredAndTheTurnEnds() {
+	// A call nobody answers leaves the turn waiting for a result, so the model is told the
+	// tool is not one of its tools and the turn goes on to an answer.
+	s.defersRefunds()
+	s.joinText()
+	s.model.reply = []string{"Refunding."}
+	s.model.then = []string{"I can't refund that here."}
+	s.asksFor("refund_last_order", `{}`)
+
+	_, err := s.agent.RespondTo(s.ctx, "I want my money back", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the model was never answered after it called a hidden tool")
+	s.eventually(s.endsWithAnswer, "the turn never ended with an answer")
+	s.eventually(func() bool { return !s.agent.Busy() }, "the agent still had work after the turn ended")
+	result, answered := resultFor(s.model.requests()[1], "call-1")
+	s.Require().True(answered, "the call for the hidden tool had no result")
+	s.Contains(result.Content, "refund_last_order is not one of your tools")
+	s.NotContains(result.Content, "money back", "the result showed the hidden tool's description")
+	s.NotContains(offeredNames(toolsOf(s.model.requests()[1].Tools)), "refund_last_order", "the hidden tool was offered")
+	s.Empty(s.runner.asked(), "the hidden tool ran")
+	s.never(func() bool { return len(s.model.requests()) > 2 }, "the turn kept asking the model after it answered")
+}
+
+func (s *AgentSuite) TestASpokenCallForAToolNeverOfferedIsAnsweredAndSaid() {
+	s.ownsTools("order 12 ships tomorrow")
+	s.join(false)
+	s.model.reply = []string{"Let me check."}
+	s.model.then = []string{"I can't do that on this call."}
+	s.asksFor("refund_order", `{"order":"12"}`)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "refund order twelve")
+
+	s.eventually(func() bool { return s.spokenText("I can't do that on this call") },
+		"the caller was left in silence after the model called a tool it was never offered")
+	result, answered := resultFor(s.model.requests()[1], "call-1")
+	s.Require().True(answered, "the call for the unknown tool had no result")
+	s.Contains(result.Content, "refund_order is not one of your tools")
+	s.Empty(s.runner.asked(), "a tool the model was never offered ran")
+}
+
+func (s *AgentSuite) TestAReplyCallingAKnownAndAnUnknownToolRunsTheKnownOne() {
+	s.ownsTools("order 12 ships tomorrow")
+	s.joinText()
+	s.model.reply = []string{"Checking."}
+	s.model.then = []string{"Order 12 ships tomorrow."}
+	s.model.calls = []llm.ToolCall{
+		{ID: "call-1", Name: "refund_order", Arguments: `{"order":"12"}`},
+		{ID: "call-2", Name: "lookup_order", Arguments: `{"order":"12"}`},
+	}
+
+	_, err := s.agent.RespondTo(s.ctx, "where is order twelve, and refund it", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the model was never answered")
+	s.eventually(s.endsWithAnswer, "the turn never ended with an answer")
+	s.Require().Len(s.runner.asked(), 1)
+	s.Equal("lookup_order", s.runner.asked()[0].Name)
+	known, answered := resultFor(s.model.requests()[1], "call-2")
+	s.Require().True(answered, "the known call had no result")
+	s.Equal("order 12 ships tomorrow", known.Content)
+	unknown, answered := resultFor(s.model.requests()[1], "call-1")
+	s.Require().True(answered, "the unknown call had no result")
+	s.Contains(unknown.Content, "refund_order is not one of your tools")
+	s.never(func() bool { return len(s.model.requests()) > 2 }, "the two results started more than one reply")
+}
+
+func (s *AgentSuite) TestACallForAnOfferedToolStillRunsAndIsAnswered() {
+	// The control: on main a call for an offered tool runs once and its result is the only
+	// thing the next request answers it with.
+	s.ownsTools("order 12 ships tomorrow")
+	s.joinText()
+	s.model.reply = []string{"Checking."}
+	s.model.then = []string{"Order 12 ships tomorrow."}
+	s.asksFor("lookup_order", `{"order":"12"}`)
+
+	_, err := s.agent.RespondTo(s.ctx, "where is order twelve", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the model was never answered")
+	s.eventually(s.endsWithAnswer, "the turn never ended with an answer")
+	s.Require().Len(s.runner.asked(), 1)
+	s.Equal("lookup_order", s.runner.asked()[0].Name)
+	result, answered := resultFor(s.model.requests()[1], "call-1")
+	s.Require().True(answered, "the call had no result")
+	s.Equal("order 12 ships tomorrow", result.Content)
+	s.False(strings.HasPrefix(result.Content, didNotWork), "the offered tool was refused")
+	s.never(func() bool { return len(s.model.requests()) > 2 }, "the turn kept asking the model after it answered")
+}

@@ -1020,15 +1020,20 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 	return result, false, err
 }
 
-// refuseCallLocked has the native call id answered with why it was not run (executeTool),
-// rather than run. A speech-to-speech model can ask for a tool it is not offered, which would
-// otherwise run with no approval to ask; the harness drops such a call in a cascade. The
-// caller holds a.mu.
+// refuseCallLocked has the call id answered with why it was not run (executeTool), rather
+// than run. A model can ask for a tool it is not offered, which would otherwise run with no
+// approval to ask. The caller holds a.mu.
 func (a *Agent) refuseCallLocked(id string, why error) {
 	if a.refusedCalls == nil {
 		a.refusedCalls = map[string]error{}
 	}
 	a.refusedCalls[id] = why
+}
+
+// notOffered is the refusal of a call for a tool the model was not offered. It names only the
+// tool the model asked for, since a tool the session hides must not be described to it.
+func notOffered(name string) error {
+	return harness.Correctable(fmt.Errorf("%s is not one of your tools. Use only the tools you were given", name))
 }
 
 // refusedTransfer reports whether a transfer to this number must be refused. When it must,
