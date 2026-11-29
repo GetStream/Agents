@@ -1732,3 +1732,56 @@ func TestASharedConversationIsNotYoursToAStrangerHeldOrNot(t *testing.T) {
 		require.ErrorIs(t, err, ErrNotYours, "unverified, held=%v: %v", held, err)
 	}
 }
+
+// The app's backend is never told a conversation is not its own: it keeps the plain refusal,
+// whichever Chat or the service names as the owner.
+func TestABackendIsNotToldNotYoursForAConversationHeldUnderAnotherOwnerThanChatNames(t *testing.T) {
+	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+	backend := WithCallerKind(t.Context(), auth.KindServer)
+	db, client := newChat(t)
+	s := NewForChat(client)
+	t.Cleanup(s.Close)
+	alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
+	require.NoError(t, err)
+	cid := alice.CID()
+	alice.Release()
+	db.mu.Lock()
+	channel := db.channels[strings.TrimPrefix(cid, "agent:")]
+	channel["custom"].(map[string]any)["support_owner_id"] = "mallory"
+	channel["members"] = append(channel["members"].([]any), map[string]any{"user_id": "mallory"})
+	db.mu.Unlock()
+
+	_, _, _, err = s.OpenForCaller(backend, "customer", "agent", cid, "mallory")
+
+	require.ErrorIs(t, err, ErrInvalid)
+	require.NotErrorIs(t, err, ErrNotYours)
+}
+
+func TestABackendIsNotToldNotYoursForASessionCommandChannelItIsNotAMemberOf(t *testing.T) {
+	for _, held := range []bool{true, false} {
+		ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+		backend := WithCallerKind(t.Context(), auth.KindServer)
+		db, client := newChat(t)
+		s := NewForChat(client)
+		t.Cleanup(s.Close)
+		alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
+		require.NoError(t, err)
+		cid := alice.CID()
+		db.mu.Lock()
+		custom := db.channels[strings.TrimPrefix(cid, "agent:")]["custom"].(map[string]any)
+		custom["support_access"] = "members"
+		custom[TriggerField] = SessionCommandTrigger
+		db.mu.Unlock()
+		if !held {
+			alice.Release()
+			s.Close()
+			s = NewForChat(client)
+			t.Cleanup(s.Close)
+		}
+
+		_, _, _, err = s.OpenForCaller(backend, "customer", "agent", cid, "mallory")
+
+		require.Error(t, err, "held=%v", held)
+		require.NotErrorIs(t, err, ErrNotYours, "held=%v: %v", held, err)
+	}
+}
