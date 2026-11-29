@@ -151,7 +151,7 @@ class ClaudeLLM(LLM):
         if isinstance(original, ClaudeMessage):
             # Extract text from Claude's response format - safely handle all text blocks
             final_original = original
-            responses: List[Any] = [original]
+            responses: list[ClaudeMessage] = [original]
             final_text = self._concat_text_blocks(original.content)
 
             # Multi-hop tool calling loop for non-streaming
@@ -241,9 +241,8 @@ class ClaudeLLM(LLM):
             input_tokens = None
             output_tokens = None
             for response in responses:
-                usage = getattr(response, "usage", None)
-                in_tok = getattr(usage, "input_tokens", None)
-                out_tok = getattr(usage, "output_tokens", None)
+                in_tok = response.usage.input_tokens
+                out_tok = response.usage.output_tokens
                 if in_tok is not None:
                     input_tokens = (input_tokens or 0) + in_tok
                 if out_tok is not None:
