@@ -11,6 +11,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/resolver"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -38,6 +39,7 @@ func (s *CredentialAdviceSuite) TestOnlyAReconnectALaterRenewalOrARefusedEndpoin
 		"refused manifest":       {fmt.Errorf("oauth2code: %w", &oauth2code.ManifestError{Reason: "an authorization server endpoint is not an https URL without userinfo or fragment"}), true},
 		"client changed":         {&oauth2code.ClientError{Reason: "the customer client changed during the consent; start it again"}, true},
 		"client without secret":  {&oauth2code.ClientError{Reason: "the operator client has no secret for client_secret_basic"}, true},
+		"no token lifetime":      {fmt.Errorf("mint: %w", oauth2cc.ErrNoLifetime), true},
 		"no definition":          {fmt.Errorf("%w: connector revision 99", store.ErrNoConnectorDefinition), false},
 		"unregistered scheme":    {fmt.Errorf("%w: %q", store.ErrUnregisteredScheme, "x"), false},
 		"unknown error":          {errors.New("pq: connection refused"), false},
