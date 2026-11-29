@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -94,6 +95,75 @@ func (s *AgentSuite) TestAReplyCallingAKnownAndAnUnknownToolRunsTheKnownOne() {
 	s.Require().True(answered, "the unknown call had no result")
 	s.Contains(unknown.Content, "refund_order is not one of your tools")
 	s.never(func() bool { return len(s.model.requests()) > 2 }, "the two results started more than one reply")
+}
+
+// resultsFor returns every tool result a request carried for the calls with this id.
+func resultsFor(request llm.ResponseParams, callID string) []string {
+	var results []string
+	for _, message := range request.Input {
+		if message.Role == llm.ToolResult && message.ToolCallID == callID {
+			results = append(results, message.Content)
+		}
+	}
+	return results
+}
+
+func (s *AgentSuite) TestTwoHiddenCallsSharingAnIDAreBothRefused() {
+	// Providers pass the model's call ids through, and nothing makes them unique. Each refused
+	// call keeps its own answer, so the second call is refused as well and never runs.
+	s.ownsTools("refunded")
+	s.joinText()
+	s.model.reply = []string{"Refunding."}
+	s.model.then = []string{"I can't refund those here."}
+	s.model.calls = []llm.ToolCall{
+		{ID: "call-1", Name: "refund_order", Arguments: `{"order":"12"}`},
+		{ID: "call-1", Name: "refund_order", Arguments: `{"order":"13"}`},
+	}
+
+	_, err := s.agent.RespondTo(s.ctx, "refund orders twelve and thirteen", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the model was never answered")
+	s.eventually(s.endsWithAnswer, "the turn never ended with an answer")
+	s.Empty(s.runner.asked(), "a tool the reply was not offered ran")
+	results := resultsFor(s.model.requests()[1], "call-1")
+	s.Require().NotEmpty(results, "the calls had no result")
+	for _, result := range results {
+		s.Contains(result, "refund_order is not one of your tools")
+	}
+}
+
+func (s *AgentSuite) TestAKnownAndAHiddenCallSharingAnIDRunOnlyTheKnownOne() {
+	s.ownsTools("order 12 ships tomorrow")
+	s.joinText()
+	s.model.reply = []string{"Checking."}
+	s.model.then = []string{"Order 12 ships tomorrow."}
+	s.model.calls = []llm.ToolCall{
+		{ID: "call-1", Name: "lookup_order", Arguments: `{"order":"12"}`},
+		{ID: "call-1", Name: "refund_order", Arguments: `{"order":"12"}`},
+	}
+
+	_, err := s.agent.RespondTo(s.ctx, "where is order twelve, and refund it", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the model was never answered")
+	s.eventually(s.endsWithAnswer, "the turn never ended with an answer")
+	s.eventually(func() bool { return !s.agent.Busy() }, "the agent still had work after the turn ended")
+	s.Require().Len(s.runner.asked(), 1, "the runner was asked for something other than the offered tool")
+	s.Equal("lookup_order", s.runner.asked()[0].Name)
+}
+
+func (s *AgentSuite) TestACallThatCarriesNoToolIsRefusedWhenItIsNotOffered() {
+	// A call handed over without its tool is looked up in the tools offered now. When it is
+	// not there, it is refused instead of going to the runner with no approval to ask.
+	s.ownsTools("refunded")
+	s.joinText()
+
+	s.agent.runTool(harness.ToolRequested{TurnID: "turn-1", Call: llm.ToolCall{ID: "call-1", Name: "refund_order", Arguments: `{"order":"12"}`}})
+
+	ran := s.awaitToolRan()
+	s.Contains(ran.Result, "refund_order is not one of your tools")
+	s.Empty(s.runner.asked(), "a tool that is not offered ran")
 }
 
 func (s *AgentSuite) TestACallForAnOfferedToolStillRunsAndIsAnswered() {

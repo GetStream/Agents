@@ -341,7 +341,7 @@ type pressArguments struct {
 // it instead of waiting for a caller who is no longer being handed anywhere.
 func (a *Agent) runTool(requested harness.ToolRequested) {
 	ctx, cancel := a.prepareTool(requested)
-	a.executeTool(ctx, cancel, requested)
+	a.executeTool(ctx, cancel, requested, nil)
 }
 
 // alreadyCalled opens the result a repeated call is given instead of being run again.
@@ -645,7 +645,10 @@ func (a *Agent) prepareTool(requested harness.ToolRequested) (context.Context, c
 	return ctx, cancel
 }
 
-func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requested harness.ToolRequested) {
+// executeTool runs one call and answers the model with its result. A refusal that is not nil
+// is the answer instead, and the tool does not run. Each call carries its own refusal, since
+// two calls in one reply can share an id.
+func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requested harness.ToolRequested, refusal error) {
 	defer func() {
 		cancel()
 		a.mu.Lock()
@@ -676,12 +679,13 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	// looked up as the tools are now.
 	tool := requested.Tool
 	if tool.Name == "" {
-		tool, _ = a.offeredTool(requested.Call.Name)
+		// A tool that is not offered now is refused, so a call that reaches here without a tool
+		// or a refusal never runs.
+		var offered bool
+		if tool, offered = a.offeredTool(requested.Call.Name); !offered && refusal == nil {
+			refusal = notOffered(requested.Call.Name)
+		}
 	}
-	a.mu.Lock()
-	refusal := a.refusedCalls[requested.Call.ID]
-	delete(a.refusedCalls, requested.Call.ID)
-	a.mu.Unlock()
 	// A refused call gets a reply even when it is a press or a transfer. Those normally wait
 	// for the phone menu or the handover, and a refused one never reaches either.
 	follows := refusal != nil || a.followsTool(requested)
@@ -1021,16 +1025,6 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 	// that hung up would strand the conversation the agent is still holding history for.
 	result, err := a.options.ToolRunner.Run(ctx, call)
 	return result, false, err
-}
-
-// refuseCallLocked has the call id answered with why it was not run (executeTool), rather
-// than run. A model can ask for a tool it is not offered, which would otherwise run with no
-// approval to ask. The caller holds a.mu.
-func (a *Agent) refuseCallLocked(id string, why error) {
-	if a.refusedCalls == nil {
-		a.refusedCalls = map[string]error{}
-	}
-	a.refusedCalls[id] = why
 }
 
 // notOffered is the refusal of a call for a tool the model was not offered. It names only the

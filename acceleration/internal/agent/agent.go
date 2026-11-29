@@ -639,10 +639,9 @@ type Agent struct {
 	// nativeResponses are the native model's replies open as receiveSTS saw them, each true
 	// unless it opened while the tools were changing, when it may have been offered either
 	// set. toolsChanging is that change, from the turn boundary it waited for (quiesce) to its
-	// end (SetTools), and refusedCalls are the native calls refused for it, with why.
+	// end (SetTools).
 	nativeResponses map[string]bool
 	toolsChanging   bool
-	refusedCalls    map[string]error
 	// goodbye is the reply a native model owes after being told end_call ran.
 	goodbye *goodbye
 	// nativeRetries counts replacements across the call; swapping protects it.
@@ -3913,9 +3912,6 @@ func (a *Agent) finish(response llm.Response) {
 	currentHarness := a.harness
 	if currentHarness != nil {
 		a.pendingTools += len(calls)
-		for _, call := range unknown {
-			a.refuseCallLocked(call.ID, notOffered(call.Name))
-		}
 	}
 	// What the reply was sent after the conversation, the notes it delivered and anything it
 	// was told, is what the model read before writing it, so it joins the conversation ahead
@@ -3987,7 +3983,7 @@ func (a *Agent) finish(response llm.Response) {
 	if currentHarness != nil && len(calls) > 0 {
 		currentHarness.Requested(response.ID, calls, offered)
 		for _, call := range unknown {
-			a.startTool(harness.ToolRequested{TurnID: response.ID, Call: call})
+			a.startTool(harness.ToolRequested{TurnID: response.ID, Call: call}, notOffered(call.Name))
 		}
 	}
 	if hold {
@@ -4306,7 +4302,7 @@ func (a *Agent) consumeHarness(current *harness.Harness, drained chan struct{}) 
 		case harness.ToolRequested:
 			// Flow decisions arrive on this same event stream. A tool waiting for
 			// an external result must not prevent the caller from interrupting it.
-			a.startTool(typed)
+			a.startTool(typed, nil)
 
 		case harness.ToolDropped:
 			a.dropTool(typed.Name)
@@ -4496,8 +4492,9 @@ func (a *Agent) followUp() {
 	}
 }
 
-// startTool runs a call on a goroutine of its own, unless the agent has closed.
-func (a *Agent) startTool(requested harness.ToolRequested) {
+// startTool runs a call on a goroutine of its own, unless the agent has closed. A refusal that
+// is not nil answers the call instead of running it (executeTool).
+func (a *Agent) startTool(requested harness.ToolRequested, refusal error) {
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
@@ -4508,7 +4505,7 @@ func (a *Agent) startTool(requested harness.ToolRequested) {
 	ctx, cancel := a.prepareTool(requested)
 	goroutine.Go(a.ctx, func() {
 		defer a.running.Done()
-		a.executeTool(ctx, cancel, requested)
+		a.executeTool(ctx, cancel, requested, refusal)
 	})
 }
 
