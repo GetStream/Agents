@@ -22,11 +22,12 @@ type Answers struct {
 	admitted int
 	// reserved is how many times it was asked to reserve, granted or not.
 	reserved int
-	// stalled, while set, is what each reservation waits on before it is answered.
+	// stalled is set while Stall is active: Reserve waits for it to be closed before it answers.
 	stalled chan struct{}
 }
 
-// Stall has each reservation from now on wait to be answered until resume is called.
+// Stall makes every later Reserve block until the returned resume function is called, so a test
+// can keep a renewal waiting.
 func (a *Answers) Stall() (resume func()) {
 	stalled := make(chan struct{})
 	a.mu.Lock()
