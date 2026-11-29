@@ -352,6 +352,29 @@ func (s *MoneySuite) TestAStreamSentFasterThanRealTimeEndsNearWhatTheCreditPaysF
 	s.EqualValues(provider.frames()*1_000, s.billed(money, owner), "every second it took is billed, once")
 }
 
+func (s *MoneySuite) TestAStreamOfTheLargestFramesEndsNearWhatTheCreditPaysFor() {
+	leaseRenew = time.Hour
+	money := policytest.Start(s.T(), "sttrouter_reserve")
+	// Three minutes of audio.
+	owner := money.Owner(s.T(), 50_000)
+	provider := &lastWordsSTT{emitter: stt.NewEmitter(64)}
+	session := listening(s.T(), money, owner, provider)
+
+	// The stream socket takes frames of up to 5 MiB, so one frame can hold almost three minutes of
+	// audio at two bytes a sample.
+	frame := stt.PcmData{Samples: make([]int16, (5<<20)/2), SampleRate: stt.SampleRate, Channels: 1}
+	var refused error
+	for sent := 0; refused == nil && sent < 20; sent++ {
+		refused = session.ProcessAudio(frame, stt.Participant{})
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.Require().ErrorIs(refused, policy.ErrNoCredits)
+	// The bound is the credit, the two minutes refused before the session ends, and the frame that
+	// was on its way while they were.
+	taken := float64(provider.frames()) * frame.DurationMs() / 1_000
+	s.LessOrEqual(taken, 3*60+2*60+frame.DurationMs()/1_000, "seconds taken")
+}
+
 func (s *MoneySuite) TestTurnsSettledBetweenRenewalsAreBilledAsTheyWere() {
 	// No renewal of its own while the turns settle; the two below are called as a renewal calls them.
 	leaseRenew = time.Hour

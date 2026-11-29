@@ -116,7 +116,7 @@ func (l *Lease) keep() {
 			return
 		}
 		l.mu.Lock()
-		clear(l.used)
+		l.carryOver()
 		l.mu.Unlock()
 		// Before holding is taken: settle may wait on the stream's own lock, which is held
 		// while Move takes holding.
@@ -124,6 +124,26 @@ func (l *Lease) keep() {
 			l.settle()
 		}
 		l.renew()
+	}
+}
+
+// carryOver takes the minute this renewal holds off what the stream used, and keeps the rest for
+// the next renewal. A frame can hold several minutes of audio, so while a minute or more is left
+// the next renewal starts at once too. l.mu is held.
+func (l *Lease) carryOver() {
+	for meter, used := range l.used {
+		left := used - float64(l.minute[meter])
+		if l.minute[meter] <= 0 || left <= 0 {
+			delete(l.used, meter)
+			continue
+		}
+		l.used[meter] = left
+		if left >= float64(l.minute[meter]) {
+			select {
+			case l.early <- struct{}{}:
+			default:
+			}
+		}
 	}
 }
 

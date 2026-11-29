@@ -360,6 +360,28 @@ func (s *RefusalsSuite) TestAFrameNeverWaitsForARenewal() {
 		}
 		resume()
 		synctest.Wait()
-		s.Equal(3, gate.Reserved(), "the session opened, then the renewal under way and the one asked for during it")
+		// Each of the three minutes of audio gets a renewal of its own, though the last two arrived
+		// while the first renewal was under way.
+		s.Equal(4, gate.Reserved(), "the session opened, then one renewal for each minute")
+	})
+}
+
+func (s *RefusalsSuite) TestAFrameOfSeveralMinutesIsRenewedForEachMinute() {
+	s.asked(paidModel, nil, func(gate *gatetest.Answers, session *Session) {
+		s.Require().NoError(session.ProcessAudio(speech(150_000), stt.Participant{}))
+		synctest.Wait()
+		s.Equal(3, gate.Reserved(), "two full minutes renew at once")
+		// The half minute left over counts toward the next renewal.
+		s.streams(session, 30_000)
+		s.Equal(4, gate.Reserved())
+	})
+}
+
+func (s *RefusalsSuite) TestAFrameOfTwoMinutesEndsItWhenBothAreRefused() {
+	s.asked(paidModel, nil, func(gate *gatetest.Answers, session *Session) {
+		gate.Refuse(policy.ErrNoCredits)
+		s.Require().NoError(session.ProcessAudio(speech(120_000), stt.Participant{}))
+		synctest.Wait()
+		s.ends(session, policy.ErrNoCredits)
 	})
 }
