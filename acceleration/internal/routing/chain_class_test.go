@@ -1,0 +1,52 @@
+package routing
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+)
+
+// heldModels is a customer whose model "held" is fine, whose "unreadable" fails on the
+// deployment's side, and who has no other.
+type heldModels struct{}
+
+var errStoreDown = errors.New("store: custom model: connection refused to db.internal:5432")
+
+func (heldModels) CustomModel(_ context.Context, _, name string) (ProviderConfig, Endpoint, error) {
+	switch name {
+	case "held":
+		return ProviderConfig{Provider: CustomProvider, Model: name}, Endpoint{BaseURL: "https://models.example.com/v1", Model: name}, nil
+	case "unreadable":
+		return ProviderConfig{}, Endpoint{}, errStoreDown
+	}
+	return ProviderConfig{}, Endpoint{}, Refused(errors.New(`routing: "custom/` + name + `" is not one of this customer's models`))
+}
+
+func (s *RoutingSuite) TestAPriorityListKeepsTheClassOfEachEntrysError() {
+	registry := NewRegistry[*stubProvider]()
+	registry.Register(CustomProvider, func(spec Spec) (*stubProvider, error) { return &stubProvider{model: spec.Model}, nil })
+	router, err := New(Options[*stubProvider]{
+		Modality: LLM, Config: s.config(), Registry: registry, Models: heldModels{}, Logger: slog.New(slog.DiscardHandler),
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(router.Close)
+	start := func(providers ...string) error {
+		_, _, err := router.Select(s.ctx, Request{CustomerID: "acme", Target: providers[0], Providers: providers})
+		return err
+	}
+
+	for name, test := range map[string]struct {
+		providers []string
+		refused   bool
+	}{
+		"an entry that failed beside one that was refused": {[]string{"custom/unreadable", "custom/absent"}, false},
+		"a refused entry before one that failed":           {[]string{"custom/absent", "custom/unreadable"}, false},
+		"an entry that failed alone":                       {[]string{"custom/unreadable"}, false},
+		"every entry refused":                              {[]string{"custom/absent", "custom/missing"}, true},
+	} {
+		err := start(test.providers...)
+		s.Require().Error(err, name)
+		s.Equal(test.refused, errors.Is(err, ErrRequest), name)
+	}
+	s.NoError(start("custom/absent", "custom/held"), "a model the customer holds serves a list whose first entry is refused")
+}

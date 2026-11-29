@@ -472,6 +472,45 @@ func (s *SessionCreateSuite) TestASessionOnAModelOfTheCustomersOwnIsAnsweredByIt
 	s.Equal("https://8.8.8.8/v1 acme/tuned-27b sk-own", s.answerTo(opened.Id, "Hello?"))
 }
 
+// priorityListAgent is an agent config whose llm is first and whose llm_fallbacks follow it, so a
+// session opened on it starts a priority list.
+func (s *SessionCreateSuite) priorityListAgent(first string, fallbacks ...string) *string {
+	var created AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
+		Name: "agent-" + s.utils.uuid(), Llm: pointerTo(first), LlmFallbacks: &fallbacks,
+	}, &created))
+	return &created.Id
+}
+
+func (s *SessionCreateSuite) TestAPriorityListWhoseModelKeyFailsToOpenAnswersSomethingWentWrong() {
+	name := "broken-" + s.utils.uuid()
+	sealed, err := s.sealer.SealWithAAD("sk-own", []byte(s.utils.uuid()))
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.CustomModels.Insert(context.Background(), &store.CustomModel{
+		CustomerID: s.customerID(), Name: name, BaseURL: "https://8.8.8.8/v1", Model: "acme/tuned-27b",
+		APIKeySealed: sealed, KEKVersion: s.sealer.CurrentVersion(),
+	}))
+	request := textSession(nil)
+	request.ConfigId = s.priorityListAgent("custom/"+name, "custom/not-there-"+s.utils.uuid())
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", request)
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal(somethingWentWrong, failure, "the key's failure is the router's, and a refused entry beside it does not make it the caller's")
+}
+
+func (s *SessionCreateSuite) TestAPriorityListOfModelsTheCustomerDoesNotHoldIsRefusedWithTheirNames() {
+	first, second := "not-there-"+s.utils.uuid(), "gone-"+s.utils.uuid()
+	request := textSession(nil)
+	request.ConfigId = s.priorityListAgent("custom/"+first, "custom/"+second)
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", request)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "custom/"+first+`" is not one of this customer's models`)
+	s.Contains(failure, "custom/"+second+`" is not one of this customer's models`)
+}
+
 func (s *SessionCreateSuite) TestARoleOutsideUserAndAssistantIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", map[string]any{
 		"text": true, "incognito": true, "llm": "recites/recites-model",

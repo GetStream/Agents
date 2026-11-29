@@ -1097,7 +1097,7 @@ func (r *Router[P]) resolveChain(ctx context.Context, request Request) ([]Candid
 		if len(refusals) == 0 {
 			return nil, stack.Wrap(errors.New(message))
 		}
-		return nil, stack.Wrap(fmt.Errorf("%s: %w", message, errors.Join(refusals...)))
+		return nil, stack.Wrap(fmt.Errorf("%s: %w", message, Join(refusals...)))
 	}
 
 	demote(chain)
