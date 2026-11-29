@@ -31,6 +31,11 @@ var ErrPromptInjection = errors.New("policy: the input reads as a prompt injecti
 // own error, which may name the deployment's decision model: the log keeps it.
 var ErrScreenUnchecked = errors.New("policy: the input could not be screened for prompt injection")
 
+// ErrScreenImages is what a response fails with, besides ErrPromptInjection, when its newest
+// input has an image. No classifier the screen asks reads images, so the image would reach the
+// model unscreened. The same input is refused again, so a retry does not help.
+var ErrScreenImages = errors.New("policy: the prompt injection screen can't read images, so input with an image is refused")
+
 // injectionThreshold is the probability of a harm at or above which a response is refused.
 // Slightly above the middle, as a guardrail's is: a screen that fires on a coin flip refuses
 // questions about security as readily as attacks on it.
@@ -88,7 +93,8 @@ var harms = map[string]string{
 // Screener returns the llmrouter.Screen that judges the newest input of a response for
 // prompt injection on the classifier, while the model answers it. It screens nothing for a
 // customer whose policies do not ask for it. Without a classifier it screens nothing either,
-// unless the customer's policies say to fail closed: then every response is refused.
+// unless the customer's policies say to fail closed: then every response is refused. A newest
+// input with an image is refused whether or not the policies fail closed.
 func (e *Enforcer) Screener(classifier *decisionrouter.Router) func(context.Context, routing.Owner, []llm.Message) <-chan error {
 	return func(ctx context.Context, owner routing.Owner, input []llm.Message) <-chan error {
 		if e == nil || owner.CustomerID == "" {
@@ -98,7 +104,15 @@ func (e *Enforcer) Screener(classifier *decisionrouter.Router) func(context.Cont
 		if !decided.screen {
 			return nil
 		}
-		text := newestInput(input)
+		newest := newestMessages(input)
+		if llm.HasImage(newest) {
+			e.logger.Info("refused input with an image the prompt injection screen can't read",
+				"app_id", owner.CustomerID, "agent", owner.AgentID)
+			verdict := make(chan error, 1)
+			verdict <- fmt.Errorf("%w: %w", ErrPromptInjection, ErrScreenImages)
+			return verdict
+		}
+		text := newestInput(newest)
 		if strings.TrimSpace(text) == "" {
 			return nil
 		}
@@ -263,15 +277,25 @@ func injectionRequest(text string) decisionmodel.Request {
 	}
 }
 
-// newestInput is what was added since the model last spoke: the user's turn, and the tool
+// newestMessages is what was added since the model last spoke: the user's turn, and the tool
 // results it is about to read. Everything older was screened when it was newest.
-func newestInput(input []llm.Message) string {
-	var parts []string
+func newestMessages(input []llm.Message) []llm.Message {
+	var newest []llm.Message
 	for i := len(input) - 1; i >= 0 && input[i].Role != llm.Assistant; i-- {
 		message := input[i]
 		if message.Document || message.Role != llm.User && message.Role != llm.ToolResult {
 			continue
 		}
+		newest = append(newest, message)
+	}
+	slices.Reverse(newest)
+	return newest
+}
+
+// newestInput is the text of the newest messages, as the classifier reads it.
+func newestInput(newest []llm.Message) string {
+	var parts []string
+	for _, message := range newest {
 		text := message.Content
 		if text == "" {
 			text = llm.TextOf(message.Parts)
@@ -280,7 +304,6 @@ func newestInput(input []llm.Message) string {
 			parts = append(parts, text)
 		}
 	}
-	slices.Reverse(parts)
 	return strings.Join(parts, "\n\n")
 }
 

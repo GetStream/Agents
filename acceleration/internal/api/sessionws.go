@@ -1214,6 +1214,9 @@ func refusalText(err error) string {
 	if answer, refused := refusedRequest(err).(interface{ apiError() APIError }); refused {
 		return answer.apiError().Message
 	}
+	if errors.Is(err, policy.ErrScreenImages) {
+		return policy.ErrScreenImages.Error()
+	}
 	if errors.Is(err, policy.ErrPromptInjection) {
 		return policy.ErrPromptInjection.Error()
 	}

@@ -221,6 +221,9 @@ func failureText(err error) string {
 	if errors.Is(err, policy.ErrScreenUnchecked) {
 		return policy.ErrScreenUnchecked.Error()
 	}
+	if errors.Is(err, policy.ErrScreenImages) {
+		return policy.ErrScreenImages.Error()
+	}
 	if refusal, answered := errors.AsType[interface {
 		error
 		GetStatus() int
