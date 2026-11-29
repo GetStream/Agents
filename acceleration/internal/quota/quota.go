@@ -248,7 +248,7 @@ func bucketsFor(customerID string, caller routing.Caller, held Quota, now time.T
 		if caller.Verified {
 			limits = held.enforced(false)
 		}
-		if key := userKey(customerID, caller.UserID, now); key != "" && len(limits) > 0 {
+		if key := userKey(customerID, caller.UserID, caller.Verified, now); key != "" && len(limits) > 0 {
 			buckets = append(buckets, bucket{key: key, limits: limits})
 		}
 		// An address answers for the deployment's limits only, the guard against a backend
@@ -795,7 +795,7 @@ func customerKey(customerID, userID string, now time.Time) string {
 // deviceKeys are the buckets the deployment's default counts a device caller in.
 func deviceKeys(customerID string, caller routing.Caller, now time.Time) []string {
 	var keys []string
-	if key := userKey(customerID, caller.UserID, now); key != "" {
+	if key := userKey(customerID, caller.UserID, caller.Verified, now); key != "" {
 		keys = append(keys, key)
 	}
 	if key := addressKey(customerID, caller, now); key != "" {
@@ -804,10 +804,14 @@ func deviceKeys(customerID string, caller routing.Caller, now time.Time) []strin
 	return keys
 }
 
-// userKey is a device caller's bucket by user id.
-func userKey(customerID, userID string, now time.Time) string {
+// userKey is a device caller's bucket by user id. A name nobody vouched for counts in a bucket
+// of its own, so that whoever claims a user's id cannot spend that user's day.
+func userKey(customerID, userID string, verified bool, now time.Time) string {
 	if customerID == "" || userID == "" {
 		return ""
+	}
+	if !verified {
+		return "quota:" + day(now) + ":unverified:" + customerID + ":" + userID
 	}
 	return "quota:" + day(now) + ":user:" + customerID + ":" + userID
 }
@@ -819,7 +823,7 @@ func UserKeys(customerID, userID string, now time.Time) []string {
 	for back := retention; back >= 0; back -= 24 * time.Hour {
 		at := now.Add(-back)
 		if key := customerKey(customerID, userID, at); key != "" {
-			keys = append(keys, key, userKey(customerID, userID, at))
+			keys = append(keys, key, userKey(customerID, userID, true, at), userKey(customerID, userID, false, at))
 		}
 	}
 	return keys
