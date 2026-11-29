@@ -106,6 +106,27 @@ func (r *ChannelAccounts) GetByNumber(ctx context.Context, customerID, kind, e16
 	return account, nil
 }
 
+// GetByID finds an active channel account by its id.
+func (r *ChannelAccounts) GetByID(ctx context.Context, id string) (ChannelAccount, error) {
+	if id == "" {
+		return ChannelAccount{}, stack.Wrap(ErrUnknownChannelAccount)
+	}
+
+	var account ChannelAccount
+	err := r.store.global.NewSelect().Model(&account).
+		Where("id = ?", id).
+		Where("deleted_at IS NULL").
+		Limit(1).
+		Scan(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChannelAccount{}, stack.Wrap(ErrUnknownChannelAccount)
+	}
+	if err != nil {
+		return ChannelAccount{}, stack.Wrap(fmt.Errorf("store: channel account by id: %w", err))
+	}
+	return account, nil
+}
+
 // GetByToken finds the line a delivery is addressed to.
 func (r *ChannelAccounts) GetByToken(ctx context.Context, token string) (ChannelAccount, error) {
 	if token == "" {
