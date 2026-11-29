@@ -679,8 +679,8 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	// looked up as the tools are now.
 	tool := requested.Tool
 	if tool.Name == "" {
-		// A tool that is not offered now is refused, so a call that reaches here without a tool
-		// or a refusal never runs.
+		// A call for a tool that is not offered now is refused. It has no approval to ask without
+		// its tool, so it must not run.
 		var offered bool
 		if tool, offered = a.offeredTool(requested.Call.Name); !offered && refusal == nil {
 			refusal = notOffered(requested.Call.Name)

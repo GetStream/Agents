@@ -3893,13 +3893,12 @@ func (a *Agent) finish(response llm.Response) {
 	}
 	a.resetTurn()
 
-	// The reply's calls are checked against the tools it was offered, taken while it is still
-	// generating, when no change of tools can be under way (SetTools waits for a quiet turn),
-	// and counted pending under the lock that ends it, so a change waits for them to settle.
+	// A call for a tool the reply was not offered gets an error as its result. A call nobody
+	// answers keeps the follow-up request from going out, so the turn would never end.
 	//
-	// A call for a tool the reply was not offered is refused rather than dropped: the reply is
-	// recorded with the call on it, and until a result answers it no request follows and the
-	// turn never ends.
+	// The offered tools are read while the reply is still generating, since SetTools waits for
+	// a quiet turn. The calls are counted pending under the lock that ends the reply, so a tool
+	// change waits for them.
 	offered := a.availableTools()
 	var unknown []llm.ToolCall
 	for _, call := range calls {
