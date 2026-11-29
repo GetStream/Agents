@@ -987,6 +987,92 @@ func (s *SessionOwnershipSuite) TestTheBackfillWaitsOutARateLimitOnReadingAChann
 	s.True(s.kindRecorded(opened))
 }
 
+// customKind is what a channel records of its owner's kind, and whether it records one.
+func (s *SessionOwnershipSuite) customKind(opened Session) (any, bool) {
+	data, found := s.chat.Channel(*opened.ConversationId)
+	s.Require().True(found)
+	custom, _ := data["custom"].(map[string]any)
+	kind, recorded := custom["support_owner_kind"]
+	return kind, recorded
+}
+
+// The backfill decides a channel's kind, then waits on Stream's rate limit before it writes, and
+// the router can change the channel in that time. A channel that now records a kind, or is
+// another owner's or customer's, is left as the router wrote it; one nothing happened to is
+// stamped after the wait.
+func (s *SessionOwnershipSuite) TestTheBackfillKeepsWhatTheChannelHoldsAfterAWaitForTheWrite() {
+	const alone, recorded, noOwner, stamped = conversation.OwnerKindLeftAlone, conversation.OwnerKindRecorded,
+		conversation.OwnerKindNoOwner, conversation.OwnerKindStamped
+	for _, row := range []struct {
+		name    string
+		changed map[string]any
+		outcome conversation.OwnerKindBackfill
+		kind    any
+	}{
+		{"nothing changed", nil, stamped, string(auth.KindAuthenticated)},
+		{"a kind was recorded", map[string]any{"support_owner_kind": string(auth.KindGuest)}, recorded, string(auth.KindGuest)},
+		{"another owner", map[string]any{"support_owner_id": "somebody-else"}, alone, nil},
+		{"another customer", map[string]any{conversation.CustomerField: "somebody-elses"}, noOwner, nil},
+	} {
+		s.Run(row.name, func() {
+			s.useApp(s.data.createApp())
+			opened := s.unrecorded(1)[0]
+			id := strings.TrimPrefix(*opened.ConversationId, "agent:")
+			s.chat.RateLimit("/" + id)
+			s.T().Cleanup(func() { s.chat.LiftRateLimit("/" + id) })
+			var waited []time.Duration
+			run := s.run(true)
+			run.Sleep = func(ctx context.Context, wait time.Duration) error {
+				waited = append(waited, wait)
+				s.chat.LiftRateLimit("/" + id)
+				if row.changed == nil {
+					return nil
+				}
+				_, err := s.chat.Client.Chat().UpdateChannelPartial(ctx, "agent", id,
+					&getstream.UpdateChannelPartialRequest{Set: row.changed, Unset: []string{}})
+				return err
+			}
+
+			lines, result, err := s.walked(s.T().Context(), run)
+
+			s.Require().NoError(err)
+			s.Equal([]time.Duration{time.Minute}, waited, "the write was refused once, so the walk waited once")
+			s.Equal(map[conversation.OwnerKindBackfill]int{row.outcome: 1}, result.Counted)
+			kind, found := s.customKind(opened)
+			s.Equal(row.kind != nil, found)
+			s.Equal(row.kind, kind)
+			s.Require().Len(lines, 1)
+			if row.outcome != stamped {
+				s.Empty(lines[0].Kind, "a channel left as the router wrote it names no kind of ours")
+			}
+		})
+	}
+}
+
+// A channel that cannot be read again before the write is not written: what it holds now is not
+// known.
+func (s *SessionOwnershipSuite) TestTheBackfillDoesNotWriteWhenTheChannelCannotBeReadAgain() {
+	opened := s.unrecorded(1)[0]
+	id := strings.TrimPrefix(*opened.ConversationId, "agent:")
+	s.chat.RateLimit("/" + id)
+	s.T().Cleanup(func() { s.chat.LiftRateLimit("/" + id) })
+	run := s.run(true)
+	run.Sleep = func(context.Context, time.Duration) error {
+		s.chat.LiftRateLimit("/" + id)
+		s.chat.Fail(http.MethodPost, "/chat/channels")
+		s.T().Cleanup(func() { s.chat.Heal(http.MethodPost, "/chat/channels") })
+		return nil
+	}
+
+	lines, result, err := s.walked(s.T().Context(), run)
+
+	s.Error(err)
+	s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindFailed: 1}, result.Counted)
+	s.Equal("failed:stream_error", s.lineOf(lines, opened)[2])
+	_, recorded := s.customKind(opened)
+	s.False(recorded)
+}
+
 // A limit that does not lift stops the walk at the channel it refused, which a rerun from the
 // last one done starts with.
 func (s *SessionOwnershipSuite) TestARateLimitThatDoesNotLiftStopsTheBackfillAndARerunResumes() {
