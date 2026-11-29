@@ -682,8 +682,8 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	refusal := a.refusedCalls[requested.Call.ID]
 	delete(a.refusedCalls, requested.Call.ID)
 	a.mu.Unlock()
-	// A refused call is always answered with a reply, even one for press or a transfer, since
-	// nothing else will happen on the call for the model to wait on.
+	// A refused call gets a reply even when it is a press or a transfer. Those normally wait
+	// for the phone menu or the handover, and a refused one never reaches either.
 	follows := refusal != nil || a.followsTool(requested)
 	// ran is whether the tool was called: the router refuses some calls itself, before it.
 	// asked is whether it was answered with its approval question instead.
