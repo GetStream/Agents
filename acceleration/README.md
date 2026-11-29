@@ -332,7 +332,7 @@ A trunk made before sealing went on starts under the keyring. It moves to the ap
 first time the router opens its password: when a call comes in on it, when a number is attached
 to it, or when a number on it places a call. `router phone move-twilio --apply` moves the trunks of
 the numbers it moves too; without `--apply` it opens and counts them but moves nothing. While Cloud
-KMS is down it stays under the keyring and moves on a later use.
+KMS is down, a trunk stays under the keyring and moves on a later use.
 
 `router_sealed_kek_opens_total{record="stream_trunk"}` counts each open under the keyring, including
 the open that moves a trunk. Once every trunk in use has moved, the counter stops rising. A trunk
