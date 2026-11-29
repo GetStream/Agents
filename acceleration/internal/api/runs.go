@@ -73,8 +73,8 @@ var (
 	// errRunImageUnscreened is a run with an image in its input or a tool result while the
 	// prompt injection screen is on. The screen can't read images, so the same run is refused again.
 	errRunImageUnscreened = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection,
-		Message: "The run's input or a tool result has an image, and the prompt injection screen can't read images, " +
-			"so the agent did not answer. Send the run without images."}
+		Message: "The agent did not answer: the run's input or a tool result has an image, and the prompt_injection screen can't read images. " +
+			"Send the run without images, or turn off prompt_injection in your policy."}
 )
 
 // createRun runs an agent config on one input as a headless text session and answers with what
