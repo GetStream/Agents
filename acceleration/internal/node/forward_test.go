@@ -368,6 +368,9 @@ func (s *ForwardSuite) TestANodeBackAtAnAddressThatFailedIsReached() {
 	_, err = forwarder.Ask(s.ctx, address, request, nil)
 	s.Require().Equal(codes.Unavailable, status.Code(err), "error: %v", err)
 	failed := forwarder.peers[address]
+	// gRPC fails the call before the connection reports the failure, so it can still say
+	// Connecting here, and the next call would then reuse it. We wait for the failure first.
+	s.Eventually(func() bool { return failed.GetState() == connectivity.TransientFailure }, 5*time.Second, 10*time.Millisecond)
 
 	listener, err = net.Listen("tcp", address)
 	s.Require().NoError(err)
@@ -496,7 +499,8 @@ func (s *ForwardSuite) TestACallInFlightOutlivesTheReplacementOfItsConnection() 
 	s.Require().NoError(err)
 	_, err = forwarder.Ask(s.ctx, address, request, nil)
 	s.Require().Equal(codes.Unavailable, status.Code(err), "error: %v", err)
-	s.Require().Equal(connectivity.TransientFailure, conn.GetState())
+	// The call can fail before the connection reports the failure, so we wait for it.
+	s.Require().Eventually(func() bool { return conn.GetState() == connectivity.TransientFailure }, 5*time.Second, 10*time.Millisecond)
 	_, err = forwarder.Ask(s.ctx, address, request, nil)
 	s.Require().Equal(codes.Unavailable, status.Code(err), "error: %v", err)
 	s.Require().NotSame(conn, s.peerOf(forwarder, address), "the failed connection was not replaced")
