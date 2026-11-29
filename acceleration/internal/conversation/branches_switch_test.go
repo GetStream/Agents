@@ -828,6 +828,7 @@ func (s *BranchesSuite) TestACopySentAgainThatAnotherUserWroteIsTheirMessage() {
 	s.Equal(conversation.ResentID("sw-2", original), copied.ID)
 	s.Equal("user", copied.Role)
 	s.Equal("Rain.", copied.Text)
+	s.False(copied.StartedAt.IsZero(), "the copy keeps the time it was first written")
 	s.False(copied.Refused)
 	s.Equal(copied, out.Page.Messages[len(out.Page.Messages)-1])
 	// A person's message after the last reply is not history yet, and no turn is withheld.
