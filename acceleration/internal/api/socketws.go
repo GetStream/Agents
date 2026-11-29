@@ -200,7 +200,7 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		answer, answered := errors.AsType[APIError](refusedRequest(err))
+		answer, answered := errors.AsType[APIError](refusedRequest(refusalFor(ctx, err)))
 		// A failure that is not the caller's mistake can name where the database is. The device
 		// gets no text of it.
 		if !answered {

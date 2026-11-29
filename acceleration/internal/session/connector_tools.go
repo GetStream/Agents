@@ -98,6 +98,14 @@ const (
 	unavailableSandbox = "sandbox_unavailable"
 )
 
+// ErrConnectorSetup is a session refused for what the agent config binds: the text names a binding
+// or a connector id, which are the app's settings. An end user's device is not told it (the API
+// answers it in fixed words), and the app's backend is.
+var ErrConnectorSetup = errors.New("session: the agent config's connector bindings refuse this session")
+
+// connectorSetup marks err as ErrConnectorSetup and as ErrInvalid without changing its message.
+func connectorSetup(err error) error { return invalid(marked{err, ErrConnectorSetup}) }
+
 // unavailableWhy is each reason in words, for the error a required binding fails with.
 var unavailableWhy = map[string]string{
 	unavailableNoSelection: "the session named no connection for it in connector_bindings",
@@ -153,7 +161,7 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 	if message, ok, err := sensitive.ConfigComplaint(ctx, m.options.Store.ConnectorDefinitions, spec.CustomerID, config); err != nil {
 		return nil, nil, nil, err
 	} else if !ok {
-		return nil, nil, nil, stack.Wrap(invalid(errors.New("session: " + message)))
+		return nil, nil, nil, stack.Wrap(connectorSetup(errors.New("session: " + message)))
 	}
 	d := &dispatcher{store: m.options.Store, spec: *spec, routes: map[string]route{}, invocations: m.invocations,
 		limiter: m.options.Connectors.Limiter, slots: &m.slots, logger: m.logger,
@@ -185,7 +193,7 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 		// A required binding is used without a tool whose schema changed, as an optional one is.
 		if binding.Required && (reason != unavailableTool || !d.onlyLeftOut(binding)) {
 			d.Close()
-			return nil, nil, nil, stack.Wrap(invalid(fmt.Errorf("session: required connector %q cannot be used: %s: %s",
+			return nil, nil, nil, stack.Wrap(connectorSetup(fmt.Errorf("session: required connector %q cannot be used: %s: %s",
 				binding.Name, reason, unavailableWhy[reason])))
 		}
 		m.logger.Warn("opening the session without a connector", "connector", binding.Name, "reason", reason)
@@ -264,9 +272,9 @@ func selections(spec Spec) (map[string]string, []ConnectorUnavailable, error) {
 			}
 			dropped = append(dropped, ConnectorUnavailable{Name: selection.Name, ConnectorID: connectorID, Reason: unavailableDropped})
 		case index >= 0:
-			return nil, nil, stack.Wrap(invalid(fmt.Errorf("session: connector %q has the agent config's fixed connection, which a session cannot replace", selection.Name)))
+			return nil, nil, stack.Wrap(connectorSetup(fmt.Errorf("session: connector %q has the agent config's fixed connection, which a session cannot replace", selection.Name)))
 		default:
-			return nil, nil, stack.Wrap(invalid(fmt.Errorf("session: the agent config has no connector binding %q to choose a connection for", selection.Name)))
+			return nil, nil, stack.Wrap(connectorSetup(fmt.Errorf("session: the agent config has no connector binding %q to choose a connection for", selection.Name)))
 		}
 	}
 	return selected, dropped, nil

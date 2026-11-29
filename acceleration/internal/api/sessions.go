@@ -227,7 +227,7 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	}
 	if err != nil {
 		s.logNotConfigured(ctx, customerID, err)
-		return nil, refusedRequest(err)
+		return nil, refusedRequest(refusalFor(ctx, err))
 	}
 	return &forkSessionResponse{Body: sessionOf(ctx, created)}, nil
 }
@@ -762,7 +762,7 @@ func (s *Server) carryOn(ctx context.Context, id string, refuse func(error) erro
 		return nil, nil, err
 	}
 	if err != nil {
-		return nil, nil, refuse(err)
+		return nil, nil, refuse(refusalFor(ctx, err))
 	}
 	events, detach := reopened.Watch()
 	return reopened, func() { go holdUntilAnswered(reopened, events, detach) }, nil

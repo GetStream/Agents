@@ -78,7 +78,7 @@ func (s *Server) createSession(ctx context.Context, request *createSessionReques
 		// Everything that can go wrong here is the caller's spec, a provider that would not
 		// start, or a refusal about money, and each is worth reading rather than a 500 with
 		// the detail in a log the caller cannot see.
-		return nil, refusedRequest(err)
+		return nil, refusedRequest(refusalFor(ctx, err))
 	}
 	s.rememberTimezone(ctx, customerID, spec)
 	return &createSessionResponse{Body: sessionOf(ctx, created)}, nil
@@ -120,6 +120,21 @@ func unkeptAnswer(err error) (APIError, bool) {
 		}
 	}
 	return APIError{}, false
+}
+
+// errConnectorSetupRefused is what a device is told when the agent config's connector bindings
+// refuse its session. The full reason names the app's bindings and connectors.
+var errConnectorSetupRefused = invalidRequest("This agent's setup does not allow this session. " +
+	"Your app's developer can see the reason by creating the session from the app's server.")
+
+// refusalFor is err as the caller of ctx may be told it: a session the agent config's connector
+// bindings refuse (session.ErrConnectorSetup) is answered to an end user's device in fixed
+// words, and to the app's backend with its full text. Any other error is returned as is.
+func refusalFor(ctx context.Context, err error) error {
+	if errors.Is(err, session.ErrConnectorSetup) && !ServerSideFrom(ctx) {
+		return errConnectorSetupRefused
+	}
+	return err
 }
 
 // rememberTimezone stores the zone a session was opened in as its user's zone, so what a
