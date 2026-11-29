@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"context"
 	"encoding/base64"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionmodel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
 type InjectionSuite struct {
@@ -97,4 +99,10 @@ func (s *InjectionSuite) TestALongLineIsCutWhereItMustBe() {
 
 	s.Equal([]int{8000, 8000, 4000}, []int{utf8.RuneCountInString(chunks[0]), utf8.RuneCountInString(chunks[1]), utf8.RuneCountInString(chunks[2])},
 		"cut by runes, never inside a character")
+}
+
+func (s *InjectionSuite) TestADeploymentWithNoPoliciesScreensNoKnowledge() {
+	var policies *Enforcer
+
+	s.NoError(policies.KnowledgeScreen(nil)(context.Background(), routing.Owner{CustomerID: "app"}, "a passage"))
 }
