@@ -485,6 +485,9 @@ func (s *ForwardSuite) TestACallInFlightOutlivesTheReplacementOfItsConnection() 
 		s.FailNow("the first call never arrived")
 	}
 	conn := s.peerOf(forwarder, address)
+	// gRPC lets the first call through before the connection reports Ready, so it can still say
+	// Connecting here. We wait for Ready, since only the node going away should move it off Ready.
+	s.Eventually(func() bool { return conn.GetState() == connectivity.Ready }, 5*time.Second, 10*time.Millisecond)
 
 	// GracefulStop closes the listener, sends GOAWAY and waits for the slow call.
 	go server.GracefulStop()
