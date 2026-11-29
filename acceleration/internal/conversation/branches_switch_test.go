@@ -773,3 +773,48 @@ func (s *BranchesSuite) TestAnEditRetriedWhoseCheckOfTheChannelFailsKeepsItsCopi
 	_, journaled := s.branches.row("sw-1")
 	s.True(journaled)
 }
+
+// activatedWithReplyBy activates a branch whose held reply was written by author and carries the
+// command id "unheld-command", which no message of the channel's ledger holds.
+func (s *BranchesSuite) activatedWithReplyBy(author string) (receipt conversation.CommandReceipt, original string) {
+	_, second := s.twoTurns()
+	_, err := s.conv.Rewind(s.ctx, edit("sw-1", second))
+	s.Require().NoError(err)
+	edited := s.answered(turn("resp-3", "resp-1"), "ask-2b", "And on Sunday?", "Sun.")
+	s.Require().NoError(s.conv.FinishSwitch(s.ctx, "sw-1"))
+	chosen, err := s.branches.Select(s.ctx, "customer", s.session, []string{"resp-2"})
+	s.Require().NoError(err)
+	for i, held := range chosen {
+		if held.OriginalMessageID != second.AssistantMessageID {
+			continue
+		}
+		chosen[i].AuthorID = author
+		runtime := held.Message["custom"].(map[string]any)["support_runtime"].(map[string]any)
+		runtime["command_id"], runtime["question_id"] = "unheld-command", "unheld-command"
+	}
+
+	_, err = s.conv.Activate(s.ctx, conversation.RewindTarget{SwitchID: "sw-2", TargetResponseID: "resp-2",
+		MessageID: edited.UserMessageID, Inclusive: true}, chosen)
+
+	s.Require().NoError(err)
+	receipt, err = s.conv.Command("unheld-command")
+	if err != nil {
+		s.ErrorIs(err, conversation.ErrCommandNotFound)
+	}
+	return receipt, second.AssistantMessageID
+}
+
+// Anybody in the channel can write a message that carries the agent's fields, so a copy sent
+// again is read as a reply only when the agent wrote it.
+func (s *BranchesSuite) TestACopySentAgainThatAnotherUserWroteAddsNoCommand() {
+	receipt, _ := s.activatedWithReplyBy("member")
+
+	s.Empty(receipt.CommandID, "the member's copy is no command of the ledger")
+}
+
+func (s *BranchesSuite) TestACopySentAgainThatTheAgentWroteAddsItsCommand() {
+	receipt, original := s.activatedWithReplyBy("agent")
+
+	s.Equal("unheld-command", receipt.CommandID)
+	s.Equal(conversation.ResentID("sw-2", original), receipt.AssistantMessageID)
+}

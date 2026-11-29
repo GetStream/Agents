@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
@@ -659,10 +660,14 @@ func (c *Conversation) readUpTo(ctx context.Context, client *getstream.Stream, b
 }
 
 // resent takes the commands of messages sent again into the ledger, so a retry of one is
-// known as it is after a reopen.
+// known as it is after a reopen. A message is read for its agent fields only when the agent wrote
+// it, as after a reopen, since anybody in the channel can write a message that carries them.
 func (c *Conversation) resent(messages []Message) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	messages = slices.DeleteFunc(slices.Clone(messages), func(m Message) bool {
+		return !readsAsWritten(c.data.CID, c.data.Agent, m.authorID, m.Role)
+	})
 	if c.data.Commands == nil {
 		c.data.Commands = map[string]commandRecord{}
 	}
