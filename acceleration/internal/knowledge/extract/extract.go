@@ -195,8 +195,9 @@ func fail(reason Reason, format Format, err error) error {
 	return stack.Wrap(&Error{Reason: reason, Format: format, Err: err})
 }
 
-// unreadable is err from reading a file's content: the deadline when reading was stopped
-// by it, and otherwise a file that is corrupt.
+// unreadable turns an error from reading a file's content into an extract error: the deadline
+// when reading was stopped by it, TooLarge when the file went past a limit such as nesting,
+// and Corrupt otherwise.
 func unreadable(ctx context.Context, format Format, err error) error {
 	if ctx.Err() != nil {
 		return stack.Wrap(fmt.Errorf("extract: read the %s: %w", format, ctx.Err()))
@@ -204,8 +205,8 @@ func unreadable(ctx context.Context, format Format, err error) error {
 	return xmlFailure(format, err)
 }
 
-// xmlFailure is err from reading the XML of a Word or OpenDocument file: a file that is too
-// large when the XML is nested too deep, and otherwise a file that is corrupt.
+// xmlFailure turns an error from reading the XML of a file into an extract error: TooLarge when
+// the XML is nested too deep, Corrupt otherwise.
 func xmlFailure(format Format, err error) error {
 	var over overLimit
 	if errors.As(err, &over) {

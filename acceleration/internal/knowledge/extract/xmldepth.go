@@ -30,9 +30,9 @@ func (n *nesting) leave() {
 	n.depth--
 }
 
-// depthTokens hands the raw tokens of a part to a decoder and stops at the first element nested
-// deeper than maxXMLDepth. It reads raw tokens, so the only stack of open elements is the decoder's,
-// and that stack never grows past the limit.
+// depthTokens counts the nesting of a part before the XML decoder sees it, and stops at the first
+// element nested deeper than maxXMLDepth. It reads raw tokens, which keep no stack of open
+// elements, so no stack grows past the limit.
 type depthTokens struct {
 	raw *xml.Decoder
 	nesting

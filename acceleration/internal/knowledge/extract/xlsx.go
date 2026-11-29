@@ -52,7 +52,7 @@ const maxWorkbookText = 2 * maxUnzipped
 // that grows with the square of its length for each cell it is on.
 const maxFormatCode = 255
 
-// maxXMLDepth is the deepest an element of a workbook part may be nested. encoding/xml keeps every
+// maxXMLDepth is the deepest an element of a workbook, Word or OpenDocument part may be nested. encoding/xml keeps every
 // element that is still open, so a part nested deep enough holds far more memory than it is long.
 // 256 is libxml2's default limit (xmlParserMaxDepth), set for the same reason.
 const maxXMLDepth = 256
@@ -386,8 +386,9 @@ func (c *cellCount) part(file *zip.File, counts *tally, read func(*xml.Decoder) 
 	return tokens.err
 }
 
-// overLimit is a workbook past one of the limits the count checks: its size, elements, nesting,
-// runs, or the length or attributes of a tag.
+// overLimit is a document past one of the limits the count checks: its size, elements, nesting,
+// runs, or the length or attributes of a tag. Workbooks reach all of them, Word and OpenDocument
+// files only the nesting.
 type overLimit struct{ error }
 
 // limitedTokens hands a part's tokens to the decoder and stops after the first element that passes
