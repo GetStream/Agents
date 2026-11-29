@@ -326,8 +326,17 @@ it hands to the vendor that sends the number's calls. With `ROUTER_AUTH_APP_KEYS
 trunk's password is sealed under the app's data key, or under the keyring while Cloud KMS is down.
 An incoming call opens the password under whichever key sealed it. If Cloud KMS cannot unwrap the
 app's data key for a call, the router hangs up that call and logs `could not find its trunk`. The
-next call asks Cloud KMS again. Trunks made before sealing went on stay under the keyring, and
-`router_sealed_kek_opens_total{record="stream_trunk"}` counts their opens. This query counts them:
+next call asks Cloud KMS again.
+
+A trunk made before sealing went on starts under the keyring. It moves to the app's data key the
+first time the router opens its password: when a call comes in on it, when a number is attached
+to it, or when a number on it places a call. While Cloud KMS is down it stays under the keyring
+and moves on a later use.
+
+`router_sealed_kek_opens_total{record="stream_trunk"}` counts each open under the keyring, the
+one that moves a trunk included. Once every trunk in use has moved, its rate drops to zero. A
+trunk nobody used since sealing went on is not counted and is still under the keyring. This
+query counts every trunk still under the keyring:
 
 ```sql
 SELECT count(*) FROM stream_trunks
