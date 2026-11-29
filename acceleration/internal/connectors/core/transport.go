@@ -299,11 +299,14 @@ func unjudged(ctx context.Context) bool {
 
 // resolve asks the Resolver for the request's credential. When refused is set, the provider rejected
 // that credential, so the Resolver must return a newer one. A key fault is returned without its cause,
-// because the error goes back to whoever sent the request.
+// because the error goes back to whoever sent the request. Any error is a ResolveError.
 func (c *credentialed) resolve(request *http.Request, refused *AccessCredential) (AccessCredential, error) {
 	deadline, _ := request.Context().Deadline()
 	credential, err := c.resolver.Resolve(request.Context(), c.ref, CredentialRequest{Deadline: deadline, Refused: refused})
-	return credential, KeyFault(err)
+	if err != nil {
+		return credential, &ResolveError{Err: KeyFault(err)}
+	}
+	return credential, nil
 }
 
 // invalidate tells the Resolver the provider refused credential, and answers with response.

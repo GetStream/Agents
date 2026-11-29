@@ -3,10 +3,13 @@ package api
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/resolver"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -35,5 +38,32 @@ func (s *CredentialAdviceSuite) TestOnlyAReconnectOrALaterRenewalIsKeptAsTheAnsw
 	}
 	for name, c := range cases {
 		s.Equal(c.advice, credentialAdvice(c.err), name)
+	}
+}
+
+// Defect: a store error the transport met getting a request's credential is answered as an
+// unreachable provider, since the request's *url.Error around it is a net.Error; or a provider's
+// own failure, or a store the router could not reach, is taken for a fault of the router's.
+func (s *CredentialAdviceSuite) TestARouterFaultIsTheResolversWhereverItWasMet() {
+	missing := fmt.Errorf("%w: connector revision 99", store.ErrNoConnectorDefinition)
+	unreached := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	sent := func(err error) error {
+		return fmt.Errorf("mcp: connect to x: %w", &url.Error{Op: "Post", URL: "https://x/mcp", Err: err})
+	}
+	cases := map[string]struct {
+		err          error
+		fromResolver bool
+		fault        bool
+	}{
+		"a store error before any request":     {missing, true, true},
+		"a store error while listing":          {sent(&core.ResolveError{Err: missing}), false, true},
+		"a store not reached before a request": {unreached, true, false},
+		"a store not reached while listing":    {sent(&core.ResolveError{Err: unreached}), false, false},
+		"a reconnect while listing":            {sent(&core.ResolveError{Err: fmt.Errorf("%w: it is revoked", resolver.ErrNotConnected)}), false, false},
+		"a provider not reached":               {sent(unreached), false, false},
+		"a provider's answer":                  {errors.New(`calling "initialize": Service Unavailable`), false, false},
+	}
+	for name, c := range cases {
+		s.Equal(c.fault, routerFault(c.err, c.fromResolver), name)
 	}
 }

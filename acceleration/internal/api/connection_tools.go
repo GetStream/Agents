@@ -806,21 +806,34 @@ func (s *Server) validationAfter(ctx context.Context, connection store.Connector
 		}
 		return &validationResponse{Body: validation}, nil
 	}
+	// A fault of the router's own, such as a store error, is nothing the caller can act on, and its
+	// text names tables and keys, so the answer is a fixed sentence and the request log has the cause.
+	if routerFault(cause, fromResolver) {
+		recordFailure(ctx, cause, stack.Trace(cause))
+		return failed(now, connectionFault), nil
+	}
 	// A provider the router could not reach is kept as a fixed reason, since the error names
 	// hosts and addresses, the router's own among them; the request log has it.
 	if _, unreached := errors.AsType[net.Error](cause); unreached {
 		recordFailure(ctx, cause, stack.Trace(cause))
 		return failed(now, providerUnreachable), nil
 	}
-	// A fault of the router's own, such as a store error, is nothing the caller can act on, and its
-	// text names tables and keys, so the answer is a fixed sentence and the request log has the cause.
-	if fromResolver && !credentialAdvice(cause) {
-		recordFailure(ctx, cause, stack.Trace(cause))
-		return failed(now, connectionFault), nil
-	}
 	// The error says what failed and where, never a credential: the transport applies those
 	// below everything that writes an error (core AGENTS.md, «Secrets never print»).
 	return failed(now, cause.Error()), nil
+}
+
+// routerFault says whether cause is a resolver's error the caller cannot act on. fromResolver
+// says it came from getting the credential before any request. The transport also gets the
+// credential of each request a source sends, and the request's error wraps that error in a
+// *url.Error, which is a net.Error; so the core.ResolveError inside is judged as a resolver's.
+// A resolver's net.Error, such as a store that could not be reached, is not one.
+func routerFault(cause error, fromResolver bool) bool {
+	if resolved, ok := errors.AsType[*core.ResolveError](cause); ok {
+		cause, fromResolver = resolved.Err, true
+	}
+	_, unreached := errors.AsType[net.Error](cause)
+	return fromResolver && !unreached && !credentialAdvice(cause)
 }
 
 // credentialAdvice says whether a resolver's error tells the caller something to act on: the
