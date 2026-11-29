@@ -159,6 +159,51 @@ func (s *AgentSuite) TestALookupLeavesOutAPassageTheScreenRefusedAndSaysSo() {
 	s.Contains(ran.Result, "The prompt injection screen withheld one passage that matched.")
 }
 
+func (s *AgentSuite) TestALookupWithholdsAPassageTheScreenRefusedForItsText() {
+	s.reads(
+		knowledge.Document{Text: "Delivery is free over $50.", Source: "shipping.md"},
+		knowledge.Document{Text: "Returns are accepted within 30 days.", Source: "returns.md"},
+	)
+	s.screensKnowledge = refusesPassages("Returns are accepted")
+	s.join(false)
+	s.model.reply = []string{"Let me check that."}
+	s.asksFor("lookup", `{"query":"what does delivery cost"}`)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "how much is delivery")
+
+	ran := s.awaitToolRan()
+	s.NoError(ran.Err)
+	s.Contains(ran.Result, "Delivery is free over $50.")
+	s.NotContains(ran.Result, "returns.md", "the screen reads the passage's text, not only its source")
+	s.Contains(ran.Result, "The prompt injection screen withheld one passage that matched.")
+}
+
+func (s *AgentSuite) TestThePassageScreenIsAskedAsTheAgentsApp() {
+	s.reads(knowledge.Document{Text: "Delivery is free over $50.", Source: "shipping.md"})
+	var mu sync.Mutex
+	var asked []string
+	s.screensKnowledge = func(_ context.Context, owner routing.Owner, _ string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, owner.CustomerID)
+		return nil
+	}
+	s.join(false)
+	s.model.reply = []string{"Let me check that."}
+	s.asksFor("lookup", `{"query":"what does delivery cost"}`)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "how much is delivery")
+
+	s.NoError(s.awaitToolRan().Err)
+	mu.Lock()
+	defer mu.Unlock()
+	s.Equal([]string{"acme"}, asked, "the app's id decides whose policy screens the passage")
+}
+
 func (s *AgentSuite) TestALookupWhoseEveryPassageWasRefusedSaysHowMany() {
 	s.reads(
 		knowledge.Document{Text: "Returns are accepted within 30 days.", Source: "planted.md"},
