@@ -116,3 +116,40 @@ func (s *SessionConnectorsSuite) TestACarriedOnChatTheConfigNowRefusesIsAnswered
 		})
 	}
 }
+
+// TestASocketStartRefusedByTheConfigsConnectorBindingsIsAnsweredAsASessionIs: the start frame
+// carries createSession's body, so its refusal frame says what createSession answers.
+func (s *SessionConnectorsSuite) TestASocketStartRefusedByTheConfigsConnectorBindingsIsAnsweredAsASessionIs() {
+	connector := s.connector()
+	_, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "session", "", echo, true))
+	start := map[string]any{"type": "start", "sample_rate": 24_000, "session": map[string]any{"config_id": config}}
+
+	asDevice := s.client.opens("/v1/agents/socket")
+	s.Require().NoError(asDevice.WriteJSON(start))
+	device := s.await(asDevice, "error")
+	asBackend := s.serverClient.actingFor(s.client).opens("/v1/agents/socket")
+	s.Require().NoError(asBackend.WriteJSON(start))
+	backend := s.await(asBackend, "error")
+
+	s.Equal(deviceSetupRefusal, device["error"])
+	s.Equal(`session: required connector "crm" cannot be used: no_selection: `+
+		`the session named no connection for it in connector_bindings`, backend["error"])
+	s.Equal(backend["code"], device["code"])
+	s.Equal(backend["error_type"], device["error_type"])
+}
+
+// TestADeviceStillReadsTheRefusalOfItsOwnConnectorSelections: choosing one binding's connection
+// twice is a mistake in what the device sent, not in the config, so the device is told as before.
+func (s *SessionConnectorsSuite) TestADeviceStillReadsTheRefusalOfItsOwnConnectorSelections() {
+	connector := s.connector()
+	mine, echo := s.connection(s.client, connector)
+	config := s.config(s.binding("crm", connector, "session", "", echo))
+	twice := []SessionConnectorBinding{{Name: "crm", ConnectionId: mine}, {Name: "crm", ConnectionId: mine}}
+
+	status, failure := s.client.failure(http.MethodPost, "/v1/agents/sessions",
+		CreateSessionRequest{ConfigId: &config, ConnectorBindings: &twice})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(`session: connector "crm" is chosen twice`, failure)
+}
