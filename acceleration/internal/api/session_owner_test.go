@@ -170,6 +170,19 @@ func (s *SessionOwnershipSuite) TestAnotherUsersReopenOfAnEndedConversationIsAnU
 	s.assertUnknownSession(status, body)
 }
 
+// A conversation id that no conversation has is answered as somebody else's is, so the answer
+// does not tell a stranger which conversations exist.
+func (s *SessionOwnershipSuite) TestAConversationIdNobodyHoldsIsAnUnknownSession() {
+	for _, cid := range []string{"agent:" + s.utils.uuid(), "agent:support-" + s.utils.uuid()} {
+		reopen := textSession(nil)
+		reopen.LegacyConversationId = &cid
+
+		status, body := s.data.createUser().call(http.MethodPost, "/v1/agents/sessions", reopen)
+
+		s.assertUnknownSession(status, body)
+	}
+}
+
 // The owner is still told that another session holds the conversation open, since they are
 // the one who can end it.
 func (s *SessionOwnershipSuite) TestReopeningYourOwnWatchedConversationIsAConflict() {

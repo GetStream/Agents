@@ -265,6 +265,20 @@ func (s *SocketSessionSuite) TestAStartFrameForAnotherUsersConversationIsAnUnkno
 	s.True(s.manager.Running(s.customerID(), opened.Id))
 }
 
+// A start frame naming a conversation id that no conversation has gets the same answer as one
+// naming another user's conversation.
+func (s *SocketSessionSuite) TestAStartFrameForAConversationNobodyHoldsIsAnUnknownSession() {
+	connection := s.serverClient.actingFor(s.data.createUser()).opens("/v1/agents/socket")
+	defer func() { _ = connection.Close() }()
+	s.Require().NoError(connection.WriteJSON(map[string]any{
+		"type": "start", "session": map[string]any{"conversation_id": "agent:" + s.utils.uuid()},
+	}))
+	refused := s.readFrame(connection)
+
+	s.Equal("error", refused["type"], "the socket answered %v", refused)
+	s.Equal("no such session", refused["error"])
+}
+
 // The router's credentials act as whoever a session names the agent, so neither createSession
 // nor the socket lets a device name another user, an agent id or a display name for it.
 func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAnotherAgentIdentity() {

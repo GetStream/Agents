@@ -851,6 +851,11 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		}
 	}
 	page, err := s.readPage(ctx, client, customer, agentID, cid, "", caller, nil, nil, data, voiceAgent)
+	// Chat answers 400 or 404 for a channel it does not have, as in history. That caller gets
+	// the same refusal as one who names somebody else's conversation, so the two look alike.
+	if refused, ok := errors.AsType[*getstream.StreamError](err); ok && !fresh && (refused.StatusCode == http.StatusBadRequest || refused.StatusCode == http.StatusNotFound) {
+		return nil, nil, false, stack.Wrap(notYours("invalid conversation channel"))
+	}
 	if err != nil {
 		return nil, nil, false, stack.Wrap(err)
 	}

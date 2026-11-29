@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -1623,4 +1624,43 @@ func TestACallerWithNoUserIsToldASharedConversationIsNotTheirs(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrNotYours)
 	require.NotErrorIs(t, err, ErrAlreadyOpen)
+}
+
+// Chat answers a query of a channel it does not have with 400 or 404. Naming such a channel is
+// answered as naming somebody else's conversation. Any other Chat failure, and a refused create
+// of a new conversation, are left as they are.
+func TestAConversationChatDoesNotHaveIsNotYours(t *testing.T) {
+	cases := []struct {
+		name, cid string
+		status    int
+		notYours  bool
+	}{
+		{"named, 400", "agent:support-nobody", http.StatusBadRequest, true},
+		{"named, 404", "agent:support-nobody", http.StatusNotFound, true},
+		{"named, 500", "agent:support-nobody", http.StatusInternalServerError, false},
+		{"new, 400", "", http.StatusBadRequest, false},
+	}
+	for _, c := range cases {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if !strings.HasSuffix(r.URL.Path, "/query") {
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			w.WriteHeader(c.status)
+			_, _ = fmt.Fprintf(w, `{"code":16,"message":"refused","StatusCode":%d}`, c.status)
+		}))
+		t.Cleanup(server.Close)
+		client, err := getstream.NewClient(rand.Text(), "secret", getstream.WithBaseUrl(server.URL))
+		require.NoError(t, err)
+		s := NewForChat(client)
+		t.Cleanup(s.Close)
+
+		_, _, _, err = s.OpenForCaller(WithCallerKind(t.Context(), auth.KindAuthenticated), "customer", "agent", c.cid, "alice")
+
+		require.Equal(t, c.notYours, errors.Is(err, ErrNotYours), "%s: %v", c.name, err)
+		if !c.notYours {
+			require.ErrorContains(t, err, "refused", "%s: Chat's own failure", c.name)
+		}
+	}
 }
