@@ -366,6 +366,22 @@ func (s *RefusalsSuite) TestAFrameNeverWaitsForARenewal() {
 	})
 }
 
+func (s *RefusalsSuite) TestAudioTakenDuringARenewalCountsTowardTheNext() {
+	s.asked(paidModel, nil, func(gate *gatetest.Answers, session *Session) {
+		resume := gate.Stall()
+		// The first minute starts a renewal that waits on the gate.
+		s.streams(session, 60_000)
+		// Less than a minute arrives while it is under way.
+		s.streams(session, 59_000)
+		resume()
+		s.streams(session, 0)
+		s.Require().Equal(2, gate.Reserved())
+		// One more second makes a minute since that renewal started.
+		s.streams(session, 1_000)
+		s.Equal(3, gate.Reserved(), "the audio taken during the renewal counts toward the next")
+	})
+}
+
 func (s *RefusalsSuite) TestAFrameOfSeveralMinutesIsRenewedForEachMinute() {
 	s.asked(paidModel, nil, func(gate *gatetest.Answers, session *Session) {
 		s.Require().NoError(session.ProcessAudio(speech(150_000), stt.Participant{}))
