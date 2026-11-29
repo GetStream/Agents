@@ -370,6 +370,14 @@ func (m *stubMemory) ForgetRun(_ context.Context, _, runID string) (memory.Bille
 	return memory.Billed{Requests: 1}, nil
 }
 
+func (m *stubMemory) MoveUser(context.Context, string, string, string, func(context.Context) error) (memory.Moved, error) {
+	return memory.Moved{}, nil
+}
+
+func (m *stubMemory) DeleteMemories(context.Context, string, []string) (memory.Billed, error) {
+	return memory.Billed{}, nil
+}
+
 func (m *stubMemory) Provider() string { return "stub" }
 func (m *stubMemory) Close() error     { return nil }
 
@@ -2238,7 +2246,7 @@ func (s *SessionSuite) TestAToolsPictureIsShownToAModelThatSeesWithItsReplyAlone
 func (s *SessionSuite) TestImagesAreRefusedWhenNeitherASkillNorTheModelCanSeeThem() {
 	s.manages()
 	created := s.joins(Spec{})
-	_, err := created.Respond(s.ctx, "what is this", []llm.ImagePart{{MIME: "image/jpeg", Data: []byte{1, 2, 3}}}, options.LLM{})
+	_, err := created.Respond(s.ctx, "what is this", []llm.ImagePart{{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff}}}, options.LLM{})
 	s.ErrorIs(err, agent.ErrCannotSeeImages)
 }
 
