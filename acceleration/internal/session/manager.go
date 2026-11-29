@@ -976,6 +976,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			Memory:             remembering,
 			Knowledge:          m.options.Knowledge,
 			KnowledgeNamespace: spec.KnowledgeNamespace,
+			ScreenKnowledge:    m.options.Policies.KnowledgeScreen(m.options.Classifier),
 			Search:             m.options.Search,
 			SearchTarget:       spec.SearchTarget,
 			Draws:              m.drawer(spec, conv),

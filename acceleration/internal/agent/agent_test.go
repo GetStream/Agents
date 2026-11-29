@@ -1028,6 +1028,8 @@ type AgentSuite struct {
 	// base, and namespace is which one it reads.
 	knows     *stubKnowledge
 	namespace string
+	// screensKnowledge is the agent's ScreenKnowledge. Nil screens nothing.
+	screensKnowledge func(ctx context.Context, owner routing.Owner, passage string) error
 	// finds is what the agent may find out about now, when a test gives it a search
 	// provider.
 	finds *stubSearch
@@ -1101,6 +1103,7 @@ func (s *AgentSuite) SetupTest() {
 	s.incognito = false
 	s.knows = nil
 	s.namespace = ""
+	s.screensKnowledge = nil
 	s.finds = nil
 	s.drawings = nil
 	s.attribution = routing.Attribution{}
@@ -1258,6 +1261,7 @@ func (s *AgentSuite) joinText() {
 		LLMTarget:          "en-low-latency",
 		Knowledge:          reading,
 		KnowledgeNamespace: s.namespace,
+		ScreenKnowledge:    s.screensKnowledge,
 		Guardrail:          s.screening(),
 		Logger:             logger,
 
@@ -1451,6 +1455,7 @@ func (s *AgentSuite) joinWithVoice(streamingVoice bool, wrapVoice func(*stubTTS)
 		Memory:             remembering,
 		Knowledge:          reading,
 		KnowledgeNamespace: s.namespace,
+		ScreenKnowledge:    s.screensKnowledge,
 		Search:             finding,
 		SearchTarget:       searchTarget,
 		Guardrail:          s.screening(),

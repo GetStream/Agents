@@ -45,7 +45,9 @@ class Policy:
                 - the user's turn and any tool results - goes to a decision model beside the model call, so it adds nothing to
                 time to first token. The end of the response is held until the verdict, and a response whose input reads as an
                 injection fails with prompt_injection before its tool calls can be acted on. The screen can't read images, so a
-                response whose newest input has an image fails with prompt_injection too.
+                response whose newest input has an image fails with prompt_injection too. Each passage a knowledge lookup finds
+                is screened before the model reads it, and a passage that reads as an injection is left out of the lookup's
+                answer.
             quota (Quota | Unset): What one end user may spend in a UTC day. Each number is the first set of the user's own
                 (/v1/policies/users/{user_id}), the app's, the organization's and the router's default. A quota set here counts
                 everything recorded with the user: what their devices ask for and what the app's backend asks for in their name.

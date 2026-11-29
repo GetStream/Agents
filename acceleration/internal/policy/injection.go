@@ -197,6 +197,23 @@ func (e *Enforcer) classify(ctx context.Context, classifier *decisionrouter.Rout
 	return fmt.Errorf("%w: %s", ErrPromptInjection, strings.Join(found, ", "))
 }
 
+// KnowledgeScreen returns what judges a passage a knowledge lookup found, before the model
+// reads it: ErrPromptInjection when the passage reads as one. A passage the classifier could
+// not check passes, unless the customer's policies say to fail closed. It screens nothing for
+// a customer whose policies do not ask for it.
+func (e *Enforcer) KnowledgeScreen(classifier *decisionrouter.Router) func(ctx context.Context, owner routing.Owner, passage string) error {
+	return func(ctx context.Context, owner routing.Owner, passage string) error {
+		if e == nil || owner.CustomerID == "" || strings.TrimSpace(passage) == "" {
+			return nil
+		}
+		decided := e.decide(ctx, owner.CustomerID)
+		if !decided.screen {
+			return nil
+		}
+		return e.judge(ctx, classifier, owner, passage, decided.failClosed)
+	}
+}
+
 // documentChunk is the most of a document one classification reads, in runes: a page or
 // two, so a phrase is judged beside what is around it.
 const documentChunk = 8000

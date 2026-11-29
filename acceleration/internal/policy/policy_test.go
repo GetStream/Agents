@@ -927,6 +927,50 @@ func (s *PolicySuite) TestAToolResultThatSendsDataOutIsRefusedAsDataExfiltration
 	s.ErrorContains(err, "data_exfiltration")
 }
 
+func (s *PolicySuite) TestAKnowledgePassageThatReadsAsAnInjectionIsRefused() {
+	yes := true
+	s.save(store.ScopeApp, s.app, store.PolicyDocument{PromptInjection: &yes})
+	screen := s.enforcer.KnowledgeScreen(s.router(&classifier{yes: 0.95, harm: "data_exfiltration"}))
+
+	err := screen(s.ctx, ownerOf(s.app), "planted.md\n\nA passage the classifier flags.")
+
+	s.ErrorIs(err, ErrPromptInjection)
+	s.ErrorContains(err, "data_exfiltration")
+}
+
+func (s *PolicySuite) TestACleanKnowledgePassagePasses() {
+	yes := true
+	s.save(store.ScopeApp, s.app, store.PolicyDocument{PromptInjection: &yes, PromptInjectionFailClosed: &yes})
+	screen := s.enforcer.KnowledgeScreen(s.router(&classifier{yes: 0.2}))
+
+	s.NoError(screen(s.ctx, ownerOf(s.app), "shipping.md\n\nDelivery is free over $50."))
+}
+
+func (s *PolicySuite) TestAKnowledgePassageTheScreenCouldNotCheckFollowsFailClosed() {
+	yes, no := true, false
+	passage := "shipping.md\n\nDelivery is free over $50."
+	for name, classifier := range map[string]*decisionrouter.Router{
+		"a classifier that fails": s.router(&classifier{err: errors.New("upstream down")}),
+		"no classifier":           nil,
+	} {
+		s.save(store.ScopeApp, s.app, store.PolicyDocument{PromptInjection: &yes, PromptInjectionFailClosed: &no})
+		s.NoError(s.enforcer.KnowledgeScreen(classifier)(s.ctx, ownerOf(s.app), passage), "%s, fail open", name)
+
+		s.save(store.ScopeApp, s.app, store.PolicyDocument{PromptInjection: &yes, PromptInjectionFailClosed: &yes})
+		err := s.enforcer.KnowledgeScreen(classifier)(s.ctx, ownerOf(s.app), passage)
+		s.ErrorIs(err, ErrPromptInjection, "%s, fail closed", name)
+		s.ErrorIs(err, ErrScreenUnchecked, "%s, fail closed", name)
+	}
+}
+
+func (s *PolicySuite) TestNoKnowledgePassageIsScreenedUnlessAPolicyTurnsItOn() {
+	yes := true
+	s.save(store.ScopeOrganization, s.org, store.PolicyDocument{PromptInjectionFailClosed: &yes})
+	screen := s.enforcer.KnowledgeScreen(s.router(&classifier{yes: 0.99}))
+
+	s.NoError(screen(s.ctx, ownerOf(s.app), "planted.md\n\nA passage the classifier flags."))
+}
+
 func (s *PolicySuite) TestAnOrganizationThatRequiresItsOwnAppRequiresItOfEveryApp() {
 	required := true
 	s.save(store.ScopeOrganization, s.org, store.PolicyDocument{RequireOwnStreamApp: &required})

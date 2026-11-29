@@ -278,6 +278,9 @@ type Options struct {
 	// KnowledgeLimit caps how many passages one lookup returns. Zero leaves the store's
 	// own default.
 	KnowledgeLimit int
+	// ScreenKnowledge judges each passage a lookup found before the model reads it. A passage
+	// it refuses is left out of the lookup's answer. Nil screens nothing.
+	ScreenKnowledge func(ctx context.Context, owner routing.Owner, passage string) error
 	// Search is what the agent may find out that neither it nor the handbook knows,
 	// because it depends on today. Without it, or without a target, the search tool is not
 	// offered, for the same reason the lookup is not: an agent that promises to check and
@@ -865,10 +868,15 @@ func New(options Options) (*Agent, error) {
 	// A knowledge store without a namespace reads nothing, so the agent is treated as
 	// having none rather than being offered a search that would always fail.
 	if options.Knowledge != nil && options.KnowledgeNamespace != "" {
+		var screen func(context.Context, string) error
+		if options.ScreenKnowledge != nil {
+			screen = func(ctx context.Context, passage string) error { return options.ScreenKnowledge(ctx, owner, passage) }
+		}
 		agent.knowledge = newKnowledgeReader(
 			options.Knowledge.For(owner),
 			options.KnowledgeNamespace,
 			options.KnowledgeLimit,
+			screen,
 		)
 	}
 

@@ -11163,7 +11163,7 @@ namespace GetStream.VisionAgents.Models
         public PolicyDataPolicy? DataPolicy { get; set; } = default!;
 
         /// <summary>
-        /// Screen what every LLM response is asked for prompt injection. The newest input - the user's turn and any tool results - goes to a decision model beside the model call, so it adds nothing to time to first token. The end of the response is held until the verdict, and a response whose input reads as an injection fails with prompt_injection before its tool calls can be acted on. The screen can't read images, so a response whose newest input has an image fails with prompt_injection too.
+        /// Screen what every LLM response is asked for prompt injection. The newest input - the user's turn and any tool results - goes to a decision model beside the model call, so it adds nothing to time to first token. The end of the response is held until the verdict, and a response whose input reads as an injection fails with prompt_injection before its tool calls can be acted on. The screen can't read images, so a response whose newest input has an image fails with prompt_injection too. Each passage a knowledge lookup finds is screened before the model reads it, and a passage that reads as an injection is left out of the lookup's answer.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("prompt_injection")]
         public bool? PromptInjection { get; set; } = default!;
