@@ -336,3 +336,30 @@ func (s *RefusalsSuite) TestAMeterTheLeaseDoesNotHoldRenewsNothingEarly() {
 		s.Equal(1, gate.Reserved())
 	})
 }
+
+func (s *RefusalsSuite) TestAFrameNeverWaitsForARenewal() {
+	s.asked(paidModel, nil, func(gate *gatetest.Answers, session *Session) {
+		resume := gate.Stall()
+		// The first minute starts a renewal that waits on the gate.
+		s.streams(session, 60_000)
+		// The second asks for the next renewal.
+		s.streams(session, 60_000)
+		// The third finds that renewal asked for already, and must not wait for it either.
+		sent := make(chan struct{})
+		go func() {
+			defer close(sent)
+			for range 60 {
+				_ = session.ProcessAudio(speech(1_000), stt.Participant{})
+			}
+		}()
+		synctest.Wait()
+		select {
+		case <-sent:
+		default:
+			s.Fail("a frame waited for the renewal")
+		}
+		resume()
+		synctest.Wait()
+		s.Equal(3, gate.Reserved(), "the session opened, then the renewal under way and the one asked for during it")
+	})
+}

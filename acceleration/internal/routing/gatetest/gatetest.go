@@ -22,6 +22,22 @@ type Answers struct {
 	admitted int
 	// reserved is how many times it was asked to reserve, granted or not.
 	reserved int
+	// stalled, while set, is what each reservation waits on before it is answered.
+	stalled chan struct{}
+}
+
+// Stall has each reservation from now on wait to be answered until resume is called.
+func (a *Answers) Stall() (resume func()) {
+	stalled := make(chan struct{})
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.stalled = stalled
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.stalled = nil
+		close(stalled)
+	}
 }
 
 // Reserved is how many reservations it was asked for, granted or not.
@@ -69,6 +85,12 @@ func (a *Answers) Admit(context.Context, routing.Owner) (routing.Admission, erro
 }
 
 func (a *Answers) Reserve(_ routing.Owner, usageID uuid.UUID, micros int64, _ time.Duration) error {
+	a.mu.Lock()
+	stalled := a.stalled
+	a.mu.Unlock()
+	if stalled != nil {
+		<-stalled
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.reserved++
