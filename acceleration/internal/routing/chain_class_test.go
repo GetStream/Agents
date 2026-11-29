@@ -50,3 +50,24 @@ func (s *RoutingSuite) TestAPriorityListKeepsTheClassOfEachEntrysError() {
 	}
 	s.NoError(start("custom/absent", "custom/held"), "a model the customer holds serves a list whose first entry is refused")
 }
+
+// An empty entry, and a model of the customer's own on a router that serves none, are the
+// caller's to correct. Beside an entry nothing answers to, the list is still refused with
+// every entry's text.
+func (s *RoutingSuite) TestAPriorityListEntryTheCallerGotWrongIsRefusedBesideAnother() {
+	router := s.newRouter()
+	for name, test := range map[string]struct {
+		providers []string
+		text      string
+	}{
+		"an empty entry": {[]string{"", "unknown"}, "routing: nothing in the priority list , unknown can serve this request: " +
+			"routing: target is required\nrouting: unknown target \"unknown\""},
+		"a model of the customer's own": {[]string{"custom/mine", "unknown"}, "routing: nothing in the priority list custom/mine, unknown can serve this request: " +
+			"routing: \"custom/mine\" was asked for, and this deployment has no models of a customer's own\nrouting: unknown target \"unknown\""},
+	} {
+		_, _, err := router.Select(s.ctx, Request{CustomerID: "acme", Target: test.providers[0], Providers: test.providers})
+		s.Require().Error(err, name)
+		s.ErrorIs(err, ErrRequest, name)
+		s.Equal(test.text, err.Error(), name)
+	}
+}

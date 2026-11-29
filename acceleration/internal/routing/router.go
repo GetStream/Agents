@@ -1122,6 +1122,11 @@ func (r *Router[P]) resolveEntry(ctx context.Context, customerID, target string,
 		named = append(named, provider)
 	}
 	if len(named) == 0 {
+		// An empty entry, or a model of the customer's own on a router that has none, is the
+		// caller's to correct, as a name nothing answers to is.
+		if _, own := CustomName(target); target == "" || (own && r.models == nil) {
+			return nil, Refused(err)
+		}
 		return nil, err
 	}
 	return r.candidates(ctx, named), nil
