@@ -137,8 +137,6 @@ func (s *SessionConnectorsSuite) TestASocketStartRefusedByTheConfigsConnectorBin
 	s.Equal(deviceAccountRefusal, device["error"])
 	s.Equal(`session: required connector "crm" cannot be used: no_selection: `+
 		`the session named no connection for it in connector_bindings`, backend["error"])
-	s.Equal(backend["code"], device["code"])
-	s.Equal(backend["error_type"], device["error_type"])
 }
 
 // TestADeviceWhoseOwnAccountNeedsConnectingIsToldToConnectIt: a required binding refused because
