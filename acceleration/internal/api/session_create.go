@@ -133,9 +133,9 @@ var errConnectorSetupRefused = invalidRequest("This agent's setup does not allow
 var errConnectorAccountRefused = invalidRequest("This agent uses an account you have not connected, or one you need to connect again. " +
 	"Connect or reconnect the account, then start the session again.")
 
-// refusalFor is err as the caller of ctx may be told it: a session the agent config's connector
-// bindings refuse (session.ErrConnectorSetup) is answered to an end user's device in fixed
-// words, and to the app's backend with its full text. Any other error is returned as is.
+// refusalFor hides the reason a connector binding refused a session from an end user's device,
+// since it names the app's bindings and connectors. A device whose own account needs connecting
+// is told to connect it. A server-side caller and every other error get err unchanged.
 func refusalFor(ctx context.Context, err error) error {
 	switch {
 	case ServerSideFrom(ctx):

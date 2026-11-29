@@ -98,9 +98,9 @@ const (
 	unavailableSandbox = "sandbox_unavailable"
 )
 
-// ErrConnectorSetup is a session refused for what the agent config binds: the text names a binding
-// or a connector id, which are the app's settings. An end user's device is not told it (the API
-// answers it in fixed words), and the app's backend is.
+// ErrConnectorSetup marks a session refused because of what the agent config binds. Its message
+// names a binding or a connector id, which are the app's settings, so the API shows it only to
+// server-side callers and gives a device a fixed sentence.
 var ErrConnectorSetup = errors.New("session: the agent config's connector bindings refuse this session")
 
 // connectorSetup marks err as ErrConnectorSetup and as ErrInvalid without changing its message.
