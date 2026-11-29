@@ -58,3 +58,28 @@ func (s *DocumentFailureSuite) TestAFileOverThePageLimitIsToldHowManyPagesAreRea
 	s.Equal(codeDocumentTooLarge, refused.Code)
 	s.Contains(refused.Message, "(at most 100 pages)")
 }
+
+// Defect: a Word file with more pages than the limit was refused by the generic too-large wording,
+// so the sender was not told how many pages are read.
+func (s *DocumentFailureSuite) TestAWordFileOverThePageLimitIsToldHowManyPagesAreRead() {
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	part, err := writer.Create("word/document.xml")
+	s.Require().NoError(err)
+	_, err = part.Write([]byte(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
+		`<w:p><w:r><w:t>one</w:t></w:r></w:p>` +
+		`<w:p><w:r><w:lastRenderedPageBreak/><w:t>two</w:t></w:r></w:p>` +
+		`<w:p><w:r><w:lastRenderedPageBreak/><w:t>three</w:t></w:r></w:p>` +
+		`</w:body></w:document>`))
+	s.Require().NoError(err)
+	s.Require().NoError(writer.Close())
+	_, err = extract.New(extract.Options{MaxPages: 1}).Extract(context.Background(), "a.docx", archive.Bytes())
+	s.Require().Error(err)
+
+	failure := documentFailure(err)
+
+	var refused APIError
+	s.Require().ErrorAs(failure, &refused)
+	s.Equal(codeDocumentTooLarge, refused.Code)
+	s.Contains(refused.Message, "(at most 100 pages)")
+}
