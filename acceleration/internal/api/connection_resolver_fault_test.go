@@ -153,6 +153,33 @@ func (s *ConnectionToolsSuite) TestAReconnectTheListingRunsIntoKeepsItsAnswer() 
 	s.Contains(served(), "revision 1 of "+connector+" is broken", "the transport's credential was refused with a reconnect")
 }
 
+// TestARefusedRenewalEndpointKeepsItsAnswer is the control for the fixed sentence: a renewal
+// whose endpoint the egress policy refuses names that endpoint, which the app can correct in its
+// connector, so the validate answers as base d734ca0bb did (probe: this test on that base).
+func (s *ConnectionToolsSuite) TestARefusedRenewalEndpointKeepsItsAnswer() {
+	connector := "custom_tools" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	const refresh = "https://10.0.0.1/token"
+	yaml := strings.Replace(s.manifest(connector, 1, oauth2code.Name, ""),
+		"  mcp: ", "  refresh: "+refresh+"\n  mcp: ", 1)
+	manifest, err := core.ParseManifest([]byte(yaml))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	s.withFakeClient(connector)
+	id := s.connectionTo(connector)
+	grant := s.importedGrant(s.token, "chat:write")
+	grant["values"].(map[string]string)[oauth2code.SuppliedRefreshToken] = "a-refresh-token"
+	grant["values"].(map[string]string)[oauth2code.SuppliedExpiresAt] = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", grant, nil))
+
+	validation := s.validate(id)
+
+	s.Equal(validationFailed, string(validation.Status))
+	said := `oauth2code: endpoint "` + refresh + `" is not an https URL of a public host that resolves`
+	s.Equal(said, validation.Error)
+	s.Equal(said, s.get(id).LastValidation.Error)
+}
+
 // mcpThatRunsOnce is an MCP endpoint in front of the fake's that runs then at the first request
 // it is sent: after the transport resolved that request's credential, before the next one's.
 func (s *ConnectionToolsSuite) mcpThatRunsOnce(then func()) string {

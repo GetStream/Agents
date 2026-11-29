@@ -864,9 +864,11 @@ func routerFault(cause error, fromResolver bool) bool {
 }
 
 // credentialAdvice says whether a resolver's error tells the caller something to act on: the
-// connection needs a reconnect, or the provider could not renew the credential just now.
+// connection needs a reconnect, the provider could not renew the credential just now, or the
+// router refused an endpoint the connector names, which the app can correct in a custom one.
 func credentialAdvice(err error) bool {
-	return errors.Is(err, resolver.ErrNotConnected) || errors.Is(err, resolver.ErrTemporarilyUnavailable)
+	_, refused := errors.AsType[*core.EndpointError](err)
+	return refused || errors.Is(err, resolver.ErrNotConnected) || errors.Is(err, resolver.ErrTemporarilyUnavailable)
 }
 
 // listConnectionTools reads back the tools a validate stored.

@@ -24,14 +24,16 @@ func TestCredentialAdviceSuite(t *testing.T) {
 }
 
 // Defect: a store error or a missing scheme is kept as the answer, so a caller reads the router's
-// tables; or a reconnect or a renewal that failed for now is hidden, so the caller loses the advice.
-func (s *CredentialAdviceSuite) TestOnlyAReconnectOrALaterRenewalIsKeptAsTheAnswer() {
+// tables; or a reconnect, a renewal that failed for now or a refused endpoint is hidden, so the
+// caller loses the advice.
+func (s *CredentialAdviceSuite) TestOnlyAReconnectALaterRenewalOrARefusedEndpointIsKeptAsTheAnswer() {
 	cases := map[string]struct {
 		err    error
 		advice bool
 	}{
 		"needs a reconnect":      {fmt.Errorf("%w: it is needs_reauthorization", resolver.ErrNotConnected), true},
 		"renewal failed for now": {fmt.Errorf("%w: provider said 503", resolver.ErrTemporarilyUnavailable), true},
+		"refused endpoint":       {fmt.Errorf("oauth2code: %w", &core.EndpointError{Endpoint: "https://10.0.0.1/token", Err: errors.New("private")}), true},
 		"no definition":          {fmt.Errorf("%w: connector revision 99", store.ErrNoConnectorDefinition), false},
 		"unregistered scheme":    {fmt.Errorf("%w: %q", store.ErrUnregisteredScheme, "x"), false},
 		"unknown error":          {errors.New("pq: connection refused"), false},
