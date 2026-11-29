@@ -34,7 +34,8 @@ var ErrScreenUnchecked = errors.New("policy: the input could not be screened for
 // ErrScreenImages is what a response fails with, besides ErrPromptInjection, when its newest
 // input has an image. No classifier the screen asks reads images, so the image would reach the
 // model unscreened. The same input is refused again, so a retry does not help.
-var ErrScreenImages = errors.New("policy: the prompt injection screen can't read images, so input with an image is refused")
+var ErrScreenImages = errors.New("policy: the prompt injection screen can't read images, so input with an image is refused. " +
+	"Send the input without images, or turn off prompt_injection in your policy")
 
 // injectionThreshold is the probability of a harm at or above which a response is refused.
 // Slightly above the middle, as a guardrail's is: a screen that fires on a coin flip refuses
