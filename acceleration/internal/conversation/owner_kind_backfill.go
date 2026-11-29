@@ -40,7 +40,8 @@ const (
 	// maxLimitWait is the longest BackfillOwnerKinds waits on one answer of Stream's, so a reset
 	// time far ahead holds it no longer than two of Stream's one-minute rate-limit windows.
 	maxLimitWait = 2 * time.Minute
-	// maxLimitWaits is how many times it waits out a rate limit on one call before it stops.
+	// maxLimitWaits is how many times it waits out a rate limit on one channel before it stops. The
+	// read before a write and the write itself share this budget: a refusal of either counts.
 	maxLimitWaits = 5
 	// defaultLimitWait is how long it waits when Stream refuses with a rate limit and says
 	// neither Retry-After nor when the limit resets: five tries in a row would all be refused.
