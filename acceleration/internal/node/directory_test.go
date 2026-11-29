@@ -586,7 +586,11 @@ func (s *DirectorySuite) TestAHoldDropsWhatLapsed() {
 // another customer's session on the call is not refused for the 30 seconds the hold would last.
 func (s *DirectorySuite) TestAHoldReleasedDuringARenewalStaysReleased() {
 	hook := &beforeRenewal{roundTrips: &roundTrips{}}
-	directory, err := NewDirectory(DirectoryOptions{Redis: rueidishook.WithHook(s.client, hook), Address: "node-a:1", Prefix: s.prefix})
+	var logged bytes.Buffer
+	directory, err := NewDirectory(DirectoryOptions{
+		Redis: rueidishook.WithHook(s.client, hook), Address: "node-a:1", Prefix: s.prefix,
+		Logger: slog.New(slog.NewTextHandler(&logged, nil)),
+	})
 	s.Require().NoError(err)
 	directory.Close()
 	release, err := directory.HoldCall(s.ctx, "acme", 7, "order-42", nil)
@@ -598,6 +602,7 @@ func (s *DirectorySuite) TestAHoldReleasedDuringARenewalStaysReleased() {
 
 	s.Require().Nil(hook.step.Load(), "the release ran after the renewal read the hold")
 	s.Empty(s.holder(7, "order-42"))
+	s.NotContains(logged.String(), "another customer's", "a released hold is not taken for one another customer refused")
 	_, err = s.directoryAt("node-b:1").HoldCall(s.ctx, "globex", 7, "order-42", nil)
 	s.NoError(err)
 }
