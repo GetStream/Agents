@@ -726,6 +726,32 @@ func (s *QuotaSuite) TestUnverifiedCallersWithTheSameNameShareTheirOwnBucket() {
 	}
 }
 
+func (s *QuotaSuite) TestCallersWithoutAnyNameAreCountedByAddressOnly() {
+	for name, spend := range spendWays {
+		for _, verified := range []bool{false, true} {
+			s.Run(fmt.Sprintf("%s verified=%t", name, verified), func() {
+				s.SetupTest()
+				limiter := s.limiter(2, 0)
+				defer limiter.Close()
+				nameless := routing.Caller{IP: "198.51.100.7", Verified: verified}
+				for range 2 {
+					spend(s, limiter, nameless)
+				}
+				s.written(limiter)
+
+				s.ErrorIs(s.allow(limiter, s.customer, nameless), ErrExhausted, "the address used up its day")
+				elsewhere := routing.Caller{IP: "198.51.100.8", Verified: verified}
+				s.NoError(s.allow(limiter, s.customer, elsewhere), "another address, no name, shares nothing")
+				for _, kind := range []string{"user", "unverified"} {
+					keys, err := s.redis.Do(s.ctx, s.redis.B().Keys().Pattern("quota:*:"+kind+":"+s.customer+":*").Build()).AsStrSlice()
+					s.Require().NoError(err)
+					s.Empty(keys, "no name, so no "+kind+" bucket")
+				}
+			})
+		}
+	}
+}
+
 func (s *QuotaSuite) TestUserKeysIncludeTheBucketOfAnUnverifiedName() {
 	limiter := s.limiter(2, 0)
 	defer limiter.Close()
