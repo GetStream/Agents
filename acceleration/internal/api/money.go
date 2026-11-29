@@ -96,13 +96,9 @@ type moneyAnswer struct {
 
 func (m moneyAnswer) GetHeaders() http.Header { return m.headers }
 
-// refusedRequest is a request routing refused, as the caller is told it: a refusal about money
-// as moneyError says, a mistake of the caller's own (callerMistakes) as theirs to change, a
-// conversation that is somebody else's as an unknown session, one the caller may read but
-// another session holds open as a conflict, and a feature the deployment lacks, its own Stream app's keys included (unkeptAnswer), as not
-// configured. Anything else is ours to answer for, such as a database that failed, whose text
-// names where the database is: the error goes on as is, so Huma logs it with its stack and
-// tells the caller only that something went wrong.
+// refusedRequest turns an error from routing into the answer the caller sees. Any other error
+// goes on unchanged, so Huma logs it with its stack and tells the caller only that something
+// went wrong, since such an error can name the database.
 func refusedRequest(err error) error {
 	if answer, ok := moneyError(err); ok {
 		if headers := moneyHeaders(err); headers != nil {
