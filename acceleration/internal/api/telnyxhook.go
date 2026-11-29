@@ -21,9 +21,8 @@ const telnyxCallHookPath = "/v1/phone/hooks/telnyx"
 // covers clock skew between the two deliveries.
 const telnyxCallAnsweredFor = 2*telnyxsig.Tolerance + time.Minute
 
-// telnyxCallSidLimit is the longest CallSid that is marked. Telnyx documents no length for it
-// (the ones seen are about 60 bytes, such as "v3:" and a base64url string), so the limit leaves
-// room to grow and keeps every key small; a call with a longer one, or none, is hung up.
+// telnyxCallSidLimit is the longest CallSid that is marked. Telnyx documents no length for it, so
+// the limit is generous and only keeps every key small; a call with a longer one, or none, is hung up.
 const telnyxCallSidLimit = 256
 
 // telnyxPlans are the TeXML answers to a Telnyx call.
@@ -44,11 +43,12 @@ const telnyxCallLimit = 64 << 10
 // what stops one number's call from ever being sent anywhere but its own trunk.
 //
 // Each CallSid is answered once: the signature is good for telnyxsig.Tolerance, so a copy of a
-// signed call would get the trunk's credentials again. Telnyx sends a call again when its voice
-// URL gave an error response (a failed delivery goes to the fallback URL after two attempts,
-// https://support.telnyx.com/en/articles/4374050-configuring-call-control-texml-applications-voice-api),
-// so the CallSid is marked before the answer and forgotten when the answer did not reach Telnyx,
-// as for a Twilio call. A copy of a call whose answer did reach Telnyx is hung up.
+// signed call would get the trunk's credentials again. Telnyx's docs do not say when it sends a
+// call again, only that it uses the application's fallback URL when the voice URL gives an error
+// response (https://support.telnyx.com/en/articles/4374050-configuring-call-control-texml-applications-voice-api).
+// So the CallSid is marked before the answer and forgotten when the answer did not reach Telnyx,
+// as for a Twilio call, which leaves a copy that Telnyx sends after a lost answer answered.
+// A copy of a call whose answer did reach Telnyx is hung up.
 func (s *Server) receiveTelnyxCall(w http.ResponseWriter, r *http.Request) {
 	if s.telnyxPublicKey == nil {
 		// Without the key anyone could ask this path for a number's trunk credentials.

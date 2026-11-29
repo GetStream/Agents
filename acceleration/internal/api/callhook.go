@@ -40,6 +40,7 @@ const callMarkTimeout = time.Second
 // vendor. A copy of a call whose answer did reach it is hung up.
 func (s *Server) answerCallOnce(w http.ResponseWriter, r *http.Request, logger *slog.Logger, plans callPlans, sid, to string) {
 	if s.callSids == nil {
+		// Otherwise a copy of a signed call would be answered with the trunk's credentials again.
 		plans.hangUp(w, logger, "hung up a "+plans.vendor+" call: there is no Redis to answer each call once")
 		return
 	}
