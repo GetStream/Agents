@@ -127,11 +127,22 @@ func unkeptAnswer(err error) (APIError, bool) {
 var errConnectorSetupRefused = invalidRequest("This agent's setup does not allow this session. " +
 	"Your app's developer can see the reason by creating the session from the app's server.")
 
+// errConnectorAccountRefused is what a device is told when the session needs one of the end
+// user's own accounts, and that account is not connected or has to be connected again. The
+// full reason names the app's binding.
+var errConnectorAccountRefused = invalidRequest("This agent uses an account you have not connected, or one you need to connect again. " +
+	"Connect or reconnect the account, then start the session again.")
+
 // refusalFor is err as the caller of ctx may be told it: a session the agent config's connector
 // bindings refuse (session.ErrConnectorSetup) is answered to an end user's device in fixed
 // words, and to the app's backend with its full text. Any other error is returned as is.
 func refusalFor(ctx context.Context, err error) error {
-	if errors.Is(err, session.ErrConnectorSetup) && !ServerSideFrom(ctx) {
+	switch {
+	case ServerSideFrom(ctx):
+		return err
+	case errors.Is(err, session.ErrConnectorAccount):
+		return errConnectorAccountRefused
+	case errors.Is(err, session.ErrConnectorSetup):
 		return errConnectorSetupRefused
 	}
 	return err

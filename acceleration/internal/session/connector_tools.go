@@ -106,6 +106,26 @@ var ErrConnectorSetup = errors.New("session: the agent config's connector bindin
 // connectorSetup marks err as ErrConnectorSetup and as ErrInvalid without changing its message.
 func connectorSetup(err error) error { return invalid(marked{err, ErrConnectorSetup}) }
 
+// ErrConnectorAccount is a session refused because the end user's own connection for a required
+// binding is missing or has to be connected again. The text names the binding, as
+// ErrConnectorSetup's does, but the end user can fix this one, so the API tells a device to
+// connect the account.
+var ErrConnectorAccount = errors.New("session: the end user's own connection for a required connector binding needs connecting")
+
+// accountReasons are the reasons a required session binding fails for that the end user fixes
+// by connecting or reconnecting their own account.
+var accountReasons = []string{unavailableNoSelection, unavailableReauthorize, unavailableCredentialRejected, unavailableNotConnected}
+
+// requiredRefusal marks err, a required binding's refusal for reason, as ErrConnectorAccount when
+// the binding uses the end user's own connection and the user can fix reason, and otherwise as
+// ErrConnectorSetup. A fixed binding's connection is the app's, so its user cannot fix it.
+func requiredRefusal(binding store.ConnectorBinding, reason string, err error) error {
+	if binding.Connection.Type == selectionSession && slices.Contains(accountReasons, reason) {
+		return invalid(marked{err, ErrConnectorAccount})
+	}
+	return connectorSetup(err)
+}
+
 // unavailableWhy is each reason in words, for the error a required binding fails with.
 var unavailableWhy = map[string]string{
 	unavailableNoSelection: "the session named no connection for it in connector_bindings",
@@ -193,7 +213,7 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 		// A required binding is used without a tool whose schema changed, as an optional one is.
 		if binding.Required && (reason != unavailableTool || !d.onlyLeftOut(binding)) {
 			d.Close()
-			return nil, nil, nil, stack.Wrap(connectorSetup(fmt.Errorf("session: required connector %q cannot be used: %s: %s",
+			return nil, nil, nil, stack.Wrap(requiredRefusal(binding, reason, fmt.Errorf("session: required connector %q cannot be used: %s: %s",
 				binding.Name, reason, unavailableWhy[reason])))
 		}
 		m.logger.Warn("opening the session without a connector", "connector", binding.Name, "reason", reason)

@@ -3,8 +3,12 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -13,6 +17,11 @@ import (
 // bindings refuse its session.
 const deviceSetupRefusal = "This agent's setup does not allow this session. " +
 	"Your app's developer can see the reason by creating the session from the app's server."
+
+// deviceAccountRefusal is what an end user's device is told when a required binding needs the
+// user's own connection, and the user has none or has to connect it again.
+const deviceAccountRefusal = "This agent uses an account you have not connected, or one you need to connect again. " +
+	"Connect or reconnect the account, then start the session again."
 
 // refusedAs is the status and the error body that client is answered request with.
 func (s *SessionConnectorsSuite) refusedAs(client *testClient, method, path string, body any) (int, ErrorDetail) {
@@ -43,10 +52,6 @@ func (s *SessionConnectorsSuite) TestADeviceRefusedByTheConfigsConnectorBindings
 	mine, _ := s.connection(s.client, connector)
 	appOwned, appsEcho := s.connection(nil, connector)
 	fixed := s.config(s.binding("crm", connector, "fixed", appOwned, appsEcho))
-	// A connector the caller has no connection to, so nothing is implied for its session binding.
-	unconnected := s.connector()
-	_, unconnectedEcho := s.connection(nil, unconnected)
-	required := s.config(s.binding("crm", unconnected, "session", "", unconnectedEcho, true))
 	sensitive := s.sensitiveConfig()
 	cases := []struct {
 		name    string
@@ -57,9 +62,6 @@ func (s *SessionConnectorsSuite) TestADeviceRefusedByTheConfigsConnectorBindings
 			`session: connector binding "customers" binds "nessy", whose tools read private data, ` +
 				`and connector binding "code" can send data out with no person's approval: take them out of this ` +
 				`config, or add to each binding's require_approval its tools that do not only read: "code" create_issue`},
-		{"a required binding the session names no connection for", s.session(required, nil),
-			`session: required connector "crm" cannot be used: no_selection: ` +
-				`the session named no connection for it in connector_bindings`},
 		{"a fixed binding given a connection of the caller's", s.session(fixed, map[string]string{"crm": mine}),
 			`session: connector "crm" has the agent config's fixed connection, which a session cannot replace`},
 		{"a connection for a binding the config does not have", s.session(fixed, map[string]string{"billing": mine}),
@@ -83,7 +85,7 @@ func (s *SessionConnectorsSuite) TestADeviceRefusedByTheConfigsConnectorBindings
 
 // TestACarriedOnChatTheConfigNowRefusesIsAnsweredAsANewSessionIs: a config that gained a
 // required binding after a chat ended refuses the fork, the resume and the watch that carry the chat on,
-// and each answers a device in the fixed sentence and the backend with the full text.
+// and each answers a device as createSession does and the backend with the full text.
 func (s *SessionConnectorsSuite) TestACarriedOnChatTheConfigNowRefusesIsAnsweredAsANewSessionIs() {
 	connector := s.connector()
 	_, echo := s.connection(nil, connector)
@@ -109,7 +111,7 @@ func (s *SessionConnectorsSuite) TestACarriedOnChatTheConfigNowRefusesIsAnswered
 			_, device := s.refusedAs(s.client, route.method, route.path, route.body)
 			serverStatus, server := s.refusedAs(s.serverClient.actingFor(s.client), route.method, route.path, route.body)
 
-			s.Equal(deviceSetupRefusal, device.Message)
+			s.Equal(deviceAccountRefusal, device.Message)
 			s.Equal(http.StatusBadRequest, serverStatus)
 			s.Equal(full, server.Message)
 			s.Equal(server.Code, device.Code)
@@ -132,11 +134,70 @@ func (s *SessionConnectorsSuite) TestASocketStartRefusedByTheConfigsConnectorBin
 	s.Require().NoError(asBackend.WriteJSON(start))
 	backend := s.await(asBackend, "error")
 
-	s.Equal(deviceSetupRefusal, device["error"])
+	s.Equal(deviceAccountRefusal, device["error"])
 	s.Equal(`session: required connector "crm" cannot be used: no_selection: `+
 		`the session named no connection for it in connector_bindings`, backend["error"])
 	s.Equal(backend["code"], device["code"])
 	s.Equal(backend["error_type"], device["error_type"])
+}
+
+// TestADeviceWhoseOwnAccountNeedsConnectingIsToldToConnectIt: a required binding refused because
+// of the end user's own connection tells a device to connect or reconnect the account, without
+// naming the binding, and gives the app's backend the full text as before. A fixed binding uses
+// the app's connection, which the user cannot fix, so its refusal gives a device the setup sentence.
+func (s *SessionConnectorsSuite) TestADeviceWhoseOwnAccountNeedsConnectingIsToldToConnectIt() {
+	connector := s.connector()
+	expired, echo := s.connection(s.client, connector)
+	rejected, _ := s.connection(s.client, connector)
+	disconnected, _ := s.connection(s.client, connector)
+	appsDisconnected, _ := s.connection(nil, connector)
+	required := s.config(s.binding("crm", connector, "session", "", echo, true))
+	fixed := s.config(s.binding("crm", connector, "fixed", appsDisconnected, echo, true))
+	setConnection := func(id, status, scheme string) {
+		_, err := s.store.GlobalDB().ExecContext(context.Background(),
+			"UPDATE connector_connections SET status = ?, auth_scheme = ? WHERE id = ?", status, scheme, id)
+		s.Require().NoError(err)
+	}
+	// An OAuth connection is reconnected with a consent; a bearer one has its token saved again.
+	setConnection(expired, store.ConnectionNeedsReauthorization, oauth2code.Name)
+	setConnection(rejected, store.ConnectionNeedsReauthorization, bearer.Name)
+	setConnection(disconnected, store.ConnectionDisconnected, bearer.Name)
+	setConnection(appsDisconnected, store.ConnectionDisconnected, bearer.Name)
+	cases := []struct {
+		name    string
+		request CreateSessionRequest
+		device  string
+		full    string
+	}{
+		// None of the caller's connections is connected, so none is implied either.
+		{"no connection chosen", s.session(required, nil), deviceAccountRefusal,
+			`session: required connector "crm" cannot be used: no_selection: ` +
+				`the session named no connection for it in connector_bindings`},
+		{"a connection whose consent expired", s.session(required, map[string]string{"crm": expired}), deviceAccountRefusal,
+			`session: required connector "crm" cannot be used: needs_reauthorization: ` +
+				`the provider no longer takes the connection's credential; reconnect it`},
+		{"a connection whose token the provider rejected", s.session(required, map[string]string{"crm": rejected}), deviceAccountRefusal,
+			`session: required connector "crm" cannot be used: credential_rejected: ` +
+				`the provider rejected the connection's token or key, or the connector revision it was saved on is marked broken; ` +
+				`save it again with PUT /v1/agents/connections/{id}/credentials`},
+		{"a disconnected connection", s.session(required, map[string]string{"crm": disconnected}), deviceAccountRefusal,
+			`session: required connector "crm" cannot be used: not_connected: the connection is not connected`},
+		{"the app's disconnected connection on a fixed binding", s.session(fixed, nil), deviceSetupRefusal,
+			`session: required connector "crm" cannot be used: not_connected: the connection is not connected`},
+	}
+
+	for _, refused := range cases {
+		s.Run(refused.name, func() {
+			serverStatus, server := s.refusedAs(s.serverClient.actingFor(s.client), http.MethodPost, "/v1/agents/sessions", refused.request)
+			status, device := s.refusedAs(s.client, http.MethodPost, "/v1/agents/sessions", refused.request)
+
+			s.Equal(http.StatusBadRequest, serverStatus)
+			s.Equal(refused.full, server.Message)
+			s.Equal(http.StatusBadRequest, status)
+			s.Equal(refused.device, device.Message)
+			s.Equal(server.Code, device.Code)
+		})
+	}
 }
 
 // TestADeviceStillReadsTheRefusalOfItsOwnConnectorSelections: choosing one binding's connection
