@@ -2859,6 +2859,46 @@ func (s *AgentSuite) TestFinishWaitsForAFinishedReplyToBeReported() {
 		"the reply was dropped when the agent closed")
 }
 
+func (s *AgentSuite) TestFinishWaitsForAReplyWhoseReportIsHeldUpByASlowReader() {
+	// A reader that stopped reading keeps the Responded send waiting, and the reply still
+	// counts as being reported until it goes out.
+	s.join(true)
+	release := make(chan struct{})
+	s.ears.mu.Lock()
+	s.ears.holdRetune = release
+	s.ears.mu.Unlock()
+	s.model.reply = []string{"Three at 6:15 for Moreau."}
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "a table for three at six fifteen, name Moreau")
+	s.eventually(func() bool { return len(s.ears.keyterms()) > 0 && !s.agent.Busy() },
+		"the reply was never finished")
+
+	// The reader stops, and the queue in front of it fills up.
+	s.events.mu.Lock()
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			s.events.mu.Unlock()
+		}
+	}()
+	for s.agent.emitter.SendWithin(Left{At: time.Now()}, 50*time.Millisecond) {
+	}
+	close(release)
+
+	ctx, cancel := context.WithTimeout(s.ctx, 300*time.Millisecond)
+	defer cancel()
+	s.Error(s.agent.Finish(ctx), "the reply is not reported while the reader is behind, so finishing waits")
+
+	s.events.mu.Unlock()
+	unlocked = true
+	s.NoError(s.agent.Finish(s.ctx))
+	s.Require().NoError(s.agent.Close())
+	s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 },
+		"the reply was dropped when the agent closed")
+}
+
 func (s *AgentSuite) TestADirectionIsTakenOutOfWhatAVoiceCannotAct() {
 	// Left in, the caller would hear the word "laughs" read out mid-sentence.
 	s.join(true)
