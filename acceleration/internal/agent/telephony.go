@@ -682,6 +682,9 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	refusal := a.refusedCalls[requested.Call.ID]
 	delete(a.refusedCalls, requested.Call.ID)
 	a.mu.Unlock()
+	// A refused call is always answered with a reply, even one for press or a transfer, since
+	// nothing else will happen on the call for the model to wait on.
+	follows := refusal != nil || a.followsTool(requested)
 	// ran is whether the tool was called: the router refuses some calls itself, before it.
 	// asked is whether it was answered with its approval question instead.
 	var ran, asked, confirmed bool
@@ -756,7 +759,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		hold = a.toolHolds[requested.Call.ID]
 	}
 	a.resolveToolLocked(requested.Call, parts, hold, ctx.Err() != nil)
-	if !left && !a.native() && ctx.Err() == nil && a.followsTool(requested) {
+	if !left && !a.native() && ctx.Err() == nil && follows {
 		a.toolReply = true
 	}
 	outcome := toolOutcome(ctx.Err() != nil, err != nil, !ran, hold != nil && hold.answered)
@@ -836,7 +839,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		// A tool result is not something the caller can hear. Whether it worked or not,
 		// somebody asked a question and is waiting on the answer, so the agent says it
 		// rather than sitting on it until they happen to speak again.
-		if a.followsTool(requested) {
+		if follows {
 			a.queueToolReply()
 		}
 		return

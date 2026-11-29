@@ -118,3 +118,23 @@ func (s *AgentSuite) TestACallForAnOfferedToolStillRunsAndIsAnswered() {
 	s.False(strings.HasPrefix(result.Content, didNotWork), "the offered tool was refused")
 	s.never(func() bool { return len(s.model.requests()) > 2 }, "the turn kept asking the model after it answered")
 }
+
+func (s *AgentSuite) TestASpokenCallToPressThatWasNeverOfferedIsStillAnswered() {
+	// A press is not followed by a reply, because the menu answers it. With no menu on the
+	// line the refusal is all that comes back, so the model is asked again.
+	s.ownsTools("order 12 ships tomorrow")
+	s.join(false)
+	s.model.reply = []string{"One moment."}
+	s.model.then = []string{"There is no menu on this call."}
+	s.asksFor(toolPress, `{"digits":"1"}`)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "press one")
+
+	s.eventually(func() bool { return s.spokenText("There is no menu on this call") },
+		"the caller was left in silence after the model pressed with no menu offered")
+	result, answered := resultFor(s.model.requests()[1], "call-1")
+	s.Require().True(answered, "the press had no result")
+	s.Contains(result.Content, "press is not one of your tools")
+}
