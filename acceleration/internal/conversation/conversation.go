@@ -177,6 +177,11 @@ var ErrCommandNotFound = errors.New("command not found")
 // ErrAlreadyOpen is a conversation another session holds open.
 var ErrAlreadyOpen = errors.New("conversation is already open")
 
+// ErrNotYours is a conversation that belongs to another customer, agent or user. A caller who
+// gets it must be answered as if the conversation did not exist, since a different answer for
+// a conversation that is open would tell a stranger it is there.
+var ErrNotYours = errors.New("conversation is not the caller's")
+
 var ErrCommandConflict = errors.New("command ID was already used with different content")
 
 // ErrResponseRunning is a follow-up refused because a reply is still being written.
@@ -190,6 +195,10 @@ var ErrInvalid = errors.New("conversation: invalid request")
 
 // invalid marks err as ErrInvalid without changing its message.
 func invalid(err error) error { return marked{err, ErrInvalid} }
+
+// notYours is a refusal to read a conversation that is somebody else's: a RefusedRead that is
+// also ErrNotYours.
+func notYours(text string) error { return marked{RefusedRead(text), ErrNotYours} }
 
 // marked is err that is also kind, with err's own message.
 type marked struct{ err, kind error }
@@ -756,13 +765,9 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		c.mu.Lock()
 		if c.data.Customer != customer || (agentID != "" && c.data.Agent != agentID) || c.data.Owner == "" && caller != "" {
 			c.mu.Unlock()
-			return nil, nil, false, stack.Wrap(invalid(errors.New("conversation belongs to another customer or agent")))
+			return nil, nil, false, stack.Wrap(notYours("conversation belongs to another customer or agent"))
 		}
 		agentID = c.data.Agent
-		if c.active {
-			c.mu.Unlock()
-			return nil, nil, false, stack.Wrap(ErrAlreadyOpen)
-		}
 		in := c.data.StreamApp
 		c.mu.Unlock()
 
@@ -776,6 +781,14 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		page, err := s.historyIn(ctx, client, customer, agentID, cid, "", caller, unwritten, hidden, voiceAgent)
 		if err != nil {
 			return nil, nil, false, stack.Wrap(err)
+		}
+		// Only a caller the read let through is told that another session holds the
+		// conversation open, since that answer would otherwise show a stranger it is there.
+		c.mu.Lock()
+		active := c.active
+		c.mu.Unlock()
+		if active {
+			return nil, nil, false, stack.Wrap(ErrAlreadyOpen)
 		}
 		// A switch an earlier attempt left unfinished is finished once the read has shown the
 		// channel is the caller's, and the history read again without what it hid.
@@ -793,7 +806,7 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.data.Owner != caller && !page.shared {
-			return nil, nil, false, stack.Wrap(invalid(errors.New("conversation belongs to another user")))
+			return nil, nil, false, stack.Wrap(notYours("conversation belongs to another user"))
 		}
 		c.data.Owner, c.data.OwnerKind = caller, callerKind(ctx)
 		c.shared, c.thread, c.dispatched, c.sessionCommand = page.shared, page.thread, page.dispatched, page.sessionCommand
@@ -1056,7 +1069,7 @@ func (r RefusedRead) Error() string { return string(r) }
 // one would shut its owner out. Another member of a shared one is verified whether or not it has a kind.
 func ownedBy(custom map[string]any, customer, agentID, caller string, kind auth.Kind) error {
 	if custom[CustomerField] != customer || (agentID != "" && custom["support_agent_id"] != agentID) {
-		return stack.Wrap(RefusedRead("conversation belongs to another customer or agent"))
+		return stack.Wrap(notYours("conversation belongs to another customer or agent"))
 	}
 	rawOwner, bound := custom["support_owner_id"]
 	owner, valid := rawOwner.(string)
@@ -1090,7 +1103,7 @@ func ownedBy(custom map[string]any, customer, agentID, caller string, kind auth.
 		}
 	}
 	if owner != caller || !kind.Reaches(ownerKind, caller) {
-		return stack.Wrap(RefusedRead("conversation belongs to another user"))
+		return stack.Wrap(notYours("conversation belongs to another user"))
 	}
 	return nil
 }

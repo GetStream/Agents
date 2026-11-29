@@ -1407,9 +1407,8 @@ func (s *GuestsSuite) TestAMintedGuestAnImportBroughtKeepsWhatItHadThroughEveryR
 		s.Contains(ids(s.holding(again).querySessions(SessionQuery{}).Items), held)
 		s.carriesOn(again, resume)
 	}
-	status, body := s.asGuest(first.Id).failure(http.MethodPost, "/v1/agents/sessions", resume)
-	s.Equal(http.StatusBadRequest, status)
-	s.Contains(body, "another user", "a guest of the app's own token is somebody else")
+	status, body := s.asGuest(first.Id).call(http.MethodPost, "/v1/agents/sessions", resume)
+	s.assertUnknownSession(status, body)
 }
 
 func (s *GuestsSuite) TestAGuestOfTheAppsOwnTokenAnImportBroughtIsStillRefreshedToTheRole() {
@@ -1453,9 +1452,8 @@ func (s *GuestsSuite) carriesOn(guest GuestUser, resume CreateSessionRequest) {
 }
 
 func (s *GuestsSuite) refusedToASignedInUser(name string, resume CreateSessionRequest) {
-	status, body := s.data.signedInAs(name).failure(http.MethodPost, "/v1/agents/sessions", resume)
-	s.Equal(http.StatusBadRequest, status)
-	s.Contains(body, "another user")
+	status, body := s.data.signedInAs(name).call(http.MethodPost, "/v1/agents/sessions", resume)
+	s.assertUnknownSession(status, body)
 }
 
 // scheduledFor is a task for the user, written as a caller of that kind would have.

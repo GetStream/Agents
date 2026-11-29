@@ -225,8 +225,29 @@ func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAServerSideField() {
 	}
 }
 
-// A start frame naming a conversation another session holds open is told so, as createSession is.
+// A start frame naming a conversation another session holds open is told so when it is the
+// owner's, as createSession is.
 func (s *SocketSessionSuite) TestAStartFrameForAConversationHeldOpenIsAConflict() {
+	alice := s.data.createUser()
+	opened := alice.createSession(textSession(nil))
+	s.Require().NotNil(opened.ConversationId)
+
+	connection := s.serverClient.actingFor(alice).opens("/v1/agents/socket")
+	watching := alice.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	defer func() { _ = watching.Close() }()
+	s.Require().NoError(connection.WriteJSON(map[string]any{
+		"type": "start", "session": map[string]any{"conversation_id": *opened.ConversationId, "agent_id": opened.AgentId},
+	}))
+	refused := s.readFrame(connection)
+
+	s.Equal("error", refused["type"], "the socket answered %v", refused)
+	s.Equal("conversation is already open", refused["error"])
+	s.True(s.manager.Running(s.customerID(), opened.Id))
+}
+
+// A start frame naming another user's conversation is told there is no such session, whether or
+// not it is held open, as createSession is.
+func (s *SocketSessionSuite) TestAStartFrameForAnotherUsersConversationIsAnUnknownSession() {
 	alice := s.data.createUser()
 	opened := alice.createSession(textSession(nil))
 	s.Require().NotNil(opened.ConversationId)
@@ -240,7 +261,7 @@ func (s *SocketSessionSuite) TestAStartFrameForAConversationHeldOpenIsAConflict(
 	refused := s.readFrame(connection)
 
 	s.Equal("error", refused["type"], "the socket answered %v", refused)
-	s.Equal("conversation is already open", refused["error"])
+	s.Equal("no such session", refused["error"])
 	s.True(s.manager.Running(s.customerID(), opened.Id))
 }
 

@@ -1543,3 +1543,43 @@ func TestARefusedReplyWithholdsEveryTurnSinceTheLastReply(t *testing.T) {
 		{Role: llm.User, Content: "And order 4472?"},
 	}, h)
 }
+
+// A caller who may not read a conversation is told so whether or not another session holds it
+// open, since "already open" would show a stranger that it is there. Only a caller who may read
+// it is told it is open.
+func TestAStrangerIsToldNotYoursWhetherOrNotAnotherSessionHoldsTheConversation(t *testing.T) {
+	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+	_, client := newChat(t)
+	s := NewForChat(client)
+	t.Cleanup(s.Close)
+	alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
+	require.NoError(t, err)
+	cid := alice.CID()
+
+	strangers := map[string]func() error{
+		"another user": func() error {
+			_, _, _, err := s.OpenForCaller(ctx, "customer", "agent", cid, "mallory")
+			return err
+		},
+		"another customer": func() error {
+			_, _, _, err := s.OpenForCaller(ctx, "another", "agent", cid, "alice")
+			return err
+		},
+		"another agent": func() error {
+			_, _, _, err := s.OpenForCaller(ctx, "customer", "another-agent", cid, "alice")
+			return err
+		},
+	}
+	for name, open := range strangers {
+		err := open()
+		require.ErrorIs(t, err, ErrNotYours, "%s while it is held open", name)
+		require.NotErrorIs(t, err, ErrAlreadyOpen, "%s while it is held open", name)
+	}
+	_, _, _, err = s.OpenForCaller(ctx, "customer", "agent", cid, "alice")
+	require.ErrorIs(t, err, ErrAlreadyOpen, "the owner is told it is held open")
+
+	alice.Release()
+	for name, open := range strangers {
+		require.ErrorIs(t, open(), ErrNotYours, "%s once it is not held open", name)
+	}
+}

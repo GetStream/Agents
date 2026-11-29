@@ -139,41 +139,44 @@ func (s *SessionOwnershipSuite) TestReopeningYourOwnConversationEndsTheSessionNo
 	s.True(s.manager.Running(s.customerID(), reopened.Id))
 }
 
-// Another user naming a conversation that is not theirs is told it is open, as a watched
-// one is answered, and the session holding it carries on, unwatched or not.
-func (s *SessionOwnershipSuite) TestAnotherUsersReopenLeavesTheSessionHoldingTheConversationRunning() {
+// Another user naming a conversation that is not theirs is told there is no such session, as
+// they are for an id nobody holds, and the session holding the conversation carries on.
+func (s *SessionOwnershipSuite) TestAnotherUsersReopenOfARunningConversationIsAnUnknownSession() {
 	alice := s.data.createUser()
 	opened := alice.createSession(textSession(nil))
 	s.Require().NotNil(opened.ConversationId)
 
 	reopen := textSession(nil)
 	reopen.LegacyConversationId = opened.ConversationId
-	status, message := s.data.createUser().failure(http.MethodPost, "/v1/agents/sessions", reopen)
+	status, body := s.data.createUser().call(http.MethodPost, "/v1/agents/sessions", reopen)
 
-	s.Equal(http.StatusConflict, status, message)
+	s.assertUnknownSession(status, body)
 	s.True(s.manager.Running(s.customerID(), opened.Id), "alice's session is still running")
 	s.assertReaches(alice, opened.Id)
 }
 
-// A guest going by a signed-in user's id does not reach their session, so it is told the
-// conversation is open and the session carries on.
-func (s *SessionOwnershipSuite) TestAGuestOfTheSameNameLeavesTheSessionHoldingAUsersConversationRunning() {
+// The answer for a conversation that nobody is running must not differ from the one for a
+// running conversation, or the difference shows a stranger which conversations are open.
+func (s *SessionOwnershipSuite) TestAnotherUsersReopenOfAnEndedConversationIsAnUnknownSession() {
 	alice := s.data.createUser()
 	opened := alice.createSession(textSession(nil))
+	alice.stopSession(opened.Id)
 	s.Require().NotNil(opened.ConversationId)
 
 	reopen := textSession(nil)
 	reopen.LegacyConversationId = opened.ConversationId
-	status, message := s.guestNamed(alice.userID).failure(http.MethodPost, "/v1/agents/sessions", reopen)
+	status, body := s.data.createUser().call(http.MethodPost, "/v1/agents/sessions", reopen)
 
-	s.Equal(http.StatusConflict, status, message)
-	s.True(s.manager.Running(s.customerID(), opened.Id), "alice's session is still running")
+	s.assertUnknownSession(status, body)
 }
 
-// And the other way about: the user is not the guest of their name.
-func (s *SessionOwnershipSuite) TestAUserIsToldAGuestOfTheirNameHoldsTheConversationOpen() {
+// The owner is still told that another session holds the conversation open, since they are
+// the one who can end it.
+func (s *SessionOwnershipSuite) TestReopeningYourOwnWatchedConversationIsAConflict() {
 	alice := s.data.createUser()
-	opened := s.guestNamed(alice.userID).createSession(textSession(nil))
+	opened := alice.createSession(textSession(nil))
+	watching := alice.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	defer func() { _ = watching.Close() }()
 	s.Require().NotNil(opened.ConversationId)
 
 	reopen := textSession(nil)
@@ -181,25 +184,64 @@ func (s *SessionOwnershipSuite) TestAUserIsToldAGuestOfTheirNameHoldsTheConversa
 	status, message := alice.failure(http.MethodPost, "/v1/agents/sessions", reopen)
 
 	s.Equal(http.StatusConflict, status, message)
+	s.True(s.manager.Running(s.customerID(), opened.Id))
+}
+
+// A guest going by a signed-in user's id does not reach their session, so it is told there is
+// no such session and the session carries on.
+func (s *SessionOwnershipSuite) TestAGuestOfTheSameNameLeavesTheSessionHoldingAUsersConversationRunning() {
+	alice := s.data.createUser()
+	opened := alice.createSession(textSession(nil))
+	s.Require().NotNil(opened.ConversationId)
+
+	reopen := textSession(nil)
+	reopen.LegacyConversationId = opened.ConversationId
+	status, body := s.guestNamed(alice.userID).call(http.MethodPost, "/v1/agents/sessions", reopen)
+
+	s.assertUnknownSession(status, body)
+	s.True(s.manager.Running(s.customerID(), opened.Id), "alice's session is still running")
+}
+
+// And the other way about: the user is not the guest of their name.
+func (s *SessionOwnershipSuite) TestAUserIsToldThereIsNoSessionWhereAGuestOfTheirNameHoldsTheConversation() {
+	alice := s.data.createUser()
+	opened := s.guestNamed(alice.userID).createSession(textSession(nil))
+	s.Require().NotNil(opened.ConversationId)
+
+	reopen := textSession(nil)
+	reopen.LegacyConversationId = opened.ConversationId
+	status, body := alice.call(http.MethodPost, "/v1/agents/sessions", reopen)
+
+	s.assertUnknownSession(status, body)
 	s.True(s.manager.Running(s.customerID(), opened.Id), "the guest's session is still running")
 }
 
-// A chat whose conversation another session holds open is answered as a create of it is.
-func (s *SessionOwnershipSuite) TestCarryingOnAChatWhoseConversationIsOpenElsewhereIsAConflict() {
+// Every route that carries on a session by its id answers a stranger as it answers an id
+// nobody holds, whether or not the session is running.
+func (s *SessionOwnershipSuite) TestEveryRouteThatCarriesOnASessionAnswersAStrangerWithNoSuchSession() {
 	alice := s.data.createUser()
+	bob := s.data.createUser()
+	running := alice.createSession(textSession(nil))
 	ended := alice.createSession(textSession(nil))
 	alice.stopSession(ended.Id)
-	request := textSession(nil)
-	request.LegacyConversationId = ended.ConversationId
-	holding := alice.createSession(request)
-	watching := alice.opens("/v1/agents/sessions/" + holding.Id + "/events")
-	defer func() { _ = watching.Close() }()
+	routes := []struct{ method, suffix string }{
+		{http.MethodPost, "/resume"},
+		{http.MethodPost, "/fork"},
+		{http.MethodPost, "/rewind"},
+		{http.MethodPost, "/responses"},
+		{http.MethodPost, "/responses/resp/activate"},
+		{http.MethodPost, "/voice"},
+	}
+	body := map[string]any{"text": "hello", "request_id": s.utils.uuid(), "response_id": "resp"}
 
-	status, body := alice.call(http.MethodPost, "/v1/agents/sessions/"+ended.Id+"/responses",
-		CreateResponseRequest{Text: "Still there?", RequestId: pointerTo(s.utils.uuid())})
-
-	s.Equal(http.StatusConflict, status, string(body))
-	s.True(s.manager.Running(s.customerID(), holding.Id))
+	for _, route := range routes {
+		for name, id := range map[string]string{"running": running.Id, "ended": ended.Id} {
+			status, answer := bob.call(route.method, "/v1/agents/sessions/"+id+route.suffix, body)
+			s.Run(route.method+" "+route.suffix+" "+name, func() { s.assertUnknownSession(status, answer) })
+		}
+	}
+	status, answer := bob.call(http.MethodGet, "/v1/agents/sessions/"+running.Id+"/responses/resp/siblings", nil)
+	s.assertUnknownSession(status, answer)
 }
 
 func (s *SessionOwnershipSuite) TestClaimingAUsersNameWithoutATokenReachesNothing() {
@@ -1262,6 +1304,22 @@ func (s *SessionOwnershipSuite) TestASessionWithNoTokenAtAllIsRefusedBeforeItIsO
 }
 
 // assertConversationRefused checks a create was refused for the conversation it named.
+// assertUnknownSession checks that a refusal is the answer for a session id nobody holds,
+// word for word, so that nothing in it separates a conversation that exists from one that does
+// not. The duration is the router's own timing and so is left out.
+func (s *RouterSuite) assertUnknownSession(status int, body []byte) {
+	s.Require().Equal(http.StatusNotFound, status, "%s", body)
+	var refused ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &refused))
+
+	unknownStatus, unknownBody := s.data.createUser().call(http.MethodGet, "/v1/agents/sessions/"+s.utils.uuid(), nil)
+	s.Require().Equal(http.StatusNotFound, unknownStatus, "%s", unknownBody)
+	var unknown ErrorResponse
+	s.Require().NoError(json.Unmarshal(unknownBody, &unknown))
+
+	s.Equal(unknown.Error, refused.Error)
+}
+
 func (s *SessionOwnershipSuite) assertConversationRefused(status int, body []byte) {
 	s.Require().Equal(http.StatusForbidden, status, "%s", body)
 	var refused ErrorResponse
@@ -1329,8 +1387,7 @@ func (s *SessionOwnershipSuite) carriesOn(caller *testClient, opened Session) {
 func (s *SessionOwnershipSuite) refusesToCarryOn(caller *testClient, opened Session) {
 	status, body := caller.call(http.MethodPost, "/v1/agents/sessions", s.resuming(opened))
 
-	s.Equal(http.StatusBadRequest, status, "%s", body)
-	s.Contains(string(body), "another user")
+	s.assertUnknownSession(status, body)
 }
 
 // withNoKindRecorded is opened as a channel made before channels recorded their owner's kind
