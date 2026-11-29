@@ -1624,6 +1624,27 @@ func (s *ExtractSuite) TestAWordOrOpenDocumentPartNestedPastTheLimitIsRefusedBef
 	}
 }
 
+// A part that is broken, and not nested too deep, is a corrupt file: only nesting is too large.
+func (s *ExtractSuite) TestABrokenWordOrOpenDocumentPartIsRefusedAsCorrupt() {
+	for name, test := range map[string]struct {
+		file string
+		data []byte
+	}{
+		"a Word body closed by the wrong tag": {"a.docx", s.wordPart("word/document.xml", `<w:document `+wordNS+`><w:body><w:p></w:body></w:document>`)},
+		"a Word body that ends open":          {"a.docx", s.wordPart("word/document.xml", `<w:document `+wordNS+`><w:body><w:p>`)},
+		"Word styles":                         {"a.docx", s.wordPart("word/styles.xml", `<w:styles `+wordNS+`><w:style></w:styles>`)},
+		"Word numbering":                      {"a.docx", s.wordPart("word/numbering.xml", `<w:numbering `+wordNS+`><w:abstractNum>`)},
+		"Word relationships":                  {"a.docx", s.wordPart("word/_rels/document.xml.rels", `<Relationships><Relationship></Relationships>`)},
+		"an OpenDocument body":                {"a.odt", s.openDocumentPart("content.xml", `<office:document-content `+odfNS+`><office:body><office:text><text:p></office:text></office:body></office:document-content>`)},
+		"OpenDocument styles":                 {"a.odt", s.openDocumentPart("styles.xml", `<office:document-styles `+odfNS+`><office:styles>`)},
+	} {
+		_, err := s.extractor.Extract(context.Background(), test.file, test.data)
+
+		s.requireReason(err, Corrupt)
+		s.NotContains(err.Error(), "nested", name)
+	}
+}
+
 // An element of a Word or OpenDocument part may be nested as deep as the limit, counted from the
 // part's root, and no deeper.
 func (s *ExtractSuite) TestAWordOrOpenDocumentElementMayBeNestedAsDeepAsTheLimit() {
