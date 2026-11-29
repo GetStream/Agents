@@ -382,6 +382,24 @@ func (s *RefusalsSuite) TestAudioTakenDuringARenewalCountsTowardTheNext() {
 	})
 }
 
+func (s *RefusalsSuite) TestATickAndAMinuteOfAudioDueTogetherRenewOnce() {
+	// keep picks the tick or the audio's wake-up at random when both are ready, so the test runs
+	// often enough for the tick to win some of the runs.
+	for range 20 {
+		s.asked(paidModel, nil, func(gate *gatetest.Answers, session *Session) {
+			resume := gate.Stall()
+			// The first minute starts a renewal that waits on the gate.
+			s.streams(session, 60_000)
+			// While it waits, a second minute asks for the next renewal, and the tick is due too.
+			s.streams(session, 60_000)
+			time.Sleep(30 * time.Second)
+			resume()
+			synctest.Wait()
+			s.Equal(3, gate.Reserved(), "one renewal for the second minute, whichever starts it")
+		})
+	}
+}
+
 func (s *RefusalsSuite) TestAFrameOfSeveralMinutesIsRenewedForEachMinute() {
 	s.asked(paidModel, nil, func(gate *gatetest.Answers, session *Session) {
 		s.Require().NoError(session.ProcessAudio(speech(150_000), stt.Participant{}))

@@ -131,6 +131,12 @@ func (l *Lease) keep() {
 // the next renewal. A frame can hold several minutes of audio, so while a minute or more is left
 // the next renewal starts at once too. l.mu is held.
 func (l *Lease) carryOver() {
+	// A wake-up left from before this renewal started is for audio it counts now. Left in place,
+	// it would start a second renewal with nothing counted since this one.
+	select {
+	case <-l.early:
+	default:
+	}
 	for meter, used := range l.used {
 		left := used - float64(l.minute[meter])
 		if l.minute[meter] <= 0 || left <= 0 {
@@ -139,10 +145,7 @@ func (l *Lease) carryOver() {
 		}
 		l.used[meter] = left
 		if left >= float64(l.minute[meter]) {
-			select {
-			case l.early <- struct{}{}:
-			default:
-			}
+			l.wake()
 		}
 	}
 }
@@ -155,17 +158,22 @@ func (l *Lease) Used(meter pricing.Meter, amount float64) {
 	if l == nil {
 		return
 	}
+	// The wake-up is sent with l.mu held, so it never lands after a renewal that already counted
+	// this audio.
 	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.used[meter] += amount
-	full := l.minute[meter] > 0 && l.used[meter] >= float64(l.minute[meter])
-	l.mu.Unlock()
-	if !full {
-		return
+	if l.minute[meter] > 0 && l.used[meter] >= float64(l.minute[meter]) {
+		l.wake()
 	}
+}
+
+// wake has keep start the next renewal at once. When early already holds a wake-up, that renewal
+// is waiting to start and this one adds nothing. l.mu is held.
+func (l *Lease) wake() {
 	select {
 	case l.early <- struct{}{}:
 	default:
-		// A renewal was asked for already and has not started yet.
 	}
 }
 
