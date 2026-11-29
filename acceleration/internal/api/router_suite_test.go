@@ -48,6 +48,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -1947,11 +1948,14 @@ func (s *RouterSuite) knowledgeFiles(redisAddr string, base *metered.Knowledge, 
 
 	n := redisDB.Add(1)
 	s.knowledgeRedis = asynq.RedisClientOpt{Addr: redisAddr, DB: int(n)%15 + 1}
-	s.knowledgeQueue = fmt.Sprintf("knowledge-files-%d", n)
+	prefix := fmt.Sprintf("knowledge-files-%d", n)
+	// The service uses Queue as a prefix and queues the reads on "<prefix>:knowledge-files", so the
+	// suite has to wait on that queue: a queue named only for the prefix never exists.
+	s.knowledgeQueue = prefix + ":" + string(async.QueueKnowledgeFiles)
 	service, err := files.New(files.Options{
 		Store:         s.store,
 		Redis:         s.knowledgeRedis,
-		Queue:         s.knowledgeQueue,
+		Queue:         prefix,
 		Bucket:        bucket,
 		Extractor:     extract.New(extract.Options{}),
 		Knowledge:     base,
