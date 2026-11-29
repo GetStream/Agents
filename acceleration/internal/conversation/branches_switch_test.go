@@ -201,6 +201,7 @@ func (s *BranchesSuite) TestActivatingABranchSendsItAgainUnderNewIDs() {
 	known, err := s.conv.Command(question)
 	s.Require().NoError(err)
 	s.Equal(reply, known.AssistantMessageID)
+	s.Equal(question, known.UserMessageID, "a person's copy is a command of the ledger")
 	copied := s.branches.copied(s.session)
 	s.Contains(copied, edited.UserMessageID)
 	s.Contains(copied, edited.AssistantMessageID)
