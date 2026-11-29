@@ -1483,10 +1483,7 @@ func (s *SessionOwnershipSuite) mintedGuest() string {
 
 // kindRecorded reports whether opened's channel records its owner's kind.
 func (s *SessionOwnershipSuite) kindRecorded(opened Session) bool {
-	data, found := s.chat.Channel(*opened.ConversationId)
-	s.Require().True(found)
-	custom, _ := data["custom"].(map[string]any)
-	_, recorded := custom["support_owner_kind"]
+	_, recorded := s.customKind(opened)
 	return recorded
 }
 
