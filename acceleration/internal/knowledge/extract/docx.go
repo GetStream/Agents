@@ -80,14 +80,14 @@ func wordImages(data []byte) (map[string]string, error) {
 	if data == nil {
 		return images, nil
 	}
-	decoder := xml.NewDecoder(bytes.NewReader(data))
+	decoder := newDocumentDecoder(data)
 	for {
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
 			return images, nil
 		}
 		if err != nil {
-			return nil, fail(Corrupt, DOCX, fmt.Errorf("document.xml.rels: %w", err))
+			return nil, xmlFailure(DOCX, fmt.Errorf("document.xml.rels: %w", err))
 		}
 		element, ok := token.(xml.StartElement)
 		if !ok || element.Name.Local != "Relationship" || attr(element, "TargetMode") == "External" ||
@@ -109,7 +109,7 @@ func wordStyles(data []byte) (map[string]wordStyle, error) {
 	if data == nil {
 		return styles, nil
 	}
-	decoder := xml.NewDecoder(bytes.NewReader(data))
+	decoder := newDocumentDecoder(data)
 	var id string
 	var current wordStyle
 	for {
@@ -118,7 +118,7 @@ func wordStyles(data []byte) (map[string]wordStyle, error) {
 			return styles, nil
 		}
 		if err != nil {
-			return nil, fail(Corrupt, DOCX, fmt.Errorf("styles.xml: %w", err))
+			return nil, xmlFailure(DOCX, fmt.Errorf("styles.xml: %w", err))
 		}
 		switch element := token.(type) {
 		case xml.StartElement:
@@ -154,7 +154,7 @@ func wordBullets(data []byte) (map[string]map[int]bool, error) {
 	if data == nil {
 		return out, nil
 	}
-	decoder := xml.NewDecoder(bytes.NewReader(data))
+	decoder := newDocumentDecoder(data)
 	abstract := map[string]map[int]bool{}
 	lists := map[string]string{}
 	var abstractID, numID string
@@ -165,7 +165,7 @@ func wordBullets(data []byte) (map[string]map[int]bool, error) {
 			break
 		}
 		if err != nil {
-			return nil, fail(Corrupt, DOCX, fmt.Errorf("numbering.xml: %w", err))
+			return nil, xmlFailure(DOCX, fmt.Errorf("numbering.xml: %w", err))
 		}
 		element, ok := token.(xml.StartElement)
 		if !ok {
@@ -224,7 +224,7 @@ type wordReader struct {
 }
 
 func (w *wordReader) read(ctx context.Context, body []byte) error {
-	decoder := xml.NewDecoder(bytes.NewReader(body))
+	decoder := newDocumentDecoder(body)
 	// skip is how deep the reader is in something that is not text a reader sees: a
 	// deletion kept for review, a field's code, a footnote's number.
 	skip := 0

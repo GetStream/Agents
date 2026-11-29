@@ -1,0 +1,57 @@
+package extract
+
+import (
+	"bytes"
+	"encoding/xml"
+	"fmt"
+)
+
+// nesting counts how deep the open elements of a part are, so that a part nested deeper than
+// maxXMLDepth can be refused. The workbook reader and the Word and OpenDocument readers count with it.
+type nesting struct {
+	depth int
+	// what is the file named in the error, such as "workbook".
+	what string
+}
+
+// enter counts an element that opens. It returns an overLimit error once the element is nested
+// deeper than maxXMLDepth.
+func (n *nesting) enter() error {
+	n.depth++
+	if n.depth > maxXMLDepth {
+		return overLimit{fmt.Errorf("the %s has XML elements nested more than %d deep, deeper than a program writes them", n.what, maxXMLDepth)}
+	}
+	return nil
+}
+
+// leave counts an element that closes.
+func (n *nesting) leave() {
+	n.depth--
+}
+
+// depthTokens hands the raw tokens of a part to a decoder and stops at the first element nested
+// deeper than maxXMLDepth. It reads raw tokens, so the only stack of open elements is the decoder's,
+// and that stack never grows past the limit.
+type depthTokens struct {
+	raw *xml.Decoder
+	nesting
+}
+
+func (d *depthTokens) Token() (xml.Token, error) {
+	token, err := d.raw.RawToken()
+	switch token.(type) {
+	case xml.StartElement:
+		if err := d.enter(); err != nil {
+			return nil, err
+		}
+	case xml.EndElement:
+		d.leave()
+	}
+	return token, err
+}
+
+// newDocumentDecoder reads a part of a Word or OpenDocument file as XML. A part nested deeper than
+// maxXMLDepth fails with an overLimit error, which unreadable and xmlFailure report as too large.
+func newDocumentDecoder(part []byte) *xml.Decoder {
+	return xml.NewTokenDecoder(&depthTokens{raw: xml.NewDecoder(bytes.NewReader(part)), nesting: nesting{what: "document"}})
+}

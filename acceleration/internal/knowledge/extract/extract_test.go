@@ -1576,6 +1576,86 @@ func (s *ExtractSuite) TestAPartNestedPastTheLimitIsRefusedBeforeItIsDecoded() {
 	}
 }
 
+const (
+	wordNS = `xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"`
+	odfNS  = `xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"`
+)
+
+// wordPart is a Word document with a part of it replaced.
+func (s *ExtractSuite) wordPart(name, xml string) []byte {
+	return s.rezip(s.fixture("handbook.docx"), map[string][]byte{name: []byte(xml)})
+}
+
+// openDocumentPart is an OpenDocument text with a part of it replaced.
+func (s *ExtractSuite) openDocumentPart(name, xml string) []byte {
+	return s.rezip(s.fixture("handbook.odt"), map[string][]byte{name: []byte(xml)})
+}
+
+// An element nested far deeper than the limit makes a small Word or OpenDocument file, and
+// encoding/xml keeps every level that is still open as it reads it. Each part the reader decodes is
+// refused when it is too deep, whichever of them holds the elements.
+func (s *ExtractSuite) TestAWordOrOpenDocumentPartNestedPastTheLimitIsRefusedBeforeItIsDecoded() {
+	nested := s.deep(1 << 18)
+	for name, test := range map[string]struct {
+		file string
+		data []byte
+	}{
+		"the Word body":           {"a.docx", s.wordPart("word/document.xml", `<w:document `+wordNS+`><w:body>`+nested+`</w:body></w:document>`)},
+		"the Word styles":         {"a.docx", s.wordPart("word/styles.xml", `<w:styles `+wordNS+`>`+nested+`</w:styles>`)},
+		"the Word numbering":      {"a.docx", s.wordPart("word/numbering.xml", `<w:numbering `+wordNS+`>`+nested+`</w:numbering>`)},
+		"the Word relationships":  {"a.docx", s.wordPart("word/_rels/document.xml.rels", `<Relationships>`+nested+`</Relationships>`)},
+		"the OpenDocument body":   {"a.odt", s.openDocumentPart("content.xml", `<office:document-content `+odfNS+`><office:body><office:text>`+nested+`</office:text></office:body></office:document-content>`)},
+		"the OpenDocument styles": {"a.odt", s.openDocumentPart("styles.xml", `<office:document-styles `+odfNS+`>`+nested+`</office:document-styles>`)},
+	} {
+		s.Less(len(test.data), 128<<10, "%s: the file is small", name)
+
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		_, err := s.extractor.Extract(context.Background(), test.file, test.data)
+		runtime.ReadMemStats(&after)
+
+		s.requireReason(err, TooLarge)
+		s.Contains(err.Error(), "nested", name)
+		// Reading the part out of the archive and the rest of the file allocates two to three times the
+		// part's length. Reading every level of it allocates more than a hundred bytes for each, which
+		// is over fourteen times it.
+		s.Less(after.TotalAlloc-before.TotalAlloc, uint64(6*len(nested)), name)
+	}
+}
+
+// An element of a Word or OpenDocument part may be nested as deep as the limit, counted from the
+// part's root, and no deeper.
+func (s *ExtractSuite) TestAWordOrOpenDocumentElementMayBeNestedAsDeepAsTheLimit() {
+	// Elements that follow one another are not nested, however many there are.
+	siblings := strings.Repeat("<x></x>", 2*maxXMLDepth)
+	for _, test := range []struct {
+		file string
+		data func(levels int) []byte
+		// root is how many elements enclose the nested ones, and inner how many hold the text.
+		root, inner int
+	}{
+		{"a.docx", func(levels int) []byte {
+			return s.wordPart("word/document.xml", `<w:document `+wordNS+`><w:body>`+strings.Repeat("<x>", levels)+`<w:p><w:r><w:t>Deep text</w:t></w:r></w:p>`+strings.Repeat("</x>", levels)+siblings+`</w:body></w:document>`)
+		}, 2, 3},
+		{"a.odt", func(levels int) []byte {
+			return s.openDocumentPart("content.xml", `<office:document-content `+odfNS+`><office:body><office:text>`+strings.Repeat("<x>", levels)+`<text:p>Deep text</text:p>`+strings.Repeat("</x>", levels)+siblings+`</office:text></office:body></office:document-content>`)
+		}, 3, 1},
+	} {
+		for _, past := range []bool{false, true} {
+			levels := maxXMLDepth - test.root - test.inner + btoi(past)
+			read, err := s.extractor.Extract(context.Background(), test.file, test.data(levels))
+
+			if past {
+				s.requireReason(err, TooLarge)
+				continue
+			}
+			s.Require().NoError(err, test.file)
+			s.Contains(read.Pages[0].Text, "Deep text", test.file)
+		}
+	}
+}
+
 // An element may be nested as deep as the limit, counted from the part's root, and no deeper.
 func (s *ExtractSuite) TestAnElementMayBeNestedAsDeepAsTheLimit() {
 	for _, test := range []struct {

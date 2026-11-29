@@ -201,6 +201,16 @@ func unreadable(ctx context.Context, format Format, err error) error {
 	if ctx.Err() != nil {
 		return stack.Wrap(fmt.Errorf("extract: read the %s: %w", format, ctx.Err()))
 	}
+	return xmlFailure(format, err)
+}
+
+// xmlFailure is err from reading the XML of a Word or OpenDocument file: a file that is too
+// large when the XML is nested too deep, and otherwise a file that is corrupt.
+func xmlFailure(format Format, err error) error {
+	var over overLimit
+	if errors.As(err, &over) {
+		return fail(TooLarge, format, err)
+	}
 	return fail(Corrupt, format, err)
 }
 

@@ -66,7 +66,7 @@ func odtListStyles(data []byte, bullets map[string]map[int]bool) error {
 	if data == nil {
 		return nil
 	}
-	decoder := xml.NewDecoder(bytes.NewReader(data))
+	decoder := newDocumentDecoder(data)
 	style := ""
 	for {
 		token, err := decoder.Token()
@@ -74,7 +74,7 @@ func odtListStyles(data []byte, bullets map[string]map[int]bool) error {
 			return nil
 		}
 		if err != nil {
-			return fail(Corrupt, ODT, err)
+			return xmlFailure(ODT, err)
 		}
 		element, ok := token.(xml.StartElement)
 		if !ok {
@@ -111,7 +111,7 @@ type odtReader struct {
 }
 
 func (o *odtReader) read(ctx context.Context, content []byte) error {
-	decoder := xml.NewDecoder(bytes.NewReader(content))
+	decoder := newDocumentDecoder(content)
 	body := false
 	// skip is how deep the reader is in something that is not text a reader sees: a
 	// footnote, a comment, a change kept for review.
