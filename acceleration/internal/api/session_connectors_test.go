@@ -340,10 +340,15 @@ func (s *SessionConnectorsSuite) TestAliceCannotOpenASessionThroughBobsConnectio
 	asAlice := s.serverClient.actingFor(s.client)
 	status, failure := asAlice.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": bobs}))
 	_, missing := asAlice.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": "no-such-connection"}))
+	deviceStatus, device := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": bobs}))
+	_, deviceMissing := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": "no-such-connection"}))
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `required connector "crm" cannot be used: connection_unavailable`)
 	s.Equal(missing, failure)
+	s.Equal(http.StatusBadRequest, deviceStatus)
+	s.Equal(deviceSetupRefusal, device)
+	s.Equal(deviceMissing, device)
 	s.Equal(before, s.provider.Hits(fakeprovider.PathMCP))
 }
 
