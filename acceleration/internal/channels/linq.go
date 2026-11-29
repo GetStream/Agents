@@ -129,9 +129,9 @@ func (p *linqProvider) Parse(body []byte) ([]Message, error) {
 // each file. A connector login has no button on iMessage, so its URL goes at the end of the
 // text part.
 //
-// Linq has no field that turns a link preview off, because its message takes only parts,
-// reply_to, effect and idempotency_key. The router never sends a "link" part, which asks for
-// a rich card, and always puts a URL in a text part. Linq's own pages disagree on whether a
+// Linq has no field that turns a link preview off: none of its message fields (parts,
+// reply_to, effect, idempotency_key and the others) does. The router never sends a "link"
+// part, which asks for a rich card, and always puts a URL in a text part. Linq's own pages disagree on whether a
 // text part gets a preview. The guide says iMessage previews the URL inline
 // (https://docs.linqapp.com/channel/imessage/guides/messaging/rich-link-previews/index.md),
 // and the OpenAPI spec says a text part sends a URL with no preview card
