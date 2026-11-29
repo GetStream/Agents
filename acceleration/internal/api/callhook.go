@@ -18,7 +18,7 @@ import (
 type callPlans struct {
 	// vendor names the vendor in the store and in every line logged about its calls.
 	vendor string
-	// brand is the vendor's name as its own docs write it, for a line that quotes them.
+	// brand is the vendor's name spelled as its own docs spell it, for log lines.
 	brand string
 	// answeredFor is how long an answered call is remembered, so how long a copy of a signed call is refused.
 	answeredFor time.Duration
@@ -40,7 +40,7 @@ const callMarkTimeout = time.Second
 // vendor. A copy of a call whose answer did reach it is hung up.
 func (s *Server) answerCallOnce(w http.ResponseWriter, r *http.Request, logger *slog.Logger, plans callPlans, sid, to string) {
 	if s.callSids == nil {
-		// Otherwise a copy of a signed call would be answered with the trunk's credentials again.
+		// Without Redis a copy cannot be told from a first call, so hang up rather than hand out the trunk's credentials twice.
 		plans.hangUp(w, logger, "hung up a "+plans.vendor+" call: there is no Redis to answer each call once")
 		return
 	}
@@ -58,7 +58,7 @@ func (s *Server) answerCallOnce(w http.ResponseWriter, r *http.Request, logger *
 		return
 	}
 	s.answerCall(w, r, logger, plans, to)
-	// The vendor, gone before the answer reached it, sends the call again; that copy is answered.
+	// If the vendor hung up before the answer reached it, it may send the call again, and that copy must be answered.
 	if err := http.NewResponseController(w).Flush(); err != nil || r.Context().Err() != nil {
 		s.forgetCall(r.Context(), logger, plans, sid)
 	}
@@ -68,8 +68,8 @@ func (s *Server) answerCallOnce(w http.ResponseWriter, r *http.Request, logger *
 // CallSid, which names the call at the vendor and no customer.
 func callKey(plans callPlans, sid string) string { return "phone:" + plans.vendor + ":call:" + sid }
 
-// markCall marks the CallSid as answered for plans.answeredFor, and reports whether it was not
-// marked already.
+// markCall marks the CallSid as answered for plans.answeredFor. It returns true when this request
+// is the first to mark it, and false when a copy marked it before.
 func (s *Server) markCall(ctx context.Context, plans callPlans, sid string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, callMarkTimeout)
 	defer cancel()
@@ -81,8 +81,8 @@ func (s *Server) markCall(ctx context.Context, plans callPlans, sid string) (boo
 	return err == nil, err
 }
 
-// forgetCall drops the mark of a call whose answer did not reach the vendor. The vendor may have
-// hung up, which ends the request's context, so the mark is dropped without it.
+// forgetCall removes the mark of a call whose answer did not reach the vendor. It ignores the
+// request's context, because the vendor may have hung up and so ended it.
 func (s *Server) forgetCall(ctx context.Context, logger *slog.Logger, plans callPlans, sid string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), callMarkTimeout)
 	defer cancel()
