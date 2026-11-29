@@ -154,6 +154,34 @@ func (s *AgentSuite) TestAKnownAndAHiddenCallSharingAnIDRunOnlyTheKnownOne() {
 	s.Equal("lookup_order", s.runner.asked()[0].Name)
 }
 
+func (s *AgentSuite) TestACallForAToolLoadedInTheSameReplyIsRefused() {
+	// The reply was not offered the tool it loads, so its calls for that tool are refused even
+	// when the load has finished by the time they run. Several calls give the load more chances
+	// to finish first.
+	s.defersRefunds()
+	s.joinText()
+	s.model.reply = []string{"Refunding."}
+	s.model.then = []string{"I can't refund those yet."}
+	s.model.calls = []llm.ToolCall{
+		{ID: "call-1", Name: harness.LoadToolName, Arguments: `{"names":["refund_last_order"]}`},
+		{ID: "call-2", Name: "refund_last_order", Arguments: `{"order":"2"}`},
+		{ID: "call-3", Name: "refund_last_order", Arguments: `{"order":"3"}`},
+		{ID: "call-4", Name: "refund_last_order", Arguments: `{"order":"4"}`},
+		{ID: "call-5", Name: "refund_last_order", Arguments: `{"order":"5"}`},
+		{ID: "call-6", Name: "refund_last_order", Arguments: `{"order":"6"}`},
+		{ID: "call-7", Name: "refund_last_order", Arguments: `{"order":"7"}`},
+		{ID: "call-8", Name: "refund_last_order", Arguments: `{"order":"8"}`},
+		{ID: "call-9", Name: "refund_last_order", Arguments: `{"order":"9"}`},
+	}
+
+	_, err := s.agent.RespondTo(s.ctx, "I want my money back", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	s.eventually(func() bool { return len(s.model.requests()) >= 2 }, "the model was never answered")
+	s.eventually(func() bool { return !s.agent.Busy() }, "the agent still had work after the turn ended")
+	s.Empty(s.runner.asked(), "a tool the reply was not offered ran")
+}
+
 func (s *AgentSuite) TestACallThatCarriesNoToolIsRefusedWhenItIsNotOffered() {
 	// A call handed over without its tool is looked up in the tools offered now. When it is
 	// not there, it is refused instead of going to the runner with no approval to ask.
@@ -227,4 +255,16 @@ func (s *AgentSuite) TestAWrittenReplyThatPressesIsAnswered() {
 	result, answered := resultFor(s.model.requests()[1], "call-1")
 	s.Require().True(answered, "the press had no result")
 	s.Contains(result.Content, "press is not one of your tools")
+}
+
+func (s *AgentSuite) TestTwoNativeCallsSharingAnIDForAToolNotOfferedNeverRun() {
+	peer, runner := s.joinNativeWithALookup()
+
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"refund_order","arguments":"{\"order\":\"1\"}"}`)
+	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"refund_order","arguments":"{\"order\":\"2\"}"}`)
+
+	ran := s.awaitToolRan()
+	s.ErrorContains(ran.Err, "refund_order is not one of your tools")
+	s.never(func() bool { return len(runner.asked()) > 0 }, "a tool the model is not offered was run")
 }
