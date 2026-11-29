@@ -252,7 +252,7 @@ func (s *ChatInboundSuite) TestAMessageTheWebhookBroughtIsNotQueuedWhenDelivered
 
 	s.True(s.handedOn(worker.Messages()))
 	s.False(s.reachesWorker(worker.Messages()), "the delivery is the message the webhook brought")
-	s.Zero(s.queued(&s.RouterSuite))
+	s.Equal(1, s.queued(&s.RouterSuite), "only the webhook queued it; the delivery did not queue another")
 }
 
 func (s *ChatInboundSuite) TestTheWebhookOfAMessageDeliveredFirstIsNotActedOn() {

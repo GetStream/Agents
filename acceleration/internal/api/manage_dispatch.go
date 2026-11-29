@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,15 +19,20 @@ import (
 )
 
 const (
-	// internalTaskEnqueuePath is the internal-only management RPC for enqueueing a
-	// shard-scoped or global async task on the receiving shard's asynq broker.
-	internalTaskEnqueuePath = "/v1/manage/internal/tasks/enqueue"
-	// internalEventDispatchPath is the internal-only management RPC alias specifically
-	// for event dispatching (e.g. Stream Chat message.new or cross-shard events).
-	internalEventDispatchPath = "/v1/manage/internal/events/dispatch"
+	// internalTaskEnqueuePath is the peer-only RPC for queueing a shard-scoped or global
+	// async task on the receiving shard's broker.
+	internalTaskEnqueuePath = "/internal/tasks/enqueue"
+	// internalEventDispatchPath is the peer-only RPC alias for dispatching events onto the
+	// receiving shard's events queue.
+	internalEventDispatchPath = "/internal/events/dispatch"
 
 	internalEnqueueBodyLimit = 2 << 20
 	internalRPCTimeout       = 10 * time.Second
+
+	internalMaxRetryLimit = 20
+	internalMaxTimeout    = 30 * time.Minute
+	internalMaxProcessIn  = 24 * time.Hour
+	internalMaxUniqueTTL  = 24 * time.Hour
 )
 
 type internalEnqueueRequest struct {
@@ -50,48 +54,30 @@ type internalEnqueueResponse struct {
 	Duplicate bool            `json:"duplicate,omitempty"`
 }
 
-// authorizedInternalRPC reports whether r carries internal management credentials:
-// either a keyring-authenticated peer gRPC forward (node.Forwarded) or X-Manage-Key
-// matching s.manageKey (same isolation as /v1/manage/price-lists). Customer auth modes
-// (api_key, proxy) are never accepted.
-func (s *Server) authorizedInternalRPC(r *http.Request) bool {
-	if node.Forwarded(r.Context()) {
-		return true
-	}
-	if s.manageKey != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get(manageKeyHeader)), []byte(s.manageKey)) == 1 {
-		return true
-	}
-	return false
-}
-
-// handleInternalEnqueue receives an internal-only management RPC and enqueues the task
-// into THIS shard's async dispatcher (asynq Redis or in_process). Never exposed in public
-// OpenAPI specs or customer-facing proxy allow-lists.
+// handleInternalEnqueue receives a peer-forwarded RPC and queues the task on this shard's
+// async dispatcher. Only keyring-authenticated peers (node.Forwarded) may call it; every
+// other caller, including staff manage keys, gets 404.
 func (s *Server) handleInternalEnqueue(w http.ResponseWriter, r *http.Request) {
-	if !s.authorizedInternalRPC(r) {
-		if s.manageKey == "" {
-			writeError(w, notFound("no such route"))
-			return
-		}
-		writeError(w, unauthenticated("an internal management key is required"))
+	if !node.Forwarded(r.Context()) {
+		writeError(w, notFound("no such route"))
 		return
 	}
 	if s.async == nil {
-		writeError(w, unavailable("async dispatcher is not configured"))
+		writeError(w, unavailable("this router has no async dispatcher, so it cannot take the task; send it to a router in the shard that runs async tasks"))
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, internalEnqueueBodyLimit))
 	if err != nil {
-		writeError(w, invalidRequest("could not read enqueue request"))
+		writeError(w, invalidRequest("could not read the task"))
 		return
 	}
 	var req internalEnqueueRequest
 	if err := json.Unmarshal(body, &req); err != nil {
-		writeError(w, invalidRequest("invalid enqueue payload"))
+		writeError(w, invalidRequest("the enqueue request body is not valid JSON; send a JSON object with at least task_type"))
 		return
 	}
 	if req.TaskType == "" {
-		writeError(w, invalidRequest("task_type is required"))
+		writeError(w, invalidRequest("a task type is required"))
 		return
 	}
 	if req.Queue == "" {
@@ -108,6 +94,10 @@ func (s *Server) handleInternalEnqueue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, invalidRequest(fmt.Sprintf("invalid scope %q", req.Scope)))
 		return
 	}
+	if !async.QueueSupportsScope(req.Queue, req.Scope) {
+		writeError(w, invalidRequest(fmt.Sprintf("queue %q does not support scope %q", req.Queue, req.Scope)))
+		return
+	}
 
 	opts := async.EnqueueOptions{
 		Queue:    req.Queue,
@@ -116,14 +106,30 @@ func (s *Server) handleInternalEnqueue(w http.ResponseWriter, r *http.Request) {
 		Timeout:  2 * time.Minute,
 	}
 	if req.MaxRetry != nil {
+		if *req.MaxRetry < 0 || *req.MaxRetry > internalMaxRetryLimit {
+			writeError(w, invalidRequest("max_retry is out of range"))
+			return
+		}
 		opts.MaxRetry = *req.MaxRetry
 		opts.HasRetry = true
+	}
+	if req.TimeoutMs < 0 || req.TimeoutMs > internalMaxTimeout.Milliseconds() {
+		writeError(w, invalidRequest("timeout_ms is out of range"))
+		return
 	}
 	if req.TimeoutMs > 0 {
 		opts.Timeout = time.Duration(req.TimeoutMs) * time.Millisecond
 	}
+	if req.ProcessInMs < 0 || req.ProcessInMs > internalMaxProcessIn.Milliseconds() {
+		writeError(w, invalidRequest("process_in_ms is out of range"))
+		return
+	}
 	if req.ProcessInMs > 0 {
 		opts.ProcessIn = time.Duration(req.ProcessInMs) * time.Millisecond
+	}
+	if req.UniqueMs < 0 || req.UniqueMs > internalMaxUniqueTTL.Milliseconds() {
+		writeError(w, invalidRequest("unique_ms is out of range"))
+		return
 	}
 	if req.UniqueMs > 0 {
 		opts.UniqueTTL = time.Duration(req.UniqueMs) * time.Millisecond
@@ -138,10 +144,14 @@ func (s *Server) handleInternalEnqueue(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if errors.Is(err, async.ErrUnknownTaskType) {
+		writeError(w, invalidRequest(fmt.Sprintf("unknown task type %q", req.TaskType)))
+		return
+	}
 	if err != nil {
 		s.logger.ErrorContext(r.Context(), "internal async enqueue failed",
 			"task_type", req.TaskType, "queue", req.Queue, "error", err)
-		writeError(w, unavailable("could not enqueue task"))
+		writeError(w, unavailable("could not enqueue the task; try again, and if it keeps failing check that the shard's Redis is reachable"))
 		return
 	}
 	writeJSON(w, internalEnqueueResponse{
@@ -151,9 +161,8 @@ func (s *Server) handleInternalEnqueue(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// DispatchToShard enqueues task onto targetShard's asynq broker: directly via s.async
-// when targetShard is empty or matches this shard, or via the internal management RPC on
-// a router in targetShard when it belongs to another shard.
+// DispatchToShard queues task onto the target shard's broker: directly via s.async when the
+// target matches this shard, or via a peer-forwarded RPC to a router in the target shard.
 func (s *Server) DispatchToShard(ctx context.Context, place placement, targetNode string, work string, task async.Task, opts ...async.Option) error {
 	if s.async == nil {
 		return stack.Wrap(errors.New("api: async dispatcher is not configured"))
@@ -168,7 +177,7 @@ func (s *Server) DispatchToShard(ctx context.Context, place placement, targetNod
 		return enqueueIdempotent(ctx, s.async, task, opts...)
 	}
 
-	// Remote shard: serialize once and send via internal management RPC.
+	// Remote shard: serialize once and send via peer-forwarded internal RPC.
 	resolved := async.ResolveOptions(task, opts...)
 	payload, err := json.Marshal(task)
 	if err != nil {
@@ -223,9 +232,11 @@ func (s *Server) DispatchToShard(ctx context.Context, place placement, targetNod
 
 		rpcCtx, cancel := context.WithTimeout(node.ToShard(ctx, shard), internalRPCTimeout)
 		req, reqErr := http.NewRequestWithContext(rpcCtx, http.MethodPost, path, bytes.NewReader(body))
-		if reqErr == nil {
-			req.Header.Set("Content-Type", "application/json")
+		if reqErr != nil {
+			cancel()
+			return stack.Wrap(reqErr)
 		}
+		req.Header.Set("Content-Type", "application/json")
 		resp, rpcErr := s.forwarder.Ask(rpcCtx, address, req, body)
 		cancel()
 

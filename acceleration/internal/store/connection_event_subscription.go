@@ -145,6 +145,22 @@ func (r *ConnectionEventSubscriptions) Insert(ctx context.Context, sub *Connecti
 	return affected == 1, nil
 }
 
+// GetByID returns the subscription with id.
+func (r *ConnectionEventSubscriptions) GetByID(ctx context.Context, id string) (ConnectionEventSubscription, error) {
+	if id == "" {
+		return ConnectionEventSubscription{}, ErrNoConnectionEventSubscription
+	}
+	var sub ConnectionEventSubscription
+	err := r.store.global.NewSelect().Model(&sub).Where("id = ?", id).Limit(1).Scan(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ConnectionEventSubscription{}, ErrNoConnectionEventSubscription
+	}
+	if err != nil {
+		return ConnectionEventSubscription{}, stack.Wrap(fmt.Errorf("store: connection event subscription by id: %w", err))
+	}
+	return sub, nil
+}
+
 // GetByToken is the subscription a callback's token names.
 func (r *ConnectionEventSubscriptions) GetByToken(ctx context.Context, token string) (ConnectionEventSubscription, error) {
 	if token == "" {

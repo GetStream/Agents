@@ -384,7 +384,7 @@ func (s *ChatInboundQueueSuite) TestAQueuedDeliveryInAChannelOfANamedTypeWhoseAn
 	s.writesInType(named, s.channelID, nil)
 	queued := s.queueTask(s.ofType(named))
 	// Pre-settle via the async fence before answering.
-	answer, settled := s.router.answerOnce(context.Background(), hookOrigin{app: suiteStreamApp, queuedMessage: queued.MessageID, asyncQueued: true}, messageEvent{ChannelID: s.channelID})
+	answer, settled := s.router.answerOnce(context.Background(), hookOrigin{app: suiteStreamApp, queuedMessage: queued.MessageID}, messageEvent{ChannelID: s.channelID})
 	s.Require().True(answer)
 	s.Require().True(settled)
 

@@ -13,23 +13,26 @@ const (
 	// after the webhook request has acknowledged receipt with 202 Accepted.
 	TypeAnswerMessage = "channels:answer_message"
 
-	answerMessageTimeout = 3 * time.Minute
-	answerMessageRetries = 3
+	// Exceeds channels.runTimeout (10m) so a long turn finishes cleanly instead of
+	// timing out the task and re-running.
+	answerMessageTimeout = 12 * time.Minute
+	// A turn cannot be safely repeated once started after claim.
+	answerMessageRetries = 0
 )
 
-// AnswerMessage carries the webhook token (no raw provider credentials) and the parsed
-// inbound message for background answering.
+// AnswerMessage carries the channel account ID (never the webhook secret token or provider
+// credentials) and the parsed inbound message for background answering.
 type AnswerMessage struct {
-	WebhookToken string `json:"webhook_token"`
-	Kind         string `json:"kind"`
-	MessageID    string `json:"message_id"`
-	From         string `json:"from"`
-	To           string `json:"to"`
-	Thread       string `json:"thread,omitempty"`
-	Group        bool   `json:"group,omitempty"`
-	Name         string `json:"name,omitempty"`
-	Text         string `json:"text"`
-	Media        int    `json:"media,omitempty"`
+	AccountID string `json:"account_id"`
+	Kind      string `json:"kind"`
+	MessageID string `json:"message_id"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	Thread    string `json:"thread,omitempty"`
+	Group     bool   `json:"group,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Text      string `json:"text"`
+	Media     int    `json:"media,omitempty"`
 }
 
 func (AnswerMessage) TaskType() string   { return TypeAnswerMessage }

@@ -14,17 +14,20 @@ const (
 	// TypeReconcileSubscriptions runs a periodic pass over due MCP event subscriptions.
 	TypeReconcileSubscriptions = "mcpevents:reconcile_subscriptions"
 
-	handleEventTimeout = 15 * time.Minute
-	handleEventRetries = 3
+	// Exceeds mcpevents.runTimeout (15m) so a long conversation finishes cleanly instead of
+	// timing out the task and re-running.
+	handleEventTimeout = 17 * time.Minute
+	// A conversation cannot be safely repeated once started after claim.
+	handleEventRetries = 0
 
 	reconcileTimeout = 2 * time.Minute
 	reconcileRetries = 1
 )
 
 // HandleEvent runs the agent conversation triggered by a verified MCP event delivery.
+// Carries SubscriptionID (never the webhook bearer token) to look up the subscription.
 type HandleEvent struct {
 	SubscriptionID string `json:"subscription_id"`
-	Token          string `json:"token"`
 	EventID        string `json:"event_id"`
 	EventType      string `json:"event_type"`
 	Payload        []byte `json:"payload"`

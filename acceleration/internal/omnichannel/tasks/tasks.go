@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -29,8 +30,9 @@ const (
 
 // SummarizeEpisode generates and writes the summary for a single closed episode.
 type SummarizeEpisode struct {
-	Episode store.ClosedEpisode `json:"episode"`
-	Author  string              `json:"author"`
+	Episode     store.ClosedEpisode `json:"episode"`
+	Author      string              `json:"author"`
+	Attribution routing.Attribution `json:"attribution,omitempty"`
 }
 
 func (SummarizeEpisode) TaskType() string   { return TypeSummarizeEpisode }
@@ -68,6 +70,9 @@ type SummarizeEpisodeHandler struct {
 }
 
 func (h *SummarizeEpisodeHandler) Handle(ctx context.Context, task SummarizeEpisode) error {
+	if task.Attribution.APIKey != "" || task.Attribution.UserID != "" || task.Attribution.CallerKind != "" {
+		ctx = routing.WithAttribution(ctx, task.Attribution)
+	}
 	return h.Closer.SummarizeAsyncEpisode(ctx, task.Episode, task.Author)
 }
 

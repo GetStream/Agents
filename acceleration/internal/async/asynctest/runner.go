@@ -11,6 +11,8 @@ package asynctest
 import (
 	"container/heap"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,6 +93,7 @@ type queuedItem struct {
 	payload   []byte
 	scope     async.Scope
 	opts      async.EnqueueOptions
+	uniqueKey string
 	retried   int
 	processAt time.Time
 	seq       uint64
@@ -134,16 +137,27 @@ type Runner struct {
 	allowUnregistered bool
 	recordOnly        map[string]bool
 
-	mu      sync.Mutex
-	now     time.Time
-	seq     uint64
-	depth   int
-	pending itemHeap
-	liveIDs map[string]async.TaskState
-	records []RawRecord
+	mu         sync.Mutex
+	now        time.Time
+	seq        uint64
+	depth      int
+	pending    itemHeap
+	liveIDs    map[string]async.TaskState
+	uniqueKeys map[string]time.Time
+	records    []RawRecord
 }
 
 const maxEagerDepth = 32
+
+func uniqueDigest(q async.Queue, taskType string, payload []byte) string {
+	h := sha256.New()
+	h.Write([]byte(q))
+	h.Write([]byte{0})
+	h.Write([]byte(taskType))
+	h.Write([]byte{0})
+	h.Write(payload)
+	return hex.EncodeToString(h.Sum(nil))
+}
 
 // New creates a Runner in Eager mode by default (pass Manual() for deferred execution).
 func New(t testing.TB, opts ...Option) *Runner {
@@ -154,6 +168,7 @@ func New(t testing.TB, opts ...Option) *Runner {
 		recordOnly: make(map[string]bool),
 		now:        time.Now().UTC(),
 		liveIDs:    make(map[string]async.TaskState),
+		uniqueKeys: make(map[string]time.Time),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -169,6 +184,10 @@ func (r *Runner) Registry() *async.Registry { return r.registry }
 // EnqueueRaw implements async.Dispatcher.
 func (r *Runner) EnqueueRaw(ctx context.Context, taskType string, payload []byte, scope async.Scope, opts async.EnqueueOptions) (async.TaskInfo, error) {
 	r.mu.Lock()
+	if !r.recordOnly[taskType] && !r.registry.Has(taskType) {
+		r.mu.Unlock()
+		return async.TaskInfo{}, fmt.Errorf("%w: %q", async.ErrUnknownTaskType, taskType)
+	}
 	id := opts.TaskID
 	if id == "" {
 		id = uuid.NewString()
@@ -179,17 +198,35 @@ func (r *Runner) EnqueueRaw(ctx context.Context, taskType string, payload []byte
 		return async.TaskInfo{}, async.ErrTaskIDConflict
 	}
 
+	var ukey string
+	if opts.UniqueTTL > 0 {
+		for k, exp := range r.uniqueKeys {
+			if !r.now.Before(exp) {
+				delete(r.uniqueKeys, k)
+			}
+		}
+		ukey = uniqueDigest(opts.Queue, taskType, payload)
+		if exp, exists := r.uniqueKeys[ukey]; exists && r.now.Before(exp) {
+			r.mu.Unlock()
+			return async.TaskInfo{}, async.ErrDuplicateTask
+		}
+		r.uniqueKeys[ukey] = r.now.Add(opts.UniqueTTL)
+	}
+
 	cp := make([]byte, len(payload))
 	copy(cp, payload)
 
 	runAt := r.now
 	state := async.StatePending
+	delayed := false
 	if opts.ProcessIn > 0 {
 		runAt = r.now.Add(opts.ProcessIn)
 		state = async.StateScheduled
+		delayed = true
 	} else if !opts.ProcessAt.IsZero() && opts.ProcessAt.After(r.now) {
 		runAt = opts.ProcessAt
 		state = async.StateScheduled
+		delayed = true
 	}
 
 	r.seq++
@@ -199,6 +236,7 @@ func (r *Runner) EnqueueRaw(ctx context.Context, taskType string, payload []byte
 		payload:   cp,
 		scope:     scope,
 		opts:      opts,
+		uniqueKey: ukey,
 		processAt: runAt,
 		seq:       r.seq,
 		index:     -1,
@@ -226,15 +264,19 @@ func (r *Runner) EnqueueRaw(ctx context.Context, taskType string, payload []byte
 		return info, nil
 	}
 
-	if r.manual {
+	if r.manual || delayed {
 		r.liveIDs[idKey] = state
 		heap.Push(&r.pending, item)
 		r.mu.Unlock()
 		return info, nil
 	}
 
-	// Eager mode: execute inline and await completion.
+	// Eager mode: execute inline on a fresh context (not the caller's request context,
+	// matching production where handlers run in a background worker) and await completion.
 	if r.depth >= maxEagerDepth {
+		if ukey != "" {
+			delete(r.uniqueKeys, ukey)
+		}
 		r.mu.Unlock()
 		return async.TaskInfo{}, fmt.Errorf("asynctest: eager recursion depth exceeded %d on %s", maxEagerDepth, taskType)
 	}
@@ -242,11 +284,18 @@ func (r *Runner) EnqueueRaw(ctx context.Context, taskType string, payload []byte
 	r.depth++
 	r.mu.Unlock()
 
-	rec := r.executeItem(ctx, item)
+	execCtx := context.Background()
+	if r.t != nil {
+		execCtx = context.WithoutCancel(r.t.Context())
+	}
+	rec := r.executeItem(execCtx, item)
 
 	r.mu.Lock()
 	r.depth--
 	delete(r.liveIDs, idKey)
+	if ukey != "" {
+		delete(r.uniqueKeys, ukey)
+	}
 	r.records = append(r.records, rec)
 	r.mu.Unlock()
 
@@ -319,6 +368,9 @@ func (r *Runner) Cancel(_ context.Context, _ async.Scope, queue async.Queue, tas
 	delete(r.liveIDs, string(queue)+":"+taskID)
 	for i, item := range r.pending {
 		if item.opts.Queue == queue && item.id == taskID {
+			if item.uniqueKey != "" {
+				delete(r.uniqueKeys, item.uniqueKey)
+			}
 			heap.Remove(&r.pending, i)
 			break
 		}
@@ -371,6 +423,9 @@ func (r *Runner) RunNext(ctx context.Context) (RawRecord, bool) {
 		heap.Push(&r.pending, item)
 	} else {
 		delete(r.liveIDs, idKey)
+		if item.uniqueKey != "" {
+			delete(r.uniqueKeys, item.uniqueKey)
+		}
 	}
 	r.mu.Unlock()
 	return rec, true
@@ -408,6 +463,7 @@ func (r *Runner) Reset() {
 	r.records = nil
 	r.pending = nil
 	r.liveIDs = make(map[string]async.TaskState)
+	r.uniqueKeys = make(map[string]time.Time)
 }
 
 // Recorded returns all captured invocations of task type T with decoded Args, options,

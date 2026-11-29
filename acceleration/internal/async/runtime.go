@@ -30,6 +30,7 @@ type backend interface {
 	DepthProvider
 	Start(ctx context.Context) error
 	StopClaiming()
+	StopWorkers() error
 	Running() int
 	Healthy(ctx context.Context) error
 }
@@ -111,6 +112,16 @@ func (r *Runtime) Start(ctx context.Context) error { return r.backend.Start(ctx)
 
 // StopClaiming stops pulling new tasks during graceful shutdown drain.
 func (r *Runtime) StopClaiming() { r.backend.StopClaiming() }
+
+// StopWorkers stops claiming new tasks and waits for in-flight tasks to finish while
+// keeping enqueue clients open so services shutting down after this call can still
+// finish cleanly. Safe to call before Close().
+func (r *Runtime) StopWorkers() error {
+	if r == nil || r.backend == nil {
+		return nil
+	}
+	return r.backend.StopWorkers()
+}
 
 // Running returns the number of tasks currently executing in this process.
 func (r *Runtime) Running() int {

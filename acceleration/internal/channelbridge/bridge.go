@@ -530,11 +530,11 @@ func (b *Bridge) Reply(reply conversation.FinishedReply) {
 		if reply.MessageID != "" {
 			opts = append(opts, async.WithTaskID("channelbridge:reply:"+reply.MessageID))
 		}
-		if _, err := async.Enqueue(context.Background(), b.dispatcher, task, opts...); err != nil &&
-			!errors.Is(err, async.ErrTaskIDConflict) && !errors.Is(err, async.ErrDuplicateTask) {
-			b.logger.Error("could not enqueue channelbridge reply", "conversation", reply.CID, "error", err)
+		_, err := async.Enqueue(context.Background(), b.dispatcher, task, opts...)
+		if err == nil || errors.Is(err, async.ErrTaskIDConflict) || errors.Is(err, async.ErrDuplicateTask) {
+			return
 		}
-		return
+		b.logger.Warn("could not enqueue channelbridge reply; falling back inline", "conversation", reply.CID, "error", err)
 	}
 	b.working.Add(1)
 	b.replying.Add(1)
@@ -543,7 +543,7 @@ func (b *Bridge) Reply(reply conversation.FinishedReply) {
 		defer b.replying.Add(-1)
 		// A reply nobody may be sent (refusesReply), or one whose thread is gone, is no
 		// failure to log.
-		if err := b.reply(reply); err != nil && !errors.Is(err, ErrOptedOut) && !errors.Is(err, ErrHeldBack) &&
+		if err := b.reply(context.Background(), reply); err != nil && !errors.Is(err, ErrOptedOut) && !errors.Is(err, ErrHeldBack) &&
 			!errors.Is(err, dlc.ErrUnpaid) && !errors.Is(err, store.ErrNoChannelThread) {
 			b.logger.Error("could not send a reply to its external thread", "conversation", reply.CID, "error", err)
 		}
@@ -551,12 +551,17 @@ func (b *Bridge) Reply(reply conversation.FinishedReply) {
 }
 
 // SendAsyncReply handles a channelbridge:send_reply async task. Permanent policy/thread
-// refusals are treated as terminal no-ops; transient failures return an error for retry.
-func (b *Bridge) SendAsyncReply(_ context.Context, reply conversation.FinishedReply) error {
-	err := b.reply(reply)
+// refusals are treated as terminal no-ops; provider 4xx refusals and non-retryable failures
+// are marked SkipRetry so they are never repeated.
+func (b *Bridge) SendAsyncReply(ctx context.Context, reply conversation.FinishedReply) error {
+	err := b.reply(ctx, reply)
 	if err == nil || errors.Is(err, ErrOptedOut) || errors.Is(err, ErrHeldBack) ||
 		errors.Is(err, dlc.ErrUnpaid) || errors.Is(err, store.ErrNoChannelThread) {
 		return nil
+	}
+	var again retryable
+	if !errors.As(err, &again) {
+		return async.SkipRetry(err)
 	}
 	return err
 }
@@ -588,13 +593,13 @@ func (b *Bridge) Hold(commandID string) (replies <-chan conversation.FinishedRep
 // ErrOptedOut, ErrHeldBack or dlc.ErrUnpaid, store.ErrNoChannelThread for a thread no longer linked, the
 // provider refusing it, or the store failing. A reply sent already is nil.
 func (b *Bridge) Send(reply conversation.FinishedReply) error {
-	return b.reply(reply)
+	return b.reply(context.Background(), reply)
 }
 
 // reply finds the thread a finished reply is in, claims it, and sends it, again on a failure
 // a later send can get past.
-func (b *Bridge) reply(reply conversation.FinishedReply) error {
-	ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+func (b *Bridge) reply(parent context.Context, reply conversation.FinishedReply) error {
+	ctx, cancel := context.WithTimeout(parent, sendTimeout)
 	defer cancel()
 	thread, err := b.store.ChannelThreads.Get(ctx, strings.TrimPrefix(reply.CID, chatlog.ChannelType+":"))
 	if err != nil {
@@ -614,7 +619,7 @@ func (b *Bridge) reply(reply conversation.FinishedReply) error {
 		return err
 	}
 	for attempt := 0; ; attempt++ {
-		sending, done := context.WithTimeout(context.Background(), sendTimeout)
+		sending, done := context.WithTimeout(parent, sendTimeout)
 		err = b.send(sending, thread, text)
 		done()
 		if err == nil {
@@ -635,9 +640,18 @@ func (b *Bridge) reply(reply conversation.FinishedReply) error {
 		if attempt == len(b.retries) {
 			break
 		}
-		time.Sleep(b.retries[attempt])
+		timer := time.NewTimer(b.retries[attempt])
+		select {
+		case <-parent.Done():
+			timer.Stop()
+			err = parent.Err()
+		case <-timer.C:
+		}
+		if parent.Err() != nil {
+			break
+		}
 		// Nor after a STOP that came in during the wait, or the limit another reply reached.
-		checking, done := context.WithTimeout(context.Background(), sendTimeout)
+		checking, done := context.WithTimeout(parent, sendTimeout)
 		err = b.refusesReply(checking, thread)
 		done()
 		if err != nil {
@@ -645,7 +659,7 @@ func (b *Bridge) reply(reply conversation.FinishedReply) error {
 		}
 	}
 	// Not sent, so not claimed: whoever hands it over next sends it.
-	releasing, done := context.WithTimeout(context.Background(), sendTimeout)
+	releasing, done := context.WithTimeout(context.WithoutCancel(parent), sendTimeout)
 	defer done()
 	if released := b.store.ChannelThreadMessages.ReleaseReply(releasing, thread.ChannelID, reply.MessageID); released != nil {
 		return errors.Join(err, released)

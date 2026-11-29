@@ -25,8 +25,6 @@ type DispatchMessage struct {
 	Deployment  bool   `json:"deployment,omitempty"`
 	APIKey      string `json:"api_key,omitempty"`
 	Body        []byte `json:"body"`
-	// TargetNode is an optional hint for the pod holding a live session for this channel.
-	TargetNode string `json:"target_node,omitempty"`
 }
 
 func (DispatchMessage) TaskType() string   { return TypeDispatchMessage }

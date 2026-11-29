@@ -27,8 +27,8 @@ These rules are the choices this repo makes. General Go style is not repeated he
 
 ## Goroutines and async work
 
-- Do not use fire-forget goroutines
-- Read `async.md` to get clear directions on goroutines and async processing
+- Do not start a fire-and-forget goroutine for work that an HTTP request, webhook or session callback triggers: the work is lost when the pod stops.
+- `async.md` says what to use instead, how to add a background task and how to test it.
 
 ## Comments
 

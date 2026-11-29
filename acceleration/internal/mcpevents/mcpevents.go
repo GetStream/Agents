@@ -730,17 +730,21 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 	if s.dispatcher != nil {
 		payload, err := json.Marshal(delivered)
 		if err != nil {
+			_ = s.store.DeliveriesSeen.Forget(context.WithoutCancel(ctx), store.DeliveryScopeConnectionEvent, store.ConnectionEventKey(held.ID, delivered.EventID))
 			s.logger.Error("could not marshal MCP event for async dispatch", "subscription", held.ID, "error", err)
 			return Reply{Status: http.StatusInternalServerError, Body: failure("something went wrong")}
 		}
 		if _, err := async.Enqueue(ctx, s.dispatcher, mcptasks.HandleEvent{
 			SubscriptionID: held.ID,
-			Token:          held.Token,
 			EventID:        delivered.EventID,
 			EventType:      delivered.Name,
 			Payload:        payload,
 		}, async.WithTaskID("mcpevents:"+held.ID+":"+delivered.EventID)); err != nil &&
 			!errors.Is(err, async.ErrTaskIDConflict) && !errors.Is(err, async.ErrDuplicateTask) {
+			if forgetErr := s.store.DeliveriesSeen.Forget(context.WithoutCancel(ctx), store.DeliveryScopeConnectionEvent, store.ConnectionEventKey(held.ID, delivered.EventID)); forgetErr != nil {
+				s.logger.Error("could not release MCP event delivery claim after enqueue failure",
+					"subscription", held.ID, "event", delivered.EventID, "error", forgetErr)
+			}
 			s.logger.Error("could not enqueue MCP event task", "subscription", held.ID, "error", err)
 			return Reply{Status: http.StatusServiceUnavailable, Body: failure("could not queue event")}
 		}
@@ -749,7 +753,7 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 	s.working.Add(1)
 	go func() {
 		defer s.working.Done()
-		s.run(owner.config, owner.event, held, delivered)
+		s.run(s.ctx, owner.config, owner.event, held, delivered)
 	}()
 	return Reply{Status: http.StatusAccepted, Body: map[string]string{}}
 }
@@ -760,7 +764,7 @@ func (s *Service) HandleAsyncEvent(ctx context.Context, task mcptasks.HandleEven
 	if err := json.Unmarshal(task.Payload, &delivered); err != nil {
 		return async.SkipRetry(fmt.Errorf("mcpevents: decode event payload: %w", err))
 	}
-	sub, err := s.store.ConnectionEventSubscriptions.GetByToken(ctx, task.Token)
+	sub, err := s.store.ConnectionEventSubscriptions.GetByID(ctx, task.SubscriptionID)
 	if errors.Is(err, store.ErrNoConnectionEventSubscription) {
 		return nil
 	}
@@ -778,7 +782,11 @@ func (s *Service) HandleAsyncEvent(ctx context.Context, task mcptasks.HandleEven
 	if !ok {
 		return nil
 	}
-	s.run(owner.config, owner.event, held, delivered)
+	runCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(s.ctx, cancel)
+	defer stop()
+	defer cancel()
+	s.run(runCtx, owner.config, owner.event, held, delivered)
 	return nil
 }
 
@@ -790,8 +798,8 @@ func (s *Service) ReconcileDueOnce(_ context.Context) error {
 
 // run opens a text conversation from the config, as the app, whose binding's fixed connection
 // the event came through, and has the agent take the event the way the binding said to.
-func (s *Service) run(config store.AgentConfig, declared store.BindingEvent, sub store.ConnectionEventSubscription, delivered webhook.Event) {
-	ctx, cancel := context.WithTimeout(s.ctx, runTimeout)
+func (s *Service) run(parent context.Context, config store.AgentConfig, declared store.BindingEvent, sub store.ConnectionEventSubscription, delivered webhook.Event) {
+	ctx, cancel := context.WithTimeout(parent, runTimeout)
 	defer cancel()
 
 	spec := session.FromConfig(config)

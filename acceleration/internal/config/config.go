@@ -928,6 +928,8 @@ func Defaults() Config {
 				Queues:      []string{"all"},
 				Concurrency: 32,
 				QueueConcurrency: map[string]int{
+					"events":          64,
+					"knowledge":       4,
 					"knowledge-files": 2,
 					"image-draw":      2,
 					"simulations":     4,
@@ -1012,6 +1014,13 @@ func Load(path string) (Config, string, error) {
 	}
 	if config.Limits.Mode == "" {
 		config.Limits.Mode = LimitsEnforce
+	}
+	if rawQC := strings.TrimSpace(os.Getenv("ROUTER_ASYNC_WORKER_QUEUE_CONCURRENCY")); rawQC != "" {
+		for name, rawVal := range splitPairs(rawQC) {
+			if n, err := strconv.Atoi(rawVal); err != nil || n <= 0 {
+				return Config{}, "", fmt.Errorf("config: async.worker.queue_concurrency.%s (ROUTER_ASYNC_WORKER_QUEUE_CONCURRENCY) must be a positive integer, got %q", name, rawVal)
+			}
+		}
 	}
 	if err := config.validate(); err != nil {
 		return Config{}, "", err
@@ -1268,6 +1277,19 @@ func (c Config) validate() error {
 	return c.validateShard()
 }
 
+// asyncQueueScopes mirrors internal/async.QueueCatalog for config validation without an import cycle.
+var asyncQueueScopes = map[string]struct{ shard, global bool }{
+	"events":          {shard: true},
+	"webhooks":        {shard: true, global: true},
+	"media":           {shard: true},
+	"image-post":      {shard: true},
+	"image-draw":      {shard: true},
+	"knowledge":       {global: true},
+	"knowledge-files": {shard: true},
+	"simulations":     {shard: true},
+	"maintenance":     {shard: true, global: true},
+}
+
 // validate refuses unknown async backends, scopes, queue names, or non-positive concurrency.
 func (a Async) validate() error {
 	switch a.Backend {
@@ -1290,12 +1312,15 @@ func (a Async) validate() error {
 		return fmt.Errorf("config: async.worker.shutdown_timeout (ROUTER_ASYNC_WORKER_SHUTDOWN_TIMEOUT) cannot be negative, got %s",
 			a.Worker.ShutdownTimeout)
 	}
+	var hasAll bool
+	var matchedScope int
 	for _, entry := range a.Worker.Queues {
 		spec := strings.TrimSpace(entry)
 		if spec == "" {
 			continue
 		}
 		if spec == "all" {
+			hasAll = true
 			continue
 		}
 		name, weightRaw, hasWeight := strings.Cut(spec, ":")
@@ -1311,6 +1336,16 @@ func (a Async) validate() error {
 					name, weightRaw)
 			}
 		}
+		sc := asyncQueueScopes[name]
+		if (a.Scope == AsyncScopeBoth && (sc.shard || sc.global)) ||
+			(a.Scope == AsyncScopeShard && sc.shard) ||
+			(a.Scope == AsyncScopeGlobal && sc.global) {
+			matchedScope++
+		}
+	}
+	if a.Worker.Enabled && len(a.Worker.Queues) > 0 && !hasAll && matchedScope == 0 {
+		return fmt.Errorf("config: async.worker.queues (%s) selects no queue for async.scope=%s",
+			strings.Join(a.Worker.Queues, ","), a.Scope)
 	}
 	for _, name := range slices.Sorted(maps.Keys(a.Worker.QueueConcurrency)) {
 		if !slices.Contains(AsyncQueueNames, name) {

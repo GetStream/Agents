@@ -10,14 +10,16 @@ import (
 )
 
 const (
-	TypePruneDataChanges    = "maintenance:prune_data_changes"
-	TypePruneScheduledTasks = "maintenance:prune_scheduled_tasks"
-	TypeRedactToolOutput    = "maintenance:redact_tool_output"
-	TypeSweepPhone          = "maintenance:sweep_phone"
-	TypeSweepCallLegs       = "maintenance:sweep_call_legs"
-	TypeHealOpenLegs        = "maintenance:heal_open_legs"
-	TypePollDLC             = "maintenance:poll_dlc"
-	TypeSweepDaytonaSecrets = "maintenance:sweep_daytona_secrets"
+	TypePruneDataChanges       = "maintenance:prune_data_changes"
+	TypePruneScheduledTasks    = "maintenance:prune_scheduled_tasks"
+	TypeRedactToolOutput       = "maintenance:redact_tool_output"
+	TypeSweepPhone             = "maintenance:sweep_phone"
+	TypeSweepPhoneOrders       = "maintenance:sweep_phone_orders"
+	TypeSweepCallLegs          = "maintenance:sweep_call_legs"
+	TypeHealOpenLegs           = "maintenance:heal_open_legs"
+	TypePollDLC                = "maintenance:poll_dlc"
+	TypeSweepDaytonaSecrets    = "maintenance:sweep_daytona_secrets"
+	TypeDrainLegacyChatInbound = "maintenance:drain_legacy_chat_inbound"
 
 	maintenanceTimeout = 5 * time.Minute
 	maintenanceRetries = 1
@@ -49,12 +51,13 @@ func (PruneScheduledTasks) TaskOptions() []async.Option {
 	}
 }
 
-// RedactToolOutput redacts expired tool outputs according to retention rules.
+// RedactToolOutput redacts expired tool outputs on this shard according to retention rules.
+// response_items is a shard table, so this task runs once per shard every 10 minutes.
 type RedactToolOutput struct{}
 
 func (RedactToolOutput) TaskType() string   { return TypeRedactToolOutput }
 func (RedactToolOutput) Queue() async.Queue { return async.QueueMaintenance }
-func (RedactToolOutput) Scope() async.Scope { return async.ScopeGlobal }
+func (RedactToolOutput) Scope() async.Scope { return async.ScopeShard }
 func (RedactToolOutput) TaskOptions() []async.Option {
 	return []async.Option{
 		async.WithTimeout(maintenanceTimeout),
@@ -62,14 +65,27 @@ func (RedactToolOutput) TaskOptions() []async.Option {
 	}
 }
 
-// SweepPhone sweeps stale call trunks, unanswered call bridges, unsettled phone number
-// orders, and expired status URL tokens.
+// SweepPhone sweeps stale call trunks, unanswered call bridges, and expired status URL tokens
+// on this shard (all shard-scoped tables).
 type SweepPhone struct{}
 
 func (SweepPhone) TaskType() string   { return TypeSweepPhone }
 func (SweepPhone) Queue() async.Queue { return async.QueueMaintenance }
-func (SweepPhone) Scope() async.Scope { return async.ScopeGlobal }
+func (SweepPhone) Scope() async.Scope { return async.ScopeShard }
 func (SweepPhone) TaskOptions() []async.Option {
+	return []async.Option{
+		async.WithTimeout(maintenanceTimeout),
+		async.WithMaxRetry(maintenanceRetries),
+	}
+}
+
+// SweepPhoneOrders settles unrecorded phone number purchase/release orders in the global DB.
+type SweepPhoneOrders struct{}
+
+func (SweepPhoneOrders) TaskType() string   { return TypeSweepPhoneOrders }
+func (SweepPhoneOrders) Queue() async.Queue { return async.QueueMaintenance }
+func (SweepPhoneOrders) Scope() async.Scope { return async.ScopeGlobal }
+func (SweepPhoneOrders) TaskOptions() []async.Option {
 	return []async.Option{
 		async.WithTimeout(maintenanceTimeout),
 		async.WithMaxRetry(maintenanceRetries),
@@ -128,22 +144,39 @@ func (SweepDaytonaSecrets) TaskOptions() []async.Option {
 	}
 }
 
+// DrainLegacyChatInbound drains any rows left in the legacy chat_inbound Postgres table
+// (written by older pods before a rolling deploy) into the shared async events queue.
+type DrainLegacyChatInbound struct{}
+
+func (DrainLegacyChatInbound) TaskType() string   { return TypeDrainLegacyChatInbound }
+func (DrainLegacyChatInbound) Queue() async.Queue { return async.QueueMaintenance }
+func (DrainLegacyChatInbound) Scope() async.Scope { return async.ScopeGlobal }
+func (DrainLegacyChatInbound) TaskOptions() []async.Option {
+	return []async.Option{
+		async.WithTimeout(2 * time.Minute),
+		async.WithMaxRetry(maintenanceRetries),
+	}
+}
+
 // Deps supplies maintenance callbacks and optional periodic intervals wired from the router.
 type Deps struct {
 	PruneDataChanges    func(ctx context.Context) error
 	PruneScheduledTasks func(ctx context.Context) error
 	RedactToolOutput    func(ctx context.Context) error
+	RedactToolEvery     time.Duration
 
-	SweepPhone         func(ctx context.Context) error
-	SweepPhoneEvery    time.Duration
-	SweepCallLegs      func(ctx context.Context) error
-	SweepCallLegsEvery time.Duration
-	HealOpenLegs       func(ctx context.Context) error
-	HealOpenLegsEvery  time.Duration
-	PollDLC            func(ctx context.Context) error
-	PollDLCEvery       time.Duration
-	SweepDaytona       func(ctx context.Context) error
-	SweepDaytonaEvery  time.Duration
+	SweepPhone             func(ctx context.Context) error
+	SweepPhoneEvery        time.Duration
+	SweepPhoneOrders       func(ctx context.Context) error
+	SweepCallLegs          func(ctx context.Context) error
+	SweepCallLegsEvery     time.Duration
+	HealOpenLegs           func(ctx context.Context) error
+	HealOpenLegsEvery      time.Duration
+	PollDLC                func(ctx context.Context) error
+	PollDLCEvery           time.Duration
+	SweepDaytona           func(ctx context.Context) error
+	SweepDaytonaEvery      time.Duration
+	DrainLegacyChatInbound func(ctx context.Context) error
 }
 
 func everySpec(d time.Duration, fallback string) string {
@@ -171,13 +204,19 @@ func Register(reg *async.Registry, deps Deps) {
 		async.RegisterFunc(reg, func(ctx context.Context, _ RedactToolOutput) error {
 			return deps.RedactToolOutput(ctx)
 		})
-		_ = async.RegisterPeriodic(reg, "@hourly", RedactToolOutput{})
+		_ = async.RegisterPeriodic(reg, everySpec(deps.RedactToolEvery, "@every 10m"), RedactToolOutput{})
 	}
 	if deps.SweepPhone != nil {
 		async.RegisterFunc(reg, func(ctx context.Context, _ SweepPhone) error {
 			return deps.SweepPhone(ctx)
 		})
 		_ = async.RegisterPeriodic(reg, everySpec(deps.SweepPhoneEvery, "@every 10m"), SweepPhone{})
+	}
+	if deps.SweepPhoneOrders != nil {
+		async.RegisterFunc(reg, func(ctx context.Context, _ SweepPhoneOrders) error {
+			return deps.SweepPhoneOrders(ctx)
+		})
+		_ = async.RegisterPeriodic(reg, everySpec(deps.SweepPhoneEvery, "@every 10m"), SweepPhoneOrders{})
 	}
 	if deps.SweepCallLegs != nil {
 		async.RegisterFunc(reg, func(ctx context.Context, _ SweepCallLegs) error {
@@ -202,5 +241,11 @@ func Register(reg *async.Registry, deps Deps) {
 			return deps.SweepDaytona(ctx)
 		})
 		_ = async.RegisterPeriodic(reg, everySpec(deps.SweepDaytonaEvery, "@hourly"), SweepDaytonaSecrets{})
+	}
+	if deps.DrainLegacyChatInbound != nil {
+		async.RegisterFunc(reg, func(ctx context.Context, _ DrainLegacyChatInbound) error {
+			return deps.DrainLegacyChatInbound(ctx)
+		})
+		_ = async.RegisterPeriodic(reg, "@every 1m", DrainLegacyChatInbound{})
 	}
 }

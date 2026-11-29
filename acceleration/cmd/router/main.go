@@ -1262,12 +1262,12 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		dlcGate.Charging(policies).Limiting(settings.Limits.Mode)
 	}
 	telephony, stopTakingTrunkCalls, err := buildPhone(settings, vendorConfig, pgStore, liveClient, phoneRecorder, streamClients, dlcGate, secrets,
-		connectorDataKeys, logger)
+		connectorDataKeys, workerOnly, logger)
 	if err != nil {
 		return err
 	}
 	defer closePhone(telephony, logger)
-	if pgStore != nil {
+	if pgStore != nil && !workerOnly {
 		// Deferred here, it runs after the drain and sessions.Shutdown, so the legs a webhook or
 		// a session still kept get their last write, and before the usage writer closes.
 		defer func() {
@@ -1275,6 +1275,9 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			defer cancel()
 			telephony.StopLegSweep(ctx)
 		}()
+		// Retry in-memory unopened legs locally on each router pod (the shard-wide DB sweep runs
+		// via maintenance:sweep_call_legs).
+		go telephony.RunOpenUnopened(ctx, legSweepEvery)
 		go checkCallHook(ctx, settings, logger)
 	}
 
@@ -1328,7 +1331,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		}
 	}
 	sessions, err := buildSessions(settings, streams, pgStore, configs, liveClient, usageWriter, directory, telephony, base, finding, judging, floor, streamClients,
-		sessionConnectors, prices, policies, customerKeys, drawings, asyncDispatcher, logger)
+		sessionConnectors, prices, policies, customerKeys, drawings, logger)
 	if err != nil {
 		return err
 	}
@@ -1734,12 +1737,18 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			logger.Warn("the API server's background work did not end in time", "error", err)
 		}
 	}()
+	var sweepEpisodes bool
+	if episodeCloser != nil && pgStore != nil {
+		sweepEpisodes, err = shouldSweepEpisodes(ctx, settings, pgStore)
+		if err != nil {
+			return err
+		}
+	}
 	// Register all domain async tasks and start the shared async runtime (workers + scheduler).
 	registerAsyncTasks(asyncReg, asyncTaskDeps{
 		pgStore:        pgStore,
 		retention:      settings.DataMove.Retention,
 		server:         server,
-		sessions:       sessions,
 		channels:       inbound,
 		pages:          pages,
 		uploads:        uploads,
@@ -1750,16 +1759,28 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		sender:         sender,
 		anomalies:      anomalies,
 		closer:         episodeCloser,
+		sweepEpisodes:  sweepEpisodes,
 		cards:          server.ChatCards(),
 		simulations:    simulations,
 		telephony:      telephony,
 		registrations:  registrations,
 		daytonaSweeper: daytonaSweeper,
+		stopCtx:        ctx,
 		logger:         logger,
 	})
-	if err := asyncRuntime.Start(ctx); err != nil {
+	// Detach cancellation from the SIGTERM ctx so in-flight async tasks can drain cleanly
+	// during shutdown instead of aborting on signal receipt.
+	if err := asyncRuntime.Start(context.WithoutCancel(ctx)); err != nil {
 		return err
 	}
+	// Deferred here so async workers stop and finish in-flight tasks BEFORE server.Close,
+	// sessions.Shutdown, forwarder.Close, bridge.Close, model routers, and usageWriter.Close
+	// run (while asyncRuntime.Close, deferred earlier, closes enqueue clients last).
+	defer func() {
+		if err := asyncRuntime.StopWorkers(); err != nil {
+			logger.Warn("async workers did not stop cleanly", "error", err)
+		}
+	}()
 
 	if workerOnly {
 		healthSrv, healthDone, err := serveWorkerHealth(settings.Addr, asyncRuntime, settings, logger)
@@ -1906,12 +1927,12 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			held: func() int {
 				return running(sessions, scheduler, bridge, server, dialer, drawings) + asyncRuntime.Running()
 			},
-			telephony:         telephony,
-			handOverMetrics:   handOverMetrics,
-			stopTaking:        stopTakingTrunkCalls,
-			handOverProxy:     handOverSandboxProxy,
-			drain:             settings.Shutdown.Drain,
-			logger:            logger,
+			telephony:       telephony,
+			handOverMetrics: handOverMetrics,
+			stopTaking:      stopTakingTrunkCalls,
+			handOverProxy:   handOverSandboxProxy,
+			drain:           settings.Shutdown.Drain,
+			logger:          logger,
 		})
 	}
 }
@@ -2250,7 +2271,6 @@ func buildSessions(
 	policies *policy.Enforcer,
 	keys routing.CustomerKeys,
 	drawings *imagejobs.Service,
-	asyncDispatcher async.Dispatcher,
 	logger *slog.Logger,
 ) (*session.Manager, error) {
 	if streams.LLM == nil {
@@ -2293,7 +2313,6 @@ func buildSessions(
 		Policies:           policies,
 		Live:               liveClient,
 		Writer:             usageWriter,
-		Async:              asyncDispatcher,
 		Logger:             logger,
 		Edge:               edgeFor(stream),
 		Transcript:         transcriptFor(settings.Agent.ChatTimings),
@@ -2674,6 +2693,7 @@ func buildPhone(
 	gate *dlc.Gate,
 	secrets *auth.Sealer,
 	dataKeys *appkeys.Keys,
+	workerOnly bool,
 	logger *slog.Logger,
 ) (service *phone.Service, stopTaking func(), err error) {
 	if settings.Stream.APIKey == "" || settings.Stream.APISecret == "" {
@@ -2714,7 +2734,7 @@ func buildPhone(
 	if err != nil {
 		return nil, nil, err
 	}
-	if trunkCalls != nil {
+	if trunkCalls != nil && !workerOnly {
 		trunkCalls.Start(service)
 		stopTaking = trunkCalls.StopTaking
 	}

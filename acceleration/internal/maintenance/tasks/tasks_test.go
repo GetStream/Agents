@@ -3,7 +3,6 @@ package tasks_test
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -13,42 +12,62 @@ import (
 	mainttasks "github.com/GetStream/Vision-Agents/acceleration/internal/maintenance/tasks"
 )
 
-func TestMaintenanceTasksWithAsynctest(t *testing.T) {
+func TestMaintenanceTasksScopesAndSchedules(t *testing.T) {
 	tr := asynctest.New(t)
-	var dataPruned, schedPruned, redacted, phoneSwept, legsSwept, legsHealed, dlcPolled, daytonaSwept int
-	mainttasks.Register(tr.Registry(), mainttasks.Deps{
-		PruneDataChanges:    func(context.Context) error { dataPruned++; return nil },
-		PruneScheduledTasks: func(context.Context) error { schedPruned++; return nil },
-		RedactToolOutput:    func(context.Context) error { redacted++; return nil },
-		SweepPhone:          func(context.Context) error { phoneSwept++; return nil },
-		SweepPhoneEvery:     5 * time.Minute,
-		SweepCallLegs:       func(context.Context) error { legsSwept++; return nil },
-		HealOpenLegs:        func(context.Context) error { legsHealed++; return nil },
-		PollDLC:             func(context.Context) error { dlcPolled++; return nil },
-		SweepDaytona:        func(context.Context) error { daytonaSwept++; return nil },
-	})
-
-	for _, run := range []func() error{
-		func() error { _, err := async.Enqueue(context.Background(), tr, mainttasks.PruneDataChanges{}); return err },
-		func() error { _, err := async.Enqueue(context.Background(), tr, mainttasks.PruneScheduledTasks{}); return err },
-		func() error { _, err := async.Enqueue(context.Background(), tr, mainttasks.RedactToolOutput{}); return err },
-		func() error { _, err := async.Enqueue(context.Background(), tr, mainttasks.SweepPhone{}); return err },
-		func() error { _, err := async.Enqueue(context.Background(), tr, mainttasks.SweepCallLegs{}); return err },
-		func() error { _, err := async.Enqueue(context.Background(), tr, mainttasks.HealOpenLegs{}); return err },
-		func() error { _, err := async.Enqueue(context.Background(), tr, mainttasks.PollDLC{}); return err },
-		func() error { _, err := async.Enqueue(context.Background(), tr, mainttasks.SweepDaytonaSecrets{}); return err },
-	} {
-		require.NoError(t, run())
+	var ran []string
+	record := func(name string) func(context.Context) error {
+		return func(context.Context) error {
+			ran = append(ran, name)
+			return nil
+		}
 	}
 
-	assert.Equal(t, 1, dataPruned)
-	assert.Equal(t, 1, schedPruned)
-	assert.Equal(t, 1, redacted)
-	assert.Equal(t, 1, phoneSwept)
-	assert.Equal(t, 1, legsSwept)
-	assert.Equal(t, 1, legsHealed)
-	assert.Equal(t, 1, dlcPolled)
-	assert.Equal(t, 1, daytonaSwept)
-	assert.Len(t, tr.Registry().Periodics(async.ScopeGlobal), 6)
-	assert.Len(t, tr.Registry().Periodics(async.ScopeShard), 2)
+	mainttasks.Register(tr.Registry(), mainttasks.Deps{
+		PruneDataChanges:       record("prune_data"),
+		PruneScheduledTasks:    record("prune_sched"),
+		RedactToolOutput:       record("redact"),
+		SweepPhone:             record("phone"),
+		SweepPhoneOrders:       record("phone_orders"),
+		SweepCallLegs:          record("legs"),
+		HealOpenLegs:           record("heal"),
+		PollDLC:                record("dlc"),
+		SweepDaytona:           record("daytona"),
+		DrainLegacyChatInbound: record("legacy_chat"),
+	})
+
+	// Pin scopes and default schedules so shard tables are never swept globally.
+	want := map[string]struct {
+		scope async.Scope
+		spec  string
+	}{
+		mainttasks.TypePruneDataChanges:       {async.ScopeGlobal, "@hourly"},
+		mainttasks.TypePruneScheduledTasks:    {async.ScopeGlobal, "@hourly"},
+		mainttasks.TypeRedactToolOutput:       {async.ScopeShard, "@every 10m"},
+		mainttasks.TypeSweepPhone:             {async.ScopeShard, "@every 10m"},
+		mainttasks.TypeSweepPhoneOrders:       {async.ScopeGlobal, "@every 10m"},
+		mainttasks.TypeSweepCallLegs:          {async.ScopeShard, "@every 10m"},
+		mainttasks.TypeHealOpenLegs:           {async.ScopeShard, "@every 1m"},
+		mainttasks.TypePollDLC:                {async.ScopeGlobal, "@every 15m"},
+		mainttasks.TypeSweepDaytonaSecrets:    {async.ScopeGlobal, "@hourly"},
+		mainttasks.TypeDrainLegacyChatInbound: {async.ScopeGlobal, "@every 1m"},
+	}
+
+	periodics := tr.Registry().Periodics("")
+	require.Len(t, periodics, len(want))
+	for _, p := range periodics {
+		exp, ok := want[p.TaskType]
+		require.True(t, ok, "unexpected periodic %s", p.TaskType)
+		assert.Equal(t, exp.scope, p.Scope, "scope mismatch for %s", p.TaskType)
+		assert.Equal(t, exp.spec, p.Spec, "schedule mismatch for %s", p.TaskType)
+	}
+
+	_, err := async.Enqueue(context.Background(), tr, mainttasks.RedactToolOutput{})
+	require.NoError(t, err)
+	_, err = async.Enqueue(context.Background(), tr, mainttasks.SweepPhone{})
+	require.NoError(t, err)
+	_, err = async.Enqueue(context.Background(), tr, mainttasks.SweepPhoneOrders{})
+	require.NoError(t, err)
+	_, err = async.Enqueue(context.Background(), tr, mainttasks.DrainLegacyChatInbound{})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"redact", "phone", "phone_orders", "legacy_chat"}, ran)
 }

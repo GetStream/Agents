@@ -457,10 +457,10 @@ type Server struct {
 	// a task due now is claimed now rather than at the worker's next look.
 	// Set by the process wiring (SetSchedulerKick); nil where no worker runs.
 	kickScheduler func()
-	async           async.Dispatcher
-	asyncSettled    sync.Map // fallback when s.live == nil (single-node / tests)
-	asyncHeard      sync.Map // fallback when s.live == nil (single-node / tests)
-	mcpEvents       *mcpevents.Service
+	async         async.Dispatcher
+	asyncSettled  asyncTTLMap // answer markers of queued deliveries, used when s.live is nil (single node, tests)
+	asyncHeard    asyncTTLMap // cached speech-to-text transcripts of queued deliveries, used when s.live is nil
+	mcpEvents     *mcpevents.Service
 	// episodes ends a call's episodes on call.session_ended.
 	episodes *omnichannel.Closer
 	// chatCards opens the episodes of the app chat and writes their cards (chatEpisode); nil

@@ -96,25 +96,47 @@ func RegisterPeriodic[T Task](r *Registry, spec string, task T, opts ...Option) 
 	if r == nil {
 		return fmt.Errorf("async: nil registry")
 	}
+	taskType := task.TaskType()
+	if taskType == "" {
+		return fmt.Errorf("async: cannot register periodic task with empty TaskType()")
+	}
 	if spec == "" {
-		return fmt.Errorf("async: periodic spec is empty for %s", task.TaskType())
+		return fmt.Errorf("async: periodic spec is empty for %s", taskType)
+	}
+	scope := task.Scope()
+	if scope != ScopeShard && scope != ScopeGlobal {
+		return fmt.Errorf("async: periodic task %s has invalid scope %q", taskType, scope)
+	}
+	resolved := ResolveOptions(task, opts...)
+	if !ValidQueue(string(resolved.Queue)) {
+		return fmt.Errorf("async: periodic task %s has unknown queue %q", taskType, resolved.Queue)
+	}
+	if !QueueSupportsScope(resolved.Queue, scope) {
+		return fmt.Errorf("async: periodic task %s queue %q does not support scope %q", taskType, resolved.Queue, scope)
 	}
 	payload, err := json.Marshal(task)
 	if err != nil {
-		return fmt.Errorf("async: marshal periodic %s: %w", task.TaskType(), err)
+		return fmt.Errorf("async: marshal periodic %s: %w", taskType, err)
 	}
-	resolved := ResolveOptions(task, opts...)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.periodics = append(r.periodics, PeriodicEntry{
-		Name:     task.TaskType(),
+		Name:     taskType,
 		Spec:     spec,
-		TaskType: task.TaskType(),
-		Scope:    task.Scope(),
+		TaskType: taskType,
+		Scope:    scope,
 		Options:  resolved,
 		Payload:  payload,
 	})
 	return nil
+}
+
+// Has reports whether taskType has a registered handler in r.
+func (r *Registry) Has(taskType string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.handlers[taskType]
+	return ok
 }
 
 // Lookup returns the handler registered for taskType.

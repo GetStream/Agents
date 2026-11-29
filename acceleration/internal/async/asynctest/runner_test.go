@@ -17,7 +17,7 @@ type greetTask struct {
 	Name string `json:"name"`
 }
 
-func (greetTask) TaskType() string  { return "test:greet" }
+func (greetTask) TaskType() string   { return "test:greet" }
 func (greetTask) Queue() async.Queue { return async.QueueEvents }
 func (greetTask) Scope() async.Scope { return async.ScopeShard }
 
@@ -105,4 +105,42 @@ func TestRecordOnlyCapturesArgsWithoutRunningHandler(t *testing.T) {
 	require.Len(t, recs, 1)
 	assert.Equal(t, "captured", recs[0].Args.Name)
 	assert.False(t, recs[0].Ran)
+}
+
+func TestEagerModeRespectsDelayUniqueAndDetachesCallerCancel(t *testing.T) {
+	tr := asynctest.New(t)
+	var seenCtxErr error
+	calls := 0
+	async.RegisterFunc(tr.Registry(), func(ctx context.Context, _ greetTask) error {
+		calls++
+		seenCtxErr = ctx.Err()
+		return nil
+	})
+
+	// Cancelled caller context does not cancel handler execution in eager mode.
+	callerCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := async.Enqueue(callerCtx, tr, greetTask{Name: "detached"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls)
+	assert.NoError(t, seenCtxErr)
+
+	// Delayed task stays pending even in eager mode and enforces unique key until drained.
+	_, err = async.Enqueue(context.Background(), tr, greetTask{Name: "later"},
+		async.WithProcessIn(5*time.Second),
+		async.WithUnique(time.Minute),
+	)
+	require.NoError(t, err)
+	assert.Equal(t, 1, tr.PendingCount())
+
+	_, err = async.Enqueue(context.Background(), tr, greetTask{Name: "later"},
+		async.WithProcessIn(5*time.Second),
+		async.WithUnique(time.Minute),
+	)
+	require.ErrorIs(t, err, async.ErrDuplicateTask)
+
+	tr.Advance(5 * time.Second)
+	require.NoError(t, tr.Drain(context.Background()))
+	assert.Equal(t, 2, calls)
+	assert.Equal(t, 0, tr.PendingCount())
 }

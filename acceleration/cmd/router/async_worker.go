@@ -41,12 +41,23 @@ import (
 	omnitasks "github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
-	sessiontasks "github.com/GetStream/Vision-Agents/acceleration/internal/session/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation"
 	simtasks "github.com/GetStream/Vision-Agents/acceleration/internal/simulation/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
+
+// asyncWorkerDefaultQueues are the queues a dedicated `router async-worker` serves when
+// async.worker.queues is left at "all". QueueEvents is excluded because its handlers can
+// open live sessions and `router async-worker` does not serve the peer listener.
+var asyncWorkerDefaultQueues = []string{
+	string(async.QueueWebhooks),
+	string(async.QueueMedia),
+	string(async.QueueMaintenance),
+	string(async.QueueKnowledge),
+	string(async.QueueKnowledgeFiles),
+	string(async.QueueImageDraw),
+	string(async.QueueSimulations),
+}
 
 // runAsyncWorker runs the router in dedicated background worker mode (`router async-worker`):
 // it processes configured async queues (and periodic schedules when enabled) without serving
@@ -84,15 +95,47 @@ func runAsyncWorker(args []string, settings config.Config, logger *slog.Logger) 
 		}
 	}
 
+	if err := validateAsyncWorkerSettings(&settings); err != nil {
+		return err
+	}
+
 	return runProcess(settings, logger, true)
+}
+
+// validateAsyncWorkerSettings refuses settings that cannot work in dedicated async-worker mode:
+// in_process (private in-memory queue nobody writes to) and the events queue (which opens
+// sessions requiring a peer listener).
+func validateAsyncWorkerSettings(settings *config.Config) error {
+	if settings.Async.Backend == config.AsyncBackendInProcess {
+		return errors.New("async-worker: in_process backend is not supported (configure asynq with Redis)")
+	}
+	if len(settings.Async.Worker.Queues) == 0 || (len(settings.Async.Worker.Queues) == 1 && settings.Async.Worker.Queues[0] == "all") {
+		settings.Async.Worker.Queues = append([]string(nil), asyncWorkerDefaultQueues...)
+		return nil
+	}
+	for _, entry := range settings.Async.Worker.Queues {
+		name, _, _ := strings.Cut(entry, ":")
+		if name == "all" {
+			return errors.New(`async-worker: cannot combine "all" with explicit queues`)
+		}
+		if name == string(async.QueueEvents) {
+			return errors.New("async-worker: queue \"events\" hosts live sessions and must run on `router serve`")
+		}
+	}
+	return nil
 }
 
 func buildAsyncRuntime(settings config.Config, liveClient *live.Client, reg *async.Registry, workerOnly bool, logger *slog.Logger) (*async.Runtime, error) {
 	cfg := settings.Async
+	if workerOnly && cfg.Backend == config.AsyncBackendInProcess {
+		return nil, errors.New("async-worker: in_process backend is not supported (configure asynq with Redis)")
+	}
 	var globalOpt, shardOpt asynq.RedisConnOpt
 	if liveClient != nil {
 		globalOpt = async.QueueRedis(settings.Redis, liveClient.Redis())
-		shardOpt = async.QueueRedis(async.ShardRedis(settings.Redis), liveClient.ShardRedis())
+		if settings.Redis.Shard.Addr != "" {
+			shardOpt = async.QueueRedis(async.ShardRedis(settings.Redis), liveClient.ShardRedis())
+		}
 	} else if !workerOnly && cfg.Backend == config.AsyncBackendAsynq {
 		logger.Warn("no redis configured, falling back to in-process async runtime", "setting", "async.backend")
 		cfg.Backend = config.AsyncBackendInProcess
@@ -111,7 +154,6 @@ type asyncTaskDeps struct {
 	pgStore        *store.Store
 	retention      time.Duration
 	server         *api.Server
-	sessions       *session.Manager
 	channels       *channels.Service
 	pages          *urls.Service
 	uploads        *files.Service
@@ -122,11 +164,13 @@ type asyncTaskDeps struct {
 	sender         *limitnotice.Sender
 	anomalies      *limitnotice.Anomalies
 	closer         *omnichannel.Closer
-	cards          *omnichannel.Cards
+	sweepEpisodes  bool
+	cards          omnitasks.CardWriter
 	simulations    *simulation.Runner
 	telephony      *phone.Service
 	registrations  *dlc.Service
 	daytonaSweeper *daytona.Sweeper
+	stopCtx        context.Context
 	logger         *slog.Logger
 }
 
@@ -134,9 +178,6 @@ func registerAsyncTasks(reg *async.Registry, deps asyncTaskDeps) {
 	if deps.server != nil {
 		chatinboundtasks.Register(reg, chatinboundtasks.Deps{Dispatcher: deps.server})
 		deps.server.RegisterCallSiteTasks(reg)
-	}
-	if deps.sessions != nil {
-		sessiontasks.Register(reg, sessiontasks.Deps{Reviewer: deps.sessions})
 	}
 	if deps.channels != nil {
 		channelstasks.Register(reg, channelstasks.Deps{Processor: deps.channels})
@@ -175,11 +216,11 @@ func registerAsyncTasks(reg *async.Registry, deps asyncTaskDeps) {
 		if deps.closer != nil {
 			closer = deps.closer
 		}
-		var cards omnitasks.CardWriter
-		if deps.cards != nil {
-			cards = deps.cards
-		}
-		omnitasks.Register(reg, omnitasks.Deps{Closer: closer, Cards: cards})
+		omnitasks.Register(reg, omnitasks.Deps{
+			Closer:        closer,
+			Cards:         deps.cards,
+			SweepPeriodic: deps.sweepEpisodes,
+		})
 	}
 	if deps.simulations != nil {
 		simtasks.Register(reg, simtasks.Deps{Executor: deps.simulations})
@@ -195,13 +236,22 @@ func registerAsyncTasks(reg *async.Registry, deps asyncTaskDeps) {
 		maint.RedactToolOutput = func(ctx context.Context) error {
 			return redactToolOutputOnce(ctx, deps.pgStore, deps.logger)
 		}
+		if deps.server != nil {
+			srv := deps.server
+			maint.DrainLegacyChatInbound = func(ctx context.Context) error {
+				return srv.DrainLegacyChatInbound(ctx)
+			}
+		}
 	}
 	if deps.pgStore != nil && deps.telephony != nil {
 		telephony := deps.telephony
 		pgStore := deps.pgStore
 		logger := deps.logger
 		maint.SweepPhone = func(ctx context.Context) error {
-			return sweepPhoneOnce(ctx, telephony, logger)
+			return sweepPhoneShardOnce(ctx, telephony, logger)
+		}
+		maint.SweepPhoneOrders = func(ctx context.Context) error {
+			return sweepPhoneOrdersOnce(ctx, telephony, logger)
 		}
 		maint.SweepPhoneEvery = phoneSweepEvery
 		maint.SweepCallLegs = func(ctx context.Context) error {
@@ -224,7 +274,15 @@ func registerAsyncTasks(reg *async.Registry, deps asyncTaskDeps) {
 	}
 	if deps.daytonaSweeper != nil {
 		sweeper := deps.daytonaSweeper
+		stopCtx := deps.stopCtx
 		maint.SweepDaytona = func(ctx context.Context) error {
+			if stopCtx != nil {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				stop := context.AfterFunc(stopCtx, cancel)
+				defer stop()
+				defer cancel()
+			}
 			return sweeper.Sweep(ctx)
 		}
 	}
@@ -238,23 +296,14 @@ func serveWorkerHealth(addr string, rt *async.Runtime, settings config.Config, l
 		defer cancel()
 		err := rt.Healthy(ctx)
 		w.Header().Set("Content-Type", "application/json")
-		resp := map[string]any{
-			"status":      "ok",
-			"role":        "async-worker",
-			"backend":     settings.Async.Backend,
-			"queues":      settings.Async.Worker.Queues,
-			"concurrency": settings.Async.Worker.Concurrency,
-			"scheduler":   settings.Async.Scheduler.Enabled,
-			"running":     rt.Running(),
-		}
 		if err != nil {
-			resp["status"] = "unhealthy"
-			resp["error"] = err.Error()
+			logger.Warn("async-worker health check failed", "error", err)
 			w.WriteHeader(http.StatusServiceUnavailable)
-		} else {
-			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "unhealthy"})
+			return
 		}
-		_ = json.NewEncoder(w).Encode(resp)
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	}
 	mux.HandleFunc("/health", healthHandler)
 	mux.HandleFunc("/healthz", healthHandler)

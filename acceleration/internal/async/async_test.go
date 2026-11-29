@@ -20,7 +20,7 @@ type sampleTask struct {
 	Value int    `json:"value"`
 }
 
-func (sampleTask) TaskType() string  { return "test:sample" }
+func (sampleTask) TaskType() string   { return "test:sample" }
 func (sampleTask) Queue() async.Queue { return async.QueueEvents }
 func (sampleTask) Scope() async.Scope { return async.ScopeShard }
 func (sampleTask) TaskOptions() []async.Option {
@@ -124,4 +124,222 @@ func TestRuntimeRefusesDisabledBackend(t *testing.T) {
 	_, err := async.New(async.RuntimeOptions{Config: cfg})
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "unsupported backend")
+}
+
+type simTask struct {
+	ID string `json:"id"`
+}
+
+func (simTask) TaskType() string   { return "test:sim" }
+func (simTask) Queue() async.Queue { return async.QueueSimulations }
+func (simTask) Scope() async.Scope { return async.ScopeShard }
+
+func TestInProcStartContextCancellationDoesNotCancelRunningTask(t *testing.T) {
+	reg := async.NewRegistry()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	finished := make(chan error, 1)
+
+	async.RegisterFunc(reg, func(ctx context.Context, _ sampleTask) error {
+		close(started)
+		select {
+		case <-release:
+			finished <- ctx.Err()
+			return nil
+		case <-ctx.Done():
+			finished <- ctx.Err()
+			return ctx.Err()
+		}
+	})
+
+	cfg := config.Defaults().Async
+	cfg.Backend = config.AsyncBackendInProcess
+	cfg.Worker.Concurrency = 2
+	cfg.Worker.ShutdownTimeout = 2 * time.Second
+	cfg.Scheduler.Enabled = false
+
+	rt, err := async.New(async.RuntimeOptions{Config: cfg, Registry: reg})
+	require.NoError(t, err)
+
+	startCtx, cancelStart := context.WithCancel(context.Background())
+	require.NoError(t, rt.Start(startCtx))
+	_, err = async.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "drain-1"})
+	require.NoError(t, err)
+
+	<-started
+	cancelStart() // Simulates SIGTERM cancelling the lifecycle context.
+
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- rt.StopWorkers() }()
+
+	// Task must still be alive while StopWorkers waits.
+	select {
+	case err := <-finished:
+		t.Fatalf("task terminated early on startCtx cancel: %v", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	close(release)
+	require.NoError(t, <-finished)
+	require.NoError(t, <-stopDone)
+	require.NoError(t, rt.Close())
+}
+
+func TestInProcCappedQueueDoesNotStarveGeneralPool(t *testing.T) {
+	reg := async.NewRegistry()
+	simStarted := make(chan struct{}, 2)
+	releaseSim := make(chan struct{})
+	generalRan := make(chan struct{}, 1)
+
+	async.RegisterFunc(reg, func(ctx context.Context, _ simTask) error {
+		simStarted <- struct{}{}
+		<-releaseSim
+		return nil
+	})
+	async.RegisterFunc(reg, func(ctx context.Context, _ sampleTask) error {
+		generalRan <- struct{}{}
+		return nil
+	})
+
+	cfg := config.Defaults().Async
+	cfg.Backend = config.AsyncBackendInProcess
+	cfg.Worker.Concurrency = 1
+	cfg.Worker.QueueConcurrency = map[string]int{"simulations": 2}
+	cfg.Scheduler.Enabled = false
+
+	rt, err := async.New(async.RuntimeOptions{Config: cfg, Registry: reg})
+	require.NoError(t, err)
+	require.NoError(t, rt.Start(context.Background()))
+	defer func() {
+		close(releaseSim)
+		_ = rt.Close()
+	}()
+
+	_, err = async.Enqueue(context.Background(), rt.Dispatcher(), simTask{ID: "s1"})
+	require.NoError(t, err)
+	<-simStarted
+
+	_, err = async.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "g1"})
+	require.NoError(t, err)
+
+	select {
+	case <-generalRan:
+	case <-time.After(2 * time.Second):
+		t.Fatal("general pool task starved by capped queue")
+	}
+}
+
+func TestInProcUniqueReleasedOnCompletionAndRefusesUnservedQueue(t *testing.T) {
+	reg := async.NewRegistry()
+	ran := make(chan string, 2)
+	async.RegisterFunc(reg, func(_ context.Context, task sampleTask) error {
+		ran <- task.ID
+		return nil
+	})
+	async.RegisterFunc(reg, func(_ context.Context, _ simTask) error {
+		return nil
+	})
+
+	cfg := config.Defaults().Async
+	cfg.Backend = config.AsyncBackendInProcess
+	cfg.Worker.Queues = []string{"events"}
+	cfg.Scheduler.Enabled = false
+
+	rt, err := async.New(async.RuntimeOptions{Config: cfg, Registry: reg})
+	require.NoError(t, err)
+	require.NoError(t, rt.Start(context.Background()))
+	defer func() { _ = rt.Close() }()
+
+	// Enqueueing to a queue this in-process runtime does not serve must error.
+	_, err = async.Enqueue(context.Background(), rt.Dispatcher(), simTask{ID: "s1"})
+	require.Error(t, err)
+
+	// Completing a unique task releases its lock immediately (does not wait full TTL).
+	_, err = async.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "u1"}, async.WithUnique(time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, "u1", <-ran)
+
+	_, err = async.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "u1"}, async.WithUnique(time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, "u1", <-ran)
+}
+
+func TestInProcPeriodicRunsOnStartAndRejectsBadCron(t *testing.T) {
+	t.Run("runs immediately at start", func(t *testing.T) {
+		reg := async.NewRegistry()
+		ran := make(chan struct{}, 2)
+		async.RegisterFunc(reg, func(_ context.Context, _ sampleTask) error {
+			select {
+			case ran <- struct{}{}:
+			default:
+			}
+			return nil
+		})
+		require.NoError(t, async.RegisterPeriodic(reg, "@hourly", sampleTask{}))
+
+		cfg := config.Defaults().Async
+		cfg.Backend = config.AsyncBackendInProcess
+		cfg.Scheduler.Enabled = true
+
+		rt, err := async.New(async.RuntimeOptions{Config: cfg, Registry: reg})
+		require.NoError(t, err)
+		require.NoError(t, rt.Start(context.Background()))
+		defer func() { _ = rt.Close() }()
+
+		select {
+		case <-ran:
+		case <-time.After(2 * time.Second):
+			t.Fatal("periodic task did not run on startup")
+		}
+	})
+
+	t.Run("unsupported cron spec fails Start", func(t *testing.T) {
+		reg := async.NewRegistry()
+		async.RegisterFunc(reg, func(_ context.Context, _ sampleTask) error { return nil })
+		require.NoError(t, async.RegisterPeriodic(reg, "*/5 * * * *", sampleTask{}))
+
+		cfg := config.Defaults().Async
+		cfg.Backend = config.AsyncBackendInProcess
+		cfg.Scheduler.Enabled = true
+
+		rt, err := async.New(async.RuntimeOptions{Config: cfg, Registry: reg})
+		require.NoError(t, err)
+		err = rt.Start(context.Background())
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "unsupported")
+	})
+}
+
+func TestInProcCancelPreventsRetry(t *testing.T) {
+	reg := async.NewRegistry()
+	started := make(chan struct{})
+	proceed := make(chan struct{})
+	var attempts atomic.Int32
+
+	async.RegisterFunc(reg, func(_ context.Context, _ sampleTask) error {
+		if attempts.Add(1) == 1 {
+			close(started)
+			<-proceed
+		}
+		return async.RetryAfter(errors.New("retry me"), 10*time.Millisecond)
+	})
+
+	cfg := config.Defaults().Async
+	cfg.Backend = config.AsyncBackendInProcess
+	cfg.Scheduler.Enabled = false
+
+	rt, err := async.New(async.RuntimeOptions{Config: cfg, Registry: reg})
+	require.NoError(t, err)
+	require.NoError(t, rt.Start(context.Background()))
+	defer func() { _ = rt.Close() }()
+
+	_, err = async.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "c1"}, async.WithTaskID("cancel-1"))
+	require.NoError(t, err)
+
+	<-started
+	require.NoError(t, rt.Dispatcher().Cancel(context.Background(), async.ScopeShard, async.QueueEvents, "cancel-1"))
+	close(proceed)
+
+	time.Sleep(80 * time.Millisecond)
+	assert.Equal(t, int32(1), attempts.Load(), "cancelled task must not be re-enqueued")
 }

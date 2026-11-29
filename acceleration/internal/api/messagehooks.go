@@ -265,7 +265,7 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 					if errors.As(err, &apiErr) {
 						writeError(w, apiErr)
 					} else {
-						writeError(w, unavailable("could not dispatch that message event"))
+						writeError(w, unavailable("could not queue that message event; send it again"))
 					}
 					return
 				}

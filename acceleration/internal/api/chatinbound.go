@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
@@ -26,18 +27,79 @@ import (
 // itself, rather than through the app's webhook, which the customer can overwrite.
 const chatInboundPath = "/v1/chat/internal/messages"
 
-// chatInboundPeerPath is where a router's queue worker hands a queued delivery to the router
+// chatInboundPeerPath is where an async worker hands a queued delivery to the router
 // answering in its channel. It is served by hand and named in no spec: only a peer calls it,
 // through the peer forwarder, which is what node.Forwarded(ctx) attests.
 const chatInboundPeerPath = "/internal/chat-inbound/answer"
 
 // errChatInboundUnsettled is a queued delivery nothing took this time: the reason is logged
-// where it happened, and the worker tries again.
+// where it happened, and the task is retried.
 var errChatInboundUnsettled = errors.New("api: nothing took the queued chat inbound message")
 
-// chatInboundReleaseTimeout bounds queueing a delivery again that nothing took: one update by
-// key. The chat inbound worker's recordTimeout, which bounds its own row writes.
+// chatInboundReleaseTimeout bounds releasing the Redis settlement fence for a delivery that
+// nothing took.
 const chatInboundReleaseTimeout = 10 * time.Second
+
+// asyncTTLMap is a bounded-lifetime in-memory map used as the no-Redis fallback for
+// chat-inbound settlement fences and voice-recording transcripts (single-node / tests).
+type asyncTTLMap struct {
+	mu      sync.Mutex
+	entries map[string]asyncTTLEntry
+}
+
+type asyncTTLEntry struct {
+	value     string
+	expiresAt time.Time
+}
+
+func (m *asyncTTLMap) pruneLocked(now time.Time) {
+	for k, e := range m.entries {
+		if !now.Before(e.expiresAt) {
+			delete(m.entries, k)
+		}
+	}
+}
+
+func (m *asyncTTLMap) load(key string, now time.Time) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.entries[key]
+	if !ok || !now.Before(e.expiresAt) {
+		delete(m.entries, key)
+		return "", false
+	}
+	return e.value, true
+}
+
+func (m *asyncTTLMap) store(key, val string, ttl time.Duration, now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.entries == nil {
+		m.entries = make(map[string]asyncTTLEntry)
+	}
+	m.pruneLocked(now)
+	m.entries[key] = asyncTTLEntry{value: val, expiresAt: now.Add(ttl)}
+}
+
+func (m *asyncTTLMap) loadOrStore(key, val string, ttl time.Duration, now time.Time) (loaded bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.entries == nil {
+		m.entries = make(map[string]asyncTTLEntry)
+	}
+	m.pruneLocked(now)
+	if e, ok := m.entries[key]; ok && now.Before(e.expiresAt) {
+		return true
+	}
+	m.entries[key] = asyncTTLEntry{value: val, expiresAt: now.Add(ttl)}
+	return false
+}
+
+func (m *asyncTTLMap) delete(key string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.entries, key)
+}
 
 // chatInbound is what Stream Chat delivers: the message.new or message.deleted event the
 // webhook carries, and the app it was written in. The app is read from the signed body and never from a header,
@@ -57,12 +119,12 @@ func (d chatInbound) stamp() hookStamp {
 	return stamp
 }
 
-// receiveChatInbound takes a message Stream Chat delivers and queues it in chat_inbound, for
-// the queue's worker to answer as the message webhook does (receiveMessageEvent). A deleted
-// message is not queued: its copies are deleted on the request (receiveDeletedMessage). The 200 comes
-// once the row is committed, so a router that stops after it still has the message answered,
-// by whichever router claims it next; a delivery that could not be queued is a 503, which Stream
-// Chat delivers again.
+// receiveChatInbound takes a message Stream Chat delivers and queues it onto the owning
+// shard's events queue as a chatinbound:dispatch_message task, for a worker to answer as the
+// message webhook does (receiveMessageEvent). A deleted message is not queued: its copies are
+// deleted on the request (receiveDeletedMessage). The 200 comes once the task is queued, so a
+// router that stops after it still has the message answered by whichever worker claims it next;
+// a delivery that could not be queued is a 503, which Stream Chat delivers again.
 //
 // Only Stream can sign one: it holds the private key, and the router only the public ones.
 // Nothing an app's customer holds, its API secret, a token or its key, is enough. Every
@@ -120,7 +182,14 @@ func (s *Server) receiveChatInbound(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
+	// Deduplicate against deliveries_seen so a message already answered by the webhook (or an
+	// older pod during a rolling deploy) is not queued a second time.
+	if !s.acting(r.Context(), origin, delivery.Type, body) {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	if err := s.queueChatInbound(r.Context(), origin, delivery, body); err != nil {
+		s.unrecord(r.Context(), origin, delivery.Type, body)
 		s.logger.ErrorContext(r.Context(), "could not queue a Stream Chat delivery", "message", delivery.Message.ID,
 			"stream_app", origin.app, "error", err)
 		writeError(w, unavailable("could not queue that delivery"))
@@ -129,8 +198,8 @@ func (s *Server) receiveChatInbound(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// queueChatInbound dispatches a Stream Chat delivery onto the owning shard's `events` queue
-// (via local asynq or internal management RPC) with TaskID deduplication.
+// queueChatInbound dispatches a Stream Chat delivery onto the owning shard's events queue
+// (via local asynq or peer-forwarded internal RPC) with TaskID deduplication.
 func (s *Server) queueChatInbound(ctx context.Context, origin hookOrigin, delivery chatInbound, body []byte) error {
 	if s.async == nil {
 		return stack.Wrap(errors.New("api: no async dispatcher configured to queue Stream Chat deliveries"))
@@ -173,6 +242,49 @@ func (s *Server) queueChatInboundAsync(ctx context.Context, origin hookOrigin, d
 	return s.DispatchToShard(ctx, place, "", "chat inbound", task, async.WithTaskID(chatInboundTaskID(origin.app, delivery.Message.ID)))
 }
 
+// DrainLegacyChatInbound drains any rows left in the legacy chat_inbound Postgres queue
+// (written by older pods before a rolling deploy) into the shared async events queue and
+// prunes expired rows.
+func (s *Server) DrainLegacyChatInbound(ctx context.Context) error {
+	if s.store == nil || s.async == nil {
+		return nil
+	}
+	const batchSize = 50
+	for {
+		claimed, err := s.store.ChatInbounds.Claim(ctx, batchSize, 2*time.Minute)
+		if err != nil {
+			return err
+		}
+		for _, row := range claimed {
+			if row.Heard != nil {
+				s.saveAsyncHeard(ctx, row.StreamAppPK, row.MessageID, *row.Heard)
+			}
+			origin := hookOrigin{
+				customer:   row.CustomerID,
+				app:        row.StreamAppPK,
+				deployment: row.Deployment,
+				apiKey:     row.APIKey,
+			}
+			var delivery chatInbound
+			delivery.Message.ID = row.MessageID
+			if err := s.queueChatInboundAsync(ctx, origin, delivery, row.Body); err != nil {
+				s.logger.ErrorContext(ctx, "could not drain legacy chat_inbound row into async queue",
+					"seq", row.Seq, "message", row.MessageID, "stream_app", row.StreamAppPK, "error", err)
+				continue
+			}
+			if _, err := s.store.ChatInbounds.Finish(ctx, row, time.Now()); err != nil {
+				s.logger.WarnContext(ctx, "could not mark drained legacy chat_inbound row finished",
+					"seq", row.Seq, "error", err)
+			}
+		}
+		if len(claimed) < batchSize {
+			break
+		}
+	}
+	_, err := s.store.ChatInbounds.Prune(ctx, time.Now())
+	return err
+}
+
 // AnswerAsyncChatInbound handles a chatinbound:dispatch_message task on the owning shard's
 // events worker.
 func (s *Server) AnswerAsyncChatInbound(ctx context.Context, task chatinboundtasks.DispatchMessage) error {
@@ -181,7 +293,6 @@ func (s *Server) AnswerAsyncChatInbound(ctx context.Context, task chatinboundtas
 		return async.SkipRetry(fmt.Errorf("api: read async chat inbound message: %w", err))
 	}
 	queued := queuedChatInbound{
-		Seq:        0,
 		StreamApp:  task.StreamAppPK,
 		MessageID:  task.MessageID,
 		CustomerID: task.CustomerID,
@@ -191,7 +302,6 @@ func (s *Server) AnswerAsyncChatInbound(ctx context.Context, task chatinboundtas
 	}
 	origin := queued.origin()
 	origin.queued = true
-	origin.asyncQueued = true
 	origin.heard = s.loadAsyncHeard(ctx, task.StreamAppPK, task.MessageID)
 	origin.handOver = func(ctx context.Context, address string) (*node.ForwardResponse, error) {
 		return s.handChatInboundToPeer(ctx, address, queued)
@@ -211,9 +321,8 @@ func (s *Server) loadAsyncHeard(ctx context.Context, app int64, messageID string
 		}
 		return nil
 	}
-	if v, ok := s.asyncHeard.Load(key); ok {
-		str := v.(string)
-		return &str
+	if val, ok := s.asyncHeard.load(key, time.Now()); ok {
+		return &val
 	}
 	return nil
 }
@@ -228,7 +337,7 @@ func (s *Server) saveAsyncHeard(ctx context.Context, app int64, messageID, heard
 		}
 		return
 	}
-	s.asyncHeard.Store(key, heard)
+	s.asyncHeard.store(key, heard, chatInboundFenceTTL, time.Now())
 }
 
 // chatInboundOrigin is the app a delivery is from, as the webhook's would be for the same
@@ -260,21 +369,20 @@ func (s *Server) chatInboundOrigin(w http.ResponseWriter, app int64) (hookOrigin
 // queuedChatInbound is a queued delivery as one router hands it to another: the origin the
 // endpoint verified, and the event.
 type queuedChatInbound struct {
-	Seq        int64  `json:"seq"`
 	StreamApp  int64  `json:"stream_app"`
 	MessageID  string `json:"message_id"`
 	CustomerID string `json:"customer_id"`
 	Deployment bool   `json:"deployment"`
 	APIKey     string `json:"api_key"`
 	Body       []byte `json:"body"`
-	// Heard is the row's, never handed over: the peer reads it from the row.
+	// Heard is loaded from Redis (or in-memory fallback) on the receiving peer, never sent over the wire.
 	Heard *string `json:"-"`
 }
 
 // origin is where the delivery came from, as the endpoint verified it.
 func (q queuedChatInbound) origin() hookOrigin {
 	return hookOrigin{customer: q.CustomerID, app: q.StreamApp, deployment: q.Deployment, apiKey: q.APIKey,
-		queuedMessage: q.MessageID, heard: q.Heard, asyncQueued: true}
+		queuedMessage: q.MessageID, heard: q.Heard}
 }
 
 // handChatInboundToPeer gives a queued delivery to the node at address. The signed request is
@@ -289,16 +397,14 @@ func (s *Server) handChatInboundToPeer(ctx context.Context, address string, queu
 	if err != nil {
 		return nil, stack.Wrap(err)
 	}
-	s.logger.Info("handing a queued chat inbound message to another node", "seq", queued.Seq, "node", address)
+	s.logger.Info("handing a queued chat inbound message to another node",
+		"message", queued.MessageID, "stream_app", queued.StreamApp, "node", address)
 	return s.forwarder.Ask(ctx, address, request, body)
 }
 
 // answerChatInboundForPeer is the peer hand-off's other end: the message is answered here, off
 // the request, as the webhook's is. Anything not handed over by a peer is answered as no such
 // route, because the payload names its app and customer outright, which is only a peer's to say.
-// Even a peer's word is checked against the delivery's row: a row that is gone, or that another
-// app, message or customer is stored with, is answered as no such delivery and nothing is
-// answered. What is answered is the row's, whatever the payload says.
 func (s *Server) answerChatInboundForPeer(w http.ResponseWriter, r *http.Request) {
 	if !node.Forwarded(r.Context()) {
 		writeError(w, notFound("no such route"))
@@ -332,9 +438,11 @@ func (s *Server) answerChatInboundForPeer(w http.ResponseWriter, r *http.Request
 	w.WriteHeader(http.StatusOK)
 }
 
-// answerOnce settles a queued delivery via Redis (or in-memory fallback) as its answer starts,
-// so a try of it after that, on this router or another, answers nothing. answer is false when
-// the message is not to be answered now, and settled then says whether that holds.
+// answerOnce claims the answer marker for a queued delivery in Redis (or the bounded-TTL
+// in-memory fallback) before the answer starts, so a retry on this router or another answers
+// nothing. answer is true when this attempt claimed the marker and should answer the message.
+// settled is true when the marker state is known (either claimed now or already claimed by an
+// earlier attempt) and false when Redis could not be reached so the task should retry.
 func (s *Server) answerOnce(ctx context.Context, origin hookOrigin, event messageEvent) (answer, settled bool) {
 	if origin.queuedMessage == "" {
 		return true, true
@@ -355,7 +463,7 @@ func (s *Server) answerOnce(ctx context.Context, origin hookOrigin, event messag
 		}
 		return ok, true
 	}
-	_, loaded := s.asyncSettled.LoadOrStore(key, struct{}{})
+	loaded := s.asyncSettled.loadOrStore(key, "1", chatInboundFenceTTL, time.Now())
 	if loaded {
 		s.logger.Info("not answering a queued chat inbound message whose answer already started",
 			"channel", event.ChannelID, "message", origin.queuedMessage, "stream_app", origin.app)
@@ -379,5 +487,5 @@ func (s *Server) unanswered(ctx context.Context, origin hookOrigin) {
 		}
 		return
 	}
-	s.asyncSettled.Delete(key)
+	s.asyncSettled.delete(key)
 }

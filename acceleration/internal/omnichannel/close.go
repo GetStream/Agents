@@ -241,8 +241,9 @@ func (c *Closer) finish(ctx context.Context, closed, left []store.ClosedEpisode)
 			}
 			if c.dispatcher != nil {
 				if _, err := async.Enqueue(ctx, c.dispatcher, omnitasks.SummarizeEpisode{
-					Episode: episode,
-					Author:  author,
+					Episode:     episode,
+					Author:      author,
+					Attribution: routing.AttributionFrom(ctx),
 				}, async.WithTaskID("omnichannel:summarize:"+episode.ID)); err != nil &&
 					!errors.Is(err, async.ErrTaskIDConflict) && !errors.Is(err, async.ErrDuplicateTask) {
 					c.logger.Warn("could not enqueue episode summary; falling back inline", "episode", episode.ID, "error", err)

@@ -102,9 +102,22 @@ func (s *Sender) Note(ctx context.Context, notice store.Notice) (written bool, e
 	return true, nil
 }
 
-// SendNotice posts one notice and marks it posted. Returns an error on transient post failure
-// so the async worker retries it.
+type singleNoticeClaimer interface {
+	ClaimOne(ctx context.Context, notice store.Notice) (bool, error)
+}
+
+// SendNotice claims and posts one unposted notice, then marks it posted. Returns an error on
+// transient post failure so the async worker retries it.
 func (s *Sender) SendNotice(ctx context.Context, notice store.Notice) error {
+	if claimer, ok := s.store.(singleNoticeClaimer); ok {
+		claimed, err := claimer.ClaimOne(ctx, notice)
+		if err != nil {
+			return err
+		}
+		if !claimed {
+			return nil
+		}
+	}
 	text, err := s.message(notice)
 	if err != nil {
 		return async.SkipRetry(err)

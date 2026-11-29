@@ -14,8 +14,10 @@ const (
 	// TypeSendReply is the stable wire name for delivering a finished agent reply to an external thread.
 	TypeSendReply = "channelbridge:send_reply"
 
-	sendReplyTimeout = time.Minute
-	sendReplyRetries = 4
+	// Exceeds Bridge.reply's worst-case inner backoff (4 sends x 20s + 42s waits).
+	// Bridge.reply performs its own retry schedule so the asynq task does not multiply retries.
+	sendReplyTimeout = 3 * time.Minute
+	sendReplyRetries = 0
 )
 
 // SendReply delivers an agent's finished reply to the linked external channel (Slack, WhatsApp, SMS, etc.).

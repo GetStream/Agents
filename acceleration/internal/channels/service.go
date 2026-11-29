@@ -125,18 +125,18 @@ func New(options Options) (*Service, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Service{
-		store:     options.Store,
-		sessions:  options.Sessions,
-		secrets:   options.Secrets,
-		dataKeys:  options.DataKeys,
-		transport: options.Transport,
+		store:      options.Store,
+		sessions:   options.Sessions,
+		secrets:    options.Secrets,
+		dataKeys:   options.DataKeys,
+		transport:  options.Transport,
 		gate:       options.Gate,
 		recorder:   options.Recorder,
 		dispatcher: options.Dispatcher,
 		logger:     options.Logger,
-		turns:     map[string]*holder{},
-		ctx:       ctx,
-		cancel:    cancel,
+		turns:      map[string]*holder{},
+		ctx:        ctx,
+		cancel:     cancel,
 	}, nil
 }
 
@@ -210,19 +210,25 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 		}
 		if s.dispatcher != nil {
 			task := channelstasks.AnswerMessage{
-				WebhookToken: token,
-				Kind:         string(message.Kind),
-				MessageID:    message.ID,
-				From:         message.From,
-				To:           message.To,
-				Thread:       message.Thread,
-				Group:        message.Group,
-				Name:         message.Name,
-				Text:         message.Text,
-				Media:        message.Media,
+				AccountID: account.ID,
+				Kind:      string(message.Kind),
+				MessageID: message.ID,
+				From:      message.From,
+				To:        message.To,
+				Thread:    message.Thread,
+				Group:     message.Group,
+				Name:      message.Name,
+				Text:      message.Text,
+				Media:     message.Media,
 			}
 			if _, err := async.Enqueue(ctx, s.dispatcher, task,
 				async.WithTaskID("channel-msg:"+account.ID+":"+message.ID)); err != nil && !errors.Is(err, async.ErrTaskIDConflict) {
+				// Release the delivery claim so the provider's retry after 503 is not
+				// dropped as already taken.
+				if forgetErr := s.store.ChannelDeliveries.Forget(context.WithoutCancel(ctx), account.ID, message.ID); forgetErr != nil {
+					s.logger.Error("could not release channel delivery claim after enqueue failure",
+						"app_id", account.CustomerID, "message", message.ID, "error", forgetErr)
+				}
 				s.logger.Error("could not enqueue inbound channel message", "app_id", account.CustomerID, "message", message.ID, "error", err)
 				return Answer{Status: http.StatusServiceUnavailable, Body: failure(somethingWentWrong)}
 			}
@@ -231,18 +237,22 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 		s.working.Add(1)
 		go func(message Message) {
 			defer s.working.Done()
-			s.answer(account, line, provider, message)
+			s.answer(s.ctx, account, line, provider, message)
 		}(message)
 	}
 	return Answer{Status: http.StatusAccepted, Body: map[string]string{}}
 }
 
 // AnswerAsyncMessage handles a channels:answer_message async task by reloading the line
-// credentials via its webhook token (keeping secrets out of task payloads) and answering.
+// credentials by account ID (keeping webhook tokens and provider credentials out of task
+// payloads) and answering on the task's context.
 func (s *Service) AnswerAsyncMessage(ctx context.Context, task channelstasks.AnswerMessage) error {
-	line, account, err := s.line(ctx, task.WebhookToken)
+	line, account, err := s.lineByID(ctx, task.AccountID)
 	if err != nil {
-		return async.SkipRetry(fmt.Errorf("channels: resolve line for async message: %w", err))
+		if errors.Is(err, errNoLine) || errors.Is(err, errUnopened) {
+			return async.SkipRetry(fmt.Errorf("channels: resolve line for async message: %w", err))
+		}
+		return fmt.Errorf("channels: resolve line for async message: %w", err)
 	}
 	provider, ok := For(line.Kind, s.transport)
 	if !ok {
@@ -259,7 +269,11 @@ func (s *Service) AnswerAsyncMessage(ctx context.Context, task channelstasks.Ans
 		Text:   task.Text,
 		Media:  task.Media,
 	}
-	s.answer(account, line, provider, msg)
+	runCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(s.ctx, cancel)
+	defer stop()
+	defer cancel()
+	s.answer(runCtx, account, line, provider, msg)
 	return nil
 }
 
@@ -558,6 +572,23 @@ func (s *Service) line(ctx context.Context, token string) (Account, store.Channe
 	if err != nil {
 		return Account{}, store.ChannelAccount{}, err
 	}
+	return s.openAccount(ctx, account)
+}
+
+// lineByID opens the credentials of the account with id (used by async task workers so
+// webhook secret tokens are never stored in Redis task payloads).
+func (s *Service) lineByID(ctx context.Context, id string) (Account, store.ChannelAccount, error) {
+	account, err := s.store.ChannelAccounts.GetByID(ctx, id)
+	if errors.Is(err, store.ErrUnknownChannelAccount) {
+		return Account{}, store.ChannelAccount{}, errNoLine
+	}
+	if err != nil {
+		return Account{}, store.ChannelAccount{}, err
+	}
+	return s.openAccount(ctx, account)
+}
+
+func (s *Service) openAccount(ctx context.Context, account store.ChannelAccount) (Account, store.ChannelAccount, error) {
 	line, err := s.open(ctx, account)
 	// open already logged the cause of these two errors.
 	if errors.Is(err, errKeysUnavailable) || errors.Is(err, errUnopened) {
@@ -597,8 +628,8 @@ func (s *Service) unread(err error) Answer {
 }
 
 // answer has the agent on a line take one message and writes back what it says.
-func (s *Service) answer(account store.ChannelAccount, line Account, provider Provider, message Message) {
-	ctx, cancel := context.WithTimeout(s.ctx, runTimeout)
+func (s *Service) answer(parent context.Context, account store.ChannelAccount, line Account, provider Provider, message Message) {
+	ctx, cancel := context.WithTimeout(parent, runTimeout)
 	defer cancel()
 	logger := s.logger.With("app_id", account.CustomerID)
 

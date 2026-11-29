@@ -104,8 +104,8 @@ func WithQueue(q Queue) Option {
 	return func(o *EnqueueOptions) { o.Queue = q }
 }
 
-// WithTaskID sets a deterministic task ID; enqueueing a second live task with the same ID
-// returns ErrTaskIDConflict.
+// WithTaskID sets a deterministic task ID; enqueueing a second pending, scheduled,
+// retrying, or active task with the same ID returns ErrTaskIDConflict.
 func WithTaskID(id string) Option {
 	return func(o *EnqueueOptions) { o.TaskID = id }
 }
@@ -209,6 +209,8 @@ var (
 	ErrDuplicateTask = asynq.ErrDuplicateTask
 	// ErrTaskIDConflict is returned when a task with the same TaskID is already queued/active.
 	ErrTaskIDConflict = asynq.ErrTaskIDConflict
+	// ErrUnknownTaskType is returned when EnqueueRaw receives a taskType with no registered handler.
+	ErrUnknownTaskType = errors.New("async: unknown task type")
 	// ErrTaskNotFound is returned when inspecting or cancelling an unknown task ID.
 	ErrTaskNotFound = asynq.ErrTaskNotFound
 )

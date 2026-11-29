@@ -78,19 +78,19 @@ type asynqScope struct {
 // AsynqBackend runs async tasks on Redis via hibiken/asynq, supporting separate shard and
 // global Redis instances, per-queue concurrency groups, and cron scheduling.
 type AsynqBackend struct {
-	cfg         config.Async
-	registry    *Registry
-	prefix      string
-	checkInt    time.Duration
-	metrics     *Metrics
-	logger      *slog.Logger
-	global      *asynqScope
-	shard       *asynqScope
-	sameRedis   bool
-	inFlight    atomic.Int64
-	mu          sync.Mutex
-	started     bool
-	closed      bool
+	cfg       config.Async
+	registry  *Registry
+	prefix    string
+	checkInt  time.Duration
+	metrics   *Metrics
+	logger    *slog.Logger
+	global    *asynqScope
+	shard     *asynqScope
+	sameRedis bool
+	inFlight  atomic.Int64
+	mu        sync.Mutex
+	started   bool
+	closed    bool
 }
 
 // NewAsynqBackend constructs an AsynqBackend. Call Start() to begin processing workers
@@ -180,9 +180,9 @@ func (b *AsynqBackend) buildScope(scope Scope, conn asynq.RedisConnOpt) (*asynqS
 		_ = sc.closeClients()
 		return nil, err
 	}
-	// When global and shard share one Redis (single-shard deployment), avoid running two
-	// servers polling the exact same queue name (e.g. webhooks / maintenance) on the same
-	// Redis by running shared-scope queues on the shard server.
+	// When the global and shard scopes share one Redis (a single-shard deployment), two servers
+	// would poll the same queue names, for example webhooks and maintenance. So the shard
+	// server runs the queues that exist in both scopes and the global server skips them.
 	if b.sameRedis && scope == ScopeGlobal {
 		for q := range queues {
 			if QueueSupportsScope(q, ScopeShard) {
@@ -246,6 +246,9 @@ func (b *AsynqBackend) forScope(scope Scope) *asynqScope {
 
 // EnqueueRaw implements Dispatcher.
 func (b *AsynqBackend) EnqueueRaw(ctx context.Context, taskType string, payload []byte, scope Scope, opts EnqueueOptions) (TaskInfo, error) {
+	if !b.registry.Has(taskType) {
+		return TaskInfo{}, fmt.Errorf("%w: %q", ErrUnknownTaskType, taskType)
+	}
 	sc := b.forScope(scope)
 	if sc == nil || sc.client == nil {
 		return TaskInfo{}, fmt.Errorf("async: no Redis client configured for scope %s", scope)
@@ -274,6 +277,16 @@ func (b *AsynqBackend) EnqueueRaw(ctx context.Context, taskType string, payload 
 	}
 
 	info, err := sc.client.EnqueueContext(ctx, asynq.NewTask(taskType, payload), aopts...)
+	if errors.Is(err, asynq.ErrTaskIDConflict) && opts.TaskID != "" && sc.inspector != nil {
+		// If a prior build left this TaskID archived or completed in Redis, remove that
+		// terminal record and re-enqueue so deterministic IDs never stay blocked for 90 days.
+		if existing, getErr := sc.inspector.GetTaskInfo(wireQ, opts.TaskID); getErr == nil &&
+			(existing.State == asynq.TaskStateArchived || existing.State == asynq.TaskStateCompleted) {
+			if delErr := sc.inspector.DeleteTask(wireQ, opts.TaskID); delErr == nil || errors.Is(delErr, asynq.ErrTaskNotFound) {
+				info, err = sc.client.EnqueueContext(ctx, asynq.NewTask(taskType, payload), aopts...)
+			}
+		}
+	}
 	if err != nil {
 		return TaskInfo{}, err
 	}
@@ -369,7 +382,14 @@ func (b *AsynqBackend) buildMux(scope Scope) *asynq.ServeMux {
 				Retried:  retried,
 				MaxRetry: maxRetry,
 			}
-			return execute(ctx, h, t.Payload(), meta, b.logger, b.metrics)
+			err := execute(ctx, h, t.Payload(), meta, b.logger, b.metrics)
+			if err != nil && (IsSkipRetry(err) || meta.Retried >= meta.MaxRetry) {
+				// Terminal failures are already logged, metered, and sent to Sentry by execute().
+				// Returning nil lets asynq delete the task immediately instead of retaining its
+				// payload in Redis's archive for 90 days or blocking future enqueues of its TaskID.
+				return nil
+			}
+			return err
 		})
 	}
 	return mux
@@ -406,6 +426,22 @@ func (b *AsynqBackend) startScheduler(sc *asynqScope) error {
 		return fmt.Errorf("async: start %s scheduler: %w", sc.scope, err)
 	}
 	sc.scheduler = scheduler
+	// Enqueue one initial pass of each periodic task at startup (deduplicated via Unique so
+	// multiple pods starting together collapse to a single run), matching the previous loops
+	// that swept immediately before waiting one interval.
+	startCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, entry := range entries {
+		opts := entry.Options
+		if opts.UniqueTTL <= 0 {
+			opts.UniqueTTL = 55 * time.Second
+		}
+		if _, err := b.EnqueueRaw(startCtx, entry.TaskType, entry.Payload, entry.Scope, opts); err != nil &&
+			!errors.Is(err, ErrDuplicateTask) && !errors.Is(err, ErrTaskIDConflict) {
+			b.logger.Warn("could not enqueue startup periodic task",
+				"task_type", entry.TaskType, "scope", entry.Scope, "error", err)
+		}
+	}
 	b.logger.Info("async scheduler started", "scope", sc.scope, "jobs", len(entries))
 	return nil
 }
@@ -424,8 +460,7 @@ func (b *AsynqBackend) QueueDepths() []QueueDepth {
 		}
 		queues := slices.Sorted(maps.Keys(sc.queues))
 		if len(queues) == 0 {
-			// Even API-only pods with worker.enabled=false can report depths for known queues
-			// in their enabled scope if queried.
+			// A pod with worker.enabled=false has no queues in this scope, so there is nothing to report.
 			continue
 		}
 		for _, q := range queues {
@@ -483,19 +518,16 @@ func (b *AsynqBackend) StopClaiming() {
 	}
 }
 
-// Close stops claiming new tasks, waits for in-flight tasks to finish, and closes Redis clients.
-func (b *AsynqBackend) Close() error {
+// StopWorkers stops schedulers and worker servers and waits for in-flight tasks to finish
+// without closing enqueue clients.
+func (b *AsynqBackend) StopWorkers() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
-		return nil
-	}
-	b.closed = true
-	return b.shutdownLocked()
+	b.stopWorkersLocked()
+	return nil
 }
 
-func (b *AsynqBackend) shutdownLocked() error {
-	var errs []error
+func (b *AsynqBackend) stopWorkersLocked() {
 	for _, sc := range []*asynqScope{b.shard, b.global} {
 		if sc == nil {
 			continue
@@ -508,6 +540,27 @@ func (b *AsynqBackend) shutdownLocked() error {
 			srv.Shutdown()
 		}
 		sc.servers = nil
+	}
+}
+
+// Close stops claiming new tasks, waits for in-flight tasks to finish, and closes Redis clients.
+func (b *AsynqBackend) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil
+	}
+	b.closed = true
+	return b.shutdownLocked()
+}
+
+func (b *AsynqBackend) shutdownLocked() error {
+	b.stopWorkersLocked()
+	var errs []error
+	for _, sc := range []*asynqScope{b.shard, b.global} {
+		if sc == nil {
+			continue
+		}
 		if err := sc.closeClients(); err != nil {
 			errs = append(errs, err)
 		}

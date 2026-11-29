@@ -261,12 +261,24 @@ func (s *Service) SetPoster(poster Poster) {
 	s.poster = poster
 }
 
-// ProcessDueOnce claims and runs due image jobs and waits for their draw/post steps to settle.
-// Invoked by the shared async worker.
+// ProcessDueOnce claims and runs due image jobs until none are immediately due, then
+// schedules a delayed wake if a queued retry or backlogged draw is due before the next
+// periodic tick. Invoked by the shared async worker.
 func (s *Service) ProcessDueOnce(ctx context.Context) error {
-	s.runDue(ctx)
-	s.working.Wait()
-	return nil
+	for {
+		if ctx.Err() != nil || s.ctx.Err() != nil {
+			return nil
+		}
+		claimed, wait := s.runDuePass(ctx)
+		s.working.Wait()
+		if claimed > 0 {
+			continue
+		}
+		if s.dispatcher != nil && wait > 0 && wait < look && ctx.Err() == nil {
+			_, _ = async.Enqueue(ctx, s.dispatcher, imgtasks.ProcessDue{}, async.WithProcessIn(wait))
+		}
+		return nil
+	}
 }
 
 // Start draws the jobs due until ctx ends or Close, posting each into its conversation with
@@ -320,9 +332,14 @@ func (s *Service) Close() {
 	s.working.Wait()
 }
 
-// runDue claims as many jobs as there are free slots of each kind and runs each on its own
-// goroutine, and returns how long to wait before looking again.
 func (s *Service) runDue(ctx context.Context) time.Duration {
+	_, wait := s.runDuePass(ctx)
+	return wait
+}
+
+// runDuePass claims as many jobs as there are free slots of each kind and runs each on its
+// own goroutine, returning how many jobs were claimed and how long to wait before looking again.
+func (s *Service) runDuePass(ctx context.Context) (totalClaimed int, wait time.Duration) {
 	s.prune(ctx)
 	for _, kind := range []struct {
 		slots   chan struct{}
@@ -337,8 +354,9 @@ func (s *Service) runDue(ctx context.Context) time.Duration {
 			if ctx.Err() == nil {
 				s.logger.Error("could not take the image jobs due", "error", err)
 			}
-			return s.poll
+			return totalClaimed, s.poll
 		}
+		totalClaimed += len(claimed)
 		for _, job := range claimed {
 			kind.slots <- struct{}{}
 			s.working.Add(1)
@@ -354,7 +372,7 @@ func (s *Service) runDue(ctx context.Context) time.Duration {
 	}
 	// Only a kind with a free slot is worth waking for: a job due behind full slots waits for
 	// one to free, which kicks the loop, rather than having it ask again every poll.
-	wait := look
+	wait = look
 	for _, kind := range []struct {
 		slots   chan struct{}
 		decided bool
@@ -368,12 +386,12 @@ func (s *Service) runDue(ctx context.Context) time.Duration {
 			if ctx.Err() == nil {
 				s.logger.Error("could not find when the next image job is due", "error", err)
 			}
-			return s.poll
+			return totalClaimed, s.poll
 		case queued:
 			wait = min(wait, max(time.Until(next), s.poll))
 		}
 	}
-	return wait
+	return totalClaimed, wait
 }
 
 // prune deletes the rows past their keep, once every pruneEvery.

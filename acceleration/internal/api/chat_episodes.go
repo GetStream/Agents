@@ -20,12 +20,24 @@ import (
 // which chatlog gives 10 s (writeTimeout), as the call path's callCardTimeout does.
 const chatCardTimeout = 30 * time.Second
 
-// ChatCards returns the server's omnichannel card writer, if configured.
-func (s *Server) ChatCards() *omnichannel.Cards {
-	if s == nil {
+// ChatCards returns the server's omnichannel card writer wrapped to track in-flight writes
+// in ChatCardsRunning, or nil if cards are not configured.
+func (s *Server) ChatCards() omnitasks.CardWriter {
+	if s == nil || s.chatCards == nil {
 		return nil
 	}
-	return s.chatCards
+	return s
+}
+
+// WriteAsyncCard writes an opened episode's card into Stream Chat while counting the write
+// in ChatCardsRunning so draining routers wait for it.
+func (s *Server) WriteAsyncCard(ctx context.Context, task omnitasks.WriteCard) error {
+	if s.chatCards == nil {
+		return nil
+	}
+	s.chatCardsWriting.Add(1)
+	defer s.chatCardsWriting.Add(-1)
+	return s.chatCards.WriteAsyncCard(ctx, task)
 }
 
 // chatEpisode opens the episode a person's message in an agent channel of the app chat is in,

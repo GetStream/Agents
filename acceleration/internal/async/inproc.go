@@ -19,7 +19,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 )
 
-// InProcOptions configures the in-memory worker backend (default in local development).
+// InProcOptions configures the in-memory worker backend.
 type InProcOptions struct {
 	Config   config.Async
 	Registry *Registry
@@ -40,6 +40,7 @@ type inProcTask struct {
 	uniqueKey  string
 	uniqueExp  time.Time
 	state      TaskState
+	cancelled  bool
 	cancelFunc context.CancelFunc
 	index      int
 }
@@ -68,34 +69,38 @@ func (h *inProcHeap) Pop() any {
 	return t
 }
 
-// InProcBackend implements Dispatcher + Runner entirely in-process using goroutines,
-// honoring Celery-style queue selection, per-queue concurrency caps, delays, retries,
-// TaskID deduplication, periodic jobs, and graceful drain.
+// InProcBackend runs tasks on goroutines in this process. It has the same queues, per-queue
+// concurrency caps, delays, retries, TaskID deduplication and periodic jobs as the asynq
+// backend, and it drains on shutdown.
 type InProcBackend struct {
 	cfg      config.Async
 	registry *Registry
 	metrics  *Metrics
 	logger   *slog.Logger
 
-	mu          sync.Mutex
-	tasks       map[string]*inProcTask // keyed by queue+":"+id
-	uniqueKeys  map[string]time.Time   // uniqueKey -> expiresAt
-	pending     inProcHeap
-	queueLimits map[Queue]int
-	queueActive map[Queue]int
-	allowed     map[Queue]bool
-	totalLimit  int
-	totalActive int
-	archived    map[Queue]int
+	mu            sync.Mutex
+	tasks         map[string]*inProcTask // keyed by queue + ":" + task ID
+	uniqueKeys    map[string]time.Time   // unique key -> time it stops blocking duplicates
+	pending       inProcHeap
+	queueLimits   map[Queue]int
+	queueActive   map[Queue]int
+	allowed       map[Queue]bool
+	totalLimit    int
+	generalActive int
+	archived      map[Queue]int
 
-	notify   chan struct{}
-	stopCh   chan struct{}
-	doneCh   chan struct{}
-	wg       sync.WaitGroup
-	inFlight atomic.Int64
-	started  bool
-	draining bool
-	closed   bool
+	notify         chan struct{}
+	stopCh         chan struct{}
+	doneCh         chan struct{}
+	taskCtx        context.Context
+	taskCancel     context.CancelFunc
+	wg             sync.WaitGroup
+	periodicWG     sync.WaitGroup
+	inFlight       atomic.Int64
+	started        bool
+	draining       bool
+	workersStopped bool
+	closed         bool
 }
 
 // NewInProcBackend constructs an in-process worker backend.
@@ -162,10 +167,16 @@ func uniqueDigest(q Queue, taskType string, payload []byte) string {
 
 // EnqueueRaw implements Dispatcher.
 func (b *InProcBackend) EnqueueRaw(_ context.Context, taskType string, payload []byte, scope Scope, opts EnqueueOptions) (TaskInfo, error) {
+	if !b.registry.Has(taskType) {
+		return TaskInfo{}, fmt.Errorf("%w: %q", ErrUnknownTaskType, taskType)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		return TaskInfo{}, errors.New("async: in-process backend is closed")
+	}
+	if !b.cfg.Worker.Enabled || !b.allowed[opts.Queue] {
+		return TaskInfo{}, fmt.Errorf("async: in-process backend does not run queue %q", opts.Queue)
 	}
 
 	now := time.Now()
@@ -181,6 +192,11 @@ func (b *InProcBackend) EnqueueRaw(_ context.Context, taskType string, payload [
 	var ukey string
 	var uexp time.Time
 	if opts.UniqueTTL > 0 {
+		for k, exp := range b.uniqueKeys {
+			if !now.Before(exp) {
+				delete(b.uniqueKeys, k)
+			}
+		}
 		ukey = uniqueDigest(opts.Queue, taskType, payload)
 		if exp, ok := b.uniqueKeys[ukey]; ok && now.Before(exp) {
 			return TaskInfo{}, ErrDuplicateTask
@@ -251,6 +267,7 @@ func (b *InProcBackend) Cancel(_ context.Context, _ Scope, queue Queue, taskID s
 	if !ok {
 		return nil
 	}
+	item.cancelled = true
 	if item.index >= 0 {
 		heap.Remove(&b.pending, item.index)
 	}
@@ -265,17 +282,32 @@ func (b *InProcBackend) Cancel(_ context.Context, _ Scope, queue Queue, taskID s
 }
 
 // Start launches the in-process dispatcher loop and optional periodic scheduler.
+// Tasks execute on a backend-owned context derived with context.WithoutCancel(ctx) so
+// SIGTERM stops claiming new tasks while in-flight tasks finish during graceful drain.
 func (b *InProcBackend) Start(ctx context.Context) error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.started {
+		b.mu.Unlock()
 		return nil
 	}
+
+	var periodics []scheduledPeriodic
+	if b.cfg.Scheduler.Enabled {
+		var err error
+		periodics, err = b.collectPeriodicsLocked()
+		if err != nil {
+			b.mu.Unlock()
+			return err
+		}
+	}
+
 	b.started = true
 	b.stopCh = make(chan struct{})
 	b.doneCh = make(chan struct{})
+	b.taskCtx, b.taskCancel = context.WithCancel(context.WithoutCancel(ctx))
+
 	if b.cfg.Worker.Enabled {
-		go b.loop(ctx)
+		go b.loop(b.taskCtx)
 		b.logger.Info("async worker started",
 			"backend", config.AsyncBackendInProcess,
 			"scope", b.cfg.Scope,
@@ -284,13 +316,24 @@ func (b *InProcBackend) Start(ctx context.Context) error {
 	} else {
 		close(b.doneCh)
 	}
-	if b.cfg.Scheduler.Enabled {
-		b.startPeriodics(ctx)
+	b.startPeriodicsLocked(periodics)
+	b.mu.Unlock()
+
+	// Enqueue one initial pass of each periodic task at startup so behaviour matches main's
+	// immediate-sweep loops.
+	for _, p := range periodics {
+		e := p.entry
+		_, _ = b.EnqueueRaw(b.taskCtx, e.TaskType, e.Payload, e.Scope, e.Options)
 	}
 	return nil
 }
 
-func (b *InProcBackend) startPeriodics(ctx context.Context) {
+type scheduledPeriodic struct {
+	entry    PeriodicEntry
+	interval time.Duration
+}
+
+func (b *InProcBackend) collectPeriodicsLocked() ([]scheduledPeriodic, error) {
 	var scopes []Scope
 	switch b.cfg.Scope {
 	case "", config.AsyncScopeBoth:
@@ -300,32 +343,38 @@ func (b *InProcBackend) startPeriodics(ctx context.Context) {
 	case config.AsyncScopeGlobal:
 		scopes = []Scope{ScopeGlobal}
 	}
+	var out []scheduledPeriodic
 	for _, sc := range scopes {
 		for _, entry := range b.registry.Periodics(sc) {
 			interval, ok := parseSimpleInterval(entry.Spec)
 			if !ok {
-				b.logger.Debug("skipping non-interval periodic spec in in_process mode",
-					"task_type", entry.TaskType, "spec", entry.Spec)
-				continue
+				return nil, fmt.Errorf("async: unsupported periodic spec %q for %s in in_process mode (want @every, @hourly, or @daily)",
+					entry.Spec, entry.TaskType)
 			}
-			e := entry
-			b.wg.Add(1)
-			go func() {
-				defer b.wg.Done()
-				ticker := time.NewTicker(interval)
-				defer ticker.Stop()
-				for {
-					select {
-					case <-ctx.Done():
-						return
-					case <-b.stopCh:
-						return
-					case <-ticker.C:
-						_, _ = b.EnqueueRaw(ctx, e.TaskType, e.Payload, e.Scope, e.Options)
-					}
-				}
-			}()
+			out = append(out, scheduledPeriodic{entry: entry, interval: interval})
 		}
+	}
+	return out, nil
+}
+
+func (b *InProcBackend) startPeriodicsLocked(periodics []scheduledPeriodic) {
+	for _, p := range periodics {
+		e := p.entry
+		interval := p.interval
+		b.periodicWG.Add(1)
+		go func() {
+			defer b.periodicWG.Done()
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-b.stopCh:
+					return
+				case <-ticker.C:
+					_, _ = b.EnqueueRaw(b.taskCtx, e.TaskType, e.Payload, e.Scope, e.Options)
+				}
+			}
+		}()
 	}
 }
 
@@ -351,13 +400,13 @@ func (b *InProcBackend) signal() {
 	}
 }
 
-func (b *InProcBackend) loop(ctx context.Context) {
+func (b *InProcBackend) loop(taskCtx context.Context) {
 	defer close(b.doneCh)
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 
 	for {
-		wait := b.dispatchDue(ctx)
+		wait := b.dispatchDue(taskCtx)
 		if !timer.Stop() {
 			select {
 			case <-timer.C:
@@ -371,8 +420,6 @@ func (b *InProcBackend) loop(ctx context.Context) {
 		}
 
 		select {
-		case <-ctx.Done():
-			return
 		case <-b.stopCh:
 			return
 		case <-b.notify:
@@ -381,7 +428,7 @@ func (b *InProcBackend) loop(ctx context.Context) {
 	}
 }
 
-func (b *InProcBackend) dispatchDue(ctx context.Context) time.Duration {
+func (b *InProcBackend) dispatchDue(taskCtx context.Context) time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.draining || b.closed {
@@ -406,12 +453,14 @@ func (b *InProcBackend) dispatchDue(ctx context.Context) time.Duration {
 			skipped = append(skipped, head)
 			continue
 		}
-		b.totalActive++
+		if _, capped := b.queueLimits[head.queue]; !capped {
+			b.generalActive++
+		}
 		b.queueActive[head.queue]++
 		head.state = StateActive
 		b.inFlight.Add(1)
 		b.wg.Add(1)
-		go b.runOne(ctx, head)
+		go b.runOne(taskCtx, head)
 	}
 	for _, s := range skipped {
 		heap.Push(&b.pending, s)
@@ -423,7 +472,7 @@ func (b *InProcBackend) canRunLocked(q Queue) bool {
 	if capN, capped := b.queueLimits[q]; capped {
 		return b.queueActive[q] < capN
 	}
-	return b.totalActive < b.totalLimit
+	return b.generalActive < b.totalLimit
 }
 
 func (b *InProcBackend) runOne(parent context.Context, item *inProcTask) {
@@ -440,6 +489,15 @@ func (b *InProcBackend) runOne(parent context.Context, item *inProcTask) {
 	defer cancel()
 
 	b.mu.Lock()
+	if item.cancelled {
+		if _, capped := b.queueLimits[item.queue]; !capped {
+			b.generalActive--
+		}
+		b.queueActive[item.queue]--
+		b.mu.Unlock()
+		b.signal()
+		return
+	}
 	item.cancelFunc = cancel
 	b.mu.Unlock()
 
@@ -461,23 +519,37 @@ func (b *InProcBackend) runOne(parent context.Context, item *inProcTask) {
 
 	b.mu.Lock()
 	item.cancelFunc = nil
-	b.totalActive--
+	if _, capped := b.queueLimits[item.queue]; !capped {
+		b.generalActive--
+	}
 	b.queueActive[item.queue]--
 
 	key := taskKey(item.queue, item.id)
-	if err == nil {
+	switch {
+	case item.cancelled:
+		delete(b.tasks, key)
+		if item.uniqueKey != "" {
+			delete(b.uniqueKeys, item.uniqueKey)
+		}
+	case err == nil:
 		item.state = StateCompleted
 		delete(b.tasks, key)
-	} else if IsSkipRetry(err) || item.retried >= item.maxRetry {
+		if item.uniqueKey != "" {
+			delete(b.uniqueKeys, item.uniqueKey)
+		}
+	case IsSkipRetry(err) || item.retried >= item.maxRetry:
 		item.state = StateArchived
 		b.archived[item.queue]++
 		delete(b.tasks, key)
-	} else {
+		if item.uniqueKey != "" {
+			delete(b.uniqueKeys, item.uniqueKey)
+		}
+	default:
 		item.retried++
 		delay := backoffDelay(item.retried, err)
 		item.processAt = time.Now().Add(delay)
 		item.state = StateRetry
-		if !b.closed {
+		if !b.closed && !b.workersStopped {
 			heap.Push(&b.pending, item)
 		}
 	}
@@ -556,17 +628,21 @@ func (b *InProcBackend) StopClaiming() {
 	b.signal()
 }
 
-// Close stops claiming new tasks and waits for in-flight tasks up to ShutdownTimeout.
-func (b *InProcBackend) Close() error {
+// StopWorkers stops claiming new tasks, stops periodic tickers, and waits for in-flight
+// tasks up to ShutdownTimeout. If the timeout expires, remaining task contexts are cancelled.
+func (b *InProcBackend) StopWorkers() error {
 	b.mu.Lock()
-	if b.closed {
+	if b.workersStopped || !b.started {
+		b.draining = true
+		b.workersStopped = true
 		b.mu.Unlock()
 		return nil
 	}
 	b.draining = true
-	b.closed = true
+	b.workersStopped = true
 	stopCh := b.stopCh
 	doneCh := b.doneCh
+	taskCancel := b.taskCancel
 	b.mu.Unlock()
 
 	if stopCh != nil {
@@ -575,6 +651,7 @@ func (b *InProcBackend) Close() error {
 	if doneCh != nil {
 		<-doneCh
 	}
+	b.periodicWG.Wait()
 
 	timeout := b.cfg.Worker.ShutdownTimeout
 	if timeout <= 0 {
@@ -587,8 +664,24 @@ func (b *InProcBackend) Close() error {
 	}()
 	select {
 	case <-finished:
+		if taskCancel != nil {
+			taskCancel()
+		}
 		return nil
 	case <-time.After(timeout):
+		if taskCancel != nil {
+			taskCancel()
+		}
 		return fmt.Errorf("async: in-process shutdown timed out after %s with %d tasks running", timeout, b.Running())
 	}
+}
+
+// Close stops claiming new tasks, waits for in-flight tasks up to ShutdownTimeout, and marks
+// the backend closed.
+func (b *InProcBackend) Close() error {
+	err := b.StopWorkers()
+	b.mu.Lock()
+	b.closed = true
+	b.mu.Unlock()
+	return err
 }

@@ -27,12 +27,12 @@ func TestAnswerMessageTaskWithAsynctest(t *testing.T) {
 	channelstasks.Register(tr.Registry(), channelstasks.Deps{Processor: proc})
 
 	_, err := async.Enqueue(context.Background(), tr, channelstasks.AnswerMessage{
-		WebhookToken: "tok-1",
-		Kind:         "whatsapp",
-		MessageID:    "msg-1",
-		From:         "+15125550100",
-		To:           "+15125550199",
-		Text:         "hello",
+		AccountID: "acct-1",
+		Kind:      "whatsapp",
+		MessageID: "msg-1",
+		From:      "+15125550100",
+		To:        "+15125550199",
+		Text:      "hello",
 	})
 	require.NoError(t, err)
 

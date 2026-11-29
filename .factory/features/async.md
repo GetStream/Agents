@@ -1,6 +1,10 @@
 # Event dispatching and async processing
 
-Asked for after sprint 17. Not started.
+Asked for after sprint 17. Implemented in `acceleration/` (`internal/async`, `router async-worker`,
+peer-forwarded shard dispatch RPC, and domain `<pkg>/tasks` migrations for `chatinbound`,
+`knowledge/urls`, `knowledge/files`, `channels`, `channelbridge`, `mcpevents`, `eventforward`,
+`imagejobs`, `limitnotice`, `omnichannel`, `simulation`, and `maintenance`). Legacy Postgres
+queues still used by scheduled tasks and campaign dialing remain separate.
 
 ## Asked for
 
@@ -180,10 +184,10 @@ change — zero Go edits:
 
 ---
 
-## 2. Developer guide (`acceleration/docs/async.md`)
+## 2. Developer guide (`.claude/skills/go/async.md`)
 
-Write a dedicated guide at `acceleration/docs/async.md` (referenced from `acceleration/README.md`
-and `AGENTS.md`) covering four topics:
+Write a dedicated guide at `.claude/skills/go/async.md` (referenced from `acceleration/README.md`
+and `.claude/skills/go/SKILL.md`) covering four topics:
 
 ### A. Decision matrix: when to use `asynq` vs. when NOT to
 

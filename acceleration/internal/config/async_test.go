@@ -7,15 +7,31 @@ import (
 )
 
 func (s *ConfigSuite) TestAsyncDefaultsByEnvironment() {
-	s.Run("local defaults to in_process", func() {
+	s.Run("unset ROUTER_ENV with Redis defaults to asynq", func() {
+		s.SetupTest()
+		s.T().Setenv(EnvVar, "")
+		s.T().Setenv("ROUTER_REDIS_ADDR", "redis:6379")
+		cfg, _, err := Load("")
+		s.Require().NoError(err)
+		s.Equal(AsyncBackendAsynq, cfg.Async.Backend)
+		s.True(cfg.Async.Worker.Enabled)
+		s.Equal([]string{"all"}, cfg.Async.Worker.Queues)
+		s.Equal(32, cfg.Async.Worker.Concurrency)
+		s.Equal(64, cfg.Async.Worker.QueueConcurrency["events"])
+		s.Equal(4, cfg.Async.Worker.QueueConcurrency["knowledge"])
+		s.Equal(AsyncScopeBoth, cfg.Async.Scope)
+		s.True(cfg.Async.Scheduler.Enabled)
+	})
+
+	s.Run("local defaults to asynq", func() {
 		s.SetupTest()
 		s.T().Setenv(EnvVar, Local)
 		local, _, err := Load("")
 		s.Require().NoError(err)
-		s.Equal(AsyncBackendInProcess, local.Async.Backend)
+		s.Equal(AsyncBackendAsynq, local.Async.Backend)
 		s.True(local.Async.Worker.Enabled)
 		s.Equal([]string{"all"}, local.Async.Worker.Queues)
-		s.Equal(8, local.Async.Worker.Concurrency)
+		s.Equal(32, local.Async.Worker.Concurrency)
 		s.Equal(AsyncScopeBoth, local.Async.Scope)
 	})
 
@@ -74,9 +90,16 @@ func (s *ConfigSuite) TestAsyncEmptyEnvVarsKeepDefaults() {
 
 	cfg, _, err := Load("")
 	s.Require().NoError(err)
-	s.Equal(AsyncBackendInProcess, cfg.Async.Backend)
+	s.Equal(AsyncBackendAsynq, cfg.Async.Backend)
 	s.Equal([]string{"all"}, cfg.Async.Worker.Queues)
 	s.True(cfg.Async.Scheduler.Enabled)
+}
+
+func (s *ConfigSuite) TestAsyncInvalidQueueConcurrencyEnvReportsRawValue() {
+	s.T().Setenv("ROUTER_ASYNC_WORKER_QUEUE_CONCURRENCY", "events=abc")
+	_, _, err := Load("")
+	s.Require().Error(err)
+	s.ErrorContains(err, `"abc"`)
 }
 
 func (s *ConfigSuite) TestAsyncValidationRefusesInvalidValues() {
@@ -116,6 +139,11 @@ func (s *ConfigSuite) TestAsyncValidationRefusesInvalidValues() {
 			want: "async.worker.concurrency",
 		},
 		{
+			name: "negative shutdown_timeout is refused",
+			yaml: "async:\n  worker:\n    shutdown_timeout: -1s\n",
+			want: "shutdown_timeout",
+		},
+		{
 			name: "unknown queue_concurrency key is refused",
 			yaml: "async:\n  worker:\n    queue_concurrency:\n      bogus: 2\n",
 			want: "queue_concurrency",
@@ -124,6 +152,11 @@ func (s *ConfigSuite) TestAsyncValidationRefusesInvalidValues() {
 			name: "non-positive queue_concurrency value is refused",
 			yaml: "async:\n  worker:\n    queue_concurrency:\n      events: 0\n",
 			want: "queue_concurrency.events",
+		},
+		{
+			name: "scope with no matching queues is refused",
+			yaml: "async:\n  scope: global\n  worker:\n    queues:\n      - events\n",
+			want: "selects no queue",
 		},
 	}
 

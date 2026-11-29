@@ -474,51 +474,72 @@ func (f *Forwarder) Wake() { f.wake() }
 // wake tells the worker there may be something to send, without waiting.
 func (f *Forwarder) wake() {
 	if f.dispatcher != nil {
-		_, _ = async.Enqueue(context.Background(), f.dispatcher, eftasks.DeliverDue{}, async.WithUnique(2*time.Second))
+		_, _ = async.Enqueue(context.Background(), f.dispatcher, eftasks.DeliverDue{})
 	}
+	f.kickLocal()
+}
+
+func (f *Forwarder) kickLocal() {
 	select {
 	case f.kick <- struct{}{}:
 	default:
 	}
 }
 
-// DeliverDueOnce runs one pass of claiming and delivering due webhooks and waits for the
-// spawned deliveries to finish. Invoked by the shared async worker (QueueWebhooks).
-func (f *Forwarder) DeliverDueOnce(_ context.Context) error {
-	f.sendDue()
-	f.working.Wait()
-	return nil
+// DeliverDueOnce claims and delivers due webhooks until none are immediately due, then
+// schedules a delayed wake if a retry is due before the next periodic tick.
+func (f *Forwarder) DeliverDueOnce(ctx context.Context) error {
+	for {
+		if ctx.Err() != nil || f.ctx.Err() != nil {
+			return nil
+		}
+		claimed, wait, again := f.sendDuePass(ctx, false)
+		f.working.Wait()
+		if claimed > 0 {
+			continue
+		}
+		if again && wait > 0 && wait < time.Minute && f.dispatcher != nil && ctx.Err() == nil {
+			_, _ = async.Enqueue(ctx, f.dispatcher, eftasks.DeliverDue{}, async.WithProcessIn(wait))
+		}
+		return nil
+	}
 }
 
-// sendDue takes as many due deliveries as there are free slots, at most perDestination of
+func (f *Forwarder) sendDue() (wait time.Duration, again bool) {
+	_, wait, again = f.sendDuePass(f.ctx, true)
+	return wait, again
+}
+
+// sendDuePass takes as many due deliveries as there are free slots, at most perDestination of
 // one destination's counting the ones it is still sending, and sends each on its own
 // goroutine, until none is due or no slot is free.
 //
-// It returns how long to wait before looking again, with again false when only a finished send
-// needs to wake the worker: every slot is busy. While deliveries are queued it waits until the
-// first is due, its retry or another router's lease running out, and at least the poll, so
-// rows another router is claiming at that moment are not looked for in a busy loop. It waits
-// a lease at most, also when none is queued: a router that queued or leased one and then
-// stopped wakes nobody else (the review of #778).
-func (f *Forwarder) sendDue() (wait time.Duration, again bool) {
+// It returns how many deliveries were claimed and how long to wait before looking again, with
+// again false when only a finished send needs to wake the worker: every slot is busy. While
+// deliveries are queued it waits until the first is due, its retry or another router's lease
+// running out, and at least the poll, so rows another router is claiming at that moment are
+// not looked for in a busy loop. It waits a lease at most, also when none is queued: a router
+// that queued or leased one and then stopped wakes nobody else (the review of #778).
+func (f *Forwarder) sendDuePass(ctx context.Context, wakeOnFinish bool) (totalClaimed int, wait time.Duration, again bool) {
 	for {
-		if f.ctx.Err() != nil {
-			return 0, false
+		if ctx.Err() != nil || f.ctx.Err() != nil {
+			return totalClaimed, 0, false
 		}
 		free := cap(f.slots) - len(f.slots)
 		if free == 0 {
-			return 0, false
+			return totalClaimed, 0, false
 		}
 		f.mu.Lock()
 		sending := maps.Clone(f.sending)
 		f.mu.Unlock()
-		claimed, err := f.store.EventDeliveries.Claim(f.ctx, free, perDestination, sending, f.lease)
+		claimed, err := f.store.EventDeliveries.Claim(ctx, free, perDestination, sending, f.lease)
 		if err != nil {
-			if f.ctx.Err() == nil {
+			if ctx.Err() == nil && f.ctx.Err() == nil {
 				f.logger.Error("could not take the event forwards due", "error", err)
 			}
-			return f.poll, true
+			return totalClaimed, f.poll, true
 		}
+		totalClaimed += len(claimed)
 		for _, delivery := range claimed {
 			f.slots <- struct{}{}
 			f.mu.Lock()
@@ -534,7 +555,9 @@ func (f *Forwarder) sendDue() (wait time.Duration, again bool) {
 					}
 					f.mu.Unlock()
 					<-f.slots
-					f.wake()
+					if wakeOnFinish {
+						f.kickLocal()
+					}
 				}()
 				f.attempt(delivery)
 			}()
@@ -543,17 +566,17 @@ func (f *Forwarder) sendDue() (wait time.Duration, again bool) {
 			break
 		}
 	}
-	next, queued, err := f.store.EventDeliveries.NextDue(f.ctx)
+	next, queued, err := f.store.EventDeliveries.NextDue(ctx)
 	switch {
 	case err != nil:
-		if f.ctx.Err() == nil {
+		if ctx.Err() == nil && f.ctx.Err() == nil {
 			f.logger.Error("could not find when the next event forward is due", "error", err)
 		}
-		return f.poll, true
+		return totalClaimed, f.poll, true
 	case !queued:
-		return f.lease, true
+		return totalClaimed, f.lease, true
 	}
-	return min(max(time.Until(next), f.poll), f.lease), true
+	return totalClaimed, min(max(time.Until(next), f.poll), f.lease), true
 }
 
 // attempt sends a delivery once and records what came of it: gone when the destination took
