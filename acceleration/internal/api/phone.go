@@ -671,6 +671,8 @@ func sipTrunk(trunk store.SIPTrunk) SipTrunk {
 var (
 	errNumberNeedsAddress = APIError{Type: ErrorTypeInvalidRequest, Code: codePhoneNumberNeedsAddress,
 		Message: "This number needs a verified address, which is not supported. Choose a number in the US or Canada, or contact support."}
+	errTrunkKeyUnavailable = unavailable("The router could not read the password of your number's trunk because " +
+		"the key that protects it is unavailable. Try again in a few minutes.")
 	errNoKeyring = notConfigured("Numbers from this vendor cannot be attached on this deployment: " +
 		"it has no key encryption key to seal their trunk passwords with.")
 	errCallNoKeyring = notConfigured("Calls from numbers of this vendor cannot be placed on this deployment: " +
@@ -735,6 +737,11 @@ func phoneFailure(logger *slog.Logger, err error) error {
 		// The setting to fix it is the operator's, so it stays in the log.
 		logger.Warn("a phone number cannot be attached without a keyring", "error", err)
 		return errNoKeyring
+	}
+	if errors.Is(err, phone.ErrTrunkKeyUnavailable) {
+		// The cause can name the KMS key or a setting, so it stays in the log.
+		logger.Error("could not open a trunk password under the app's data key", "error", err)
+		return errTrunkKeyUnavailable
 	}
 	if errors.Is(err, phone.ErrCallHook) {
 		logger.Error("could not point a Stream app's call hook", "error", err)
