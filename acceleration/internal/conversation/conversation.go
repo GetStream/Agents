@@ -787,8 +787,8 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		if err != nil {
 			return nil, nil, false, stack.Wrap(err)
 		}
-		// Only a caller the read let through is told that another session holds the
-		// conversation open, since that answer would otherwise show a stranger it is there.
+		// Only a caller who passed the history read above gets ErrAlreadyOpen, since a stranger who got
+		// it would learn that the conversation exists.
 		c.mu.Lock()
 		active := c.active
 		c.mu.Unlock()
