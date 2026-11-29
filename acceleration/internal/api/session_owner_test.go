@@ -183,6 +183,27 @@ func (s *SessionOwnershipSuite) TestAConversationIdNobodyHoldsIsAnUnknownSession
 	}
 }
 
+// Only the app's backend names an agent id, so one that names the wrong agent for its own user's
+// conversation is told so, whether or not a session holds the conversation.
+func (s *SessionOwnershipSuite) TestABackendNamingTheWrongAgentForItsConversationIsToldSo() {
+	alice := s.data.createUser()
+	running := alice.createSession(textSession(nil))
+	ended := alice.createSession(textSession(nil))
+	alice.stopSession(ended.Id)
+	backend := s.serverClient.actingFor(alice)
+
+	for name, opened := range map[string]Session{"running": running, "ended": ended} {
+		reopen := textSession(nil)
+		reopen.LegacyConversationId = opened.ConversationId
+		reopen.AgentId = pointerTo("another-agent")
+
+		status, message := backend.failure(http.MethodPost, "/v1/agents/sessions", reopen)
+
+		s.Equal(http.StatusBadRequest, status, "%s: %s", name, message)
+		s.Equal("conversation belongs to another customer or agent", message, name)
+	}
+}
+
 // The owner is still told that another session holds the conversation open, since they are
 // the one who can end it.
 func (s *SessionOwnershipSuite) TestReopeningYourOwnWatchedConversationIsAConflict() {

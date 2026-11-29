@@ -1566,10 +1566,6 @@ func TestAStrangerIsToldNotYoursWhetherOrNotAnotherSessionHoldsTheConversation(t
 			_, _, _, err := s.OpenForCaller(ctx, "another", "agent", cid, "alice")
 			return err
 		},
-		"another agent": func() error {
-			_, _, _, err := s.OpenForCaller(ctx, "customer", "another-agent", cid, "alice")
-			return err
-		},
 	}
 	for name, open := range strangers {
 		err := open()
@@ -1583,6 +1579,32 @@ func TestAStrangerIsToldNotYoursWhetherOrNotAnotherSessionHoldsTheConversation(t
 	for name, open := range strangers {
 		require.ErrorIs(t, open(), ErrNotYours, "%s once it is not held open", name)
 	}
+}
+
+// Only the app's backend names an agent id, so the owner naming the wrong agent is told it made a
+// mistake, held or not, and not that the conversation is somebody else's.
+func TestTheOwnerNamingTheWrongAgentIsToldItIsInvalid(t *testing.T) {
+	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+	_, client := newChat(t)
+	s := NewForChat(client)
+	t.Cleanup(s.Close)
+	alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
+	require.NoError(t, err)
+	cid := alice.CID()
+
+	_, _, _, err = s.OpenForCaller(ctx, "customer", "another-agent", cid, "alice")
+	require.ErrorIs(t, err, ErrInvalid, "while it is held open")
+	require.NotErrorIs(t, err, ErrNotYours, "while it is held open")
+	require.ErrorContains(t, err, "conversation belongs to another customer or agent")
+
+	alice.Release()
+	restarted := NewForChat(client)
+	t.Cleanup(restarted.Close)
+	_, _, _, err = restarted.OpenForCaller(ctx, "customer", "another-agent", cid, "alice")
+	_, refused := errors.AsType[RefusedRead](err)
+	require.True(t, refused, "once no service holds it: %v", err)
+	require.NotErrorIs(t, err, ErrNotYours, "once no service holds it")
+	require.ErrorContains(t, err, "conversation belongs to another customer or agent")
 }
 
 // A conversation the service holds under one owner while Chat says another owns it is the first

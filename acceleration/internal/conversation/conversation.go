@@ -763,9 +763,14 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 	}
 	if c := held; c != nil {
 		c.mu.Lock()
-		if c.data.Customer != customer || (agentID != "" && c.data.Agent != agentID) || c.data.Owner == "" && caller != "" {
+		if c.data.Customer != customer || c.data.Owner == "" && caller != "" {
 			c.mu.Unlock()
 			return nil, nil, false, stack.Wrap(notYours("conversation belongs to another customer or agent"))
+		}
+		// Only the app's backend sends an agent id, so a wrong one is its own mistake to correct.
+		if agentID != "" && c.data.Agent != agentID {
+			c.mu.Unlock()
+			return nil, nil, false, stack.Wrap(invalid(errors.New("conversation belongs to another customer or agent")))
 		}
 		agentID = c.data.Agent
 		in := c.data.StreamApp
@@ -1073,8 +1078,12 @@ func (r RefusedRead) Error() string { return string(r) }
 // the access it had to its owner's id: its channel does not say which kind made it, and refusing
 // one would shut its owner out. Another member of a shared one is verified whether or not it has a kind.
 func ownedBy(custom map[string]any, customer, agentID, caller string, kind auth.Kind) error {
-	if custom[CustomerField] != customer || (agentID != "" && custom["support_agent_id"] != agentID) {
+	if custom[CustomerField] != customer {
 		return stack.Wrap(notYours("conversation belongs to another customer or agent"))
+	}
+	// Only the app's backend sends an agent id, so a wrong one is its own mistake to correct.
+	if agentID != "" && custom["support_agent_id"] != agentID {
+		return stack.Wrap(RefusedRead("conversation belongs to another customer or agent"))
 	}
 	rawOwner, bound := custom["support_owner_id"]
 	owner, valid := rawOwner.(string)
