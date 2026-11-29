@@ -49,6 +49,7 @@ func (s *AgentSuite) TestACallForAHiddenToolIsAnsweredAndTheTurnEnds() {
 	s.NotContains(result.Content, "money back", "the result showed the hidden tool's description")
 	s.NotContains(offeredNames(toolsOf(s.model.requests()[1].Tools)), "refund_last_order", "the hidden tool was offered")
 	s.Empty(s.runner.asked(), "the hidden tool ran")
+	s.Equal(s.model.requests()[0].ID, s.awaitToolRan().TurnID, "the refused call was reported on no reply")
 	s.never(func() bool { return len(s.model.requests()) > 2 }, "the turn kept asking the model after it answered")
 }
 
@@ -204,6 +205,25 @@ func (s *AgentSuite) TestASpokenCallToPressThatWasNeverOfferedIsStillAnswered() 
 
 	s.eventually(func() bool { return s.spokenText("There is no menu on this call") },
 		"the caller was left in silence after the model pressed with no menu offered")
+	result, answered := resultFor(s.model.requests()[1], "call-1")
+	s.Require().True(answered, "the press had no result")
+	s.Contains(result.Content, "press is not one of your tools")
+}
+
+func (s *AgentSuite) TestAWrittenReplyThatPressesIsAnswered() {
+	// A written conversation has no phone menu, so press is never offered there. A refused
+	// press is not answered by a menu either, so the model is asked again.
+	s.ownsTools("order 12 ships tomorrow")
+	s.joinText()
+	s.model.reply = []string{"Pressing."}
+	s.model.then = []string{"There is no menu here."}
+	s.asksFor(toolPress, `{"digits":"1"}`)
+
+	_, err := s.agent.RespondTo(s.ctx, "press one", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the refused press was never answered")
+	s.eventually(s.endsWithAnswer, "the turn never ended with an answer")
 	result, answered := resultFor(s.model.requests()[1], "call-1")
 	s.Require().True(answered, "the press had no result")
 	s.Contains(result.Content, "press is not one of your tools")
