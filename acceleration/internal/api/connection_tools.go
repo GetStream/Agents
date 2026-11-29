@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -422,7 +424,7 @@ func (s *Server) validateConnection(ctx context.Context, request *validateConnec
 	var response *validationResponse
 	moved := false
 	if err != nil {
-		response, err = s.validationAfter(ctx, connection, err, true)
+		response, err = s.validationAfter(ctx, connection, err, nil)
 	} else {
 		revision = credential.Revision
 		response, err = s.checkConnection(ctx, connection, credential, request.Body, answered)
@@ -520,7 +522,7 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 					return nil, moveErr
 				}
 			}
-			return s.validationAfter(ctx, connection, err, false)
+			return s.validationAfter(ctx, connection, err, answered)
 		}
 		specs = append(specs, listed...)
 		if says {
@@ -650,10 +652,12 @@ func missingScopes(specs []core.ToolSpec, names, granted []string, policy core.S
 // session is left out: a source sends it when it closes the session after the failure, and a
 // server «MAY respond to this request with HTTP 405 Method Not Allowed» (MCP 2025-11-25,
 // Transports, «Session Management»).
+// It also notes an answer whose body broke off before its end.
 type lastAnswer struct {
 	base   http.RoundTripper
 	mu     sync.Mutex
 	answer int
+	broken atomic.Bool
 }
 
 func (a *lastAnswer) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -664,7 +668,27 @@ func (a *lastAnswer) RoundTrip(request *http.Request) (*http.Response, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.answer = response.StatusCode
+	response.Body = answerBody{ReadCloser: response.Body, broken: &a.broken}
 	return response, err
+}
+
+// brokeOff says whether the body of an answer failed to read to its end.
+func (a *lastAnswer) brokeOff() bool {
+	return a.broken.Load()
+}
+
+// answerBody is an answer's body that notes a read that failed before its end.
+type answerBody struct {
+	io.ReadCloser
+	broken *atomic.Bool
+}
+
+func (b answerBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.broken.Store(true)
+	}
+	return n, err
 }
 
 func (a *lastAnswer) status() int {
@@ -763,10 +787,11 @@ func refusedStatic(schemes map[string]core.Scheme, scheme string, status int) bo
 
 // validationAfter is what a validate reports after the resolver or a source failed: the
 // connection's status when the failure moved it off connected (a refused credential, which
-// the transport invalidated), and failed with why otherwise. fromResolver says the cause came
-// from getting the credential, not from the provider's answer to a request.
+// the transport invalidated), and failed with why otherwise. answered is what the provider
+// answered the source's requests, nil when the cause came from getting the credential before
+// any request.
 func (s *Server) validationAfter(ctx context.Context, connection store.ConnectorConnection, cause error,
-	fromResolver bool) (*validationResponse, error) {
+	answered *lastAnswer) (*validationResponse, error) {
 	// A key that cannot be used says nothing about the connection, so nothing is recorded:
 	// the last validation stays as it was.
 	if errors.Is(cause, pgsealed.ErrKeyUnavailable) {
@@ -808,13 +833,15 @@ func (s *Server) validationAfter(ctx context.Context, connection store.Connector
 	}
 	// A fault of the router's own, such as a store error, is nothing the caller can act on, and its
 	// text names tables and keys, so the answer is a fixed sentence and the request log has the cause.
-	if routerFault(cause, fromResolver) {
+	if routerFault(cause, answered == nil) {
 		recordFailure(ctx, cause, stack.Trace(cause))
 		return failed(now, connectionFault), nil
 	}
 	// A provider the router could not reach is kept as a fixed reason, since the error names
-	// hosts and addresses, the router's own among them; the request log has it.
-	if _, unreached := errors.AsType[net.Error](cause); unreached {
+	// hosts and addresses, the router's own among them; the request log has it. So is an answer
+	// whose body broke off, such as a connection reset: go-sdk v1.8.0 keeps only the text of that
+	// read error (mcp/streamable.go handleJSON, "failed to read body: %v"), so it is no net.Error.
+	if _, unreached := errors.AsType[net.Error](cause); unreached || answered != nil && answered.brokeOff() {
 		recordFailure(ctx, cause, stack.Trace(cause))
 		return failed(now, providerUnreachable), nil
 	}
