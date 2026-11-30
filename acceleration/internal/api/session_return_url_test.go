@@ -133,7 +133,8 @@ func (s *SessionCreateSuite) TestASessionWithAPlainHTTPReturnURLIsRefusedAndNotC
 	status, message := s.client.failure(http.MethodPost, "/v1/agents/sessions", request)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("return_url: "+checkReturnURL(badReturnURL).Error(), message)
+	s.Contains(message, checkReturnURL(badReturnURL).Error())
+	s.Contains(message, "body.return_url")
 	s.Equal(http.StatusNotFound, s.client.do(http.MethodGet, "/v1/agents/sessions/"+id, nil, nil))
 }
 
@@ -150,7 +151,7 @@ func (s *SocketSessionSuite) TestASocketSessionWithAPlainHTTPReturnURLIsRefused(
 	refused := s.readFrame(connection)
 
 	s.Equal("error", refused["type"])
-	s.Equal("return_url: "+checkReturnURL(badReturnURL).Error(), refused["error"])
+	s.Contains(refused["error"], checkReturnURL(badReturnURL).Error())
 	s.Equal(created.Error.Message, refused["error"])
 	s.Equal(created.Error.Code, refused["code"])
 	s.Equal(string(created.Error.Type), refused["error_type"])

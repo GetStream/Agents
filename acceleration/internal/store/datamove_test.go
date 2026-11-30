@@ -6430,6 +6430,39 @@ func (s *DataMoveSuite) TestAnImportSkipsTheRowsOfARetiredTable() {
 		"only the retired tables are skipped")
 }
 
+// An export carries no tag rollup rows: the tables are to be dropped, and a router whose
+// move list names a dropped table fails to start.
+func (s *DataMoveSuite) TestAnExportCarriesNoTagRollupRows() {
+	s.execute(s.source.ShardDB(), "TRUNCATE stats_tags_hourly, stats_tags_daily")
+	_, err := s.source.ShardDB().ExecContext(s.ctx, `INSERT INTO stats_tags_hourly
+		(modality, customer_id, tag_key, tag_value, bucket, audio_ms_total, characters_total, input_tokens_total,
+		 cached_input_tokens_total, output_tokens_total, cost_micros_total, request_count, error_count)
+		VALUES ('llm', 'acme', 'project', 'support', '2026-01-01 00:00:00+00', 0, 0, 0, 0, 0, 0, 3, 0)`)
+	s.Require().NoError(err)
+
+	s.Empty(s.export("acme").of("stats_tags_hourly"))
+}
+
+// Catches an import of an older export that fails or writes a table nothing reads.
+func (s *DataMoveSuite) TestAnImportSkipsTheTagRollupsAnOlderExportCarries() {
+	s.execute(s.destination.ShardDB(), "TRUNCATE stats_tags_hourly, stats_tags_daily")
+	key := json.RawMessage(`{"modality": "llm", "customer_id": "acme", "tag_key": "project", "tag_value": "support", "bucket": "2026-01-01T00:00:00Z"}`)
+	row := json.RawMessage(`{"modality": "llm", "customer_id": "acme", "tag_key": "project", "tag_value": "support", "bucket": "2026-01-01T00:00:00Z",
+		"audio_ms_total": 0, "characters_total": 0, "input_tokens_total": 0, "cached_input_tokens_total": 0, "output_tokens_total": 0,
+		"images_total": 0, "cost_micros_total": 0, "request_count": 3, "error_count": 0}`)
+	s.Require().NoError(s.destination.ImportRow(s.ctx, "moved", "stats_tags_hourly", row))
+	s.Require().NoError(s.destination.ApplyChanges(s.ctx, "moved", []DataChange{
+		{Seq: 1, Table: "stats_tags_daily", Op: ChangeInsert, At: time.Now(), Key: key, Payload: row},
+		{Seq: 2, Table: "stats_tags_daily", Op: ChangeDelete, At: time.Now(), Key: key},
+	}))
+
+	for _, table := range []string{"stats_tags_hourly", "stats_tags_daily"} {
+		count, err := s.destination.ShardDB().NewSelect().Table(table).Where("customer_id = ?", "moved").Count(s.ctx)
+		s.Require().NoError(err)
+		s.Zero(count, table)
+	}
+}
+
 // importAsOlder copies everything a customer has to the other deployment as an export from an
 // older release carries it: each table's columns named again under the names renamed gives.
 func (s *DataMoveSuite) importAsOlder(from, to string, renamed map[string]map[string]string) {

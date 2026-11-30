@@ -42,11 +42,7 @@ func (s *Server) connectChannel(ctx context.Context, request *connectChannelRequ
 	if s.secrets == nil {
 		return nil, errNoChannels
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
-	body := *request.Body
+	body := request.Body
 	kind := channels.Kind(body.Kind)
 	number := strings.TrimSpace(body.Number)
 	if !kind.Valid() {
@@ -160,10 +156,6 @@ func (s *Server) linkChannelNumber(ctx context.Context, request *linkChannelRequ
 	if s.channels == nil {
 		return nil, errNoChannels
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
 	config, err := s.store.AgentConfigs.Get(ctx, customerID, request.Body.ConfigId)
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
@@ -483,7 +475,7 @@ func (*ConnectChannelRequest) TransformSchema(_ huma.Registry, schema *huma.Sche
 }
 
 type connectChannelRequest struct {
-	Body *ConnectChannelRequest
+	Body ConnectChannelRequest
 }
 
 type channelAccountResponse struct {
@@ -501,7 +493,7 @@ type disconnectChannelRequest struct {
 // registerChannels declares the channel account operations. They are server-side only: they
 // carry a provider's credentials, which an end user's device has no business holding.
 func (s *Server) registerChannels(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "connectChannel",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/channels",
@@ -515,7 +507,7 @@ func (s *Server) registerChannels(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The line, with where to deliver"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.connectChannel)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listChannelAccounts",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/channels",
@@ -525,7 +517,7 @@ func (s *Server) registerChannels(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The lines"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listChannelAccounts)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "disconnectChannel",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/channels/{id}",
@@ -535,7 +527,7 @@ func (s *Server) registerChannels(api huma.API) {
 		Responses:     map[string]*huma.Response{"204": {Description: "Disconnected"}},
 		Errors:        []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.disconnectChannel)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "linkChannelNumber",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/channels/links",
@@ -561,7 +553,7 @@ func (*ChannelLink) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.
 }
 
 type linkChannelRequest struct {
-	Body *LinkChannelRequest
+	Body LinkChannelRequest
 }
 
 // LinkChannelRequest asks for a code on behalf of somebody signed in.

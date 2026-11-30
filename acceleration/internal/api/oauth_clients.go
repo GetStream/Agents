@@ -163,7 +163,7 @@ type getOAuthClientResponse struct {
 // server-side only: the client secret is the app's backend's to hold, as every connector
 // operation is (registerConnectors).
 func (s *Server) registerOAuthClients(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "setConnectorOAuthClient",
 		Method:      http.MethodPut,
 		Path:        "/v1/agents/connectors/{id}/oauth-client",
@@ -191,7 +191,7 @@ func (s *Server) registerOAuthClients(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.setConnectorOAuthClient)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getConnectorOAuthClient",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/connectors/{id}/oauth-client",
@@ -206,7 +206,7 @@ func (s *Server) registerOAuthClients(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The client"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getConnectorOAuthClient)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteConnectorOAuthClient",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/connectors/{id}/oauth-client",

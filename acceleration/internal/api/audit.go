@@ -165,7 +165,7 @@ type agentChangesResponse struct {
 // Both are server-side only. The log says who in the customer's organization changed what,
 // which is the app's business and never an end user's.
 func (s *Server) registerAudit(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "queryAudit",
 		Method:      http.MethodPost,
 		Path:        "/v1/audit/query",
@@ -183,7 +183,7 @@ func (s *Server) registerAudit(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of changes"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.queryAudit)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getAgentChanges",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/configs/{id}/changes",

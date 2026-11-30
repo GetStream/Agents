@@ -312,7 +312,7 @@ type connectorResponse struct {
 // they set connectors up, and an end user is sent to a consent by that backend rather
 // than picking a connector themselves.
 func (s *Server) registerConnectors(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listConnectors",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/connectors",
@@ -324,7 +324,7 @@ func (s *Server) registerConnectors(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of connectors"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listConnectors)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getConnector",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/connectors/{id}",
@@ -336,7 +336,7 @@ func (s *Server) registerConnectors(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The connector"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getConnector)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createConnector",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/connectors",
@@ -350,7 +350,7 @@ func (s *Server) registerConnectors(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The connector as stored"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.createConnector)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteConnector",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/connectors/{id}",

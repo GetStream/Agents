@@ -731,8 +731,8 @@ func (s *SessionListSuite) TestASortThatIsNotOfferedIsRefusedWithTheOnesThatAre(
 
 func (s *SessionListSuite) TestAQueryWithAKeyOrALimitItDoesNotTakeIsRefused() {
 	s.refuses(s.serverClient, map[string]any{"filters": map[string]any{"project_id": "a"}},
-		`"filters" is not part of a session query`)
-	s.refuses(s.serverClient, map[string]any{"limit": 201}, "limit is from 1 to 200")
+		"body.filters")
+	s.refuses(s.serverClient, map[string]any{"limit": 201}, "body.limit")
 	s.refuses(s.serverClient, map[string]any{"limit": "many"})
 	s.refuses(s.serverClient, map[string]any{"cursor": "nonsense"}, "cursor is not one this list handed out")
 }

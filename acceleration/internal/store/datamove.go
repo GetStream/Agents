@@ -238,8 +238,6 @@ var dataTables = []dataTable{
 	{name: "requests", customer: "customer_id", shard: true, across: "usage_id"},
 	{name: "stats_hourly", customer: "customer_id", shard: true},
 	{name: "stats_daily", customer: "customer_id", shard: true},
-	{name: "stats_tags_hourly", customer: "customer_id", shard: true},
-	{name: "stats_tags_daily", customer: "customer_id", shard: true},
 	{name: "turn_stats_hourly", customer: "customer_id", shard: true},
 	{name: "turn_latency_hourly", customer: "customer_id", shard: true},
 	// In the shared database: one row per app, area, client and day it made requests in. The
@@ -272,9 +270,9 @@ func isSecret(column string) bool {
 // oauthSecrets are an OAuth grant's tokens and the state of one under way.
 var oauthSecrets = []string{"access_token", "refresh_token", "oauth_state", "code_verifier"}
 
-// retiredTables are tables an export from an older release may carry that this schema dropped.
-// An import skips their rows, inserts and deletes alike.
-var retiredTables = []string{"agent_plugin_connections", "agent_plugin_clients", "agent_plugin_event_subscriptions", "agent_plugin_event_deliveries"}
+// retiredTables are tables an export from an older release may carry that this release no longer moves
+// (dropped, or about to be). An import skips their rows, inserts and deletes alike.
+var retiredTables = []string{"agent_plugin_connections", "agent_plugin_clients", "agent_plugin_event_subscriptions", "agent_plugin_event_deliveries", "stats_tags_hourly", "stats_tags_daily"}
 
 // DataChange is one thing that happened to one row.
 type DataChange struct {
