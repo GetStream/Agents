@@ -8,7 +8,8 @@ import StreamCore
 public enum AgentsError: Error, Sendable {
     /// The router, or something in front of it, answered with a failure.
     case http(HTTPFailure)
-    /// The request never got an answer.
+    /// The request never got an answer, from the router or, for a voice session's call, from
+    /// Stream Video.
     case transport(any Error)
     /// The socket ended before the session did.
     case socketClosed(code: Int, reason: String)
@@ -16,6 +17,11 @@ public enum AgentsError: Error, Sendable {
     case unreadable(String)
     /// The SDK was set up in a way no request can go out under, like an API key with no user.
     case configuration(String)
+    /// The agent reported something going wrong in the conversation, over its socket rather
+    /// than in answer to a request: `Conversation.failure`. `code` is what a program branches on,
+    /// such as `prompt_injection` for a question the screen refused, and empty when the router
+    /// named none; `message` is for a person.
+    case reported(code: String, message: String)
 }
 
 /// A failure the router answered, as its body and headers tell it.
@@ -94,7 +100,7 @@ extension AgentsError: LocalizedError {
                 ? "the router answered \(failure.status): \(failure.message)"
                 : "the router answered \(failure.status): \(failure.message) (request \(failure.requestID))"
         case .transport(let underlying):
-            return "could not reach the router: \(underlying.localizedDescription)"
+            return "could not get through: \(underlying.localizedDescription)"
         case .socketClosed(let code, let reason):
             return reason.isEmpty
                 ? "the session socket closed (\(code))"
@@ -103,7 +109,17 @@ extension AgentsError: LocalizedError {
             return "could not read the router's answer: \(what)"
         case .configuration(let what):
             return what
+        case .reported(_, let message):
+            return message
         }
+    }
+}
+
+extension AgentsError {
+    /// `error` as one of these: itself when it is one, and otherwise a failure to get through,
+    /// which keeps it.
+    init(_ error: any Error) {
+        self = (error as? AgentsError) ?? .transport(error)
     }
 }
 

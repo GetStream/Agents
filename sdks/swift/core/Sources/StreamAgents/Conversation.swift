@@ -91,10 +91,20 @@ public struct Conversation: Sendable, Hashable {
     /// What the agent is doing.
     public var state: State = .idle
 
-    /// What the agent reported going wrong, or nil. Errors arrive as events rather than being
-    /// thrown, because nobody is awaiting the socket. The next question, or the next reply,
-    /// clears it.
-    public var failure: String?
+    /// What the agent reported going wrong, as `AgentsError.reported`, or nil. Errors arrive as
+    /// events rather than being thrown, because nobody is awaiting the socket. The next question,
+    /// or the next reply, clears it.
+    public var failure: AgentsError? {
+        reported.map { AgentsError.reported(code: $0.code, message: $0.message) }
+    }
+
+    /// `failure` as the router sent it, kept as values so the conversation stays `Hashable`.
+    private var reported: Reported?
+
+    private struct Reported: Sendable, Hashable {
+        let code: String
+        let message: String
+    }
 
     /// The questions typed here that the router has not said it heard yet, by turn id. A
     /// `heard` with the same words is that question coming back, not somebody saying it again.
@@ -145,7 +155,7 @@ public struct Conversation: Sendable, Hashable {
         let id = UUID().uuidString
         turns.append(Turn(id: id, speaker: .participant(nil), text: text, at: now))
         unheard.insert(id)
-        failure = nil
+        reported = nil
         return id
     }
 
@@ -181,7 +191,7 @@ public struct Conversation: Sendable, Hashable {
         case .responding:
             state = .responding
             // A reply under way says the last thing that went wrong is past.
-            failure = nil
+            reported = nil
             turns.append(Turn(id: event.turnID, speaker: .agent, text: "", at: now))
             resumedAt[event.turnID] = now
 
@@ -285,7 +295,7 @@ public struct Conversation: Sendable, Hashable {
             if event.string("code") == "prompt_injection" {
                 refuseReplyInFlight()
             }
-            failure = event.errorText
+            reported = Reported(code: event.string("code"), message: event.errorText)
 
         case .left:
             delegated = []
