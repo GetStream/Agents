@@ -477,6 +477,26 @@ import Testing
         #expect(run.state.rawValue == "skipped")
     }
 
+    /// What a session or a voice session reports a failure as: a cancellation, a close or a view
+    /// going away, is none; the SDK's own failures keep their case; anything else is a failure to
+    /// get through with it inside.
+    @Test func aCancellationIsNoFailureAndTheSDKsOwnAreNotWrapped() {
+        struct MicrophoneDenied: Error {}
+
+        #expect(AgentsError(reporting: CancellationError()) == nil)
+        #expect(AgentsError(reporting: nil) == nil)
+        guard case .configuration(let what)? = AgentsError(reporting: AgentsError.configuration("set a user")) else {
+            Issue.record("the SDK's own failure was wrapped")
+            return
+        }
+        #expect(what == "set a user")
+        guard case .transport(let underlying)? = AgentsError(reporting: MicrophoneDenied()) else {
+            Issue.record("a failure from elsewhere is not a failure to get through")
+            return
+        }
+        #expect(underlying is MicrophoneDenied)
+    }
+
     @Test func onlyTheServerSideOnlyRefusalIsRecognisedAsOne() {
         let refusal = #"{"error":{"type":"permission","code":"server_side_only","message":"this operation is server-side only"}}"#
         #expect(AgentsError.http(HTTPFailure(status: 403, requestID: "", body: Data(refusal.utf8))).isServerSideOnly)

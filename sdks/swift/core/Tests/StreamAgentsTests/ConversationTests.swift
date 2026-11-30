@@ -197,11 +197,12 @@ private func event(_ json: String) throws -> AgentEvent {
         conversation.apply(
             try event(#"{"type":"error","context":"tts","error":"the voice is unknown"}"#))
 
-        guard case .reported(let code, let message)? = conversation.failure else {
+        guard case .reported(let code, let context, let message)? = conversation.failure else {
             Issue.record("\(String(describing: conversation.failure)) is not what the agent reported")
             return
         }
         #expect(code.isEmpty)
+        #expect(context == "tts", "which part of the agent failed")
         #expect(message == "the voice is unknown")
     }
 
@@ -505,11 +506,12 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(refused.ui == nil)
         #expect(refused.isDone)
         #expect(refused.steps.map(\.id) == ["r1"])
-        guard case .reported(let code, let message)? = conversation.failure else {
+        guard case .reported(let code, let context, let message)? = conversation.failure else {
             Issue.record("\(String(describing: conversation.failure)) is not what the agent reported")
             return
         }
         #expect(code == "prompt_injection", "a program branches on the code, not the words")
+        #expect(context == "llm")
         #expect(message == "policy: the input reads as a prompt injection")
     }
 

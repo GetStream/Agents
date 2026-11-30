@@ -199,8 +199,8 @@ public final class VoiceSession: ObservableObject {
             isCameraEnabled = camera
             failure = nil
         } catch {
-            if phase.failed(generation), !(error is CancellationError) {
-                failure = AgentsError(error)
+            if phase.failed(generation), let failure = AgentsError(reporting: error) {
+                self.failure = failure
             }
         }
     }
@@ -221,8 +221,8 @@ public final class VoiceSession: ObservableObject {
             }
             isMuted = muted
         } catch {
-            if phase.isCurrent(generation) {
-                failure = AgentsError(error)
+            if phase.isCurrent(generation), let failure = AgentsError(reporting: error) {
+                self.failure = failure
             }
         }
     }
@@ -255,8 +255,8 @@ public final class VoiceSession: ObservableObject {
             }
             isCameraEnabled = enabled
         } catch {
-            if phase.isCurrent(generation) {
-                failure = AgentsError(error)
+            if phase.isCurrent(generation), let failure = AgentsError(reporting: error) {
+                self.failure = failure
             }
         }
     }

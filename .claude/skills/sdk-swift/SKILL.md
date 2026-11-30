@@ -246,7 +246,8 @@ One `AgentsError`, deliberately: it has six cohesive cases over one service, not
 ground. If it starts collecting unrelated cases, split it per domain (REST, socket, session)
 rather than letting it grow. Every `failure` the SDK publishes is one: `AgentSession.failure`,
 `VoiceSession.failure` (Stream Video's own errors as `.transport`, with them inside) and
-`Conversation.failure`, the router's `error` frame as `.reported(code:message:)`. It is not
+`Conversation.failure`, the router's `error` frame as `.reported(code:context:message:)`.
+`AgentsError(reporting:)` is how an error becomes one, and a cancellation becomes none. It is not
 built on StreamCore's `ClientError`, whose `APIError` is Stream Chat and Video's error body, not
 the router's (`type`, `code` as strings, `doc_url`), and whose subclasses cannot be switched
 over exhaustively.
@@ -257,6 +258,8 @@ socket close, or a session ending.
 
 Distinguish, and keep distinguishing: transport failure before any response; an HTTP status;
 a decoded error body; a socket close code. Never classify by parsing `localizedDescription`.
+The one exception is a voice session's `failure`: what Stream Video, the microphone or the
+camera failed with is `.transport` too, with their error inside to tell it apart.
 
 `http` carries an `HTTPFailure`: the status, the envelope's `type`, `code`, `message` and
 `docURL`, and `requestID` from `X-Request-Id`, which is what a user quotes for a 500. `type` and

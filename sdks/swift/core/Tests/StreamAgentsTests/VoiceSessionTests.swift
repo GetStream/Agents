@@ -153,8 +153,8 @@ import Testing
         return VoiceSession(agents: StreamAgents(backend: backend), session: session, createdLocally: false)
     }
 
-    /// Whether `failure` is the token gate's refusal, as Stream Video's join reports it: a
-    /// failure to get through, with the refusal inside.
+    /// Whether `failure` is the token gate's refusal, which the join met asking for the token
+    /// Stream Video would connect with: a failure to get through, with the refusal inside.
     static func refusedToken(_ failure: AgentsError?) -> Bool {
         guard case .transport(let underlying)? = failure else { return false }
         return underlying is Refused

@@ -95,7 +95,7 @@ public struct Conversation: Sendable, Hashable {
     /// events rather than being thrown, because nobody is awaiting the socket. The next question,
     /// or the next reply, clears it.
     public var failure: AgentsError? {
-        reported.map { AgentsError.reported(code: $0.code, message: $0.message) }
+        reported.map { AgentsError.reported(code: $0.code, context: $0.context, message: $0.message) }
     }
 
     /// `failure` as the router sent it, kept as values so the conversation stays `Hashable`.
@@ -103,6 +103,7 @@ public struct Conversation: Sendable, Hashable {
 
     private struct Reported: Sendable, Hashable {
         let code: String
+        let context: String
         let message: String
     }
 
@@ -295,7 +296,7 @@ public struct Conversation: Sendable, Hashable {
             if event.string("code") == "prompt_injection" {
                 refuseReplyInFlight()
             }
-            reported = Reported(code: event.string("code"), message: event.errorText)
+            reported = Reported(code: event.string("code"), context: event.string("context"), message: event.errorText)
 
         case .left:
             delegated = []
