@@ -129,6 +129,8 @@ public class Backend(
     @Volatile internal var onToolError: ((call: AgentEvent.ToolCall, error: Throwable) -> String)? = null
     @Volatile private var identity: Identity? = null
     @Volatile private var cached: String? = null
+    /** Held while [cached] is compared and dropped, so a token fetched meanwhile is not. */
+    private val tokenHeld = Any()
     /** The store each guest handed out here came from, by guest id, so their token can be renewed through it. */
     private val guestStores = ConcurrentHashMap<String, GuestStore>()
     /**
@@ -187,13 +189,16 @@ public class Backend(
 
     /**
      * Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
-     * clients built for them. The ones the app gave with `use` stay connected.
+     * clients built for them. The ones the app gave with `use` stay connected. A guest set again
+     * afterwards keeps the token they came with: they are renewed through a store only once
+     * [StreamAgents.guestUser] hands them out of it again.
      */
     public fun clearUser() {
         synchronized(built) {
             letGo()
             identity = null
             cached = null
+            guestStores.clear()
         }
     }
 
@@ -226,7 +231,10 @@ public class Backend(
         streamCredentials(refresh = true).token
     } catch (e: CancellationException) {
         throw e
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        // Nothing reaches the app through Stream's own clients, so why is written where it shows,
+        // logcat: such as a guest renewed into somebody new, whom setUser has to be given.
+        System.err.println("a token for Stream Chat or Video could not be had, so it is empty: $e")
         ""
     }
 
@@ -422,11 +430,18 @@ public class Backend(
     }
 
     /**
-     * Drops the token held, so the next request asks the provider again. Reports whether
-     * there was a provider to ask, which is whether a retry could go any differently.
+     * Drops the token held if it is [refused], the token a request was refused for, so the next
+     * request asks the provider again; one fetched since is kept, and the retry goes with it. Null
+     * drops whatever is held. Reports whether there was a provider to ask, which is whether a retry
+     * could go any differently.
      */
-    internal fun expireToken(): Boolean {
-        cached = null
+    internal fun expireToken(refused: String? = null): Boolean {
+        val held = refused?.removePrefix("Bearer ")
+        synchronized(tokenHeld) {
+            // A token fetched since the refused one went out is kept: it is what the refused
+            // request is tried again with, and asking again would renew a guest twice.
+            if (held == null || cached == held) cached = null
+        }
         return customerId.isEmpty() && apiKey.isNotEmpty() && identity != null
     }
 
@@ -463,7 +478,9 @@ public class Backend(
         if (stale == null) cached?.let { return it }
         return lock.withLock {
             // Asked once however many requests were waiting for it.
-            cached?.takeIf { it != stale } ?: who.token.token().also { if (identity === who) cached = it }
+            cached?.takeIf { it != stale } ?: who.token.token().also {
+                synchronized(tokenHeld) { if (identity === who) cached = it }
+            }
         }
     }
 

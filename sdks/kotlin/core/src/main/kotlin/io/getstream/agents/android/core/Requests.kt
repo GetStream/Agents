@@ -6,6 +6,7 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
@@ -60,7 +61,7 @@ internal suspend fun <T> Backend.send(
     if (anonymously && response.status.value == 401) {
         throw AgentsException.Configuration(ANONYMOUS_GUEST_REFUSED)
     }
-    if (response.status.value == 401 && expireToken()) {
+    if (response.status.value == 401 && expireToken(response.call.request.headers[HttpHeaders.Authorization].orEmpty())) {
         response = attempt(method, path, query, body, anonymously, once)
     }
 

@@ -48,6 +48,22 @@ class StreamClientsTest {
     }
 
     @Test
+    fun `a token Chat or Video cannot be given says why on the standard error stream`() = runTest {
+        val backend = Backend(apiKey = "key")
+        backend.setUser(User("john")) { throw AgentsException.Configuration("pass the new guest to setUser") }
+        val written = java.io.ByteArrayOutputStream()
+        val before = System.err
+        System.setErr(java.io.PrintStream(written, true))
+        try {
+            assertEquals("", backend.refreshedStreamToken())
+        } finally {
+            System.setErr(before)
+        }
+
+        assertTrue("pass the new guest to setUser" in written.toString(), written.toString())
+    }
+
+    @Test
     fun `the token is asked for once, and again only on a refresh`() = runTest {
         val asked = AtomicInteger()
         val backend = Backend(apiKey = "key")

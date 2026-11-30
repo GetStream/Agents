@@ -12,6 +12,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.toList
@@ -870,6 +872,60 @@ class VisionAgentsTest {
 
         assertEquals(listOf("new", "new"), renewed.map { it.token })
         assertEquals(1, router.requests.size, "a secret works once")
+    }
+
+    @Test
+    fun `two requests refused for one expired guest token renew the guest once`() = runBlocking {
+        val store = FileGuestStore(File(Files.createTempDirectory("guest").toFile(), "guest.json"))
+        store.write("""{"id":"guest-1","token":"old","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s1"}""")
+        val minted = AtomicInteger()
+        router.answer = {
+            when {
+                it.method == "POST" -> {
+                    val n = minted.incrementAndGet()
+                    Reply(201, """{"id":"guest-1","token":"new-$n","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s${n + 1}"}""")
+                }
+                it.header("Authorization") == "Bearer old" -> {
+                    // Long enough for the second refusal to arrive after the first was renewed.
+                    Thread.sleep(300)
+                    Reply(401, envelope("authentication", "unauthenticated", "expired"))
+                }
+                else -> Reply(200, sessionJson())
+            }
+        }
+        val keyed = StreamAgents(url = router.url, apiKey = "key")
+        keyed.setUser(keyed.guestUser(store = store))
+
+        listOf(
+            async(Dispatchers.IO) { keyed.sessions.get("s1") },
+            async(Dispatchers.IO) {
+                Thread.sleep(100)
+                keyed.sessions.get("s1")
+            },
+        ).awaitAll()
+
+        assertEquals(1, minted.get(), "a refusal of a token already renewed spent another secret")
+        keyed.close()
+    }
+
+    @Test
+    fun `a guest set again after signing out is not renewed through the store they left`() = runTest {
+        val store = FileGuestStore(File(Files.createTempDirectory("guest").toFile(), "guest.json"))
+        store.write("""{"id":"guest-1","token":"old","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s1"}""")
+        router.answer = {
+            if (it.method == "POST") Reply(201, """{"id":"guest-1","token":"new","refresh_secret":"s2"}""")
+            else Reply(401, envelope("authentication", "unauthenticated", "expired"))
+        }
+        val keyed = StreamAgents(url = router.url, apiKey = "key")
+        val guest = keyed.guestUser(store = store)
+        keyed.setUser(guest)
+
+        keyed.backend.clearUser()
+        keyed.setUser(guest)
+
+        assertFailsWith<AgentsException.Http> { keyed.sessions.get("s1") }
+        assertEquals(emptyList(), router.requests.filter { it.method == "POST" }.map { it.path })
+        keyed.close()
     }
 
     @Test
