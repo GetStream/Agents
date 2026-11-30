@@ -351,6 +351,51 @@ import Testing
         #expect(session.projectID == "health")
     }
 
+    /// Every value the router documents has a constant spelled as the router spells it, read
+    /// against the generated client, which `generate.py --check` holds to the spec.
+    @Test func everyValueTheRouterDocumentsHasAConstantSpelledAsItIs() throws {
+        let models = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().appendingPathComponent("../../Sources/StreamAgents/Generated/Models")
+            .standardized
+        func documented(_ type: String, in file: String) throws -> Set<String> {
+            let source = try String(contentsOf: models.appendingPathComponent(file), encoding: .utf8)
+            let values = source.matches(of: try Regex("static let \\w+ = \(type)\\(rawValue: \"([^\"]+)\"\\)"))
+                .compactMap { $0.output[1].substring.map(String.init) }
+            return Set(values)
+        }
+        let named: [(String, String, Set<String>)] = [
+            ("SessionState", "SessionState.swift", [Session.State.live, .ended].map(\.rawValue).set),
+            ("SessionModality", "SessionModality.swift", [Session.Modality.text, .voice, .video].map(\.rawValue).set),
+            (
+                "AgentResponseStatus", "AgentResponse.swift",
+                [Response.Status.running, .completed, .failed, .cancelled, .refused].map(\.rawValue).set
+            ),
+            (
+                "AgentResponseItemKind", "AgentResponseItem.swift",
+                [ResponseItem.Kind.said, .thought, .toolCall, .toolResult, .answer, .blocked, .error].map(\.rawValue).set
+            ),
+            (
+                "ScheduledTaskPayloadState", "ScheduledTaskPayload.swift",
+                [ScheduledTask.State.active, .paused, .completed, .failed].map(\.rawValue).set
+            ),
+            ("ScheduledTaskPayloadCreatedBy", "ScheduledTaskPayload.swift", [ScheduledTask.CreatedBy.agent, .api].map(\.rawValue).set),
+            (
+                "ScheduledTaskRunPayloadTrigger", "ScheduledTaskRunPayload.swift",
+                [ScheduledTaskRun.Trigger.schedule, .manual].map(\.rawValue).set
+            ),
+            (
+                "ScheduledTaskRunPayloadState", "ScheduledTaskRunPayload.swift",
+                [ScheduledTaskRun.State.running, .delivered, .failed, .missed].map(\.rawValue).set
+            ),
+        ]
+
+        for (type, file, constants) in named {
+            let values = try documented(type, in: file)
+            #expect(!values.isEmpty, "\(type) was not read from \(file)")
+            #expect(constants == values, "\(type): the router documents \(values.sorted()), the SDK names \(constants.sorted())")
+        }
+    }
+
     /// A value the router adds later reaches the app by its name, and is none of the known ones.
     @Test func aValueAddedToTheRouterLaterKeepsItsNameAndIsNoneOfTheKnownOnes() throws {
         func decoded<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
@@ -438,4 +483,8 @@ private actor ExpiringRouter: DefaultAPITransport {
             headerFields: ["Content-Type": "application/json"])!
         return (Data(body.utf8), response)
     }
+}
+
+extension Array where Element == String {
+    fileprivate var set: Set<String> { Set(self) }
 }

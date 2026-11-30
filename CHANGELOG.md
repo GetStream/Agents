@@ -718,7 +718,7 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 
 ## Breaking Changes
 
-- Swift SDK: `Session.State`, `Session.Modality`, `Response.Status`, `ResponseItem.Kind`, `ScheduledTask.State`, `ScheduledTask.CreatedBy`, `ScheduledTaskRun.Trigger` and `ScheduledTaskRun.State` are `RawRepresentable` structs that keep a value the router added, not enums: `.unknown` is gone, and a `switch` over one needs a `default` (#2786).
+- Swift SDK: `Session.State`, `Session.Modality`, `Response.Status`, `ResponseItem.Kind`, `ScheduledTask.State`, `ScheduledTask.CreatedBy`, `ScheduledTaskRun.Trigger` and `ScheduledTaskRun.State` are `RawRepresentable` structs that keep a value the router added, not enums: `.unknown` is gone, `init(rawValue:)` no longer fails, a `switch` over one needs a `default`, and a session in a state this SDK does not know is no longer `.ended` (#2786).
 - Python SDK: `MCPBaseServer` now implements `connect()`, `disconnect()`, `__aenter__`, and `__aexit__` directly, adds the `connection_state` property (`MCPConnectionState`), and requires custom subclasses to implement `_open_session`, `_server_description`, and `_supervisor_name` (#2655).
 
 ### `CustomConnectorRequest`'s endpoint is optional in the Go, Rust, PHP and Python SDKs

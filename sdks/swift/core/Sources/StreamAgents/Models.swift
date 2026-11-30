@@ -265,6 +265,9 @@ public struct Response: Sendable, Hashable, Identifiable {
         public static let failed = Status(rawValue: "failed")
         /// Interrupted by the caller, which is not a failure: what was said still counts.
         public static let cancelled = Status(rawValue: "cancelled")
+        /// Refused by the prompt injection screen. A rewind or a fork carries what it asked
+        /// forward as withheld.
+        public static let refused = Status(rawValue: "refused")
     }
 
     init(_ schema: AgentResponse) {
@@ -296,6 +299,10 @@ public struct ResponseItem: Sendable, Hashable {
 
         public static let said = Kind(rawValue: "said")
         public static let thought = Kind(rawValue: "thought")
+        /// A tool the agent called, with its arguments in `payload` on the wire.
+        public static let toolCall = Kind(rawValue: "tool_call")
+        /// What a tool the agent called gave back.
+        public static let toolResult = Kind(rawValue: "tool_result")
         public static let answer = Kind(rawValue: "answer")
         public static let blocked = Kind(rawValue: "blocked")
         public static let error = Kind(rawValue: "error")
