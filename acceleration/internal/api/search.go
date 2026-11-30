@@ -156,7 +156,7 @@ type SearchAnswer struct {
 // SearchRequest is the SearchRequest schema.
 type SearchRequest struct {
 	ConfigId *string            `json:"config_id,omitempty" doc:"A stored router config to take the options from. Anything named here as well overrides that one field of it."`
-	Options  *SearchOptions     `json:"options,omitempty" serverside:"a device's search runs as the config it names, or the app's default, says"`
+	Options  *SearchOptions     `json:"options,omitempty" serverside:"true"`
 	Query    string             `json:"query" doc:"The question, in the caller's own words." example:"perioperative antibiotic guidance"`
 	Tags     *map[string]string `json:"tags,omitempty"`
 

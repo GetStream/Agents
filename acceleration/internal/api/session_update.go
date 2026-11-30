@@ -17,15 +17,15 @@ type UpdateSessionRequest struct {
 	Description     *string         `json:"description,omitempty"`
 	Custom          *map[string]any `json:"custom,omitempty" doc:"Replaces the caller's labels whole. An empty object clears them."`
 	Pinned          *bool           `json:"pinned,omitempty" doc:"true pins the session and false unpins it. Pinning one that is already pinned keeps the time it was first pinned. A pin changes nothing else about the session, its place in a last_message_at sort included."`
-	Llm             *string         `json:"llm,omitempty" doc:"The conversation model, a provider/model or a capability shortcut." serverside:"which models a session runs on, and the voice it speaks in, are the app's to change, which a device may not"`
-	Stt             *string         `json:"stt,omitempty" serverside:"which models a session runs on, and the voice it speaks in, are the app's to change, which a device may not"`
-	Tts             *string         `json:"tts,omitempty" serverside:"which models a session runs on, and the voice it speaks in, are the app's to change, which a device may not"`
-	Sts             *string         `json:"sts,omitempty" doc:"A speech-to-speech target, which makes the session native. Empty makes it a cascade again." serverside:"which models a session runs on, and the voice it speaks in, are the app's to change, which a device may not"`
-	Voice           *string         `json:"voice,omitempty" doc:"The voice to speak in: a provider's own voice id, or one of your voices by id or by the name you gave it. Prefix it with custom: to mean only the latter: without the prefix a name that is not one of yours is passed through to the provider's library, and with it a name that is not one of yours is refused. A native session (sts) takes the vendor's own voice name instead, such as marin at OpenAI. Empty returns to the provider's default." serverside:"which models a session runs on, and the voice it speaks in, are the app's to change, which a device may not"`
-	Thinking        *string         `json:"thinking,omitempty" enum:"none,minimal,low,medium,high" serverside:"which models a session runs on, and the voice it speaks in, are the app's to change, which a device may not"`
-	Temperature     *float64        `json:"temperature,omitempty" serverside:"which models a session runs on, and the voice it speaks in, are the app's to change, which a device may not"`
-	MaxOutputTokens *int            `json:"max_output_tokens,omitempty" serverside:"which models a session runs on, and the voice it speaks in, are the app's to change, which a device may not"`
-	Verbosity       *string         `json:"verbosity,omitempty" enum:"low,medium,high" serverside:"which models a session runs on, and the voice it speaks in, are the app's to change, which a device may not"`
+	Llm             *string         `json:"llm,omitempty" doc:"The conversation model, a provider/model or a capability shortcut." serverside:"true"`
+	Stt             *string         `json:"stt,omitempty" serverside:"true"`
+	Tts             *string         `json:"tts,omitempty" serverside:"true"`
+	Sts             *string         `json:"sts,omitempty" doc:"A speech-to-speech target, which makes the session native. Empty makes it a cascade again." serverside:"true"`
+	Voice           *string         `json:"voice,omitempty" doc:"The voice to speak in: a provider's own voice id, or one of your voices by id or by the name you gave it. Prefix it with custom: to mean only the latter: without the prefix a name that is not one of yours is passed through to the provider's library, and with it a name that is not one of yours is refused. A native session (sts) takes the vendor's own voice name instead, such as marin at OpenAI. Empty returns to the provider's default." serverside:"true"`
+	Thinking        *string         `json:"thinking,omitempty" enum:"none,minimal,low,medium,high" serverside:"true"`
+	Temperature     *float64        `json:"temperature,omitempty" serverside:"true"`
+	MaxOutputTokens *int            `json:"max_output_tokens,omitempty" serverside:"true"`
+	Verbosity       *string         `json:"verbosity,omitempty" enum:"low,medium,high" serverside:"true"`
 }
 
 func (*UpdateSessionRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {

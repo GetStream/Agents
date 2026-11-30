@@ -17,13 +17,13 @@ import (
 type probeBody struct {
 	Name   string       `json:"name" minLength:"1"`
 	Other  *string      `json:"other,omitempty"`
-	Secret *string      `json:"secret,omitempty" serverside:"only a backend sets it"`
+	Secret *string      `json:"secret,omitempty" serverside:"true"`
 	Inner  *probeInner  `json:"inner,omitempty"`
 	Many   []probeInner `json:"many,omitempty"`
 }
 
 type probeInner struct {
-	Hidden *int `json:"hidden,omitempty" serverside:"a device cannot place one"`
+	Hidden *int `json:"hidden,omitempty" serverside:"true"`
 }
 
 // Resolve is the rule a tag cannot say.
@@ -85,13 +85,13 @@ func TestAFieldOnlyABackendMaySendIsRefusedFromADevice(t *testing.T) {
 	status, failure := answerOf(t, api, `{"name":"a","secret":"x"}`)
 	require.Equal(t, http.StatusForbidden, status)
 	require.Equal(t, codeServerSideOnly, failure.Code)
-	require.Equal(t, "secret is sent server-side: only a backend sets it", failure.Message)
+	require.Equal(t, "field secret can only be sent using server-side authentication", failure.Message)
 
 	status, failure = answerOf(t, api, `{"name":"a","inner":{"hidden":1},"many":[{},{"hidden":0}],"secret":"x"}`)
 	require.Equal(t, http.StatusForbidden, status)
-	require.Equal(t, "secret is sent server-side: only a backend sets it; "+
-		"inner.hidden is sent server-side: a device cannot place one; "+
-		"many[1].hidden is sent server-side: a device cannot place one", failure.Message,
+	require.Equal(t, "field secret can only be sent using server-side authentication; "+
+		"field inner.hidden can only be sent using server-side authentication; "+
+		"field many[1].hidden can only be sent using server-side authentication", failure.Message,
 		"every field is named, where it is, and a zero value counts as sent")
 
 	status, _ = answerOf(t, api, `{"name":"a","inner":{"hidden":1},"secret":"x"}`, "X-Backend: yes")
@@ -180,7 +180,7 @@ func TestRequestsFollowTheValidationRules(t *testing.T) {
 				"%s: a required body is a value, not a pointer tagged required", name)
 		}
 		for _, tagged := range taggedServerSide(one.input, map[reflect.Type]bool{}) {
-			require.NotEmpty(t, tagged.Tag.Get(serverSideTag), "%s: %s says nothing about why it is server-side", name, tagged.Name)
+			require.Equal(t, "true", tagged.Tag.Get(serverSideTag), `%s: %s must be tagged serverside:"true"`, name, tagged.Name)
 		}
 	}
 }

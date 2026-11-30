@@ -109,7 +109,7 @@ is never edited by hand.
     never a pointer tagged `required:"true"`, and never a `nil` check in a handler.
   - Tags say what they can (`minLength`, `minimum`, `enum`, `pattern`, `maxItems`, ...). Huma
     checks them before the handler runs; a handler never re-checks what a tag says.
-  - A field only a backend may send carries `serverside:"<why, as a sentence for the device>"`
+  - A field only a backend may send carries `serverside:"true"`
     and is a pointer, slice, map or interface, so nil is "not sent". `register` refuses a
     client-side request that sends it with a 403 `server_side_only`, naming each field. The
     session socket calls `refuseServerSideFields` to do the same. Never write that check by hand.
@@ -124,7 +124,7 @@ is never edited by hand.
   - Changing a tag changes `openapi.yaml` and so every SDK. A rule that would add `minLength`
     or the like to a published field is a `Resolve` when the spec must not move.
   - `TestRequestsFollowTheValidationRules` fails on a `serverside` field that nil cannot say, a
-    `serverside` tag with no reason, a pointer body tagged `required`, and `SkipValidateBody`.
+    `serverside` tag whose value is not `"true"`, a pointer body tagged `required`, and `SkipValidateBody`.
 - Fail with an `APIError` (`internal/api/apierror.go`): `invalidRequest(...)`, `notFound(...)`
   and their siblings, whose type decides the status. A failure answered from several places is
   an `APIError` value of its own, named `errX` (`errUnknownConfig`, `errNoSessions`, built with

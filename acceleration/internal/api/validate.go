@@ -25,14 +25,17 @@ import (
 //
 // A handler is left with what only stored state can decide.
 
-// serverSideTag marks a request field only a server-side caller may send. Its value is why,
-// as a sentence for the device that sent it:
+// serverSideTag marks a request field only a server-side caller may send:
 //
-//	History []Message `json:"history,omitempty" serverside:"an assistant message in it is what the agent said, which a device cannot vouch for"`
+//	History *[]HistoryMessage `json:"history,omitempty" serverside:"true"`
 //
 // The field is a pointer, slice, map or interface, so that nil is "not sent": any other
 // field cannot say whether a caller sent its zero value (TestRequestsFollowTheValidationRules).
 const serverSideTag = "serverside"
+
+func isServerSideField(field reflect.StructField) bool {
+	return field.Tag.Get(serverSideTag) == "true"
+}
 
 // registered is set by the tests that check every operation's request, and nil otherwise.
 var registered func(operation huma.Operation, input reflect.Type)
@@ -68,7 +71,7 @@ func refuseServerSideFields(ctx context.Context, request any) (APIError, bool) {
 	}
 	messages := make([]string, 0, len(sent))
 	for _, detail := range sent {
-		messages = append(messages, detail.Location+" "+detail.Message)
+		messages = append(messages, "field "+detail.Location+" "+detail.Message)
 	}
 	return APIError{Type: ErrorTypePermission, Code: codeServerSideOnly, Message: strings.Join(messages, "; ")}, true
 }
@@ -116,16 +119,14 @@ func sentServerSideFields(value reflect.Value, at string, sent []*huma.ErrorDeta
 				continue
 			}
 			where := fieldLocation(at, field)
-			reason, marked := field.Tag.Lookup(serverSideTag)
 			switch {
-			case !marked:
+			case !isServerSideField(field):
 				sent = sentServerSideFields(value.Field(i), where, sent)
 			case isSent(value.Field(i)):
-				message := "is server-side only"
-				if reason != "" {
-					message = "is sent server-side: " + reason
-				}
-				sent = append(sent, &huma.ErrorDetail{Message: message, Location: where})
+				sent = append(sent, &huma.ErrorDetail{
+					Message:  "can only be sent using server-side authentication",
+					Location: where,
+				})
 			}
 		}
 	}
@@ -197,7 +198,7 @@ func collectServerSideFields(t reflect.Type, at string, visiting map[reflect.Typ
 			continue
 		}
 		where := fieldLocation(at, field)
-		if _, marked := field.Tag.Lookup(serverSideTag); marked {
+		if isServerSideField(field) {
 			found = append(found, serverSideField{location: where, kind: field.Type.Kind()})
 			continue
 		}
