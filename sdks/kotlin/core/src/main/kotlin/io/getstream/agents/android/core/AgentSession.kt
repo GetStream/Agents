@@ -182,7 +182,8 @@ public class AgentSession internal constructor(
      * Opens the socket and starts following the conversation. Doing this twice does nothing, and
      * so does doing it after [close]. One whose socket failed to open can be started again.
      *
-     * The calls that return an [AgentSession] have already called it.
+     * The calls that return an [AgentSession] have already called it, but [StreamAgents.attach]
+     * with `start = false`.
      */
     public suspend fun start() {
         val socket = held()

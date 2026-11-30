@@ -1373,4 +1373,31 @@ class AgentSessionTest {
         assertEquals("s1", chat.id)
         chat.close()
     }
+
+    @Test
+    fun `attaching without starting comes back before the socket opens`() = runBlocking {
+        router.answer = { Reply(200, SESSION) }
+
+        val chat = agents.attach("s1", start = false)
+
+        assertEquals("s1", chat.id)
+        assertTrue(router.handshakes.isEmpty())
+        assertFalse(chat.isConnected.value)
+        chat.start()
+        assertTrue(chat.isConnected.value)
+        assertEquals(1, router.handshakes.size)
+        chat.close()
+    }
+
+    @Test
+    fun `a session whose socket is refused on attaching is left running, and the refusal is what the caller hears`() = runBlocking {
+        router.answer = { Reply(200, SESSION) }
+        router.refuseHandshake = Reply(403, envelope("permission", "forbidden", "not your session"))
+
+        val refused = assertFailsWith<AgentsException.Http> { agents.attach("s1") }
+
+        assertEquals(403, refused.status)
+        assertEquals(listOf("GET /v1/agents/sessions/s1"), router.requests.map { "${it.method} ${it.path}" })
+        assertTrue(router.sent.tryReceive().isFailure)
+    }
 }
