@@ -719,6 +719,7 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 ## Breaking Changes
 
 - Python SDK: `MCPBaseServer` now implements `connect()`, `disconnect()`, `__aenter__`, and `__aexit__` directly, adds the `connection_state` property (`MCPConnectionState`), and requires custom subclasses to implement `_open_session`, `_server_description`, and `_supervisor_name` (#2655).
+- Kotlin SDK: `SessionFilter.Text` is removed. Search words with `sessions.search(text, filter)`, which sets the text itself and sorts by relevance (AND-2082).
 
 ### `CustomConnectorRequest`'s endpoint is optional in the Go, Rust, PHP and Python SDKs
 
