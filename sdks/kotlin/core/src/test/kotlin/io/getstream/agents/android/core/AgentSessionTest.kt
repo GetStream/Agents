@@ -476,6 +476,8 @@ class AgentSessionTest {
             first.cancel()
         }
         chat.on(AgentEvent.Kind.ToolCallFinished) { finished += it.string("tool_call_id") }
+        val later = CopyOnWriteArrayList<String>()
+        chat.on(AgentEvent.Kind("added_later")) { later += it.turnId }
         val call = """"tool_call_id":"c1","tool":"search_flights","turn_id":"t1","display_title":"Searching flights","started_at":"2026-11-18T12:00:00Z""""
 
         router.script.send(Script.Send("""{"type":"tool_call.started",$call,"status":"waiting","duration_ms":0}"""))
@@ -494,6 +496,8 @@ class AgentSessionTest {
         assertEquals(buildJsonObject { put("cheapest", 129) }, last.custom)
         assertEquals(last, chat.toolCall("c1").first())
 
+        // An event the router added after this SDK shipped, which a handler can still ask for.
+        router.script.send(Script.Send("""{"type":"added_later","turn_id":"t2"}"""))
         router.script.send(Script.Send("""{"type":"tool_call.started","tool_call_id":"c2","tool":"list_issues","turn_id":"t2","status":"in_progress","started_at":"2026-11-18T12:00:01Z","duration_ms":0}"""))
         router.script.send(Script.Send("""{"type":"tool_call.progress","tool_call_id":"c3","tool":"read_issues","turn_id":"t2","display_title":"Reading issues","status":"in_progress","progress":"Reading 12 issues","started_at":"2026-11-18T12:00:02Z","duration_ms":0}"""))
         until { chat.toolCalls.value.containsKey("c3") }
@@ -504,6 +508,8 @@ class AgentSessionTest {
         until { finished.isNotEmpty() }
         assertEquals(listOf("Searching for flights"), progress.toList())
         assertEquals(listOf("c1"), finished.toList())
+        until { later.isNotEmpty() }
+        assertEquals(listOf("t2"), later.toList(), "a kind this SDK has no constant for is heard too")
         chat.close()
     }
 

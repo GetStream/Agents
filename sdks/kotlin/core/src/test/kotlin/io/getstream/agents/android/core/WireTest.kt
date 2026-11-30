@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.time.Instant
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -43,7 +44,8 @@ class WireTest {
         val event = assertNotNull(AgentEvent.decode("""{"type":"astonished","degree":11,"why":{"because":"yes"}}"""))
 
         assertEquals("astonished", event.type)
-        assertNull(event.kind)
+        assertEquals("astonished", event.kind.wire)
+        assertNotEquals(AgentEvent.Kind.Heard, event.kind)
         assertEquals(11, event["degree"].jsonPrimitive.int)
         assertEquals("yes", event["why"].jsonObject["because"]?.jsonPrimitive?.content)
     }
@@ -253,5 +255,39 @@ class WireTest {
             assertTrue(values.isNotEmpty(), "$type was not read from the generated client")
             assertEquals(values, constants.toSet(), "$type: the router documents $values, the SDK names $constants")
         }
+    }
+
+    /**
+     * Every frame the router's `frameOf` writes has a constant here with the same name, so an
+     * event added there, or a constant spelled differently, fails this. A frame the router stops
+     * writing keeps its constant, since older routers still send it.
+     */
+    @Test
+    fun `every frame the router writes is a kind named here`() {
+        val repo = java.io.File("../../..").canonicalFile
+        val router = repo.resolve("acceleration/internal/api/sessionws.go").readText()
+        // `"tool_call." + phase` is written whole as each phase `tool_call_state.go` declares.
+        val phases = Regex("""ToolCallPhase = "([a-z_]+)"""")
+            .findAll(repo.resolve("acceleration/internal/session/tool_call_state.go").readText())
+            .map { "tool_call.${it.groupValues[1]}" }
+            .toSet()
+        val written = Regex(""""type":\s*"([A-Za-z0-9_.]+)"""").findAll(router).map { it.groupValues[1] }.toSet() -
+            "tool_call." + phases
+        val named = with(AgentEvent.Kind) {
+            listOf(
+                Joined, ParticipantJoined, ParticipantLeft, Hearing, Heard, Decision, Responding, ResponseDelta,
+                ReasoningDelta, Responded, UiDelta, UiCompleted, Blocked, Spoke, Turn, Delegated, TaskSettled,
+                TaskCancelled, ToolCall, ToolCancel, ToolHeld, ToolStarted, ToolUpdated, ToolRan, ToolCallStarted,
+                ToolCallProgress, ToolCallFinished, Transferred, Pressed, LookedUp, Backchannel, Interrupted,
+                OverlapDecided, ConversationCompacted, ConversationUpdated, ConnectorScopeRequired,
+                CommandAccepted, CommandStopped, ModelsChanged, Error, Left, Said, Speaking, ModelCall,
+                ToolApprovalIgnored, ToolResultIgnored, ConnectorUnavailable, Resumed,
+            ).map { it.wire }.toSet()
+        }
+
+        assertTrue(written.size > 40, "frameOf was not read: ${written.sorted()}")
+        assertEquals(3, phases.size, "tool_call_state.go's phases were not read: $phases")
+        val unnamed = written - named
+        assertTrue(unnamed.isEmpty(), "the router writes frames AgentEvent.Kind does not name: ${unnamed.sorted()}")
     }
 }

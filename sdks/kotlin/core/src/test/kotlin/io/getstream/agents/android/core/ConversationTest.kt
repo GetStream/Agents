@@ -371,7 +371,7 @@ class ConversationTest {
         val after = before.after("""{"type":"astonished","turn_id":"t1","degree":11}""")
 
         assertEquals(before, after)
-        assertNull(event("""{"type":"astonished"}""").kind)
+        assertEquals(AgentEvent.Kind("astonished"), event("""{"type":"astonished"}""").kind)
     }
 
     @Test
