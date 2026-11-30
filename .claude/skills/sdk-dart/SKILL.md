@@ -84,7 +84,7 @@ and the router is reached by customer id.
 `shared`, `give`, `headers`, `requestUri`, `disconnectStream` and `anonymous` are `@internal`, as
 are the constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`: an app
 reaches them through `StreamAgents`, `useChat` and `useVideo`. The token provider is private
-(held in the identity `setUser` sets): it is passed in as `token:` and never read back. `socketUri` stays public
+(`_tokenProvider`): it is passed in as `token:` and never read back. `socketUri` stays public
 beside the exported `SessionSocket`, for a caller following a session itself.
 
 - `chat`: `agents.useChat(client)` and `session.chat()`, which answers the
@@ -94,8 +94,7 @@ beside the exported `SessionSocket`, for a caller following a session itself.
 - Dart has no overloading, hence `useChat` and `useVideo` rather than Kotlin's `use`. A
   missing key or user is an `ArgumentError`, and so is a client connected as somebody other
   than the user set, refused by `session.chat()` and `VoiceSession.join()` rather than at
-  hand-over, since the user can change after it. `chat()` throws it; `join()` never throws and
-  reports it in `VoiceState.failure`, as it does every other reason a call did not start.
+  hand-over, since the user can change after it.
 - Chat connects `stream.User(id, name, image)` and video `User.regular(userId, name, image)`,
   so both show the user's name and picture.
 
