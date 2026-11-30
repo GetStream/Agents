@@ -293,6 +293,33 @@ class StreamClientsTest {
     }
 
     @Test
+    fun `signing out goes on past a client that failed to disconnect, and says so`() = runTest {
+        val backend = signedIn("john")
+        val video = Peers()
+        val failing: suspend (Peer) -> Unit = { throw java.util.concurrent.CancellationException("the socket was already gone") }
+        val refusing: suspend (Peer) -> Unit = { throw java.io.IOException("offline") }
+        backend.shared("chat", Peers().open, failing)
+        backend.shared("feeds", Peers().open, refusing)
+        val left = backend.shared("video", video.open, video.disconnect)
+        val written = java.io.ByteArrayOutputStream()
+        val before = System.err
+        System.setErr(java.io.PrintStream(written, true))
+        try {
+            backend.clearUser()
+            backend.setUser(User("jane"), "token-for-jane")
+            withContext(Dispatchers.Default) {
+                withTimeout(2_000) { backend.shared("video", video.open, video.disconnect) }
+            }
+        } finally {
+            System.setErr(before)
+        }
+
+        assertFalse(left.connected, "a client after the one that failed was never disconnected")
+        assertTrue("the socket was already gone" in written.toString(), written.toString())
+        assertTrue("offline" in written.toString(), written.toString())
+    }
+
+    @Test
     fun `a new token for the same user keeps their clients`() = runTest {
         val peers = Peers()
         val backend = signedIn("john")

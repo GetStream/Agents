@@ -16,10 +16,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 
 /**
@@ -318,16 +320,31 @@ public class Backend(
     internal suspend fun disconnectStream() {
         val (opened, gone) = synchronized(built) { built.values.toList().also { built.clear() } to leaving }
         gone?.join()
-        for (entry in opened) {
-            val client = try {
-                entry.opening.await()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // One that never opened has nothing to disconnect, and its opener was told why.
-                continue
-            }
+        for (entry in opened) goodbye(entry)
+    }
+
+    /**
+     * Disconnects one client built here once it has opened. One that never opened has nothing to
+     * disconnect, and its opener was told why. One that fails to disconnect, a cancellation of its
+     * own included, is written to the standard error stream, where it shows in logcat, and the
+     * clients after it are disconnected all the same: nobody else is waiting to hear of it.
+     */
+    private suspend fun goodbye(entry: Built) {
+        val client = try {
+            entry.opening.await()
+        } catch (_: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            return
+        } catch (_: Exception) {
+            return
+        }
+        try {
             entry.disconnect(client)
+        } catch (e: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            System.err.println("a Stream client could not be disconnected: $e")
+        } catch (e: Exception) {
+            System.err.println("a Stream client could not be disconnected: $e")
         }
     }
 
@@ -342,16 +359,7 @@ public class Backend(
         val gone = built.values.toList()
         built.clear()
         val goodbyes = opening.launch {
-            for (entry in gone) {
-                try {
-                    entry.disconnect(entry.opening.await())
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    // One that never opened has nothing to disconnect, and nobody is waiting to
-                    // hear that one failed to: the user it was connected as is gone.
-                }
-            }
+            for (entry in gone) goodbye(entry)
         }
         val before = leaving
         leaving = opening.launch {
