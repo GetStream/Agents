@@ -42,7 +42,8 @@ final class VoiceState {
   /// True while [VoiceSession.join] is under way.
   final bool isJoining;
 
-  /// True once this device has left or hung up; the voice session joins nothing after that.
+  /// True once this device has left or hung up; the voice session joins nothing after that,
+  /// and a join then says so in [failure].
   final bool isEnded;
 
   /// Why the last join or change failed, or null once one has worked. Kept rather than
