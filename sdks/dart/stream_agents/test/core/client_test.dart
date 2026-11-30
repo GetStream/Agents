@@ -1392,6 +1392,34 @@ void main() {
     });
   });
 
+  group('StreamAgents.attach', () {
+    setUp(() => router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson())));
+
+    test(
+      'without starting opens no socket until started, so the channel can be read meanwhile',
+      () async {
+        final session = await agents.attach('s1', start: false);
+
+        expect(session.id, 's1');
+        expect(session.connection.value, Connection.notStarted);
+        expect(router.upgrades, isEmpty);
+
+        await session.start();
+
+        expect(session.isConnected, isTrue);
+        expect(router.upgrades.single.path, '/v1/agents/sessions/s1/events');
+        await session.close();
+      },
+    );
+
+    test('waits for the socket by default, and throws when it is refused', () async {
+      router.refuseSockets = true;
+
+      await expectLater(agents.attach('s1'), throwsA(isA<AgentsException>()));
+      expect(router.upgrades.single.path, '/v1/agents/sessions/s1/events');
+    });
+  });
+
   group('StreamAgents.guestUser', () {
     Map<String, Object?> guest(String id, {String token = 't1', DateTime? expires}) => {
       'id': id,

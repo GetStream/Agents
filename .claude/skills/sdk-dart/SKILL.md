@@ -111,6 +111,10 @@ stream property. Answering a tool call does not depend on anybody listening: it 
   caller decides.
 - A tool result echoes `request_id` and `turn_id` only when the call carried a `request_id`; a
   bare `turn_id` routes to a path that fails for a persisted session.
+- `StreamAgents.attach` returns once the socket is open, and throws if it cannot;
+  `attach(id, start: false)` returns before, since watching an ended conversation waits seconds
+  while the router carries it on, and a screen shows the conversation's channel meanwhile
+  (`flutter_assistant`'s `AgentChat`). `start()` then opens it, and throws why it could not.
 
 Frames in tests are quoted verbatim from `frameOf` in
 [`sessionws.go`](../../../acceleration/internal/api/sessionws.go).
