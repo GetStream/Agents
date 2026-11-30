@@ -17,10 +17,11 @@
 - `StreamCredentials` and `Guest` never print their token: `toString()` shows who they are and
   `[redacted]`.
 - `Guest` equality also compares `name`, `custom` and `expiresAt`, not only `id` and `token`.
+- `StreamCredentials` are equal when the key, the user and the token are, so a renewed token is
+  a new credential. They were equal only to themselves.
 - `useChat` and `useVideo` keep the app's client whoever `setUser` names next. A client connected
   as somebody other than the user set is refused by `session.chat()` and `VoiceSession.join()`
   rather than when it is handed over.
-
 - `AgentSession.rewind` is removed: call `session.responses.rewind`.
 - `AgentSession.interim` is removed, with nothing in its place: no session asks for
   `hearing` events while somebody is part way through saying something.
@@ -40,7 +41,6 @@
 - `VoiceState.isJoining` and `isEnded` are removed. A join is under way until `voice.join()`
   returns; after `leave` or `end`, `join` joins nothing and sets `VoiceState.failure` to a
   `StateError` saying why.
-  returns, and after `leave` or `end` the voice session joins nothing.
 - `sessions.create` opens the session and follows it, as `chat` and `voice` do: it returns an
   `AgentSession` once the socket is open, and answers the device's tools. It returned a `Session`
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with
@@ -57,9 +57,10 @@
   waiting on one throws a `StateError`; a new token for the same user keeps them.
 - `GuestOptions` - a new guest's name and custom data, and `fresh` to mint one whatever is
   remembered.
+- `Backend(httpClient:)` - the HTTP client the router is asked over; one passed in is the app's
+  and is never closed.
 - `Backend.close()` - closes the HTTP client, if the `Backend` made it.
-- `StreamUser` and `StreamCredentials` equality - equal when every field is.
-
+- `StreamUser` equality - equal when the id, the name and the image are.
 - `agents.attach(sessionId, start: false)` - returns before the socket opens, so a screen can
   show the conversation's channel meanwhile; `session.start()` then opens it.
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go

@@ -87,12 +87,6 @@ connected at once; a session still waiting on a client that was let go gets a `S
 never touches. Beside a `customerId` the key is Stream's alone and the router is reached by
 customer id.
 
-`shared`, `give`, `headers`, `requestUri`, `disconnectStream` and `anonymous` are `@internal`, as
-are the constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`: an app
-reaches them through `StreamAgents`, `useChat` and `useVideo`. The token provider is private
-(`_tokenProvider`): it is passed in as `token:` and never read back. `socketUri` stays public
-beside the exported `SessionSocket`, for a caller following a session itself.
-
 - `chat`: `agents.useChat(client)` and `session.chat()`, which answers the
   conversation's `Channel`, unwatched. A session with no conversation is a `StateError`.
 - `rtc`: `agents.useVideo(client)` and `VoiceSession.join()`, which joins the
@@ -103,6 +97,13 @@ beside the exported `SessionSocket`, for a caller following a session itself.
   hand-over, since the user can change after it.
 - Chat connects `stream.User(id, name, image)` and video `User.regular(userId, name, image)`,
   so both show the user's name and picture.
+
+`shared`, `give`, `headers`, `requestUri`, `disconnectStream`, `anonymous`, `operations`, `guest`
+and `guests` are `@internal`, as are the constructors of `AgentSession`, `Sessions`,
+`ScheduledTasks` and `SearchRouter`: an app reaches them through `StreamAgents`, `useChat` and
+`useVideo`. The token provider is private (in `_identity`): it is passed to `setUser` as `token:`
+and never read back. `socketUri` stays public beside the exported `SessionSocket`, for a caller
+following a session itself.
 
 ## State
 
