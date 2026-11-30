@@ -386,8 +386,10 @@ type Shutdown struct {
 
 // Auth decides who the router believes a caller is.
 type Auth struct {
-	// Mode is api_key, proxy, noauth or custom. Empty means api_key.
+	// Mode is api_key, proxy, noauth, custom or jwt. Empty means api_key.
 	Mode string `koanf:"mode"`
+	// SigningSecret is the shared HMAC secret used to verify gateway-signed JWTs in jwt mode.
+	SigningSecret string `koanf:"signing_secret"`
 	// KMSKey names the KMS key that unwraps each ROUTER_AUTH_KEK_V<n>_WRAPPED at startup, so
 	// the keyring itself is in no variable. Empty reads only the plain keys.
 	KMSKey string `koanf:"kms_key"`
@@ -736,6 +738,7 @@ var variables = map[string]string{
 	"listen_fd":                  "ROUTER_LISTEN_FD",
 	"shutdown.drain":             "ROUTER_SHUTDOWN_DRAIN",
 	"auth.mode":                  "ROUTER_AUTH_MODE",
+	"auth.signing_secret":        "ROUTER_AUTH_SIGNING_SECRET",
 	"auth.kms_key":               "ROUTER_AUTH_KMS_KEY",
 	"auth.app_keys_kms_key":      "ROUTER_AUTH_APP_KEYS_KMS_KEY",
 	"auth.app_keys_seal":         "ROUTER_AUTH_APP_KEYS_SEAL",
@@ -1624,6 +1627,7 @@ func (c Config) export() error {
 		"listen_fd":                     listenFD(c.ListenFD),
 		"shutdown.drain":                c.Shutdown.Drain.String(),
 		"auth.mode":                     c.Auth.Mode,
+		"auth.signing_secret":           c.Auth.SigningSecret,
 		"auth.kms_key":                  c.Auth.KMSKey,
 		"auth.app_keys_kms_key":         c.Auth.AppKeysKMSKey,
 		"auth.app_keys_seal":            fmt.Sprint(c.Auth.AppKeysSeal),

@@ -45,6 +45,9 @@ const (
 	// there is nothing to build, and the mode exists so that configuration naming it is
 	// understood rather than rejected.
 	Custom Mode = "custom"
+	// JWT verifies a gateway-signed JWT carrying the caller's identity claims. The router
+	// stores no per-customer API keys in this mode; it only holds the shared signing secret.
+	JWT Mode = "jwt"
 )
 
 // ParseMode reads a mode from configuration.
@@ -52,11 +55,11 @@ func ParseMode(value string) (Mode, error) {
 	switch mode := Mode(strings.TrimSpace(value)); mode {
 	case "":
 		return APIKey, nil
-	case APIKey, Proxy, NoAuth, Custom:
+	case APIKey, Proxy, NoAuth, Custom, JWT:
 		return mode, nil
 	default:
-		return "", fmt.Errorf("auth: unknown mode %q, want %q, %q, %q or %q",
-			value, APIKey, Proxy, NoAuth, Custom)
+		return "", fmt.Errorf("auth: unknown mode %q, want %q, %q, %q, %q or %q",
+			value, APIKey, Proxy, NoAuth, Custom, JWT)
 	}
 }
 
@@ -299,6 +302,8 @@ func New(mode Mode, lookup Lookup) (Authenticator, error) {
 		return keyed{lookup: lookup}, nil
 	case Custom:
 		return nil, fmt.Errorf("auth: %s builds no authenticator; supply one with api.WithAuthenticator", Custom)
+	case JWT:
+		return nil, fmt.Errorf("auth: %s needs a signing secret; build it with auth.NewJWT", JWT)
 	default:
 		return nil, fmt.Errorf("auth: unknown mode %q", mode)
 	}
