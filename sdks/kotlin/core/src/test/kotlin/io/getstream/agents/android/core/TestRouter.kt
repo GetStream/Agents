@@ -92,6 +92,9 @@ class TestRouter : AutoCloseable {
     /** What the socket's handshake is answered with in place of the upgrade, or null to upgrade. */
     @Volatile var refuseHandshake: Reply? = null
 
+    /** Whether only the next handshake is refused with [refuseHandshake], and the ones after it upgraded. */
+    @Volatile var refuseOnce: Boolean = false
+
     /** Holds every handshake, once recorded, until this completes, or none when it is null. */
     @Volatile var holdHandshake: CompletableDeferred<Unit>? = null
 
@@ -122,6 +125,7 @@ class TestRouter : AutoCloseable {
             holdHandshake?.await()
             val refusal = refuseHandshake
             if (refusal != null) {
+                if (refuseOnce) refuseHandshake = null
                 refusal.headers.forEach { (name, value) -> call.response.header(name, value) }
                 call.respondText(refusal.body, ContentType.Application.Json, HttpStatusCode.fromValue(refusal.status))
                 finish()
