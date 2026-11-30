@@ -13,7 +13,7 @@ import StreamCore
 /// arguments a model wrote, so a megabyte is generous.
 private let maximumFrameSize = 1 << 20
 
-public actor SessionSocket {
+actor SessionSocket {
     private let url: URL
     private let headers: [String: String]
     private let urlSession: URLSession
@@ -22,7 +22,7 @@ public actor SessionSocket {
     /// Whether the router took the last `open`'s upgrade, so the conversation's frames reach it.
     private(set) var isOpen = false
 
-    public init(url: URL, headers: [String: String], urlSession: URLSession = .shared) {
+    init(url: URL, headers: [String: String], urlSession: URLSession = .shared) {
         self.url = url
         self.headers = headers
         self.urlSession = urlSession
@@ -36,7 +36,7 @@ public actor SessionSocket {
     /// to the ones this socket was made with, for credentials only known once it opens. A
     /// refused upgrade ends the stream with what the router answered. Opening it again, such as
     /// after a refused upgrade, closes what the last `open` opened first.
-    public func open(headers extra: [String: String] = [:]) async -> AsyncThrowingStream<AgentEvent, any Error> {
+    func open(headers extra: [String: String] = [:]) async -> AsyncThrowingStream<AgentEvent, any Error> {
         // Otherwise it runs on, replaced as `task`, with nothing left to close it.
         close()
         var request = URLRequest(url: url)
@@ -72,7 +72,7 @@ public actor SessionSocket {
     }
 
     /// Sends one command. Fails if the socket is not open.
-    public func send(_ command: Command) async throws {
+    func send(_ command: Command) async throws {
         guard let task else {
             throw AgentsError.socketClosed(code: 0, reason: "the socket is not open")
         }
@@ -85,7 +85,7 @@ public actor SessionSocket {
     }
 
     /// Closes the socket. Safe to call more than once.
-    public func close() {
+    func close() {
         reader?.cancel()
         reader = nil
         task?.cancel(with: .normalClosure, reason: nil)
