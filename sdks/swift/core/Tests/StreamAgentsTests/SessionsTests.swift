@@ -459,6 +459,33 @@ import os
         #expect(next.method == "GET", "the session is not stopped")
         #expect(next.path == "/v1/agents/sessions/s1")
     }
+
+    /// A session released without `close()` or `detach()` closes its socket, rather than keeping
+    /// it open with nothing to answer its tools, and leaves the session running, as detaching
+    /// does. A reader of its events is not left waiting.
+    @MainActor
+    @Test func aSessionNobodyHoldsClosesItsSocketAndLeavesTheSessionRunning() async throws {
+        let server = try RouterServer()
+        defer { server.listener.cancel() }
+        let backend = Backend(url: try await server.url(), customerID: "acme")
+        weak var released: AgentSession?
+        var session: AgentSession? = AgentSession(backend: backend, session: Self.s1, tools: [])
+        await session?.start()
+        #expect(session?.isConnected == true)
+        let events = try #require(session?.events())
+        released = session
+        session = nil
+
+        try await waitUntil { released == nil }
+        let carried = try #require(try await server.closes.first { @Sendable _ in true }, "the socket is closed")
+        #expect(carried.isEmpty, "nothing, such as a close command, is sent to end the session")
+        for await _ in events {}
+        _ = try await StreamAgents(backend: backend).sessions.get("s1")
+        var requests = server.requests.makeAsyncIterator()
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
+        let next = try #require(try await requests.next())
+        #expect(next.method == "GET", "the session is not stopped")
+    }
 }
 
 @Suite struct ScheduledTasksTests {

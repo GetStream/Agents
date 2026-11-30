@@ -132,6 +132,17 @@ public final class AgentSession: ObservableObject {
             urlSession: backend.urlSession)
     }
 
+    /// Nobody holds the session any more, so nothing else would close its socket, stop its tools
+    /// or end its readers' streams. The socket is closed as `detach()` closes it, leaving the
+    /// session running for whoever else follows it: what ending it means is the app's to say.
+    deinit {
+        for call in running.values {
+            call.cancel()
+        }
+        subscribers?.values.forEach { $0.finish() }
+        Task { [socket] in await socket.close() }
+    }
+
     /// Opens the socket and starts following the conversation, returning once the router is
     /// sending it here, or once it failed, which `failure` says. A session from
     /// `sessions.create` has started already. Doing this while it is started does nothing, and
