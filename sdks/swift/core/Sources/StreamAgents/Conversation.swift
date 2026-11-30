@@ -314,6 +314,24 @@ public struct Conversation: Sendable, Hashable {
             }
             state = resting
 
+        case .resumed:
+            // A socket carrying on after it dropped, which missed some of what was said
+            // meanwhile: the end of the reply in flight may have been in it. The receipt of the
+            // question waited on says whether that is over, and without one there is nothing to
+            // wait for. One the router is still answering carries on in the frames that follow.
+            let asked = event["command"].dictionaryValue?["state"]?.stringValue
+            guard event["complete"].boolValue == false,
+                asked.map({ ["completed", "failed", "cancelled", "interrupted"].contains($0) }) ?? true
+            else { return }
+            for index in turns.indices where turns[index].speaker.isAgent && !turns[index].isDone {
+                turns[index].settle(at: now)
+                turns[index].ui?.isStreaming = false
+                turns[index].isDone = true
+                uiWritten[turns[index].id] = nil
+                resumedAt[turns[index].id] = nil
+            }
+            state = resting
+
         case .error:
             if event.string("code") == "prompt_injection" {
                 refuseReplyInFlight()

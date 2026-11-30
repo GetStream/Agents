@@ -56,7 +56,8 @@ public final class AgentSession: ObservableObject {
         Responses(
             backend: backend, sessionID: session.id,
             asked: { [weak self] text in self?.conversation.asked(text) },
-            takeBack: { [weak self] id in self?.conversation.takeBack(id) })
+            takeBack: { [weak self] id in self?.conversation.takeBack(id) },
+            asking: { [weak self] requestID, again in self?.awaiting = (requestID, again) })
     }
 
     /// Where the session lives and who is asking, for the chat channel to connect as.
@@ -97,6 +98,18 @@ public final class AgentSession: ObservableObject {
     /// The frames this device's camera showed lately, while it is on a call with it on, which
     /// answer the router's `get_video_frames`.
     var cameraFrames: CameraFrames?
+    /// Where the conversation had got to, as the router numbers the frames of a socket that can
+    /// be resumed: what one that dropped carries on from.
+    private var cursor = ""
+    /// The question asked last through `responses`, by the request it was sent as, which a
+    /// socket carrying on asks the router about, and how to ask it again until it has been.
+    private var awaiting: (requestID: String, again: (@Sendable () -> CreateResponseRequest)?)?
+    /// Results of this session's tools that could not be sent because the socket dropped, sent
+    /// once it carries on: the router waits for them whichever socket they come on.
+    private var unsent: [Command] = []
+    /// How a dropped socket is opened again. Tests shorten the waits and stand in for the
+    /// network.
+    var reconnection = Reconnection()
 
     /// Where following the conversation stands.
     private enum Lifecycle {
@@ -111,8 +124,12 @@ public final class AgentSession: ObservableObject {
         case connecting(attempt: UUID, done: Task<Void, Never>)
         /// The router took the socket and sends the conversation here.
         case connected(attempt: UUID, pump: Task<Void, Never>)
-        /// The socket stopped after it opened, which the error says why, or with nothing wrong.
-        /// Nothing resumes where it left off, so it is not opened again.
+        /// A text session's socket dropped without the session ending, and is being opened
+        /// again after the last frame read. `retrying` waits between attempts and makes them.
+        case reconnecting(attempt: UUID, retrying: Task<Void, Never>)
+        /// The socket stopped after it opened and is not opened again, which the error says
+        /// why: the session ended, which is no error, the router refused it back, or it was a
+        /// call's, which is not resumed.
         case dropped(AgentsError?)
         /// `close()`, `detach()` or `delete()` ran: nothing here follows the conversation again.
         case closed
@@ -137,6 +154,9 @@ public final class AgentSession: ObservableObject {
     /// or end its readers' streams. The socket is closed as `detach()` closes it, leaving the
     /// session running for whoever else follows it: what ending it means is the app's to say.
     deinit {
+        if case .reconnecting(_, let retrying) = lifecycle {
+            retrying.cancel()
+        }
         for call in running.values {
             call.cancel()
         }
@@ -150,11 +170,12 @@ public final class AgentSession: ObservableObject {
     /// so does doing it on a session opened with `watch: false`.
     ///
     /// A socket that never opened, such as one the router refused, is tried again. One that
-    /// stopped once open is not: nothing resumes where it left off, so a turn or a tool's
-    /// result could be lost or repeated. Attach to the session again instead.
+    /// drops once open is opened again by itself while the session is a text one, carrying on
+    /// after the last frame it read, until the router refuses it back. A call's socket, or one
+    /// whose session ended, is not: attach to the session again instead.
     public func start() async {
         switch lifecycle {
-        case .unwatched, .connected, .dropped, .closed:
+        case .unwatched, .connected, .reconnecting, .dropped, .closed:
             return
         case .connecting(_, let done):
             await done.value
@@ -176,7 +197,11 @@ public final class AgentSession: ObservableObject {
         }
         // Closed while the token was fetched: nothing is opened.
         guard isCurrent(attempt) else { return }
-        let stream = await socket.open(headers: headers)
+        // A text session outlives its socket, so its socket can be resumed. A call's cannot:
+        // the call is the router's, and ends with it.
+        let resumable = session.callID.isEmpty
+        let stream = await socket.open(
+            headers: headers, query: resumable ? [URLQueryItem(name: "resumable", value: "true")] : [])
         let opened = await socket.isOpen
         guard isCurrent(attempt) else { return await socket.close() }
         guard opened else {
@@ -189,21 +214,151 @@ public final class AgentSession: ObservableObject {
             }
             return
         }
-        let pump = Task { [weak self] in
+        lifecycle = .connected(
+            attempt: attempt, pump: follow(stream, attempt, resumable: resumable, reconnected: false))
+    }
+
+    /// Reads `attempt`'s socket until it ends. One that can be resumed keeps `cursor` at its
+    /// last frame, and is opened again after it if it drops without the session ending. The
+    /// `resumed` a first socket starts with only says where its frames start, so it is not
+    /// handed on; a reconnected one's says what the socket missed.
+    private func follow(
+        _ stream: AsyncThrowingStream<AgentEvent, any Error>, _ attempt: UUID, resumable: Bool, reconnected: Bool
+    ) -> Task<Void, Never> {
+        Task { [weak self] in
             do {
                 for try await event in stream {
                     // Weakly, so that a session nobody holds any more stops rather than
                     // keeping itself alive through its own read loop, and only while this
                     // attempt is the current one, so nothing is answered once it is closed.
                     guard let self, self.isCurrent(attempt) else { return }
+                    let at = event.string("cursor")
+                    if !at.isEmpty {
+                        self.cursor = at
+                    }
+                    guard event.kind != .resumed || reconnected else { continue }
                     self.apply(event)
+                    if event.kind == .resumed {
+                        // Before the frames after it, which answer the question if it is asked.
+                        await self.askAgain(after: event)
+                    }
                 }
+                // The router closed it normally, which is how it says the session ended.
                 self?.stopped(attempt, nil)
+            } catch AgentsError.socketClosed where resumable {
+                self?.reconnect(attempt)
             } catch {
                 self?.stopped(attempt, error)
             }
         }
-        lifecycle = .connected(attempt: attempt, pump: pump)
+    }
+
+    /// The socket of `attempt` dropped without the session ending: it is opened again after the
+    /// last frame read until it opens, the router refuses it for good, or the session is closed
+    /// or detached. The first attempt is at once and the waits between the rest grow, as
+    /// StreamCore's `DefaultRetryStrategy` has Stream Chat's and Video's grow, cut short when the
+    /// network or the app comes back. Meanwhile nothing is let go: readers of `events()` keep
+    /// reading, calls waiting for the person keep waiting, and tools running keep running, what
+    /// they return sent once the socket is back.
+    private func reconnect(_ dropped: UUID) {
+        guard isCurrent(dropped) else { return }
+        let attempt = UUID()
+        let reconnection = reconnection
+        // Isolated to the main actor as this is, so it runs only once `lifecycle` names it.
+        let retrying = Task { [weak self] in
+            var retries = reconnection.retries
+            let wake = Wake(network: reconnection.network())
+            defer { wake.stop() }
+            var renewed = false
+            while !Task.isCancelled {
+                await wake.pause(retries.getDelayAfterTheFailure())
+                // Weakly between attempts, so a session nobody holds any more stops trying.
+                guard let self, self.isCurrent(attempt) else { return }
+                if await self.reopen(attempt, renewed: &renewed) { return }
+            }
+        }
+        lifecycle = .reconnecting(attempt: attempt, retrying: retrying)
+    }
+
+    /// One attempt at opening the socket of `attempt` again, after the last frame read and
+    /// asking after the question waited on, saying whether reconnecting is over: it opened, the
+    /// router refused it for good, which stops following the conversation, or the session was
+    /// closed. A refusal of a token that expired is tried once more with a fresh one, and a
+    /// rate limit, a 5xx or no answer at all are tried again after a wait.
+    private func reopen(_ attempt: UUID, renewed: inout Bool) async -> Bool {
+        let headers: [String: String]
+        do {
+            headers = try await backend.headers()
+        } catch AgentsError.configuration(let problem) {
+            // Nobody to act for any more: no attempt would get through.
+            stopped(attempt, AgentsError.configuration(problem))
+            return true
+        } catch {
+            // The app could not give a token, such as with no network: tried again.
+            return !isCurrent(attempt)
+        }
+        guard isCurrent(attempt) else { return true }
+        var query = [URLQueryItem(name: "resumable", value: "true")]
+        if !cursor.isEmpty {
+            query.append(URLQueryItem(name: "cursor", value: cursor))
+        }
+        if let awaiting {
+            query.append(URLQueryItem(name: "request_id", value: awaiting.requestID))
+        }
+        let stream = await socket.open(headers: headers, query: query)
+        let opened = await socket.isOpen
+        guard isCurrent(attempt) else {
+            await socket.close()
+            return true
+        }
+        if opened {
+            lifecycle = .connected(
+                attempt: attempt, pump: follow(stream, attempt, resumable: true, reconnected: true))
+            let results = unsent
+            unsent = []
+            for result in results {
+                await deliver(result)
+            }
+            return true
+        }
+        // A refused upgrade ends the stream at once, with what the router answered.
+        var refusal: (any Error)?
+        do {
+            for try await _ in stream {}
+        } catch {
+            refusal = error
+        }
+        guard case AgentsError.http(let failure)? = refusal, (400..<500).contains(failure.status),
+            failure.status != 429
+        else { return false }
+        if failure.status == 401, !renewed, backend.expireToken(headers) {
+            renewed = true
+            return false
+        }
+        // Who is asking or what the session is, which the router would say again.
+        stopped(attempt, refusal)
+        return true
+    }
+
+    /// Asks the question waited on once more when the router says it stopped answering it on
+    /// its way down, which it never answers again, under a request of its own. Asked once: one
+    /// interrupted again is left as the router left it. Not shown again, since it still is.
+    private func askAgain(after resumed: AgentEvent) async {
+        let receipt = resumed["command"].dictionaryValue ?? [:]
+        guard resumed["complete"].boolValue == false, receipt["state"]?.stringValue == "interrupted",
+            let awaiting, receipt["request_id"]?.stringValue == awaiting.requestID, let again = awaiting.again
+        else { return }
+        let body = again()
+        self.awaiting = body.requestId.map { ($0, nil) }
+        let id = session.id
+        do {
+            _ = try await backend.call { @Sendable in try await $0.createResponse(id: id, createResponseRequest: body) }
+        } catch {
+            // The reply stays as the router left it, interrupted, and the person is told why,
+            // unless the session was closed meanwhile.
+            guard isFollowing, let reason = Self.reason(error) else { return }
+            conversation.failure = reason.localizedDescription
+        }
     }
 
     /// Every event as it arrives, for a caller building on more than `conversation` holds:
@@ -510,6 +665,7 @@ public final class AgentSession: ObservableObject {
         if case .closed = was { return }
         lifecycle = .closed
         approvals = []
+        unsent = []
         conversation.state = .ended
         finishSubscribers()
         for call in running.values {
@@ -528,6 +684,10 @@ public final class AgentSession: ObservableObject {
             if stopping { await done.value }
         case .connected(_, let pump):
             pump.cancel()
+        case .reconnecting(_, let retrying):
+            retrying.cancel()
+            // Over before the session is stopped, as for an attempt still connecting.
+            if stopping { await retrying.value }
         default:
             break
         }
@@ -568,11 +728,32 @@ public final class AgentSession: ObservableObject {
         try await change()
     }
 
-    /// Whether `attempt` is the one connecting or connected.
+    /// Whether `attempt` is the one connecting, connected or reconnecting.
     private func isCurrent(_ attempt: UUID) -> Bool {
         switch lifecycle {
-        case .connecting(let current, _), .connected(let current, _): current == attempt
+        case .connecting(let current, _), .connected(let current, _), .reconnecting(let current, _):
+            current == attempt
         default: false
+        }
+    }
+
+    /// Whether the conversation is followed here: its socket is open, or being opened again.
+    private var isFollowing: Bool {
+        switch lifecycle {
+        case .connected, .reconnecting: true
+        default: false
+        }
+    }
+
+    /// Sends what a call of this session's tools returned. Not sent because the socket dropped,
+    /// it is kept for the socket that carries on, if one does.
+    private func deliver(_ result: Command) async {
+        do {
+            try await socket.send(result)
+        } catch {
+            if isFollowing {
+                unsent.append(result)
+            }
         }
     }
 
@@ -592,6 +773,7 @@ public final class AgentSession: ObservableObject {
         }
         running = [:]
         approvals = []
+        unsent = []
         conversation.state = .ended
         finishSubscribers()
     }
@@ -702,7 +884,7 @@ public final class AgentSession: ObservableObject {
                 id: call.id, output: error.localizedDescription, error: nil, requestID: call.requestID,
                 turnID: call.turnID)
         }
-        Task { [socket] in try? await socket.send(answer) }
+        Task { [weak self] in await self?.deliver(answer) }
     }
 
     /// Runs a tool and sends back what it returned.
@@ -719,8 +901,8 @@ public final class AgentSession: ObservableObject {
         // Cancelled while the person's answer to it was on its way.
         guard !cancelled.contains(call.id) else { return }
         // Allowed as the session closed: nothing could answer it, nor stop it.
-        guard case .connected = lifecycle else { return }
-        running[call.id] = Task { [weak self, socket] in
+        guard isFollowing else { return }
+        running[call.id] = Task { [weak self] in
             defer { self?.running[call.id] = nil }
             do {
                 let output: ToolOutput
@@ -731,13 +913,13 @@ public final class AgentSession: ObservableObject {
                 }
                 // Cancelled, the router no longer waits for it, or the session closed.
                 guard !Task.isCancelled else { return }
-                try await socket.send(
+                await self?.deliver(
                     .toolResult(
                         id: call.id, output: output.text, error: nil, images: output.images,
                         requestID: call.requestID, turnID: call.turnID))
             } catch {
                 guard !Task.isCancelled else { return }
-                try? await socket.send(
+                await self?.deliver(
                     .toolResult(
                         id: call.id, output: nil, error: error.localizedDescription,
                         requestID: call.requestID, turnID: call.turnID))

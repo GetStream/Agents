@@ -609,4 +609,35 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(call.id == "r1")
         #expect(call.status == .completed)
     }
+
+    /// A socket carrying on that missed frames may have missed the end of the reply in flight. The
+    /// receipt of the question waited on says whether that is over: settled, or no receipt at
+    /// all, the reply is done and its thinking and card stop streaming; still being answered, or
+    /// nothing missed, it carries on in the frames that follow.
+    @Test(arguments: [
+        (#"{"type":"resumed","cursor":"b.0","complete":false,"command":{"request_id":"q1","state":"completed","assistant_message_id":"","user_message_id":"","duplicate":false}}"#, true),
+        (#"{"type":"resumed","cursor":"b.0","complete":false,"command":{"request_id":"q1","state":"interrupted","assistant_message_id":"","user_message_id":"","duplicate":false}}"#, true),
+        (#"{"type":"resumed","cursor":"b.0","complete":false}"#, true),
+        (#"{"type":"resumed","cursor":"b.0","complete":false,"command":{"request_id":"q1","state":"running","assistant_message_id":"","user_message_id":"","duplicate":false}}"#, false),
+        (#"{"type":"resumed","cursor":"a.3","complete":true}"#, false),
+    ])
+    func aReplyWhoseEndASocketMissedIsDoneOnceItsQuestionIsSettled(resumed: String, settled: Bool) throws {
+        var conversation = Conversation()
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1","prompt":"hi"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_delta","turn_id":"t1","format":"a2ui","delta":"{\"card\":"}"#))
+        conversation.apply(try event(#"{"type":"reasoning_delta","turn_id":"t1","text":"Thinking"}"#))
+
+        conversation.apply(try event(resumed))
+
+        let turn = try #require(conversation.turns.last)
+        #expect(turn.isDone == settled)
+        #expect(turn.ui?.isStreaming == !settled)
+        guard case .reasoning(let round)? = turn.steps.last else {
+            Issue.record("the steps were \(turn.steps)")
+            return
+        }
+        #expect(round.isStreaming == !settled)
+        #expect(conversation.state == (settled ? .idle : .responding))
+    }
 }

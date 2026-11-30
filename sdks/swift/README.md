@@ -122,6 +122,12 @@ this phone's tools. `agents.chat(...)` opens one the same way, held in writing, 
 `agents.voice(...)` opens a `VoiceSession`, as `VoiceSession.start` does; both take the same
 `SessionOptions`.
 
+A text session's socket that drops, because the network went, the app was in the background or
+the router restarted, is opened again by itself and carries on after the last event it read:
+`isConnected` is false meanwhile, and `events()` reads on. A question the router stopped
+answering on its way down is asked once more. It stops for good only when the router refuses it
+back, which `failure` says. A call's socket is not reopened; attach to the session again.
+
 An incognito session has no channel, so `chat()` throws. Show it from its socket instead:
 `session.turnMessages` is the conversation in the same shape, one reply per question with its
 steps as attachment payloads and the whole of each round of thinking. A call waiting in

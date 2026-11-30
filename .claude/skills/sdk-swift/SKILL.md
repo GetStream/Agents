@@ -77,11 +77,13 @@ pump = Task { [weak self] in
 task owns the object that owns the task, and `deinit` never runs to cancel it.
 
 Where `AgentSession` stands is one private enum, `Lifecycle` (unwatched, waiting, connecting,
-connected, dropped, closed), never flags beside each other. Each change is one assignment made
+connected, reconnecting, dropped, closed), never flags beside each other. Each change is one assignment made
 before the next `await`, `isConnected` and `failure` are written from it alone, and an attempt to
 connect carries an id it checks after every `await`, since `close()` can run during any of them.
 `close()` stops the session over the socket only while it is connected, and over HTTP
-(`stopSession`) otherwise: before `start()`, while it starts, once the socket stopped. A socket the
+(`stopSession`) otherwise: before `start()`, while it starts or reconnects, once the socket
+stopped. An attempt still connecting or reconnecting is over before that request, since the router
+carries an ended text conversation on when it is watched again. A socket the
 router refused never reads as connected. `detach()` closes the socket and leaves the session
 running, for a screen following a conversation something else holds; `VoiceSession.leave()` on an
 attached voice session does that.
@@ -129,8 +131,9 @@ The public stream of events is `AgentSession.events()`, handing each caller its 
 continuation — never one stored `AsyncStream` property. A single stream is not a broadcast: two
 iterators compete for elements. It uses `.bufferingNewest(256)`, checks the `yield` result, and
 finishes a subscriber that falls behind rather than dropping an unknown number of events
-silently; every subscriber finishes when the socket stops or the session closes, not when an
-attempt that never got a socket fails, so a reader waits for `start()` to try again.
+silently; every subscriber finishes when the socket stops for good or the session closes, not
+when an attempt that never got a socket fails, so a reader waits for `start()` to try again, nor
+while a dropped socket is being reconnected.
 `.unbounded` turns a stalled
 consumer into a leak.
 
@@ -149,21 +152,33 @@ control frames yourself.
 - A 1000 close (or 1005, no code) is the router saying the session ended, not a failure: finish
   the stream, so `failure` stays nil. Any other close throws `socketClosed` with the router's
   `closeReason`, never URLSession's description of the connection going.
+- URLSession names only the close codes in `CloseCode`. One it does not know, such as the 1012
+  the router closes a resumable socket with on its way down, comes back as 1005 with the whole
+  close payload as `closeReason`, its first two bytes the code. `SessionSocket.closing` reads it
+  back; without that, a router restart reads as the session ending.
 
-**No automatic reconnection yet.** `tool_result` and `tool_approval` are not idempotent, so the
-SDK never resends a command itself, and a question goes over HTTP under a request id of its own.
-The socket reports `socketClosed` and the caller decides. `start()` tries again only when the
-socket never opened (the token could not be had, the router refused the upgrade), since then
-nothing was said over it; one that stopped once open is not opened again.
+**A text session's socket is resumed** (`AgentSession.reconnect`), as the [sdk](../sdk/SKILL.md)
+skill's paragraph on resuming `watchSession` describes; a call's is not, since the call ends with
+the router. It opens with `resumable=true`, keeps the last `cursor` a frame carried (not every
+frame carries one), and skips the `resumed` its first socket starts with. On any close but 1000
+or 1005, or a connection lost without one, it opens again with the cursor and the `request_id` of
+the last question asked through `responses`, until it opens, a 4xx refuses it (a 401 is tried once
+more with a fresh token, a 429 is not a refusal), or the session is closed. Nothing is resent:
+a command is not idempotent, and what the router missed it resends itself. Meanwhile readers of
+`events()` read on, approvals wait and tools keep running; a result that could not be sent waits
+for the socket that carries on. A reconnected socket's `resumed` reaches `events()`: when
+`complete` is false and the receipt says the question is settled, or there is none, the reply in
+flight is finished in `Conversation` rather than left streaming, and one `interrupted` is asked
+once more under a new request id. Missed turns are not read back into `turns`.
 
-The router can resume a socket now (#1211), and the Go SDK does it for a text session
-(`sdks/go/stream/accelerated.go`); the whole contract is in the `sdk` skill, in its paragraph on
-resuming `watchSession`. Reconnection here would build on it: open with `resumable=true`; keep
-the last `cursor` received, since not every frame carries one; on any close but 1000, which
-means the session ended, reopen with that `cursor` and the `request_id` of the question being
-waited on, and stop on a 4xx refusal; read the turns back from `responses` when `resumed`
-says `complete` is false; and ask once more, under a new request id, a question whose receipt
-in `resumed.command` says the router stopped it on its way down (`interrupted`).
+The waits are StreamCore's, the ones Stream Chat and Video reconnect with: `DefaultRetryStrategy`
+for the backoff, `InternetConnection` and `IOSBackgroundTaskScheduler` to cut a wait short when
+the network or the app comes back (`Reconnection.swift`). StreamCore's `WebSocketClient` is not
+used: it counts a socket connected only after Stream's own health-check event, which the router
+never sends, and then drops it unless another comes every 25 seconds; it retries a refused upgrade
+forever; and it reopens with a fixed request, where a reconnect needs a new cursor and token. A Combine
+closure handed one of them is built in a nonisolated function: one formed on the main actor is
+isolated to it, and the monitor calls it on a queue of its own, which traps.
 
 Backgrounding will break the socket; that is iOS, not a bug. Do not promise uninterrupted
 background streaming, and do not hold a chat socket open with repeated background tasks.

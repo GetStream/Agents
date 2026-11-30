@@ -8,7 +8,8 @@ import StreamCore
 ///
 /// `URLSessionWebSocketTask` answers the router's pings itself, so there is no keepalive here.
 /// What it does not do is notice a task that was torn down while the app was in the
-/// background: that arrives as a read failure, which ends the event stream.
+/// background: that arrives as a read failure, which ends the event stream, and `AgentSession`
+/// opens a text session's socket again.
 /// How big one frame may be. A transcript event carries a sentence, and a tool call carries the
 /// arguments a model wrote, so a megabyte is generous.
 private let maximumFrameSize = 1 << 20
@@ -33,12 +34,21 @@ actor SessionSocket {
     /// The stream is returned rather than exposed as a property so that it cannot be attached
     /// to twice, and so there is no window between opening and attaching in which an event
     /// could be dropped: reading does not begin until the stream exists. `headers` are added
-    /// to the ones this socket was made with, for credentials only known once it opens. A
+    /// to the ones this socket was made with, for credentials only known once it opens, and
+    /// `query` to its URL, for what only this opening asks, such as where to resume from. A
     /// refused upgrade ends the stream with what the router answered. Opening it again, such as
     /// after a refused upgrade, closes what the last `open` opened first.
-    func open(headers extra: [String: String] = [:]) async -> AsyncThrowingStream<AgentEvent, any Error> {
+    func open(
+        headers extra: [String: String] = [:], query: [URLQueryItem] = []
+    ) async -> AsyncThrowingStream<AgentEvent, any Error> {
         // Otherwise it runs on, replaced as `task`, with nothing left to close it.
         close()
+        var url = url
+        if !query.isEmpty {
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+            components.queryItems = (components.queryItems ?? []) + query
+            url = components.url!
+        }
         var request = URLRequest(url: url)
         for (name, value) in headers.merging(extra, uniquingKeysWith: { _, new in new }) {
             request.setValue(value, forHTTPHeaderField: name)
@@ -115,19 +125,18 @@ actor SessionSocket {
                                 status: refused.statusCode,
                                 requestID: refused.value(forHTTPHeaderField: "X-Request-Id") ?? "",
                                 body: Data())))
-                } else if task.closeCode == .normalClosure || task.closeCode == .noStatusReceived {
+                } else if case let closed = Self.closing(task), closed.code != 1000, closed.code != 1005 {
+                    // What the router said, where it said anything, rather than what URLSession
+                    // made of the connection going.
+                    continuation.finish(
+                        throwing: AgentsError.socketClosed(
+                            code: closed.code,
+                            reason: closed.reason.isEmpty ? (error as NSError).localizedDescription : closed.reason))
+                } else {
                     // How the router closes a socket once its session ended: the conversation
                     // is over, and nothing went wrong. A close that names no code is read the
                     // same way, as the JavaScript SDK reads it.
                     continuation.finish()
-                } else {
-                    // What the router said, where it said anything, rather than what URLSession
-                    // made of the connection going.
-                    let said = task.closeReason.map { String(decoding: $0, as: UTF8.self) } ?? ""
-                    continuation.finish(
-                        throwing: AgentsError.socketClosed(
-                            code: task.closeCode.rawValue,
-                            reason: said.isEmpty ? (error as NSError).localizedDescription : said))
                 }
                 return
             }
@@ -149,6 +158,20 @@ actor SessionSocket {
             }
         }
         continuation.finish()
+    }
+}
+
+extension SessionSocket {
+    /// The code and reason the far end closed `task` with: 0 when no close frame came, as when
+    /// the connection was lost. URLSession names only the codes it knows: one it does not, such
+    /// as the 1012 the router closes with on its way down, it reports as 1005, no code, with the
+    /// whole close payload as the reason, and a payload starts with its code.
+    static func closing(_ task: URLSessionWebSocketTask) -> (code: Int, reason: String) {
+        let payload = [UInt8](task.closeReason ?? Data())
+        if task.closeCode == .noStatusReceived, payload.count >= 2 {
+            return (Int(payload[0]) << 8 | Int(payload[1]), String(decoding: payload.dropFirst(2), as: UTF8.self))
+        }
+        return (task.closeCode.rawValue, String(decoding: payload, as: UTF8.self))
     }
 }
 

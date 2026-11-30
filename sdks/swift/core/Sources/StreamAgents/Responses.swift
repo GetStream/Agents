@@ -14,16 +14,22 @@ public struct Responses: Sendable {
     private let asked: (@MainActor @Sendable (String) -> String?)?
     /// Takes the turn `asked` showed back out, once it is certain it started nothing.
     private let takeBack: (@MainActor @Sendable (String) -> Void)?
+    /// Tells the `AgentSession` asking which question it is waiting on, by the request it was
+    /// sent as, and how to ask it again under a request of its own, should the router stop
+    /// answering it on its way down.
+    private let asking: (@MainActor @Sendable (String, @escaping @Sendable () -> CreateResponseRequest) -> Void)?
 
     init(
         backend: Backend, sessionID: String,
         asked: (@MainActor @Sendable (String) -> String?)? = nil,
-        takeBack: (@MainActor @Sendable (String) -> Void)? = nil
+        takeBack: (@MainActor @Sendable (String) -> Void)? = nil,
+        asking: (@MainActor @Sendable (String, @escaping @Sendable () -> CreateResponseRequest) -> Void)? = nil
     ) {
         self.backend = backend
         self.sessionID = sessionID
         self.asked = asked
         self.takeBack = takeBack
+        self.asking = asking
     }
 
     /// Asks the agent something and names the turn it answers as.
@@ -51,10 +57,17 @@ public struct Responses: Sendable {
         _ text: String, images: [ImageSource] = [], maxOutputTokens: Int? = nil,
         reasoningEffort: String? = nil, uiAction: [String: RawJSON]? = nil
     ) async throws -> Response {
-        let body = Self.body(
-            text, images: images, maxOutputTokens: maxOutputTokens, reasoningEffort: reasoningEffort,
-            uiAction: uiAction)
+        // Each body is a question under a request id of its own.
+        let question: @Sendable () -> CreateResponseRequest = {
+            Self.body(
+                text, images: images, maxOutputTokens: maxOutputTokens, reasoningEffort: reasoningEffort,
+                uiAction: uiAction)
+        }
+        let body = question()
         let shown = await asked?(text) ?? nil
+        if let requestID = body.requestId {
+            await asking?(requestID, question)
+        }
         do {
             return Response(
                 try await backend.call { try await $0.createResponse(id: sessionID, createResponseRequest: body) })
