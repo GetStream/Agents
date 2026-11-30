@@ -10,6 +10,10 @@ import (
 )
 
 // JWTClaims is the payload the auth gateway signs and forwards to the router.
+//
+// SDKs omit customer_id and app_id unless running locally without a gateway; in
+// production the gateway looks them up from api_key, verifies the caller's token,
+// and re-signs the JWT with both claims set.
 type JWTClaims struct {
 	jwt.RegisteredClaims
 	CustomerID string `json:"customer_id,omitempty"`
