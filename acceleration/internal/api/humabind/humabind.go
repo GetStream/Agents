@@ -19,34 +19,34 @@ const ClientAccessibleExtension = "x-client-accessible"
 // Option adjusts the generated Huma operation for transport-specific settings.
 type Option func(*huma.Operation)
 
-// Register binds a controller onto api at method and path.
-func Register[Input, Output any](api huma.API, method, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
+// register binds a controller onto api at method and path.
+func register[Input, Output any](api huma.API, method, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
 	huma.Register(api, operation(method, path, c.Spec(), opts...), c.Handle)
 }
 
 // Get registers a GET controller.
 func Get[Input, Output any](api huma.API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
-	Register(api, http.MethodGet, path, c, opts...)
+	register(api, http.MethodGet, path, c, opts...)
 }
 
 // Post registers a POST controller.
 func Post[Input, Output any](api huma.API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
-	Register(api, http.MethodPost, path, c, opts...)
+	register(api, http.MethodPost, path, c, opts...)
 }
 
 // Put registers a PUT controller.
 func Put[Input, Output any](api huma.API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
-	Register(api, http.MethodPut, path, c, opts...)
+	register(api, http.MethodPut, path, c, opts...)
 }
 
 // Patch registers a PATCH controller.
 func Patch[Input, Output any](api huma.API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
-	Register(api, http.MethodPatch, path, c, opts...)
+	register(api, http.MethodPatch, path, c, opts...)
 }
 
 // Delete registers a DELETE controller.
 func Delete[Input, Output any](api huma.API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
-	Register(api, http.MethodDelete, path, c, opts...)
+	register(api, http.MethodDelete, path, c, opts...)
 }
 
 // ErrorResponse is a failure an operation describes in words of its own, answered in the
