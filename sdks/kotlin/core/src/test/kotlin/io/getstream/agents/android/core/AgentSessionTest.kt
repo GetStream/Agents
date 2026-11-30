@@ -37,6 +37,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -84,6 +85,18 @@ class AgentSessionTest {
         val created = router.requests.single { it.method == "POST" && it.path == "/v1/agents/sessions" }
         assertEquals(setOf("agent", "start_voice"), Json.parseToJsonElement(created.body).jsonObject.keys)
         voice.close()
+    }
+
+    @Test
+    fun `a voice session is on the call and watched whatever its options say`() = runBlocking {
+        val off = SessionOptions(startVoice = false, watch = false)
+
+        val voices = listOf(agents.voice(off), agents.agent("docs").voice(off))
+
+        val created = router.requests.filter { it.method == "POST" && it.path == "/v1/agents/sessions" }
+        assertEquals(listOf(true, true), created.map { Json.parseToJsonElement(it.body).jsonObject["start_voice"]?.jsonPrimitive?.boolean })
+        assertEquals(2, router.handshakes.size, "both are watched by the time they return, so their transcript and tools reach the app")
+        voices.forEach { it.close() }
     }
 
     @Test

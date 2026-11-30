@@ -97,13 +97,14 @@ public class StreamAgents(public val backend: Backend) : AutoCloseable {
 
     /**
      * Puts an agent on the session's own call, `agent:<session id>`, and follows it.
-     * [Sessions.create] with [SessionOptions.startVoice].
+     * [Sessions.create] with [SessionOptions.startVoice] and [SessionOptions.watch], which are
+     * always on, since the call and its transcript are what this is for.
      *
      * The agent joins as soon as this returns. Joining the same call from this device is what
      * [VoiceSession] is for; this only starts the agent and gives you the state.
      */
     public suspend fun voice(options: SessionOptions = SessionOptions()): AgentSession =
-        sessions.create(options.copy(startVoice = true))
+        sessions.create(options.copy(startVoice = true, watch = true))
 
     /**
      * Follows a session this caller already has open, without creating one.
@@ -190,7 +191,10 @@ public class Agent internal constructor(private val agents: StreamAgents, public
     public suspend fun chat(vararg tools: AgentTool): AgentSession =
         chat(SessionOptions(tools = tools.toList()))
 
-    /** Puts this agent on the session's own call and follows it. [Sessions.create] with voice. */
+    /**
+     * Puts this agent on the session's own call and follows it. [Sessions.create] with voice,
+     * watched whatever [SessionOptions.watch] says.
+     */
     public suspend fun voice(options: SessionOptions = SessionOptions()): AgentSession =
-        sessions.create(options.copy(startVoice = true))
+        sessions.create(options.copy(startVoice = true, watch = true))
 }

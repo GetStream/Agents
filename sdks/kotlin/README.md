@@ -134,7 +134,8 @@ stops what it is saying first rather than waiting for it to finish.
 
 `sessions.create` opens a conversation and watches it. `SessionOptions(startVoice = true)` puts
 the agent on the session's call as well; `agents.agent("docs").chat(...)` and `.voice(...)` are
-the same call with `startVoice` false and true. `SessionOptions(watch = false)` opens one with no
+the same call with `startVoice` false and true, and `.voice(...)` always watches, since the call's
+transcript and tools are what it is for. `SessionOptions(watch = false)` opens one with no
 socket and declares no tools: its turns go through `responses.create` and come back from
 `responses.items()`, and `say`, `interrupt`, `decide` and `addTools` throw
 `AgentsException.Configuration`. The router's row is `.session` either way.
