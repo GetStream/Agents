@@ -372,9 +372,6 @@ func (s *Server) reviewUseCase(ctx context.Context, request *reviewUseCaseReques
 		return nil, errNoDLC
 	}
 	body := request.Body
-	if body.Decision != dlc.Approve && strings.TrimSpace(body.Notes) == "" {
-		return nil, invalidRequest("say what is wrong in notes: the app reads them to fix it")
-	}
 	useCase, err := s.dlc.Review(ctx, request.Id, string(body.Decision), body.Notes, body.Reviewer)
 	if err != nil {
 		return nil, dlcError(err)
@@ -786,6 +783,14 @@ type ReviewUseCaseRequest struct {
 	Decision ReviewDecision `json:"decision"`
 	Notes    string         `json:"notes,omitempty" maxLength:"4096" doc:"What the app should change, or why it was rejected. Required unless approving."`
 	Reviewer string         `json:"reviewer,omitempty" maxLength:"255" doc:"Who decided, as the app's timeline shows it."`
+}
+
+// Resolve requires notes unless the use case is approved, since the app reads them to fix it.
+func (r *ReviewUseCaseRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if r.Decision != dlc.Approve {
+		return problems(blankProblem(prefix, "notes", r.Notes, "say what is wrong in notes: the app reads them to fix it"))
+	}
+	return nil
 }
 
 // OptOutChannel is what a recipient opted out of.

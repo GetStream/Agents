@@ -62,20 +62,31 @@ func (retiredPlugin) Schema(huma.Registry) *huma.Schema {
 	return &huma.Schema{OneOf: []*huma.Schema{{Type: huma.TypeString}, {Type: huma.TypeObject}}}
 }
 
-// retiredComplaint is the refusal of a save naming any plugin, plugin event or MCP server, or
-// nil. An empty list names nothing, so a client that sends one saves as before. The entries
-// of plugin_events and mcp_servers are objects, as they were: a non-object one is refused by
+// retiredProblems is the refusal of a save naming any plugin, plugin event or MCP server.
+// An empty list names nothing, so a client that sends one saves as before. The entries of
+// plugin_events and mcp_servers are objects, as they were: a non-object one is refused by
 // the schema.
-func retiredComplaint(plugins *[]retiredPlugin, events, servers *[]map[string]any) error {
-	switch {
-	case plugins != nil && len(*plugins) > 0:
-		return errPluginsRetired
-	case events != nil && len(*events) > 0:
-		return errPluginEventsRetired
-	case servers != nil && len(*servers) > 0:
-		return errMCPServersRetired
+func retiredProblems(prefix *huma.PathBuffer, plugins *[]retiredPlugin, events, servers *[]map[string]any) []*huma.ErrorDetail {
+	var found []*huma.ErrorDetail
+	if plugins != nil && len(*plugins) > 0 {
+		found = append(found, invalid(prefix, "plugins", errPluginsRetired.Message, nil))
 	}
-	return nil
+	if events != nil && len(*events) > 0 {
+		found = append(found, invalid(prefix, "plugin_events", errPluginEventsRetired.Message, nil))
+	}
+	if servers != nil && len(*servers) > 0 {
+		found = append(found, invalid(prefix, "mcp_servers", errMCPServersRetired.Message, nil))
+	}
+	return found
+}
+
+// Resolve refuses an agent config whose own fields break a rule no tag can say.
+func (r *AgentConfigRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
+	found := problems(retiredProblems(prefix, r.Plugins, r.PluginEvents, r.McpServers)...)
+	if message, ok := configComplaint(ctx.Context(), *r); !ok {
+		found = append(found, invalid(prefix, "", message, nil))
+	}
+	return found
 }
 
 // listAgentConfigs returns the calling customer's configs, newest first.
@@ -134,12 +145,6 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	}
 	if s.store == nil {
 		return nil, errNoConfigs
-	}
-	if message, ok := configComplaint(ctx, request.Body); !ok {
-		return nil, invalidRequest(message)
-	}
-	if err := retiredComplaint(request.Body.Plugins, request.Body.PluginEvents, request.Body.McpServers); err != nil {
-		return nil, err
 	}
 	if message, ok := s.residencyComplaint(request.Body.RoutingPolicy); !ok {
 		return nil, invalidRequest(message)
@@ -248,12 +253,6 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	}
 	if s.store == nil {
 		return nil, errNoConfigs
-	}
-	if message, ok := configComplaint(ctx, request.Body); !ok {
-		return nil, invalidRequest(message)
-	}
-	if err := retiredComplaint(request.Body.Plugins, request.Body.PluginEvents, request.Body.McpServers); err != nil {
-		return nil, err
 	}
 	if message, ok := s.residencyComplaint(request.Body.RoutingPolicy); !ok {
 		return nil, invalidRequest(message)

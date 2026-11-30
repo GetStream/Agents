@@ -77,9 +77,6 @@ func (s *Server) createVoice(ctx context.Context, request *createVoiceRequest) (
 	if s.voices == nil {
 		return nil, errNoVoices
 	}
-	if strings.TrimSpace(request.Body.Name) == "" {
-		return nil, invalidRequest("a voice needs a name")
-	}
 
 	voice, err := s.voices.Create(ctx, customerID, request.Body.Name, text(request.Body.Description))
 	if err != nil {
@@ -123,9 +120,6 @@ func (s *Server) updateVoice(ctx context.Context, request *updateVoiceRequest) (
 	}
 	if s.voices == nil {
 		return nil, errNoVoices
-	}
-	if strings.TrimSpace(request.Body.Name) == "" {
-		return nil, invalidRequest("a voice needs a name")
 	}
 
 	voice := store.Voice{
@@ -172,9 +166,6 @@ func (s *Server) addVoiceSample(ctx context.Context, request *addVoiceSampleRequ
 	}
 	if s.voices == nil {
 		return nil, errNoVoices
-	}
-	if len(request.Body.Audio) == 0 {
-		return nil, invalidRequest("a recording with no audio in it is not a recording")
 	}
 
 	sample := voices.Sample{
@@ -813,6 +804,11 @@ type VoiceRequest struct {
 	Name        string  `json:"name" doc:"What an agent config names the voice by, which is unique among the customer's own voices."`
 }
 
+// Resolve refuses a voice with no name.
+func (r *VoiceRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	return problems(blankProblem(prefix, "name", r.Name, "a voice needs a name"))
+}
+
 // VoiceSample is the VoiceSample schema.
 type VoiceSample struct {
 	Bytes       *int64    `json:"bytes,omitempty"`
@@ -829,4 +825,12 @@ type VoiceSampleRequest struct {
 	ContentType *string `json:"content_type,omitempty"`
 	Filename    *string `json:"filename,omitempty" doc:"What to call the file upstream. The extension is how a provider knows what it was given, so send one."`
 	Transcript  *string `json:"transcript,omitempty" doc:"What is said in the recording. Optional, and the providers that use one clone more faithfully with it."`
+}
+
+// Resolve refuses an empty recording.
+func (r *VoiceSampleRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if len(r.Audio) == 0 {
+		return problems(invalid(prefix, "audio", "a recording with no audio in it is not a recording", nil))
+	}
+	return nil
 }

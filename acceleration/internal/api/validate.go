@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -99,8 +100,13 @@ func sentServerSideFields(value reflect.Value, at string, sent []*huma.ErrorDeta
 		}
 	case reflect.Map:
 		if value.Type().Key().Kind() == reflect.String {
+			keys := make([]string, 0, value.Len())
 			for _, key := range value.MapKeys() {
-				sent = sentServerSideFields(value.MapIndex(key), at+"["+key.String()+"]", sent)
+				keys = append(keys, key.String())
+			}
+			slices.Sort(keys)
+			for _, key := range keys {
+				sent = sentServerSideFields(value.MapIndex(reflect.ValueOf(key)), at+"["+key+"]", sent)
 			}
 		}
 	case reflect.Struct:

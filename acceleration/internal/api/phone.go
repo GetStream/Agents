@@ -381,9 +381,6 @@ func (s *Server) placePhoneCall(ctx context.Context, request *placePhoneCallRequ
 	}
 
 	tags := phoneTags(request.Body.Tags)
-	if err := tags.Validate(); err != nil {
-		return nil, invalidRequest(err.Error())
-	}
 
 	call := phone.CallRequest{
 		Owner:         routing.Owner{CustomerID: customerID, Attribution: routing.AttributionFrom(ctx), Tags: tags},
@@ -392,10 +389,7 @@ func (s *Server) placePhoneCall(ctx context.Context, request *placePhoneCallRequ
 		DetectMachine: value(request.Body.DetectVoicemail),
 	}
 	if request.Body.SessionId != nil {
-		held, ok := conversation.SessionID(*request.Body.SessionId)
-		if !ok {
-			return nil, invalidRequest("session_id must be up to 64 letters, digits, - and _")
-		}
+		held, _ := conversation.SessionID(*request.Body.SessionId)
 		theirs, err := s.anotherCustomersSession(ctx, customerID, held)
 		if err != nil {
 			return nil, err
@@ -409,9 +403,6 @@ func (s *Server) placePhoneCall(ctx context.Context, request *placePhoneCallRequ
 		}
 	}
 	if request.Body.RingTimeoutSeconds != nil {
-		if *request.Body.RingTimeoutSeconds < 0 {
-			return nil, invalidRequest("a call cannot ring for less than no time")
-		}
 		call.RingTimeout = time.Duration(*request.Body.RingTimeoutSeconds) * time.Second
 	}
 	if request.Body.InitialDigits != nil {
@@ -421,10 +412,6 @@ func (s *Server) placePhoneCall(ctx context.Context, request *placePhoneCallRequ
 		call.Headers = *request.Body.Headers
 	}
 	if request.Body.Custom != nil {
-		// The call hook hands a call naming a number to the agent of whoever holds it.
-		if _, named := (*request.Body.Custom)[phone.NumberKey]; named {
-			return nil, invalidRequest("custom cannot set " + phone.NumberKey)
-		}
 		call.Custom = *request.Body.Custom
 	}
 
@@ -1658,6 +1645,26 @@ type PlaceCallRequest struct {
 func (*PlaceCallRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	schema.Properties["ring_timeout_seconds"].Format = ""
 	return schema
+}
+
+// Resolve checks tags, session_id format, ring_timeout_seconds and reserved custom keys.
+func (r *PlaceCallRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	var sessionID, ringTimeout, custom *huma.ErrorDetail
+	if r.SessionId != nil {
+		if _, ok := conversation.SessionID(*r.SessionId); !ok {
+			sessionID = invalid(prefix, "session_id", "session_id must be up to 64 letters, digits, - and _", nil)
+		}
+	}
+	if r.RingTimeoutSeconds != nil && *r.RingTimeoutSeconds < 0 {
+		ringTimeout = invalid(prefix, "ring_timeout_seconds", "a call cannot ring for less than no time", *r.RingTimeoutSeconds)
+	}
+	if r.Custom != nil {
+		// The call hook hands a call naming a number to the agent of whoever holds it.
+		if _, named := (*r.Custom)[phone.NumberKey]; named {
+			custom = invalid(prefix, "custom", "custom cannot set "+phone.NumberKey, nil)
+		}
+	}
+	return problems(tagsProblem(prefix, r.Tags), sessionID, ringTimeout, custom)
 }
 
 // PlacedCall is the PlacedCall schema.

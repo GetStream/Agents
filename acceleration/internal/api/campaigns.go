@@ -98,9 +98,6 @@ func (s *Server) createCampaign(ctx context.Context, request *createCampaignRequ
 	}
 	body := request.Body
 	name := strings.TrimSpace(value(body.Name))
-	if name == "" {
-		return nil, invalidRequest("a campaign needs a name")
-	}
 	if from := value(body.FromNumber); from != "" {
 		if err := s.holdsNumber(ctx, customerID, from); err != nil {
 			return nil, err
@@ -139,9 +136,6 @@ func (s *Server) createCampaign(ctx context.Context, request *createCampaignRequ
 	}
 	if body.Tags != nil {
 		created.Tags = *body.Tags
-	}
-	if err := routing.Tags(created.Tags).Validate(); err != nil {
-		return nil, invalidRequest(err.Error())
 	}
 	if err := s.store.Campaigns.Insert(ctx, &created); err != nil {
 		return nil, err
@@ -364,9 +358,6 @@ func (s *Server) updateCampaign(ctx context.Context, request *updateCampaignRequ
 	}
 	if body.Name != nil {
 		name := strings.TrimSpace(*body.Name)
-		if name == "" {
-			return nil, invalidRequest("a campaign needs a name")
-		}
 		changes.Name = &name
 	}
 	// A launched campaign rings from its number: one it cannot call from refuses every call,
@@ -393,9 +384,6 @@ func (s *Server) updateCampaign(ctx context.Context, request *updateCampaignRequ
 		return nil, err
 	}
 	if body.Tags != nil {
-		if err := routing.Tags(*body.Tags).Validate(); err != nil {
-			return nil, invalidRequest(err.Error())
-		}
 		changes.Tags = *body.Tags
 	}
 
@@ -808,6 +796,11 @@ type createCampaignRequest struct {
 	Body CampaignRequest
 }
 
+// Resolve requires a non-blank name when creating a campaign.
+func (r *createCampaignRequest) Resolve(_ huma.Context) []error {
+	return problems(blankProblem(&huma.PathBuffer{}, "body.name", value(r.Body.Name), "a campaign needs a name"))
+}
+
 type campaignRequest struct {
 	Id string `path:"id" doc:"The resource, as returned when it was created."`
 }
@@ -1028,6 +1021,18 @@ type CampaignRequest struct {
 func (*CampaignRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	schema.Properties["concurrency"].Format = ""
 	return schema
+}
+
+// Resolve checks a non-blank name when sent, calling_hours and tags.
+func (r *CampaignRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	var name, hours *huma.ErrorDetail
+	if r.Name != nil {
+		name = blankProblem(prefix, "name", *r.Name, "a campaign needs a name")
+	}
+	if _, err := callingHoursOf(r.CallingHours); err != nil {
+		hours = invalid(prefix, "calling_hours", err.Error(), nil)
+	}
+	return problems(name, hours, tagsProblem(prefix, r.Tags))
 }
 
 // CampaignPage is one page of a customer's campaigns.

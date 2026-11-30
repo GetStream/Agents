@@ -324,7 +324,9 @@ func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (AP
 	if failure, refused := refuseServerSideFields(ctx, &request); refused {
 		return failure, true
 	}
-	if problems := request.problems(ctx, &huma.PathBuffer{}); len(problems) > 0 {
+	var prefix huma.PathBuffer
+	prefix.Push("body")
+	if problems := request.problems(ctx, &prefix); len(problems) > 0 {
 		return validationRefusal(problems), true
 	}
 	return APIError{}, false
