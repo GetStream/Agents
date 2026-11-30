@@ -104,13 +104,18 @@ public struct TurnMessage: Sendable, Hashable, Identifiable {
                 fields["duration_ms"] = round.duration.map(Self.milliseconds)
                 steps.append(Step(type: "ai_reasoning", fields: fields))
             case .toolCall(let call):
-                // As the router keeps a call's step in Chat: its title, where it is, how long it
-                // took once it ended, and why it failed or was declined.
+                // As the router keeps a call's step in Chat (conversation/parts.go): the title its
+                // tool was declared with, where it is, how it is going while it runs, how long it
+                // took once it ended, and what a declined one shows.
                 var fields: [String: RawJSON] = [
                     "id": .string(call.id), "name": .string(call.tool), "status": .string(Self.status(of: call)),
-                    "display_title": .string(call.title),
                 ]
-                if !call.error.isEmpty {
+                if !call.displayTitle.isEmpty {
+                    fields["display_title"] = .string(call.displayTitle)
+                }
+                if !call.status.isFinished, !call.progress.isEmpty {
+                    fields["summary"] = .string(call.progress)
+                } else if call.status == .cancelled, call.rejectedAt != nil, !call.error.isEmpty {
                     fields["summary"] = .string(call.error)
                 }
                 if call.status.isFinished {

@@ -131,6 +131,33 @@ private func searched() throws -> Conversation {
         #expect(after["approval"] == nil)
     }
 
+    /// A call's step is written as the router keeps one in Chat: the title its tool was declared
+    /// with and none otherwise, how it is going while it runs, nothing once it ran, and what a
+    /// declined one shows.
+    @Test func aCallsStepCarriesWhatAKeptOneWould() throws {
+        func step(_ frames: [String]) throws -> [String: RawJSON] {
+            var conversation = Conversation()
+            conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+            for frame in frames { conversation.apply(try event(frame)) }
+            let reply = try #require(TurnMessage.messages(of: conversation, userID: "jlahey", isConnected: true).last)
+            return try fields(try #require(reply.steps.first))
+        }
+        let running = try step([#"{"type":"tool_call.progress","tool_call_id":"c1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":900,"progress":"Reading 3 pages"}"#])
+        let ran = try step([#"{"type":"tool_call.finished","tool_call_id":"c1","tool":"search","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":1200,"display_title":"Searching the web","progress":"Reading 3 pages"}"#])
+        let declined = try step([#"{"type":"tool_call.finished","tool_call_id":"c1","tool":"add_reminder","turn_id":"t1","status":"cancelled","started_at":"2026-11-19T10:00:03Z","duration_ms":30000,"rejected_at":"2026-11-19T10:00:33Z","error":"Not allowed in time"}"#])
+
+        #expect(running["status"] == .string("running"))
+        #expect(running["display_title"] == nil, "no title was declared, so Stream's view names the tool")
+        #expect(running["summary"] == .string("Reading 3 pages"))
+        #expect(running["duration_ms"] == nil)
+        #expect(ran["status"] == .string("completed"))
+        #expect(ran["display_title"] == .string("Searching the web"))
+        #expect(ran["summary"] == nil, "a server call that ran keeps no progress")
+        #expect(ran["duration_ms"] == .number(1200))
+        #expect(declined["status"] == .string("cancelled"))
+        #expect(declined["summary"] == .string("Not allowed in time"))
+    }
+
     @Test func aRepliesUIIsItsLatestTurnsAsAKeptReplyHoldsIt() throws {
         var conversation = Conversation()
         conversation.apply(try event(#"{"type":"responding","turn_id":"t1","prompt":"Plan Ohrid"}"#))

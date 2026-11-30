@@ -183,7 +183,9 @@ public struct Conversation: Sendable, Hashable {
             // sends `tool_started`, `tool_updated` and `tool_ran` beside them, which are left
             // alone so that no call is shown twice.
             guard let call = event.toolCallState else { return }
-            amend(call.turnID, startingAt: now) { $0.track(call, at: now) }
+            // Only a call's first frame starts a turn this never saw begin, as any other event
+            // that begins something does; a later one for such a turn is left alone.
+            amend(call.turnID, startingAt: event.kind == .toolCallStarted ? now : nil) { $0.track(call, at: now) }
 
         case .uiDelta:
             let delta = event.string("delta")

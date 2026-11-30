@@ -534,21 +534,29 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.turns.map(\.text) == ["Two meetings today."])
     }
 
+    /// A call's later frames for a turn this never saw begin, as when it started watching
+    /// partway through, start no empty turn of their own.
+    @Test func aCallsLaterFramesForATurnNeverSeenStartNoTurn() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"tool_call.progress","tool_call_id":"c1","tool":"search","turn_id":"t0","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":900,"progress":"Reading 3 pages"}"#))
+        conversation.apply(try event(#"{"type":"tool_call.finished","tool_call_id":"c1","tool":"search","turn_id":"t0","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":1200}"#))
+
+        #expect(conversation.turns.isEmpty)
+    }
+
     @Test func aToolCallWhoseIDIsARoundOfThinkingsIsKeptAndEachCallOnce() throws {
         var conversation = Conversation()
 
         conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
         conversation.apply(try event(#"{"type":"reasoning_delta","turn_id":"t1","text":"The weather tool knows."}"#))
-        for _ in 0..<2 {
-            conversation.apply(
-                try event(
-                    #"{"type":"tool_call.started","tool_call_id":"r1","tool":"get_weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0}"#
-                ))
+        for frame in [
+            #"{"type":"tool_call.started","tool_call_id":"r1","tool":"get_weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0}"#,
+            #"{"type":"tool_call.progress","tool_call_id":"r1","tool":"get_weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":200,"progress":"Checking Lisbon"}"#,
+            #"{"type":"tool_call.finished","tool_call_id":"r1","tool":"get_weather","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":400,"progress":"Checking Lisbon"}"#,
+        ] {
+            conversation.apply(try event(frame))
         }
-        conversation.apply(
-            try event(
-                #"{"type":"tool_call.finished","tool_call_id":"r1","tool":"get_weather","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":400}"#
-            ))
 
         let steps = try #require(conversation.turns.first).steps
         guard steps.count == 2, case .reasoning(let round) = steps[0], case .toolCall(let call) = steps[1] else {
