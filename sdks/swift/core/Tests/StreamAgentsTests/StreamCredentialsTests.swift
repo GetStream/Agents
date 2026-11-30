@@ -176,6 +176,56 @@ import Testing
         #expect(await opened.count == 2)
     }
 
+    @Test func signingOutDisconnectsWhatWasBuilt() async throws {
+        let disconnected = Tally()
+        let backend = signedIn("john")
+        _ = try await backend.shared(
+            "chat", open: { Peer($0.user.id) }, disconnect: { _ in _ = await disconnected.add() })
+
+        StreamAgents(backend: backend).clearUser()
+
+        try await waitUntil { await disconnected.count == 1 }
+    }
+
+    /// The last user's client is disconnected, and only then is the next one's opened, so two
+    /// clients of a kind are never connected at once, as Stream Video warns against.
+    @Test func anotherUsersClientOpensOnceTheLastUsersIsDisconnected() async throws {
+        let connections = Connections()
+        let backend = signedIn("john")
+        let open: @Sendable (StreamCredentials) async throws -> Peer = { credentials in
+            await connections.open(credentials.user.id)
+            return Peer(credentials.user.id)
+        }
+        let disconnect: @Sendable (Peer) async -> Void = { peer in
+            // A Stream client says goodbye over the network before it is disconnected.
+            try? await Task.sleep(for: .milliseconds(50))
+            await connections.close(peer.user)
+        }
+        _ = try await backend.shared("video", open: open, disconnect: disconnect)
+
+        backend.setUser(User(id: "jane"), token: "token-for-jane")
+        let jane = try await backend.shared("video", open: open, disconnect: disconnect)
+
+        #expect(jane.user == "jane")
+        #expect(await connections.overlapped == false, "jane's client opened while john's was connected")
+        #expect(await connections.users == ["jane"])
+    }
+
+    @Test func aNewTokenForTheSameUserKeepsTheirClients() async throws {
+        let disconnected = Tally()
+        let backend = signedIn("john")
+        let open: @Sendable (StreamCredentials) async throws -> Peer = { Peer($0.user.id) }
+        let disconnect: @Sendable (Peer) async -> Void = { _ in _ = await disconnected.add() }
+
+        let first = try await backend.shared("chat", open: open, disconnect: disconnect)
+        backend.setUser(User(id: "john"), token: "another-token")
+        let second = try await backend.shared("chat", open: open, disconnect: disconnect)
+        await StreamAgents(backend: backend).disconnect()
+
+        #expect(first === second)
+        #expect(await disconnected.count == 1, "only disconnect() let it go")
+    }
+
     private func signedIn(_ user: String) -> Backend {
         let backend = Backend(apiKey: "key")
         backend.setUser(User(id: user), token: "token-for-\(user)")
@@ -199,6 +249,21 @@ private actor Tally {
     func add() -> Int {
         count += 1
         return count
+    }
+}
+
+/// Who has a client connected, and whether one was ever opened while another was.
+private actor Connections {
+    private(set) var users: Set<String> = []
+    private(set) var overlapped = false
+
+    func open(_ user: String) {
+        if !users.isEmpty { overlapped = true }
+        users.insert(user)
+    }
+
+    func close(_ user: String) {
+        users.remove(user)
     }
 }
 
