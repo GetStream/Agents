@@ -86,11 +86,12 @@ public final class VoiceSession: ObservableObject {
     }
 
     /// Starts an agent on a new session's own call, configured in full: its title, where a
-    /// sign-in goes back to, whether it is incognito, what it remembers. `startVoice` is always
-    /// on, since the call is what this is for.
+    /// sign-in goes back to, whether it is incognito, what it remembers. `startVoice` and
+    /// `watch` are always on, since the call and its transcript are what this is for.
     public static func start(agents: StreamAgents, _ options: SessionOptions) async throws -> VoiceSession {
         var options = options
         options.startVoice = true
+        options.watch = true
         let session = try await agents.sessions.create(options)
         return VoiceSession(agents: agents, session: session, createdLocally: true)
     }

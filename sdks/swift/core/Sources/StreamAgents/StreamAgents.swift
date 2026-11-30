@@ -208,7 +208,7 @@ public struct StreamAgents: Sendable {
     public func chat(_ options: SessionOptions) async throws -> AgentSession {
         var options = options
         options.startVoice = false
-        return try await open(options, start: true)
+        return try await sessions.create(options)
     }
 
     /// Opens a session, and with `start` watches it before returning. One whose socket cannot

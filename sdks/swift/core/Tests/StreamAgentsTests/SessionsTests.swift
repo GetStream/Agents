@@ -285,21 +285,24 @@ import os
         #expect(stopped.path == "/v1/agents/sessions/s1/stop")
     }
 
-    /// `chat` opens as `sessions.create` does: held in writing, and watched by the time it
-    /// returns, so its tools are answered without anybody starting it.
+    /// `chat` opens as `sessions.create` does: held in writing whatever `startVoice` says, and
+    /// watched by the time it returns, so its tools are answered without anybody starting it.
     @MainActor
     @Test func aChatIsWatchedWhenItReturnsAndAnswersItsTools() async throws {
         let server = try RouterServer()
         defer { server.listener.cancel() }
         let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        var options = SessionOptions(agent: "myagent", tools: [Self.lookup])
+        options.startVoice = true
 
-        let session = try await agents.chat(agent: "myagent", tools: [Self.lookup])
+        let session = try await agents.chat(options)
         defer { Task { await session.close() } }
 
         #expect(session.isConnected)
         var requests = server.requests.makeAsyncIterator()
         let created = try #require(try await requests.next())
-        #expect(created.body["start_voice"] == nil)
+        #expect(created.path == "/v1/agents/sessions")
+        #expect(created.body["start_voice"] == nil, "a chat is held in writing")
         let answer = try JSONDecoder().decode(
             [String: RawJSON].self, from: try #require(try await server.commands.first { @Sendable _ in true }))
         #expect(answer["tool_call_id"] == .string("c1"))
@@ -322,6 +325,7 @@ import os
         options.returnURL = URL(string: "com.example.app:/connected")
         options.memory = SessionOptions.Memory()
         options.startVoice = false
+        options.watch = false
 
         let voice =
             throughAgents
@@ -339,6 +343,36 @@ import os
         #expect(created.body["return_url"] == .string("com.example.app:/connected"))
         #expect(created.body["memory"]?["user_id"] == .string("jlahey"))
         #expect(created.body["tools"]?.arrayValue?.first?["name"] == .string("local_lookup"))
+    }
+
+    /// A chat or a voice session whose socket is refused is stopped and throws, as one from
+    /// `sessions.create` is, rather than returning a session nobody is watching.
+    @MainActor
+    @Test(arguments: [true, false])
+    func aSessionOpenedIntoARefusedSocketIsStoppedAndThrows(asVoice: Bool) async throws {
+        let server = try RouterServer(upgrades: [.refuse(401)])
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+
+        let refusal = await #expect(throws: AgentsError.self) {
+            if asVoice {
+                _ = try await agents.voice(agent: "myagent")
+            } else {
+                _ = try await agents.chat(agent: "myagent")
+            }
+        }
+
+        guard case .http(let refused)? = refusal else {
+            Issue.record("\(String(describing: refusal)) is not the refusal")
+            return
+        }
+        #expect(refused.status == 401)
+        var requests = server.requests.makeAsyncIterator()
+        #expect(try await requests.next()?.path == "/v1/agents/sessions")
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
+        let stopped = try #require(try await requests.next())
+        #expect(stopped.method == "POST")
+        #expect(stopped.path == "/v1/agents/sessions/s1/stop")
     }
 
     /// The session `s1` as the router opened it, held in writing.

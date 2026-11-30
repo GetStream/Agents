@@ -1,3 +1,0 @@
-Swift's `agents.chat` and `agents.voice` now open as `sessions.create` does, watched by the time they return (they used to wait for `start()`), and `agents.voice` returns a `VoiceSession`, the same as `VoiceSession.start`, rather than the `AgentSession` inside one. `VoiceSession.start(agents:_:)` takes `SessionOptions`, so a voice session can set its title, `returnURL`, `incognito` and `memory` too.
-
-Kotlin's and Dart's `chat` already open as `sessions.create` does. Their `voice` still returns an `AgentSession` (`StreamAgents.kt`, `stream_agents.dart`), so an app has to wrap it to join the call: return the voice session there too, and check that their `VoiceSession.start` takes the full options.
