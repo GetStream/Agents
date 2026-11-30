@@ -1564,28 +1564,6 @@ void main() {
       expect(router.last('GET /v1/agents/sessions/s1').header('Authorization'), 'Bearer newer');
     });
 
-    test('a renewal answered after the guest was forgotten does not bring them back', () async {
-      final answered = Completer<void>();
-      router
-        ..answer(
-          'POST /v1/agents/guests',
-          Answer(201, {...guest('guest-1', token: 'new'), 'refresh_secret': 's2'}),
-        )
-        ..hold('POST /v1/agents/guests', answered.future);
-      final store = MemoryGuestStore();
-      await store.write(
-        '{"id":"guest-1","token":"old","refresh_secret":"s1","expires_at":"2020-01-01T00:00:00Z"}',
-      );
-
-      final renewing = agents.guestUser(store: store);
-      await until(() => router.arrived.isNotEmpty);
-      await agents.forgetGuest(store);
-      answered.complete();
-      await renewing;
-
-      expect(await store.read(), isNull);
-    });
-
     test('a renewal the router refused is tried again with the same secret', () async {
       router
         ..answerInTurn('POST /v1/agents/guests', [

@@ -201,9 +201,7 @@ which), throwing a `StateError` when the renewal answers with somebody new. Whil
 guest from a store, a guest mint goes anonymously (`Backend.anonymous`): the secret is the proof.
 A guest from no store keeps its token. `Backend` owns the HTTP client (`Backend(httpClient:)`,
 closed by `close()` when the SDK made it) and mints guests itself (`Backend.guest`), which
-`StreamAgents.guestUser` delegates to. A renewal is written back to the store only while it
-still holds the secret spent, so one answered after `forgetGuest` or a fresh guest does not bring
-the previous person back.
+`StreamAgents.guestUser` delegates to.
 
 ## Views
 

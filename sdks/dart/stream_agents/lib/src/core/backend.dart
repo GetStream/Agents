@@ -438,12 +438,7 @@ final class Backend {
     final answer = secret == null ? await mint() : await guests.renewing(secret, mint);
     final minted = guestOf(answer);
     if (store != null) {
-      // A renewal is written back only over the guest it renewed: one answered after the store
-      // was cleared, or given a fresh guest, would bring the previous person back on the next
-      // launch.
-      if (secret == null || (await readGuest(store))?.refreshSecret == secret) {
-        await writeGuest(store, minted, refreshSecret: answer.refreshSecret);
-      }
+      await writeGuest(store, minted, refreshSecret: answer.refreshSecret);
       guests.remember(store, minted.id);
     }
     return minted;
