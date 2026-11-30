@@ -66,8 +66,9 @@ internal class SessionSocket(
                 connect()
             } catch (e: AgentsException.Http) {
                 // Refused for its token, the likeliest reason being that it expired: dialled once
-                // more with a fresh one, as a request is. A second refusal is not the token's age.
-                if (e.status != 401 || !backend.expireToken()) throw e
+                // more with a fresh one, as a request is. A second refusal is not the token's age,
+                // and a socket closed meanwhile is not dialled again.
+                if (e.status != 401 || phase.get() == Phase.Closed || !backend.expireToken()) throw e
                 connect()
             }
         } catch (e: Throwable) {
