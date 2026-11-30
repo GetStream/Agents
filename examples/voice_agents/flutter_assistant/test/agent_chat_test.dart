@@ -262,6 +262,57 @@ void main() {
       expect(conversation.status, AIConversationStatus.submitted);
     });
 
+    test('a conversation from the list shows what was said in it while its socket opens', () async {
+      final socketOpens = Completer<void>();
+      sessions
+        ..history = [_question('q0'), _agentReply(id: 'r0', text: 'Earlier')]
+        ..holdSockets(socketOpens.future);
+      final chat = closing(AgentChat('s1', sessions: sessions));
+      final conversation = conversationOf(chat);
+      expect(chat.isReading.value, isTrue);
+
+      final opening = chat.open();
+      await until(() => conversation.messages.length == 2);
+
+      expect(chat.isReading.value, isFalse);
+      expect(chat.takesQuestions, isFalse);
+      socketOpens.complete();
+      await opening;
+      expect(chat.session!.isConnected, isTrue);
+      expect(chat.takesQuestions, isTrue);
+    });
+
+    test(
+      'a conversation from the list whose socket is refused keeps what was said in it shown',
+      () async {
+        sessions
+          ..history = [_question('q0'), _agentReply(id: 'r0', text: 'Earlier')]
+          ..refuseSockets = true;
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        final conversation = conversationOf(chat);
+
+        await expectLater(chat.open(), throwsA(isA<AgentsException>()));
+
+        expect(conversation.messages.map((message) => message.id), ['q0', 'r0']);
+        expect(chat.isReading.value, isFalse);
+        expect(chat.takesQuestions, isFalse);
+
+        sessions.refuseSockets = false;
+        final session = await chat.open();
+        expect(session.isConnected, isTrue);
+        expect(chat.takesQuestions, isTrue);
+        // Left running for whoever else follows it, as one that could not be attached is: after
+        // the round trips of opening again, a stop would have arrived.
+        expect(sessions.routes, isNot(contains('POST /v1/agents/sessions/s1/stop')));
+      },
+    );
+
+    test('a new conversation is not read: it greets at once', () {
+      final chat = closing(AgentChat(null, sessions: sessions));
+
+      expect(chat.isReading.value, isFalse);
+    });
+
     test('a new conversation takes questions at once', () {
       final chat = closing(AgentChat(null, sessions: sessions));
 
@@ -647,6 +698,20 @@ void main() {
         await call(chat, 'T4', 'Harbor Window');
 
         expect(sessions.routes.where((r) => r == tools), hasLength(1));
+      });
+
+      test('a card shown while its conversation opens brings its tool once it is open', () async {
+        final socketOpens = Completer<void>();
+        sessions.holdSockets(socketOpens.future);
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        final opening = chat.open();
+        await until(() => sessions.opened != null);
+
+        chat.offer('m1', tables);
+        socketOpens.complete();
+        await opening;
+
+        await until(() => sessions.routes.contains(tools));
       });
 
       test('brings no tool for a card with no free table', () async {

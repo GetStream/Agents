@@ -23,16 +23,15 @@ class AgentSessions {
   const AgentSessions();
 
   /// Carries on the conversation [sessionId], or starts a session for a new one.
+  ///
+  /// One carried on comes back before its socket opens, which [AgentSession.start] does: the
+  /// router carries an ended conversation on first, which takes seconds, and its channel is
+  /// read meanwhile.
   Future<AgentSession> start(String? sessionId) => sessionId != null
-      ? Assistant.agents.attach(sessionId, tools: Assistant.tools)
+      ? Assistant.agents.attach(sessionId, tools: Assistant.tools, start: false)
       : Assistant.agents
             .agent(Assistant.agentName)
-            .chat(
-              SessionOptions(
-                tools: Assistant.tools,
-                returnUrl: Assistant.returnUrl,
-              ),
-            );
+            .chat(SessionOptions(tools: Assistant.tools, returnUrl: Assistant.returnUrl));
 
   /// The channel [session] is kept in, watched with its latest [pageSize] messages.
   Future<stream.Channel> channel(AgentSession session, {required int pageSize}) async {
@@ -74,6 +73,12 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   /// The session, once the conversation has one.
   AgentSession? get session => _session;
   AgentSession? _session;
+
+  /// Whether a carried-on conversation's messages are still being read, so the screen waits
+  /// for them rather than greeting a new conversation. It is false once they are told to the
+  /// conversation, and once they could not be read.
+  ValueListenable<bool> get isReading => _isReading;
+  late final _isReading = ValueNotifier(sessionId != null);
 
   /// The session once something was asked in it or said on its call, which a new conversation
   /// joins the list with. Null until then.
@@ -232,22 +237,39 @@ class AgentChat with AIConversationTransport<AgentMessage> {
 
   /// Carries on the conversation's session, or starts one for a new conversation, and opens
   /// its channel.
+  ///
+  /// A carried-on conversation shows from its channel while its socket opens, which takes
+  /// seconds while the router carries an ended one on. If the socket cannot open, what it said
+  /// stays shown, the session is left running as one that could not be attached is, and opening
+  /// again attaches again.
   Future<AgentSession> _start() async {
-    AgentSession? session;
     try {
-      session = await _sessions.start(sessionId);
-      final channel = await _sessions.channel(session, pageSize: _pageSize);
+      final session = await _sessions.start(sessionId);
+      final watching = sessionId != null ? session.start() : null;
+      final stream.Channel channel;
+      try {
+        channel = await _sessions.channel(session, pageSize: _pageSize);
+      } on Object {
+        // A session that opened but whose channel did not is let go of, and a new one deleted,
+        // so asking again does not leave another socket open and another conversation listed.
+        watching?.ignore();
+        unawaited(_discard(session));
+        rethrow;
+      }
       _channel = channel;
       _hasOlderMessages = (channel.state?.messages.length ?? 0) >= _pageSize;
+      _publish();
+      _isReading.value = false;
+      await watching;
       _follow(session, channel);
       _session = session;
       _publish();
+      // A card shown while the socket opened brings its tool now.
+      _updateTool();
       return session;
-    } on Object {
-      // A session that opened but whose channel did not is let go of, and a new one deleted,
-      // so asking again does not leave another socket open and another conversation listed.
-      if (session != null) unawaited(_discard(session));
-      rethrow;
+    } finally {
+      // Also when it could not be opened, so the screen says why rather than waiting.
+      _isReading.value = false;
     }
   }
 
@@ -688,6 +710,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
     ui.dispose();
     _reservations.dispose();
     _usedSessionId.dispose();
+    _isReading.dispose();
     _sessionFailure.dispose();
     _failure.dispose();
   }
