@@ -195,7 +195,7 @@ void main() {
       expect(askedToClose || stopped, isTrue);
     });
 
-    test('says it is joining while it is, and over once it has left', () async {
+    test('leaving while a join is under way wins: nothing is joined or failed', () async {
       final asked = Completer<void>();
       final token = Completer<String>();
       final keyed = StreamAgents(
@@ -211,14 +211,12 @@ void main() {
       final voice = await VoiceSession.attach(keyed, 'voice-1');
 
       final joining = voice.join();
-      expect(voice.state.value.isJoining, isTrue);
       await asked.future;
       await voice.leave();
       token.completeError(const HttpException('backend unavailable'));
       await joining;
 
-      expect(voice.state.value.isJoining, isFalse);
-      expect(voice.state.value.isEnded, isTrue);
+      expect(voice.state.value.isJoined, isFalse);
       expect(voice.state.value.failure, isNull);
       keyed.close();
     });
@@ -237,7 +235,6 @@ void main() {
       await voice.join();
 
       expect(voice.state.value.failure, isNull);
-      expect(voice.state.value.isJoining, isFalse);
       keyed.close();
     });
 

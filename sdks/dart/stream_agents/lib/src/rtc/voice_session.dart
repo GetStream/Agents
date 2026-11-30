@@ -22,28 +22,15 @@ extension VideoClients on StreamAgents {
   }
 }
 
-/// Where a spoken conversation is: joining, joined or over, microphone, camera, and why it
+/// Where a spoken conversation is: the call this device is on, microphone, camera, and why it
 /// failed.
 final class VoiceState {
-  const VoiceState({
-    this.call,
-    this.isMuted = false,
-    this.isCameraEnabled = false,
-    this.isJoining = false,
-    this.isEnded = false,
-    this.failure,
-  });
+  const VoiceState({this.call, this.isMuted = false, this.isCameraEnabled = false, this.failure});
 
   /// The Stream call this device is on, once it has joined.
   final video.Call? call;
   final bool isMuted;
   final bool isCameraEnabled;
-
-  /// True while [VoiceSession.join] is under way.
-  final bool isJoining;
-
-  /// True once this device has left or hung up; the voice session joins nothing after that.
-  final bool isEnded;
 
   /// Why the last join or change failed, or null once one has worked. Kept rather than
   /// thrown, since joining is usually started from a widget where there is nobody to throw to.
@@ -55,14 +42,11 @@ final class VoiceState {
     video.Call? call,
     bool? isMuted,
     bool? isCameraEnabled,
-    bool? isJoining,
     Object? failure = _keep,
   }) => VoiceState(
     call: call ?? this.call,
     isMuted: isMuted ?? this.isMuted,
     isCameraEnabled: isCameraEnabled ?? this.isCameraEnabled,
-    isJoining: isJoining ?? this.isJoining,
-    isEnded: isEnded,
     failure: identical(failure, _keep) ? this.failure : failure,
   );
 }
@@ -124,8 +108,12 @@ final class VoiceSession {
   final bool _createdLocally;
   final _state = LiveValueController(const VoiceState());
 
-  /// Counts leaving, so a join that finishes after it leaves the call it joined.
+  /// Counts leaving, so a join that finishes after it leaves the call it joined. Once it is
+  /// more than zero, this device has left or hung up, and the voice session joins nothing.
   int _left = 0;
+
+  /// True while [join] is under way, so a second join returns at once.
+  bool _joining = false;
   late final _shots = CameraShots(_shot, cameraJpeg);
 
   LiveValue<VoiceState> get state => _state;
@@ -147,11 +135,11 @@ final class VoiceSession {
   /// Leaving while it is under way wins: the call it joined is left again.
   Future<void> join({bool camera = false}) async {
     final state = _state.value;
-    if (state.isJoining || state.isJoined || state.isEnded) {
+    if (_joining || state.isJoined || _left > 0) {
       return;
     }
     final left = _left;
-    _state.value = state._with(isJoining: true);
+    _joining = true;
     try {
       final joined = (await _client()).makeCall(
         callType: video.StreamCallType.fromString(session.session.callType),
@@ -179,14 +167,13 @@ final class VoiceSession {
         return;
       }
       if (result case video.Failure(:final error)) {
-        _state.value = _state.value._with(isJoining: false, failure: CallFailure(error.message));
+        _state.value = _state.value._with(failure: CallFailure(error.message));
         return;
       }
       _state.value = _state.value._with(
         call: joined,
         isMuted: false,
         isCameraEnabled: camera,
-        isJoining: false,
         failure: null,
       );
       if (camera) {
@@ -194,12 +181,10 @@ final class VoiceSession {
       }
     } on Exception catch (error) {
       if (left == _left) {
-        _state.value = _state.value._with(isJoining: false, failure: error);
+        _state.value = _state.value._with(failure: error);
       }
     } finally {
-      if (left == _left && _state.value.isJoining) {
-        _state.value = _state.value._with(isJoining: false);
-      }
+      _joining = false;
     }
   }
 
@@ -263,7 +248,7 @@ final class VoiceSession {
     _left++;
     _stopLooking();
     final call = this.call;
-    _state.value = VoiceState(isEnded: true, failure: _state.value.failure);
+    _state.value = VoiceState(failure: _state.value.failure);
     if (call != null) {
       await call.leave();
     }

@@ -149,10 +149,7 @@ class _ExampleState extends State<Example> {
                             onPressed: state.isJoined ? () => voice.setMuted(!state.isMuted) : null,
                             child: Text(state.isMuted ? 'Unmute' : 'Mute'),
                           ),
-                          TextButton(
-                            onPressed: state.isEnded ? null : voice.end,
-                            child: const Text('Hang up'),
-                          ),
+                          TextButton(onPressed: voice.end, child: const Text('Hang up')),
                         ],
                       ),
                     ],
