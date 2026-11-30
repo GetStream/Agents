@@ -9,7 +9,7 @@ import (
 )
 
 // Register mounts the session operations on api.
-func Register(api huma.API, validators []humabind.Validator, deps controller.Deps) {
+func Register(api huma.API, validators []humabind.ValidateFunc, deps controller.Deps) {
 	bind := humabind.API{API: api, Validators: validators}
 
 	humabind.Post(bind, "/v1/agents/sessions", controller.CreateSession{Deps: deps})

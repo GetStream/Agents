@@ -41,8 +41,8 @@ func isServerSideField(field reflect.StructField) bool {
 
 // validators run in order before the handler of every operation, the ones register declares
 // and the controllers humabind registers.
-var validators = []humabind.Validator{
-	humabind.ValidateFunc(validateServerSideFields),
+var validators = []humabind.ValidateFunc{
+	validateServerSideFields,
 }
 
 // register declares an operation. Use it, not huma.Register, so that a field marked
@@ -53,7 +53,7 @@ func register[I, O any](api huma.API, operation huma.Operation, handler func(con
 
 // validateServerSideFields refuses a request when a caller that is not server-side sent a field
 // marked serverside.
-func validateServerSideFields(ctx context.Context, _ *huma.Operation, input any) error {
+func validateServerSideFields(ctx context.Context, input any) error {
 	if ServerSideFrom(ctx) || len(serverSideFieldsOf(reflect.TypeOf(input))) == 0 {
 		return nil
 	}

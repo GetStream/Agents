@@ -119,15 +119,14 @@ func (s *HumabindSuite) TestBodyControllerDecodesRequestAndWritesStatusAndRespon
 
 func (s *HumabindSuite) TestValidatorsRefuseInOrderBeforeTheController() {
 	refuse := func(name string, failure error) humabind.ValidateFunc {
-		return func(_ context.Context, operation *huma.Operation, input any) error {
-			s.Equal("createItem", operation.OperationID)
+		return func(_ context.Context, input any) error {
 			if sent := input.(*echoInput).Body.Name; sent == name || sent == "both" {
 				return failure
 			}
 			return nil
 		}
 	}
-	s.api.Validators = []humabind.Validator{
+	s.api.Validators = []humabind.ValidateFunc{
 		refuse("first", huma.Error403Forbidden("not yours")),
 		refuse("second", huma.Error409Conflict("taken")),
 	}

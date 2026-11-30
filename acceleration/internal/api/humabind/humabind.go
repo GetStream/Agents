@@ -21,39 +21,28 @@ const ClientAccessibleExtension = "x-client-accessible"
 // Option adjusts the generated Huma operation for transport-specific settings.
 type Option func(*huma.Operation)
 
-// Validator refuses a request before its handler runs.
-type Validator interface {
-	// ValidateInput returns the error the request is answered with, or nil. The input is a
-	// pointer to the request.
-	ValidateInput(ctx context.Context, operation *huma.Operation, input any) error
-}
-
-// ValidateFunc is a function that is a Validator.
-type ValidateFunc func(ctx context.Context, operation *huma.Operation, input any) error
-
-// ValidateInput calls f.
-func (f ValidateFunc) ValidateInput(ctx context.Context, operation *huma.Operation, input any) error {
-	return f(ctx, operation, input)
-}
+// ValidateFunc refuses a request before its handler runs. It returns the error the request is
+// answered with, or nil. The input is a pointer to the request.
+type ValidateFunc func(ctx context.Context, input any) error
 
 // API is the Huma API controllers are registered on.
 type API struct {
 	huma.API
 	// Validators run in order before every controller.
-	Validators []Validator
+	Validators []ValidateFunc
 }
 
 // Registered is set by the tests that check every operation's request, and nil otherwise.
 var Registered func(operation huma.Operation, input reflect.Type)
 
 // Validated runs the validators in order before handler. The first error is the answer.
-func Validated[Input, Output any](operation huma.Operation, validators []Validator, handler func(context.Context, *Input) (*Output, error)) func(context.Context, *Input) (*Output, error) {
+func Validated[Input, Output any](operation huma.Operation, validators []ValidateFunc, handler func(context.Context, *Input) (*Output, error)) func(context.Context, *Input) (*Output, error) {
 	if Registered != nil {
 		Registered(operation, reflect.TypeFor[Input]())
 	}
 	return func(ctx context.Context, input *Input) (*Output, error) {
-		for _, validator := range validators {
-			if err := validator.ValidateInput(ctx, &operation, input); err != nil {
+		for _, validate := range validators {
+			if err := validate(ctx, input); err != nil {
 				return nil, err
 			}
 		}
