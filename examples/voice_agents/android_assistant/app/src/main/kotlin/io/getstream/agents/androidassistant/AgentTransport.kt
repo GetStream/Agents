@@ -27,7 +27,6 @@ import io.getstream.agents.android.core.AgentSession
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.LiveReasoning
 import io.getstream.agents.android.core.LiveUI
-import io.getstream.agents.android.core.ShownToolCall
 import io.getstream.agents.android.core.channelState
 import io.getstream.agents.android.core.chat
 import io.getstream.agents.android.core.overlay
@@ -172,33 +171,21 @@ class AgentTransport(
      * Answers a tool call's question from the card that shows it. A card restored from the
      * channel, after the conversation was carried on or the app restarted, names a call this
      * session's socket was never asked, so the answer carries what the reply shows of it, and the
-     * request and turn the reply was written for. Only a call whose step still waits for the
-     * person is answered: one answered elsewhere is not run here. Throws when no loaded reply
+     * request and turn the reply was written for. Only a call whose step in the agent's own reply
+     * still waits for this person is answered, with that step's arguments: one answered elsewhere
+     * is not run here, and neither is a card somebody else posted. Throws when no loaded reply
      * shows the call waiting and the session holds none by its id, so the card can be answered
      * again.
      */
     suspend fun decide(call: AIToolCallPart, allowed: Boolean) {
         val session = open()
-        val reply = opened.value?.channel?.value?.messages?.value?.lastOrNull { message ->
-            message.attachments.any {
-                it.type == "ai_tool_call" && it.extraData["id"] == call.id && it.extraData["status"] == "awaiting_approval"
-            }
-        }
-        if (reply == null) {
+        val messages = opened.value?.channel?.value?.messages?.value.orEmpty()
+        val shown = shownWaiting(messages, call.id, session.session.agentId, session.backend.user?.id.orEmpty())
+        if (shown == null) {
             check(session.approvals.value.any { it.id == call.id }) { "No reply shows the tool call ${call.id} waiting" }
             return session.decide(call.id, allowed)
         }
-        val runtime = reply.extraData["support_runtime"] as? Map<*, *>
-        session.decide(
-            ShownToolCall(
-                call.id,
-                call.name,
-                call.arguments,
-                requestId = runtime?.get("command_id") as? String ?: "",
-                turnId = runtime?.get("turn_id") as? String ?: "",
-            ),
-            allowed,
-        )
+        session.decide(shown, allowed)
     }
 
     override suspend fun loadOlderMessages() {
