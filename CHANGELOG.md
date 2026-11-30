@@ -720,6 +720,7 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 
 - Python SDK: `MCPBaseServer` now implements `connect()`, `disconnect()`, `__aenter__`, and `__aexit__` directly, adds the `connection_state` property (`MCPConnectionState`), and requires custom subclasses to implement `_open_session`, `_server_description`, and `_supervisor_name` (#2655).
 - Kotlin SDK: `SessionSocket` and `Command` are internal. `SessionSocket` had no public constructor and nothing returned one; `Command`'s cases and `encode()` were public, so code that built or encoded a frame no longer compiles. `AgentSession`'s `say`, `interrupt`, `decide`, `declineLogin` and `close` send the same frames (#2775).
+- Kotlin SDK: `StreamAgents.attach` takes `start` (default `true`). Source compatible, but code compiled against the old signature must be recompiled (#2776).
 
 ### `CustomConnectorRequest`'s endpoint is optional in the Go, Rust, PHP and Python SDKs
 
