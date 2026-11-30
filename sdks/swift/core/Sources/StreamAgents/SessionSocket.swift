@@ -115,11 +115,19 @@ public actor SessionSocket {
                                 status: refused.statusCode,
                                 requestID: refused.value(forHTTPHeaderField: "X-Request-Id") ?? "",
                                 body: Data())))
+                } else if task.closeCode == .normalClosure || task.closeCode == .noStatusReceived {
+                    // How the router closes a socket once its session ended: the conversation
+                    // is over, and nothing went wrong. A close that names no code is read the
+                    // same way, as the JavaScript SDK reads it.
+                    continuation.finish()
                 } else {
+                    // What the router said, where it said anything, rather than what URLSession
+                    // made of the connection going.
+                    let said = task.closeReason.map { String(decoding: $0, as: UTF8.self) } ?? ""
                     continuation.finish(
                         throwing: AgentsError.socketClosed(
                             code: task.closeCode.rawValue,
-                            reason: (error as NSError).localizedDescription))
+                            reason: said.isEmpty ? (error as NSError).localizedDescription : said))
                 }
                 return
             }

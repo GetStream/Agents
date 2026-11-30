@@ -129,7 +129,8 @@ public struct StreamAgents: Sendable {
     /// The reminders and later work agents hold for this user.
     public var scheduledTasks: ScheduledTasks { ScheduledTasks(backend: backend) }
 
-    /// Says who this device is acting for, and how to prove it. See `Backend.setUser`.
+    /// Says who this device is acting for, and how to prove it. See `Backend.setUser`: another
+    /// user than the one set disconnects the Stream clients built for the last one.
     public func setUser(_ user: User, token: @escaping TokenProvider) {
         backend.setUser(user, token: token)
     }
@@ -146,7 +147,8 @@ public struct StreamAgents: Sendable {
         backend.setUser(guest)
     }
 
-    /// Forgets the user, which is what signing out is.
+    /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
+    /// clients built for them. The ones the app gave with `use` stay connected.
     public func clearUser() {
         backend.clearUser()
     }
@@ -167,7 +169,8 @@ public struct StreamAgents: Sendable {
         try await backend.guest(options, store: store)
     }
 
-    /// Forgets the remembered guest without minting another, which is what signing out is.
+    /// Forgets the remembered guest without minting another, which is what signing out is, and
+    /// disconnects the Stream clients built for them, as `clearUser` does.
     public func forgetGuest(store: any GuestStore) throws {
         try store.clear()
         backend.clearUser()
@@ -288,6 +291,10 @@ public struct StreamAgents: Sendable {
     /// With `start` false it comes back before its socket opens, which can take seconds while
     /// the router carries an ended conversation on, so a screen can show the conversation's
     /// channel meanwhile. `start()` then follows it, and `failure` says why it could not.
+    ///
+    /// `tools` are what answer the tools the session was opened with: the router hands this
+    /// device the calls of its side's tools, and offers the model nothing new. A tool the session
+    /// never had is given to it with `add(tools:)`.
     public func attach(sessionID: String, tools: [AgentTool] = [], start: Bool = true) async throws -> AgentSession {
         let session = try await sessions.get(sessionID)
         let attached = await AgentSession(backend: backend, session: session, tools: tools)

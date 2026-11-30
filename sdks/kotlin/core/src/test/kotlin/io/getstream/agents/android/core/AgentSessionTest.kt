@@ -6,12 +6,15 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -1151,6 +1154,37 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a frame with a timestamp it cannot read loses that time, not the conversation`() = runBlocking {
+        val chat = agents.chat()
+
+        router.script.send(
+            Script.Send(
+                """{"type":"tool_call.started","tool_call_id":"c1","tool":"lookup","status":"in_progress","started_at":"soon","turn_id":"t1"}""",
+            ),
+        )
+        router.script.send(Script.Send("""{"type":"responding","turn_id":"t1"}"""))
+
+        until { chat.conversation.value.state == Conversation.State.Responding }
+        assertTrue(chat.isConnected.value)
+        assertNull(chat.failure.value)
+        val call = assertNotNull(chat.toolCalls.value["c1"])
+        assertEquals("lookup", call.tool)
+        assertNull(call.startedAt)
+        chat.close()
+    }
+
+    @Test
+    fun `a socket closed with no status code ends the session without a failure`() = runBlocking {
+        val chat = agents.chat()
+
+        router.script.send(Script.CloseWithoutCode)
+
+        until { !chat.isConnected.value }
+        assertNull(chat.failure.value)
+        assertEquals(Conversation.State.Ended, chat.conversation.value.state)
+    }
+
+    @Test
     fun `a socket that closes for any other reason says why`() = runBlocking {
         val chat = agents.chat()
 
@@ -1161,6 +1195,20 @@ class AgentSessionTest {
         assertEquals(1011, failure.code)
         assertEquals("internal error", failure.reason)
         assertFalse(chat.isConnected.value)
+    }
+
+    @Test
+    fun `a socket the network dropped refuses what is sent with the socket's failure, and closing it still ends it`() = runBlocking {
+        val chat = agents.chat()
+        val listening = chat.on(AgentEvent.Kind.Heard) {}
+
+        router.script.send(Script.HangUp)
+
+        until { chat.failure.value != null }
+        assertIs<AgentsException.SocketClosed>(assertFails { chat.say("still there?") })
+        assertIs<AgentsException.SocketClosed>(assertFails { chat.interrupt() })
+        chat.close()
+        assertTrue(listening.isCancelled)
     }
 
     @Test
@@ -1204,6 +1252,60 @@ class AgentSessionTest {
         assertEquals(401, refused.status)
         assertEquals("unauthenticated", refused.code)
         assertEquals("token expired", refused.reason)
+    }
+
+    @Test
+    fun `a socket refused for an expired token opens once more with a fresh one`() = runBlocking {
+        val asked = AtomicInteger()
+        val signedIn = StreamAgents(url = router.url, apiKey = "key")
+        signedIn.setUser(User("john")) { "token-${asked.incrementAndGet()}" }
+        router.refuseHandshake = Reply(401, envelope("authentication", "unauthenticated", "token expired"))
+        router.refuseOnce = true
+
+        val chat = signedIn.chat()
+
+        assertTrue(chat.isConnected.value)
+        assertEquals(
+            listOf("Bearer token-1", "Bearer token-2"),
+            router.handshakes.map { it.header("Authorization") },
+        )
+        chat.close()
+        signedIn.close()
+    }
+
+    @Test
+    fun `a socket refused twice for its token says so rather than asking again`() = runBlocking {
+        val asked = AtomicInteger()
+        val signedIn = StreamAgents(url = router.url, apiKey = "key")
+        signedIn.setUser(User("john")) { "token-${asked.incrementAndGet()}" }
+        router.refuseHandshake = Reply(401, envelope("authentication", "unauthenticated", "token expired"))
+
+        val refused = assertFailsWith<AgentsException.Http> { signedIn.agent("docs").sessions.create() }
+
+        assertEquals(401, refused.status)
+        assertEquals(2, router.handshakes.size)
+        signedIn.close()
+    }
+
+    @Test
+    fun `a socket closed while its handshake is refused for its token is not dialled again`() = runBlocking {
+        val asked = AtomicInteger()
+        val signedIn = StreamAgents(url = router.url, apiKey = "key")
+        signedIn.setUser(User("john")) { "token-${asked.incrementAndGet()}" }
+        val chat = AgentSession(signedIn.backend, signedIn.sessions.get("s1"), emptyList())
+        val upgrade = CompletableDeferred<Unit>()
+        router.holdHandshake = upgrade
+        router.refuseHandshake = Reply(401, envelope("authentication", "unauthenticated", "token expired"))
+        val starting = async { runCatching { chat.start() } }
+        until { router.handshakes.isNotEmpty() }
+
+        chat.close()
+        upgrade.complete(Unit)
+        starting.await()
+
+        assertEquals(1, router.handshakes.size, "a closed socket is not dialled again")
+        assertEquals(1, asked.get(), "nor is the token provider asked again for it")
+        signedIn.close()
     }
 
     @Test

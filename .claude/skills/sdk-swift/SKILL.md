@@ -145,6 +145,9 @@ control frames yourself.
 - Closing is idempotent: cancel the reader, then `cancel(with: .normalClosure, reason:)`. Never
   a bare `cancel()` for a close the user asked for.
 - A cancelled read is a close we asked for, not a failure. Finish the stream, do not throw.
+- A 1000 close (or 1005, no code) is the router saying the session ended, not a failure: finish
+  the stream, so `failure` stays nil. Any other close throws `socketClosed` with the router's
+  `closeReason`, never URLSession's description of the connection going.
 
 **No automatic reconnection, on purpose.** `respond` and `tool_result` are not idempotent, and
 the protocol has no sequence number, cursor or acknowledgement to resume from. Replaying after
@@ -308,7 +311,10 @@ true)`, so an hour-long call outlives its token and two clients refreshing at on
 `agents.use(_:)` hands over the app's own `ChatClient` or `StreamVideo`, which is used first,
 kept across `setUser` and never disconnected here; one connected as another user is a
 `.configuration` error. `agents.disconnect()` closes only what was built, and closing a session
-closes nothing. A client is built only when a session first asks for one.
+closes nothing. Signing out (`clearUser`, `forgetGuest`) and `setUser` with another user
+disconnect what was built for the last user, since it would go on receiving what was theirs, and
+a client built next waits for that, so two of a kind are never connected at once; the same user
+with a new token keeps them. A client is built only when a session first asks for one.
 
 **Guests.** `agents.guestUser(_:store:)` mints a guest (`createGuestUser`), or hands back the
 one a `GuestStore` remembers; one whose token has expired is asked for again with its id and

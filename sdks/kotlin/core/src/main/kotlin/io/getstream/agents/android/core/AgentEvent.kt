@@ -88,10 +88,10 @@ public data class AgentEvent(
                 status = ToolCallState.Status.entries.firstOrNull { it.wire == string("status") }
                     ?: ToolCallState.Status.Unknown,
                 progress = string("progress"),
-                startedAt = instantOrNull(string("started_at")),
+                startedAt = timestamp("started_at"),
                 durationMs = (this["duration_ms"] as? JsonPrimitive)?.longOrNull ?: 0,
-                approvedAt = instantOrNull(string("approved_at")),
-                rejectedAt = instantOrNull(string("rejected_at")),
+                approvedAt = timestamp("approved_at"),
+                rejectedAt = timestamp("rejected_at"),
                 error = string("error"),
                 displayTitle = string("display_title"),
                 custom = this["custom"] as? JsonObject ?: JsonObject(emptyMap()),
@@ -116,11 +116,21 @@ public data class AgentEvent(
             authorizationId = string("authorization_id"),
             launchUrl = string("launch_url"),
             handoffToken = string("handoff_token"),
-            expiresAt = instantOrNull(string("expires_at")),
+            expiresAt = timestamp("expires_at"),
         )
 
     /** A string field, or the empty string. */
     public fun string(key: String): String = fields.string(key)
+
+    /**
+     * A timestamp field, or null when it is missing or not one: a frame is read tolerantly, so a
+     * time it cannot read is left out rather than ending the conversation.
+     */
+    private fun timestamp(key: String): Instant? = try {
+        instantOrNull(string(key))
+    } catch (_: AgentsException.Unreadable) {
+        null
+    }
 
     /** The events the router documents. A frame outside this set is still delivered. */
     public enum class Kind(public val wire: String) {

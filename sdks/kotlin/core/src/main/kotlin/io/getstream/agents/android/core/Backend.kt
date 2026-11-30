@@ -448,13 +448,21 @@ public class Backend(
     /**
      * The URL for a path under the router, with its segments encoded and the API key, the
      * public half of the credential, in the query.
+     *
+     * A segment that is empty, `.` or `..` is refused: encoding leaves it as it is, and the URL
+     * would then name another path of the router, with this caller's credentials. An empty one
+     * makes `sessions/` or `sessions//responses`, which a router cleans into another route.
      */
-    internal fun url(vararg segments: String, query: List<Pair<String, String>> = emptyList()): String =
-        URLBuilder(url).apply {
+    internal fun url(vararg segments: String, query: List<Pair<String, String>> = emptyList()): String {
+        segments.firstOrNull { it.isEmpty() || it == "." || it == ".." }?.let {
+            throw AgentsException.Configuration("\"$it\" is not an id: as a path segment it names another path")
+        }
+        return URLBuilder(url).apply {
             appendPathSegments(segments.toList(), encodeSlash = true)
             if (customerId.isEmpty() && apiKey.isNotEmpty()) parameters.append("api_key", apiKey)
             query.forEach { (name, value) -> parameters.append(name, value) }
         }.buildString()
+    }
 
     /**
      * The socket URL for a path under the router.

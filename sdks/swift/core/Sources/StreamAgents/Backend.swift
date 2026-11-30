@@ -88,6 +88,8 @@ public struct Backend: Sendable {
     /// Says who this device is acting for, and how to prove it.
     ///
     /// On a local router the token is not read, and the user id is what names the end user.
+    /// Another user than the one set disconnects the Stream Chat and Video clients built for the
+    /// last one; the same user with a new token keeps them.
     public func setUser(_ user: User, token: @escaping TokenProvider) {
         identity.set(user, token: token)
     }
@@ -104,7 +106,8 @@ public struct Backend: Sendable {
         setUser(User(id: guest.id, name: guest.name.isEmpty ? nil : guest.name), token: token(for: guest))
     }
 
-    /// Forgets the user, which is what signing out is.
+    /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
+    /// clients built for them. The ones the app gave with `use` stay connected.
     public func clearUser() {
         identity.clear()
     }
@@ -150,7 +153,7 @@ public struct Backend: Sendable {
                     + "Stream key and a user: build StreamAgents with apiKey and call setUser")
         }
         return try await identity.built(
-            "\(kind):\(apiKey):\(user.id)",
+            "\(kind):\(apiKey):\(user.id)", user: user.id,
             open: { try await open(try await streamCredentials()) },
             disconnect: disconnect)
     }
@@ -241,9 +244,14 @@ final class Identity: Sendable {
         var given: [String: any Sendable] = [:]
         /// The clients built here, by kind, key and user.
         var built: [String: Built] = [:]
+        /// Disconnecting the clients built for whoever signed out or was replaced, which a client
+        /// built next waits for, so two of a kind are never connected at once.
+        var leaving: Task<Void, Never>?
     }
 
     private struct Built {
+        /// Who it is connected as.
+        let user: String
         let opening: Task<any Sendable, any Error>
         let disconnect: @Sendable (any Sendable) async -> Void
     }
@@ -252,14 +260,21 @@ final class Identity: Sendable {
 
     var user: User? { state.withLock { $0.user } }
 
+    /// Acts for `user` from here on. The clients built for anybody else are disconnected: they
+    /// would go on receiving what was theirs.
     func set(_ user: User, token: @escaping TokenProvider) {
         state.withLock {
-            $0 = State(user: user, provider: token, given: $0.given, built: $0.built)
+            let left = $0.built.values.filter { $0.user != user.id }
+            $0 = State(
+                user: user, provider: token, given: $0.given, built: $0.built.filter { $0.value.user == user.id },
+                leaving: Self.disconnecting(left, after: $0.leaving))
         }
     }
 
     func clear() {
-        state.withLock { $0 = State(given: $0.given, built: $0.built) }
+        state.withLock {
+            $0 = State(given: $0.given, leaving: Self.disconnecting(Array($0.built.values), after: $0.leaving))
+        }
     }
 
     /// Drops the token held if it is `refused`. One fetched since, or still being fetched, is
@@ -317,14 +332,19 @@ final class Identity: Sendable {
     }
 
     func built<Client: Sendable>(
-        _ key: String,
+        _ key: String, user: String,
         open: @escaping @Sendable () async throws -> Client,
         disconnect: @escaping @Sendable (Client) async -> Void
     ) async throws -> Client {
         let opening = state.withLock {
             if let built = $0.built[key] { return built.opening }
-            let opening = Task<any Sendable, any Error> { try await open() }
+            let leaving = $0.leaving
+            let opening = Task<any Sendable, any Error> {
+                await leaving?.value
+                return try await open()
+            }
             $0.built[key] = Built(
+                user: user,
                 opening: opening,
                 disconnect: { client in
                     if let client = client as? Client { await disconnect(client) }
@@ -343,11 +363,25 @@ final class Identity: Sendable {
     }
 
     func disconnectBuilt() async {
-        let built = state.withLock {
+        let (built, leaving) = state.withLock {
             let built = Array($0.built.values)
             $0.built = [:]
-            return built
+            return (built, $0.leaving)
         }
+        await leaving?.value
+        await Self.disconnect(built)
+    }
+
+    /// Disconnects `built` once what was being disconnected before is, or hands back what was.
+    private static func disconnecting(_ built: [Built], after earlier: Task<Void, Never>?) -> Task<Void, Never>? {
+        guard !built.isEmpty else { return earlier }
+        return Task {
+            await earlier?.value
+            await disconnect(built)
+        }
+    }
+
+    private static func disconnect(_ built: [Built]) async {
         for entry in built {
             // One that never opened has nothing to disconnect, and its opener was told why.
             guard let client = try? await entry.opening.value else { continue }

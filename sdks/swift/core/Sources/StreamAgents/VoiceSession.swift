@@ -34,7 +34,12 @@ public final class VoiceSession: ObservableObject {
     public let session: AgentSession
 
     /// The Stream call this device is on, once it has joined.
-    @Published public private(set) var call: Call?
+    @Published public private(set) var call: Call? {
+        didSet { joined.withLock { $0 = call } }
+    }
+
+    /// `call`, held where `deinit`, which is not on the main actor, can read it.
+    private let joined = AllocatedUnfairLock<Call?>(nil)
 
     /// Whether this device's microphone is on.
     @Published public private(set) var isMuted = false
@@ -92,6 +97,13 @@ public final class VoiceSession: ObservableObject {
         self.session = session
         self.createdLocally = createdLocally
         following = session.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+    }
+
+    /// Nobody holds the voice session any more, so nothing else would hang up: the call is
+    /// left, and `session`, released with it, closes its socket. The session is left running,
+    /// as `leave()` leaves one this device attached to.
+    deinit {
+        joined.withLock { $0 }?.leave()
     }
 
     /// Joins the call from this device.
