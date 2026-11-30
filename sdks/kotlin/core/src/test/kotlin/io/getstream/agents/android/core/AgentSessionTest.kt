@@ -1677,6 +1677,19 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a detached conversation keeps the state it had, however its socket's close lands`() = runBlocking {
+        repeat(50) {
+            val chat = agents.chat()
+            val before = chat.conversation.value.state
+
+            chat.detach()
+            delay(50)
+
+            assertEquals(before, chat.conversation.value.state, "detach $it ended the conversation")
+        }
+    }
+
+    @Test
     fun `closing a detached session stops it over HTTP`() = runBlocking {
         val chat = agents.chat()
         chat.detach()

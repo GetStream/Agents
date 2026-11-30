@@ -597,8 +597,10 @@ public class AgentSession internal constructor(
             connected.value = false
         }
         hasStopped.value = true
-        socket?.close()
+        // The collector first: the socket's flow completes once it is closed, and the collector
+        // would then mark the conversation ended, which a detached one is not.
         scope.cancel()
+        socket?.close()
         held.value = emptyList()
     }
 
