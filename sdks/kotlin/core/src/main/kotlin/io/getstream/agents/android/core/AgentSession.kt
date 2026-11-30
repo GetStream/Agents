@@ -98,6 +98,9 @@ public class AgentSession internal constructor(
      * session showing it is connected.
      */
     private var phase = Phase.Idle
+
+    /** Whether [close] or [delete] has ended the session, after which [close] does nothing. Held with [lifecycle]. */
+    private var closing = false
     private val lifecycle = Any()
 
     private val state = MutableStateFlow(Conversation())
@@ -435,22 +438,30 @@ public class AgentSession internal constructor(
     /**
      * Stops the session and closes the socket. Safe to call more than once. What it recorded and
      * remembered is kept; [delete] takes it away, and [detach] lets go of it without stopping it.
+     *
+     * The session is stopped over the socket while it is carrying the conversation, and over HTTP
+     * when it is not, such as before [start], while it starts, after [detach], or once the socket
+     * stopped.
      */
     public suspend fun close() {
-        // Before anything is awaited, so that a start under way does not go on to connect.
-        synchronized(lifecycle) { if (phase != Phase.Closed) phase = Phase.Closing }
-        if (socket == null) {
+        val was = synchronized(lifecycle) {
+            if (closing) return
+            closing = true
+            // Before anything is awaited, so that a start under way does not go on to connect.
+            phase.also { if (it != Phase.Closed) phase = Phase.Closing }
+        }
+        val told = socket != null && was == Phase.Connected && try {
+            socket.send(Command.Close)
+            true
+        } catch (_: AgentsException) {
+            false
+        }
+        if (!told) {
             try {
                 Sessions(backend).close(session.id)
             } catch (e: AgentsException.Http) {
                 // Already gone, which is what closing wanted.
                 if (e.status != 404) throw e
-            }
-        } else {
-            try {
-                socket.send(Command.Close)
-            } catch (_: AgentsException) {
-                // Already gone, which is what closing wanted.
             }
         }
         end()
@@ -475,6 +486,7 @@ public class AgentSession internal constructor(
     /** Deletes this conversation and closes the socket. See [Sessions.delete]. */
     public suspend fun delete() {
         Sessions(backend).delete(session.id)
+        synchronized(lifecycle) { closing = true }
         end()
     }
 

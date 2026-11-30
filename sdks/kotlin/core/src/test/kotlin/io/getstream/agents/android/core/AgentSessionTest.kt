@@ -1273,6 +1273,22 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `closing a detached session stops it over HTTP`() = runBlocking {
+        val chat = agents.chat()
+        chat.detach()
+
+        chat.close()
+        chat.close()
+
+        assertTrue(router.sent.tryReceive().isFailure, "the socket is gone, so nothing goes over it")
+        assertEquals(
+            listOf("POST /v1/agents/sessions", "POST /v1/agents/sessions/s1/stop"),
+            router.requests.map { "${it.method} ${it.path}" },
+        )
+        assertEquals(Conversation.State.Ended, chat.conversation.value.state)
+    }
+
+    @Test
     fun `a session detached while its socket opens never connects`() = runBlocking {
         val upgrade = CompletableDeferred<Unit>()
         router.holdHandshake = upgrade
