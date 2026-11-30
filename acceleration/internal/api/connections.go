@@ -219,7 +219,7 @@ type connectionResponse struct {
 // end user's device only ever sees the consent that backend sends it to (architecture doc,
 // one-way door 7: owner identity comes only from the trusted principal).
 func (s *Server) registerConnections(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "createConnection",
 		Method:        http.MethodPost,
 		Path:          "/v1/agents/connections",
@@ -235,7 +235,7 @@ func (s *Server) registerConnections(api huma.API) {
 		Responses: map[string]*huma.Response{"201": {Description: "The pending connection"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.createConnection)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listConnections",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/connections",
@@ -247,7 +247,7 @@ func (s *Server) registerConnections(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of connections"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listConnections)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getConnection",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/connections/{id}",
@@ -259,7 +259,7 @@ func (s *Server) registerConnections(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The connection"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getConnection)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "exportConnectionToken",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/connections/{id}/token",
@@ -279,7 +279,7 @@ func (s *Server) registerConnections(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
 	}, s.exportConnectionToken)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteConnection",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/connections/{id}",

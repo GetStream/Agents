@@ -158,10 +158,7 @@ func (s *Server) deleteCustomModel(ctx context.Context, request *deleteCustomMod
 
 // fillCustomModel writes a request over a model, checking what Huma's tags cannot: where
 // the endpoint is, and what the data policy says.
-func (s *Server) fillCustomModel(ctx context.Context, model *store.CustomModel, request *CustomModelRequest) error {
-	if request == nil {
-		return invalidRequest("a request body is required")
-	}
+func (s *Server) fillCustomModel(ctx context.Context, model *store.CustomModel, request CustomModelRequest) error {
 	if failure := s.endpointComplaint(ctx, request.BaseUrl); failure != nil {
 		return failure
 	}
@@ -238,7 +235,7 @@ func customModelOf(model store.CustomModel) CustomModel {
 
 // registerCustomModels declares the operations served in custom_models.go.
 func (s *Server) registerCustomModels(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listCustomModels",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/models",
@@ -250,7 +247,7 @@ func (s *Server) registerCustomModels(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listCustomModels)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createCustomModel",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/models",
@@ -268,7 +265,7 @@ func (s *Server) registerCustomModels(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict, http.StatusNotImplemented},
 	}, s.createCustomModel)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCustomModel",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/models/{id}",
@@ -280,7 +277,7 @@ func (s *Server) registerCustomModels(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCustomModel)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateCustomModel",
 		Method:      http.MethodPut,
 		Path:        "/v1/agents/models/{id}",
@@ -295,7 +292,7 @@ func (s *Server) registerCustomModels(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented},
 	}, s.updateCustomModel)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "deleteCustomModel",
 		Method:      http.MethodDelete,
 		Path:        "/v1/agents/models/{id}",
@@ -321,7 +318,7 @@ type listCustomModelsResponse struct {
 }
 
 type createCustomModelRequest struct {
-	Body *CustomModelRequest `required:"true"`
+	Body CustomModelRequest
 }
 
 type createCustomModelResponse struct {
@@ -337,8 +334,8 @@ type getCustomModelResponse struct {
 }
 
 type updateCustomModelRequest struct {
-	Id   string              `path:"id" doc:"The resource, as returned when it was created."`
-	Body *CustomModelRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body CustomModelRequest
 }
 
 type updateCustomModelResponse struct {

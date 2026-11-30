@@ -38,6 +38,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
@@ -116,7 +117,7 @@ type requestKeyContextKey struct{}
 // The default is that way round because the two mistakes do not cost the same. An
 // operation nobody thought about is refused to a browser, which arrives as a bug report;
 // under the old default it was served to one, which arrives as a breach.
-const clientAccessibleExtension = "x-client-accessible"
+const clientAccessibleExtension = humabind.ClientAccessibleExtension
 
 // Options configures a Server. The store and live client are optional; endpoints that
 // need them report the dependency as unavailable rather than panicking.
@@ -1820,7 +1821,7 @@ type healthResponse struct {
 }
 
 func (s *Server) registerHealth(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getHealth",
 		Method:      http.MethodGet,
 		Path:        healthPath,
@@ -2437,9 +2438,6 @@ func share(part, whole int64) *float64 {
 // runRollup aggregates every customer's request rows into a rollup table. It is a
 // maintenance job over the whole deployment, so it takes the ops key and no customer.
 func (s *Server) runRollup(ctx context.Context, request *runRollupRequest) (*runRollupResponse, error) {
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	if !request.Body.To.After(request.Body.From) {
 		return nil, invalidRequest("to must be after from")
 	}
@@ -2610,7 +2608,7 @@ func unknownModality(modality Modality) APIError {
 
 // registerServer declares the operations served in server.go.
 func (s *Server) registerServer(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listProviders",
 		Method:      http.MethodGet,
 		Path:        "/v1/{modality}/providers",
@@ -2620,7 +2618,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.listProviders)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listRoutes",
 		Method:      http.MethodGet,
 		Path:        "/v1/{modality}/routes",
@@ -2633,7 +2631,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.listRoutes)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "resolveTarget",
 		Method:      http.MethodGet,
 		Path:        "/v1/{modality}/routes/{target}",
@@ -2643,7 +2641,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.resolveTarget)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getStats",
 		Method:      http.MethodGet,
 		Path:        "/v1/{modality}/stats",
@@ -2653,7 +2651,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getStats)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getTagStats",
 		Method:      http.MethodGet,
 		Path:        "/v1/{modality}/stats/tags",
@@ -2665,7 +2663,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getTagStats)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getTurnStats",
 		Method:      http.MethodGet,
 		Path:        "/v1/turns/stats",
@@ -2679,7 +2677,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getTurnStats)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getSpend",
 		Method:      http.MethodGet,
 		Path:        "/v1/stats/spend",
@@ -2712,7 +2710,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getSpend)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getTagKeys",
 		Method:      http.MethodGet,
 		Path:        "/v1/stats/tags/keys",
@@ -2728,7 +2726,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getTagKeys)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getActivity",
 		Method:      http.MethodGet,
 		Path:        "/v1/stats/activity",
@@ -2744,7 +2742,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getActivity)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getAgentStats",
 		Method:      http.MethodGet,
 		Path:        "/v1/stats/agents",
@@ -2761,7 +2759,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getAgentStats)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "runRollup",
 		Method:      http.MethodPost,
 		Path:        "/v1/ops/stats/rollup",
@@ -2931,7 +2929,7 @@ type ToolStats struct {
 }
 
 type runRollupRequest struct {
-	Body *RollupRequest `required:"true"`
+	Body RollupRequest
 }
 
 type runRollupResponse struct {

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -62,20 +63,31 @@ func (retiredPlugin) Schema(huma.Registry) *huma.Schema {
 	return &huma.Schema{OneOf: []*huma.Schema{{Type: huma.TypeString}, {Type: huma.TypeObject}}}
 }
 
-// retiredComplaint is the refusal of a save naming any plugin, plugin event or MCP server, or
-// nil. An empty list names nothing, so a client that sends one saves as before. The entries
-// of plugin_events and mcp_servers are objects, as they were: a non-object one is refused by
+// retiredProblems is the refusal of a save naming any plugin, plugin event or MCP server.
+// An empty list names nothing, so a client that sends one saves as before. The entries of
+// plugin_events and mcp_servers are objects, as they were: a non-object one is refused by
 // the schema.
-func retiredComplaint(plugins *[]retiredPlugin, events, servers *[]map[string]any) error {
-	switch {
-	case plugins != nil && len(*plugins) > 0:
-		return errPluginsRetired
-	case events != nil && len(*events) > 0:
-		return errPluginEventsRetired
-	case servers != nil && len(*servers) > 0:
-		return errMCPServersRetired
+func retiredProblems(prefix *huma.PathBuffer, plugins *[]retiredPlugin, events, servers *[]map[string]any) []*huma.ErrorDetail {
+	var found []*huma.ErrorDetail
+	if plugins != nil && len(*plugins) > 0 {
+		found = append(found, invalid(prefix, "plugins", errPluginsRetired.Message, nil))
 	}
-	return nil
+	if events != nil && len(*events) > 0 {
+		found = append(found, invalid(prefix, "plugin_events", errPluginEventsRetired.Message, nil))
+	}
+	if servers != nil && len(*servers) > 0 {
+		found = append(found, invalid(prefix, "mcp_servers", errMCPServersRetired.Message, nil))
+	}
+	return found
+}
+
+// Resolve refuses an agent config whose own fields break a rule no tag can say.
+func (r *AgentConfigRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
+	found := problems(retiredProblems(prefix, r.Plugins, r.PluginEvents, r.McpServers)...)
+	if message, ok := configComplaint(ctx.Context(), *r); !ok {
+		found = append(found, invalid(prefix, "", message, nil))
+	}
+	return found
 }
 
 // listAgentConfigs returns the calling customer's configs, newest first.
@@ -135,15 +147,6 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if s.store == nil {
 		return nil, errNoConfigs
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if message, ok := configComplaint(ctx, *request.Body); !ok {
-		return nil, invalidRequest(message)
-	}
-	if err := retiredComplaint(request.Body.Plugins, request.Body.PluginEvents, request.Body.McpServers); err != nil {
-		return nil, err
-	}
 	if message, ok := s.residencyComplaint(request.Body.RoutingPolicy); !ok {
 		return nil, invalidRequest(message)
 	}
@@ -153,7 +156,7 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 		return nil, invalidRequest(message)
 	}
 
-	config := storedConfig(*request.Body, customerID)
+	config := storedConfig(request.Body, customerID)
 	s.defaultVoiceSTS(ctx, &config, request.Body.Sts != nil)
 	if message, ok := textSubagentComplaint(&config, request.Body.Subagent); !ok {
 		return nil, invalidRequest(message)
@@ -252,15 +255,6 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if s.store == nil {
 		return nil, errNoConfigs
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if message, ok := configComplaint(ctx, *request.Body); !ok {
-		return nil, invalidRequest(message)
-	}
-	if err := retiredComplaint(request.Body.Plugins, request.Body.PluginEvents, request.Body.McpServers); err != nil {
-		return nil, err
-	}
 	if message, ok := s.residencyComplaint(request.Body.RoutingPolicy); !ok {
 		return nil, invalidRequest(message)
 	}
@@ -275,7 +269,7 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 		return nil, invalidRequest(message)
 	}
 
-	config := storedConfig(*request.Body, customerID)
+	config := storedConfig(request.Body, customerID)
 	if message, ok := textSubagentComplaint(&config, request.Body.Subagent); !ok {
 		return nil, invalidRequest(message)
 	}
@@ -493,17 +487,11 @@ func (s *Server) createSkill(ctx context.Context, request *createSkillRequest) (
 	if s.store == nil {
 		return nil, errNoConfigs
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if message, ok := skillComplaint(*request.Body); !ok {
-		return nil, invalidRequest(message)
-	}
 	config, err := s.store.AgentConfigs.Get(ctx, customerID, request.Body.ConfigId)
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
 	}
-	if message, ok := skillSandboxComplaint([]SkillRequest{*request.Body}, config.Sandbox.Provider != ""); !ok {
+	if message, ok := skillSandboxComplaint([]SkillRequest{request.Body}, config.Sandbox.Provider != ""); !ok {
 		return nil, invalidRequest(message)
 	}
 
@@ -511,7 +499,7 @@ func (s *Server) createSkill(ctx context.Context, request *createSkillRequest) (
 		return nil, invalidRequest(message)
 	}
 
-	skill := storedSkill(*request.Body, customerID)
+	skill := storedSkill(request.Body, customerID)
 	if err := s.store.Skills.Insert(ctx, &skill); err != nil {
 		return nil, storeFailure(err, errSkillNameTaken)
 	}
@@ -549,17 +537,11 @@ func (s *Server) updateSkill(ctx context.Context, request *updateSkillRequest) (
 	if s.store == nil {
 		return nil, errNoConfigs
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if message, ok := skillComplaint(*request.Body); !ok {
-		return nil, invalidRequest(message)
-	}
 	config, err := s.store.AgentConfigs.Get(ctx, customerID, request.Body.ConfigId)
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
 	}
-	if message, ok := skillSandboxComplaint([]SkillRequest{*request.Body}, config.Sandbox.Provider != ""); !ok {
+	if message, ok := skillSandboxComplaint([]SkillRequest{request.Body}, config.Sandbox.Provider != ""); !ok {
 		return nil, invalidRequest(message)
 	}
 
@@ -568,7 +550,7 @@ func (s *Server) updateSkill(ctx context.Context, request *updateSkillRequest) (
 		return nil, unknownOr(err, store.ErrNoSkill, errUnknownSkill)
 	}
 
-	skill := storedSkill(*request.Body, customerID)
+	skill := storedSkill(request.Body, customerID)
 	if message, ok := skillNameComplaint(skill.Name); !ok && skill.Name != strings.TrimSpace(existing.Name) {
 		return nil, invalidRequest(message)
 	}
@@ -1445,36 +1427,41 @@ func keytermsOf(list *[]string) []string {
 	return stt.CleanKeyterms(*list)
 }
 
-// skillComplaint reports what is wrong with a skill, if anything. A skill without a
-// description is one the fast model would never know when to reach for.
-func skillComplaint(request SkillRequest) (string, bool) {
-	if strings.TrimSpace(request.ConfigId) == "" {
-		return "a skill belongs to an agent config, so one has to be named", false
-	}
-	if strings.TrimSpace(request.Name) == "" {
-		return "a skill needs a name", false
-	}
-	if strings.TrimSpace(request.Description) == "" {
-		return "a skill needs a description, which is how the model decides when to use it", false
-	}
-	if strings.TrimSpace(request.Instructions) == "" {
-		return "a skill needs instructions, which is what the subagent answers under", false
-	}
-	files := value(request.Files)
+// Resolve refuses a skill that is missing what the model reads it by. A skill without a
+// description is one the fast model would never know when to reach for. Its agent config
+// is named where the skill is created or changed, since a config's sync names it by the
+// request itself.
+func (r *SkillRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	found := problems(
+		blankProblem(prefix, "name", r.Name, "a skill needs a name"),
+		blankProblem(prefix, "description", r.Description, "a skill needs a description, which is how the model decides when to use it"),
+		blankProblem(prefix, "instructions", r.Instructions, "a skill needs instructions, which is what the subagent answers under"),
+	)
+	files := value(r.Files)
 	if len(files) > maxSkillFiles {
-		return fmt.Sprintf("a skill may bring at most %d files", maxSkillFiles), false
+		return append(found, invalid(prefix, "files", fmt.Sprintf("a skill may bring at most %d files", maxSkillFiles), nil))
 	}
 	size := 0
-	for name, content := range files {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
 		if !harness.ValidSkillFile(name) {
-			return fmt.Sprintf("skill file %.64q is not a path inside the skill's folder", name), false
+			found = append(found, invalid(prefix, "files", fmt.Sprintf("skill file %.64q is not a path inside the skill's folder", name), nil))
 		}
-		size += len(content)
+		size += len(files[name])
 	}
 	if size > maxSkillBytes {
-		return fmt.Sprintf("a skill's files may hold at most %d bytes in all", maxSkillBytes), false
+		found = append(found, invalid(prefix, "files", fmt.Sprintf("a skill's files may hold at most %d bytes in all", maxSkillBytes), nil))
 	}
-	return "", true
+	return found
+}
+
+// Resolve names the agent config the skill is created for.
+func (r *createSkillRequest) Resolve(_ huma.Context) []error {
+	return problems(blankProblem(&huma.PathBuffer{}, "body.config_id", r.Body.ConfigId, "a skill belongs to an agent config, so one has to be named"))
+}
+
+// Resolve names the agent config the skill belongs to.
+func (r *updateSkillRequest) Resolve(_ huma.Context) []error {
+	return problems(blankProblem(&huma.PathBuffer{}, "body.config_id", r.Body.ConfigId, "a skill belongs to an agent config, so one has to be named"))
 }
 
 // skillNameComplaint refuses a name a skill is being given that its folder in the sandbox
@@ -1825,7 +1812,7 @@ func optional(text string) *string {
 
 // registerConfigs declares the operations served in configs.go.
 func (s *Server) registerConfigs(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listAgentConfigs",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/configs",
@@ -1841,7 +1828,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listAgentConfigs)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createAgentConfig",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/configs",
@@ -1859,7 +1846,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
 	}, s.createAgentConfig)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getAgentConfig",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/configs/{id}",
@@ -1869,7 +1856,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getAgentConfig)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateAgentConfig",
 		Method:      http.MethodPut,
 		Path:        "/v1/agents/configs/{id}",
@@ -1884,7 +1871,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.updateAgentConfig)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "deleteAgentConfig",
 		Method:      http.MethodDelete,
 		Path:        "/v1/agents/configs/{id}",
@@ -1901,7 +1888,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusConflict},
 	}, s.deleteAgentConfig)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listSkills",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/skills",
@@ -1911,7 +1898,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listSkills)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createSkill",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/skills",
@@ -1929,7 +1916,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.createSkill)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getSkill",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/skills/{id}",
@@ -1939,7 +1926,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getSkill)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateSkill",
 		Method:      http.MethodPut,
 		Path:        "/v1/agents/skills/{id}",
@@ -1952,7 +1939,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.updateSkill)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "deleteSkill",
 		Method:      http.MethodDelete,
 		Path:        "/v1/agents/skills/{id}",
@@ -1977,7 +1964,7 @@ type listAgentConfigsResponse struct {
 }
 
 type createAgentConfigRequest struct {
-	Body *AgentConfigRequest `required:"true"`
+	Body AgentConfigRequest
 }
 
 type createAgentConfigResponse struct {
@@ -1993,8 +1980,8 @@ type getAgentConfigResponse struct {
 }
 
 type updateAgentConfigRequest struct {
-	Id   string              `path:"id" doc:"The resource, as returned when it was created."`
-	Body *AgentConfigRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body AgentConfigRequest
 }
 
 type updateAgentConfigResponse struct {
@@ -2252,18 +2239,7 @@ func reviewOf(stored string, review *AgentReview) string {
 	return override(stored, review.Instructions)
 }
 
-// ResumeHistory is how a conversation is handed back to the model when a session carries
-// it on.
-type ResumeHistory struct {
-	IncludeTools  *bool `json:"include_tools,omitempty" doc:"Hand each reply back with the tool calls it made and what they returned, as they were recorded, so a resumed agent knows what it already looked up and does not run its tools again. Over max_characters the oldest results are replaced with [result trimmed] before any turn is left out, and the conversation's first message is kept. A reply whose calls were not recorded, have been removed with their session or redacted under a retention setting is handed back as text. Results are replayed as recorded: credentials redacted and any result over 8 KB cut to its first 2048 characters. False turns off what a broader level turned on. Off by default."`
-	MaxMessages   *int  `json:"max_messages,omitempty" minimum:"1" maximum:"100" doc:"How many turns are handed back, newest first. Tool calls and their results are not turns. Omitted is 100."`
-	MaxCharacters *int  `json:"max_characters,omitempty" minimum:"1000" maximum:"400000" doc:"How many characters are handed back, tool calls and results included: about four to a token. The whole of it is sent, and billed, with the first reply after the conversation is resumed, and is cached from then on by models that cache, so keep it well inside the model's context window. Omitted is 60000."`
-}
-
-func (*ResumeHistory) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "How a conversation is handed back to the model when a session carries it on."
-	return schema
-}
+type ResumeHistory = schema.ResumeHistory
 
 // episodeCardsOf is the mode a config's two columns store: episode_cards_on is on, whatever
 // episode_cards_record says, as the previous release reads it.
@@ -2655,7 +2631,7 @@ type listSkillsResponse struct {
 }
 
 type createSkillRequest struct {
-	Body *SkillRequest `required:"true"`
+	Body SkillRequest
 }
 
 type createSkillResponse struct {
@@ -2671,8 +2647,8 @@ type getSkillResponse struct {
 }
 
 type updateSkillRequest struct {
-	Id   string        `path:"id" doc:"The resource, as returned when it was created."`
-	Body *SkillRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body SkillRequest
 }
 
 type updateSkillResponse struct {

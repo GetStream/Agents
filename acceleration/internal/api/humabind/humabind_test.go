@@ -1,0 +1,251 @@
+package humabind_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humachi"
+	"github.com/go-chi/chi/v5"
+	"github.com/stretchr/testify/suite"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+)
+
+type HumabindSuite struct {
+	suite.Suite
+	router chi.Router
+	api    *humabind.API
+}
+
+func TestHumabindSuite(t *testing.T) {
+	suite.Run(t, new(HumabindSuite))
+}
+
+func (s *HumabindSuite) SetupTest() {
+	s.router = chi.NewRouter()
+	cfg := huma.Config{
+		OpenAPI: &huma.OpenAPI{
+			OpenAPI: "3.1.0",
+			Info:    &huma.Info{Title: "test", Version: "0"},
+			Components: &huma.Components{
+				Schemas: huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer),
+			},
+		},
+		Formats:       huma.DefaultFormats,
+		DefaultFormat: "application/json",
+	}
+	s.api = humabind.New(humachi.New(s.router, cfg))
+}
+
+type sampleRequest struct {
+	Name string `json:"name"`
+}
+
+type sampleResponse struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type echoInput struct {
+	Body sampleRequest
+}
+
+type echoOutput struct {
+	Body sampleResponse
+}
+
+type bodyEchoController struct {
+	spec endpoint.Spec
+	err  error
+}
+
+func (c bodyEchoController) Spec() endpoint.Spec { return c.spec }
+
+func (c bodyEchoController) Handle(_ context.Context, in *echoInput) (*echoOutput, error) {
+	if c.err != nil {
+		return nil, c.err
+	}
+	return &echoOutput{Body: sampleResponse{ID: "item-1", Name: in.Body.Name}}, nil
+}
+
+type pathInput struct {
+	ID string `path:"id"`
+}
+
+type pathOutput struct {
+	Body sampleResponse
+}
+
+type pathLookupController struct{}
+
+func (pathLookupController) Spec() endpoint.Spec {
+	return endpoint.Spec{
+		Name:   "getItem",
+		Status: http.StatusOK,
+	}
+}
+
+func (pathLookupController) Handle(_ context.Context, in *pathInput) (*pathOutput, error) {
+	return &pathOutput{Body: sampleResponse{ID: in.ID, Name: "found"}}, nil
+}
+
+func (s *HumabindSuite) TestBodyControllerDecodesRequestAndWritesStatusAndResponse() {
+	humabind.Post(s.api, "/v1/items", bodyEchoController{
+		spec: endpoint.Spec{
+			Name:              "createItem",
+			Summary:           "Create an item",
+			Status:            http.StatusCreated,
+			StatusDescription: "Item created",
+			Access:            endpoint.AccessClientAccessible,
+		},
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/items", bytes.NewBufferString(`{"name":"alpha"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.router.ServeHTTP(rec, req)
+
+	s.Equal(http.StatusCreated, rec.Code)
+	var got sampleResponse
+	s.Require().NoError(json.Unmarshal(rec.Body.Bytes(), &got))
+	s.Equal(sampleResponse{ID: "item-1", Name: "alpha"}, got)
+}
+
+func (s *HumabindSuite) TestValidatorsRefuseInOrderBeforeTheController() {
+	refuse := func(name string, failure error) humabind.ValidateFunc {
+		return func(_ context.Context, input any) error {
+			if sent := input.(*echoInput).Body.Name; sent == name || sent == "both" {
+				return failure
+			}
+			return nil
+		}
+	}
+	s.api.UseValidator(
+		refuse("first", huma.Error403Forbidden("not yours")),
+		refuse("second", huma.Error409Conflict("taken")),
+	)
+	humabind.Post(s.api, "/v1/items", bodyEchoController{
+		spec: endpoint.Spec{
+			Name:   "createItem",
+			Status: http.StatusCreated,
+		},
+	})
+
+	for name, status := range map[string]int{
+		"first":  http.StatusForbidden,
+		"second": http.StatusConflict,
+		"both":   http.StatusForbidden,
+		"alpha":  http.StatusCreated,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/items", bytes.NewBufferString(`{"name":"`+name+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		s.router.ServeHTTP(rec, req)
+		s.Equal(status, rec.Code, name)
+	}
+}
+
+func (s *HumabindSuite) TestBodyControllerRefusesMissingRequestBody() {
+	humabind.Post(s.api, "/v1/items", bodyEchoController{
+		spec: endpoint.Spec{
+			Name:   "createItem",
+			Status: http.StatusCreated,
+		},
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/items", nil)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.router.ServeHTTP(rec, req)
+
+	s.Equal(http.StatusBadRequest, rec.Code)
+}
+
+func (s *HumabindSuite) TestBodyControllerUsesWireDTOComponentsInOpenAPI() {
+	humabind.Post(s.api, "/v1/items", bodyEchoController{
+		spec: endpoint.Spec{
+			Name:              "createItem",
+			Status:            http.StatusCreated,
+			StatusDescription: "Item created",
+			Errors: map[int]string{
+				http.StatusBadRequest: "",
+				http.StatusConflict:   "An item with that name already exists",
+			},
+		},
+	})
+
+	op := s.api.OpenAPI().Paths["/v1/items"].Post
+	s.Require().NotNil(op)
+	s.Equal("createItem", op.OperationID)
+	s.Equal("#/components/schemas/SampleRequest", op.RequestBody.Content["application/json"].Schema.Ref)
+	s.Equal("Item created", op.Responses["201"].Description)
+	s.Equal("#/components/schemas/SampleResponse", op.Responses["201"].Content["application/json"].Schema.Ref)
+	s.Contains(op.Responses, "400")
+	s.Equal("An item with that name already exists", op.Responses["409"].Description)
+	s.Equal("#/components/schemas/ErrorResponse", op.Responses["409"].Content["application/json"].Schema.Ref)
+}
+
+func (s *HumabindSuite) TestAccessControlsClientAccessibleOpenAPIExtension() {
+	humabind.Post(s.api, "/v1/server-only", bodyEchoController{
+		spec: endpoint.Spec{
+			Name:   "serverOnly",
+			Access: endpoint.AccessServerOnly,
+		},
+	})
+	humabind.Post(s.api, "/v1/client-ok", bodyEchoController{
+		spec: endpoint.Spec{
+			Name:   "clientAccessible",
+			Access: endpoint.AccessClientAccessible,
+		},
+	})
+
+	serverOp := s.api.OpenAPI().Paths["/v1/server-only"].Post
+	s.NotContains(serverOp.Extensions, humabind.ClientAccessibleExtension)
+
+	clientOp := s.api.OpenAPI().Paths["/v1/client-ok"].Post
+	s.Equal(true, clientOp.Extensions[humabind.ClientAccessibleExtension])
+}
+
+func (s *HumabindSuite) TestUnknownAccessPanicsAtRegistration() {
+	s.Panics(func() {
+		humabind.Post(s.api, "/v1/bad", bodyEchoController{
+			spec: endpoint.Spec{
+				Name:   "badAccess",
+				Access: endpoint.Access("bogus"),
+			},
+		})
+	})
+}
+
+func (s *HumabindSuite) TestControllerErrorSetsHTTPStatus() {
+	humabind.Post(s.api, "/v1/items", bodyEchoController{
+		spec: endpoint.Spec{Name: "createItem", Status: http.StatusCreated},
+		err:  huma.Error409Conflict("already exists"),
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/items", bytes.NewBufferString(`{"name":"dup"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.router.ServeHTTP(rec, req)
+
+	s.Equal(http.StatusConflict, rec.Code)
+}
+
+func (s *HumabindSuite) TestNonBodyControllerReceivesPathParametersDirectly() {
+	humabind.Get(s.api, "/v1/items/{id}", pathLookupController{})
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/items/abc-123", nil)
+	rec := httptest.NewRecorder()
+	s.router.ServeHTTP(rec, req)
+
+	s.Equal(http.StatusOK, rec.Code)
+	var got sampleResponse
+	s.Require().NoError(json.Unmarshal(rec.Body.Bytes(), &got))
+	s.Equal(sampleResponse{ID: "abc-123", Name: "found"}, got)
+}

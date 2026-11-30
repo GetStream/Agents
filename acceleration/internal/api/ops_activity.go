@@ -205,7 +205,7 @@ func (s *Server) markFunded(ctx context.Context, progress []OrganizationProgress
 // registerActivity declares Stream staff's read of every organization's activity, which takes
 // the ops key.
 func (s *Server) registerActivity(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listActivity",
 		Method:      http.MethodGet,
 		Path:        "/v1/ops/activity",

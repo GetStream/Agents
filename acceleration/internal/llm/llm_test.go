@@ -103,19 +103,22 @@ func (s *LLMSuite) drain(stream *Stream) []Event {
 	return events
 }
 
+// The fake clock does not move between the two streams, so the clock alone would name both alike.
 func (s *LLMSuite) TestStreamGeneratesAResponseIDWhenTheCallerHasNone() {
-	first := NewStream(StreamOptions{}, &scripted{})
-	second := NewStream(StreamOptions{}, &scripted{})
+	synctest.Test(s.T(), func(t *testing.T) {
+		first := NewStream(StreamOptions{}, &scripted{})
+		second := NewStream(StreamOptions{}, &scripted{})
 
-	s.Require().True(first.Next())
-	s.Require().True(second.Next())
+		require.True(t, first.Next())
+		require.True(t, second.Next())
 
-	firstCreated := first.Current().(ResponseCreated)
-	secondCreated := second.Current().(ResponseCreated)
+		firstCreated := first.Current().(ResponseCreated)
+		secondCreated := second.Current().(ResponseCreated)
 
-	s.NotEmpty(firstCreated.ResponseID)
-	s.NotEqual(firstCreated.ResponseID, secondCreated.ResponseID,
-		"two responses must not share an id")
+		require.NotEmpty(t, firstCreated.ResponseID)
+		require.NotEqual(t, firstCreated.ResponseID, secondCreated.ResponseID,
+			"two responses must not share an id")
+	})
 }
 
 func (s *LLMSuite) TestStreamOpensWithCreatedAndEndsWithCompleted() {

@@ -40,7 +40,8 @@ func TestABackendNamingAReservedUserIdForASessionIsRefused(t *testing.T) {
 		failure, refused := refuseSessionRequest(backendAsking(), sent)
 
 		require.True(t, refused, field)
-		require.Contains(t, failure.Message, field+" may not start with !", field)
+		require.Contains(t, failure.Message, "may not start with !", field)
+		require.Contains(t, failure.Message, "(body."+field+": !anon)", field)
 	}
 }
 
@@ -81,7 +82,8 @@ func TestABackendsCallIdThatWouldBecomeAReservedAgentIdIsRefused(t *testing.T) {
 	})
 
 	require.True(t, refused)
-	require.Contains(t, failure.Message, "call.id may not start with !")
+	require.Contains(t, failure.Message, "may not start with !")
+	require.Contains(t, failure.Message, "(body.call.id: !anon)")
 }
 
 // Until its switch is on, the change keeps the old answer: the request is let through.
@@ -100,7 +102,8 @@ func TestAMemoryFilterNamingTheTurnLabelIsRefused(t *testing.T) {
 
 	require.True(t, refused)
 	require.Equal(t, ErrorTypeInvalidRequest, failure.Type)
-	require.Contains(t, failure.Message, "memory.filter may not name agent_turn_id")
+	require.Contains(t, failure.Message, "may not name agent_turn_id")
+	require.Contains(t, failure.Message, "(body.memory.filter)")
 }
 
 func TestAMemoryFilterOfTheCallersOwnLabelsIsLetThrough(t *testing.T) {
@@ -118,5 +121,6 @@ func TestAMemoryFilterNamingTheMovedLabelIsRefused(t *testing.T) {
 
 	require.True(t, refused)
 	require.Equal(t, ErrorTypeInvalidRequest, failure.Type)
-	require.Contains(t, failure.Message, "memory.filter may not name moved_from")
+	require.Contains(t, failure.Message, "may not name moved_from")
+	require.Contains(t, failure.Message, "(body.memory.filter)")
 }

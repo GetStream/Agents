@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
@@ -124,10 +125,6 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	if request.Body != nil {
 		body = *request.Body
 	}
-	if failure, refused := refuseDeviceModels(ctx, body.ModelOverwrites != nil); refused {
-		return nil, failure
-	}
-
 	// A named agent on the fork replaces the parent's config wholesale, which is the point:
 	// asking the same question of a different agent is the reason to fork.
 	config, failure := s.configFor(ctx, customerID, body.ConfigId, body.Agent)
@@ -337,9 +334,6 @@ func (s *Server) saySession(ctx context.Context, request *saySessionRequest) (*s
 	if failure != nil {
 		return nil, failure
 	}
-	if request.Body == nil || request.Body.Text == "" {
-		return nil, invalidRequest("there is nothing to say")
-	}
 	if found.Spec().Native() {
 		return nil, errSayNative
 	}
@@ -360,19 +354,11 @@ func (s *Server) respondSession(ctx context.Context, request *respondSessionRequ
 	// It answers once the turn starts, as createResponse does; a voice note's transcription is
 	// the turn's cost.
 	leaveUncosted(ctx)
-	if request.Body != nil {
-		if err := refuseOversizeWithoutAudio(request.Body.Audio, sizeOfRespond(request.Body)); err != nil {
-			return nil, err
-		}
-	}
 	found, sent, failure := s.sessionToAnswer(ctx, request.Id)
 	if failure != nil {
 		return nil, failure
 	}
 	defer sent()
-	if request.Body == nil || (request.Body.Text == "" && request.Body.Audio == nil && len(value(request.Body.Images)) == 0) {
-		return nil, invalidRequest("there is nothing to answer")
-	}
 	wires := make([]wireImage, 0, len(value(request.Body.Images)))
 	for _, sent := range value(request.Body.Images) {
 		wires = append(wires, wireImage{URL: sent.Url, Detail: string(value(sent.Detail))})
@@ -403,11 +389,23 @@ func (s *Server) respondSession(ctx context.Context, request *respondSessionRequ
 	return &respondSessionResponse{Status: http.StatusNoContent}, nil
 }
 
-// sizeOfRespond is what a respond body holds besides a voice note, counted as sizeOfResponse
+// Resolve refuses a respond body that asks nothing, or is over the limit a body with no voice
+// note is held to, before the session is looked for.
+func (r *RespondRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if err := refuseOversizeWithoutAudio(r.Audio, r.size()); err != nil {
+		return []error{err}
+	}
+	if r.Text == "" && r.Audio == nil && len(value(r.Images)) == 0 {
+		return problems(invalid(prefix, "text", "there is nothing to answer", nil))
+	}
+	return nil
+}
+
+// size is what a respond body holds besides a voice note, counted as CreateResponseRequest.size
 // counts a createResponse body.
-func sizeOfRespond(body *RespondRequest) int {
-	size := len(body.Text)
-	for _, image := range value(body.Images) {
+func (r RespondRequest) size() int {
+	size := len(r.Text)
+	for _, image := range value(r.Images) {
 		size += len(image.Url)
 	}
 	return size
@@ -433,9 +431,6 @@ func (s *Server) interruptSession(ctx context.Context, request *interruptSession
 
 // rewindSession carries a conversation on from the end of one of its responses.
 func (s *Server) rewindSession(ctx context.Context, request *rewindSessionRequest) (*struct{}, error) {
-	if request.Body == nil || request.Body.ResponseId == "" {
-		return nil, invalidRequest("name the response to carry on from")
-	}
 	if s.store == nil {
 		return nil, errNoStore
 	}
@@ -516,10 +511,6 @@ func (s *Server) setSessionSettings(ctx context.Context, request *setSessionSett
 	if failure != nil {
 		return nil, failure
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
 	body := request.Body
 	settings := session.Settings{
 		LLM: body.Llm, STT: body.Stt, TTS: body.Tts, STS: body.Sts,
@@ -1424,40 +1415,11 @@ func mergeStored(rendered *Session, row *store.AgentSession) {
 	rendered.PinnedAt = row.PinnedAt
 }
 
-// SessionEndReason is why a session ended: a session.EndReasons value a row can keep.
-type SessionEndReason string
-
-func (SessionEndReason) Schema(registry huma.Registry) *huma.Schema {
-	var values, meanings []string
-	for _, info := range session.EndReasons {
-		// A session that never opened has no row to keep its reason on.
-		if info.Stage == session.StageStarting {
-			continue
-		}
-		values = append(values, string(info.Reason))
-		meanings = append(meanings, string(info.Reason)+", "+info.Meaning+
-			" (fault "+string(info.Fault)+", stage "+string(info.Stage)+")")
-	}
-	return namedEnum(registry, "SessionEndReason", "Why the session ended, with whose fault it was and the stage it came at: "+
-		strings.Join(meanings, "; ")+".", values...)
-}
-
-// SessionEndFault is whose doing a session's end was.
-type SessionEndFault string
-
-func (SessionEndFault) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "SessionEndFault", "Whose doing a session's end was: none, the agent or the app ended it; caller, the person on the call; router, the router itself; vendor, a model vendor; carrier, the phone carrier; customer_config, the app's configuration or its own key; customer_credit, the organization's credit or spend limits.",
-		string(session.FaultNone), string(session.FaultCaller), string(session.FaultRouter), string(session.FaultVendor),
-		string(session.FaultCarrier), string(session.FaultCustomerConfig), string(session.FaultCustomerCredit))
-}
-
-// SessionEndStage is how far a session had got when it ended.
-type SessionEndStage string
-
-func (SessionEndStage) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "SessionEndStage", "How far a session had got when it ended: ringing, before a person was on the line of a phone call; conversation, once the session was open.",
-		string(session.StageRinging), string(session.StageConversation))
-}
+type (
+	SessionEndReason = schema.SessionEndReason
+	SessionEndFault  = schema.SessionEndFault
+	SessionEndStage  = schema.SessionEndStage
+)
 
 // modelOverwritesOf reads what the caller asked to change about the models. The name is
 // longer than it wants to be because overwritesOf already means the per-provider option
@@ -1736,7 +1698,7 @@ func canReadSession(ctx context.Context, spec session.Spec) bool {
 
 // registerSessions declares the operations served in sessions.go.
 func (s *Server) registerSessions(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getSession",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}",
@@ -1754,7 +1716,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getSessionTokens",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}/tokens",
@@ -1769,7 +1731,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getSessionTokens)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "forkSession",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/fork",
@@ -1791,7 +1753,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.forkSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "resumeSession",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/resume",
@@ -1806,7 +1768,7 @@ func (s *Server) registerSessions(api huma.API) {
 		Extensions: map[string]any{clientAccessibleExtension: true},
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.resumeSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "rewindSession",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/rewind",
@@ -1835,7 +1797,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, s.rewindSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "saySession",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/say",
@@ -1848,7 +1810,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.saySession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:     "respondSession",
 		Method:          http.MethodPost,
 		Path:            "/v1/agents/sessions/{id}/respond",
@@ -1867,7 +1829,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.respondSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "interruptSession",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/interrupt",
@@ -1880,7 +1842,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.interruptSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getSessionCommand",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}/commands/{request_id}",
@@ -1893,7 +1855,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 	}, s.getSessionCommand)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "interruptSessionCommand",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/commands/{request_id}/interrupt",
@@ -1913,7 +1875,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 	}, s.interruptSessionCommand)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "setSessionSettings",
 		Method:      http.MethodPatch,
 		Path:        "/v1/agents/sessions/{id}/settings",
@@ -1967,18 +1929,18 @@ type resumeSessionRequest struct {
 }
 
 type rewindSessionRequest struct {
-	Id   string                `path:"id" doc:"The session, as returned when it was created."`
-	Body *RewindSessionRequest `required:"true"`
+	Id   string `path:"id" doc:"The session, as returned when it was created."`
+	Body RewindSessionRequest
 }
 
 type saySessionRequest struct {
-	Id   string      `path:"id" doc:"The session, as returned when it was created."`
-	Body *SayRequest `required:"true"`
+	Id   string `path:"id" doc:"The session, as returned when it was created."`
+	Body SayRequest
 }
 
 type respondSessionRequest struct {
-	Id   string          `path:"id" doc:"The session, as returned when it was created."`
-	Body *RespondRequest `required:"true"`
+	Id   string `path:"id" doc:"The session, as returned when it was created."`
+	Body RespondRequest
 }
 
 type interruptSessionRequest struct {
@@ -2004,8 +1966,8 @@ type interruptSessionCommandResponse struct {
 }
 
 type setSessionSettingsRequest struct {
-	Id   string                  `path:"id" doc:"The session, as returned when it was created."`
-	Body *SessionSettingsRequest `required:"true"`
+	Id   string `path:"id" doc:"The session, as returned when it was created."`
+	Body SessionSettingsRequest
 }
 
 type setSessionSettingsResponse struct {
@@ -2021,7 +1983,7 @@ type ForkSessionRequest struct {
 	Incognito       *bool                   `json:"incognito,omitempty" doc:"Hold the fork off the record. The parent still exists; this conversation onwards is simply not kept."`
 	ToolTimeoutMs   *int                    `json:"tool_timeout_ms,omitempty" doc:"How long the fork's model waits for the result of a tool the caller or a worker runs, in milliseconds, as on createSession. Omitted keeps a running parent's; a fork of a conversation that ended has 30 seconds. Zero is 30 seconds, as on createSession."`
 	Messages        *bool                   `json:"messages,omitempty" doc:"Carry the parent's history into the fork, so the new conversation continues from what was already said. False starts the same configuration over from nothing, which is what comparing two answers to the same opening question wants." default:"true"`
-	ModelOverwrites *ModelOverwrites        `json:"model_overwrites,omitempty" doc:"Server-side only: a device sending it is refused with a 403."`
+	ModelOverwrites *ModelOverwrites        `json:"model_overwrites,omitempty" doc:"Server-side only: a device sending it is refused with a 403." serverside:"true"`
 	ProjectId       *string                 `json:"project_id,omitempty" doc:"What the fork belongs to. Omitted, the parent's is kept. Sent server-side it is also the \"project\" cost tag, as on createSession; a device's groups the fork, whose cost tag stays the project a backend named for its parent. A tag spelled out in a running parent's tags, or the agent config's, wins."`
 	ResponseId      *string                 `json:"response_id,omitempty" doc:"Carry the parent's history only up to the end of this response, so the fork continues from that point rather than from where the parent is now. The history is read from what the parent recorded, which also lets a parent that kept no Chat transcript be forked with its history. Cannot be combined with messages false."`
 	Title           *string                 `json:"title,omitempty"`
@@ -2045,79 +2007,23 @@ func (*ResumeSessionRequest) TransformSchema(_ huma.Registry, schema *huma.Schem
 	return schema
 }
 
-// ModelOverwrites What to change about the models for one session, over whatever its agent config decided.
-// It is one object rather than a dozen fields at the top level because it is one idea: everything here overrides the config, and a caller reading a session back wants to see what they changed in one place rather than diffed against a config they would have to fetch. Only the safe knobs are here. Instructions and tools are not, because a caller able to rewrite those could make a session impersonate a different agent. A backend sets one session's instructions with the instructions of CreateSessionRequest instead, which a device may not send.
-type ModelOverwrites struct {
-	Llm             *string                   `json:"llm,omitempty" doc:"A provider/model or a capability shortcut, in place of the config's."`
-	MaxOutputTokens *int                      `json:"max_output_tokens,omitempty" doc:"Caps the reply, reasoning included. Omitted leaves the provider's default."`
-	Search          *string                   `json:"search,omitempty"`
-	Sts             *string                   `json:"sts,omitempty" doc:"A speech-to-speech target. Naming one here makes the session native even if the config did not, which means no transcriber, model or voice is opened."`
-	Stt             *string                   `json:"stt,omitempty"`
-	Temperature     *float64                  `json:"temperature,omitempty" doc:"How random the answer is. Omitted leaves the provider's own default, which is not the same as zero: zero is a real request for a deterministic model."`
-	Thinking        *ModelOverwritesThinking  `json:"thinking,omitempty" doc:"How hard to reason before answering. It becomes the reasoning effort on the request, which is the vocabulary the providers that support one already speak, and means nothing to a model that does not reason." enum:"none,minimal,low,medium,high"`
-	Tts             *string                   `json:"tts,omitempty"`
-	Verbosity       *ModelOverwritesVerbosity `json:"verbosity,omitempty" doc:"How much detail to give. Dropped for models that do not take it." enum:"low,medium,high"`
-}
-
-func (*ModelOverwrites) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Properties["max_output_tokens"].Format = ""
-	schema.Description = "What to change about the models for one session, over whatever its agent config decided.\nIt is one object rather than a dozen fields at the top level because it is one idea: everything here overrides the config, and a caller reading a session back wants to see what they changed in one place rather than diffed against a config they would have to fetch. Only the safe knobs are here. Instructions and tools are not, because a caller able to rewrite those could make a session impersonate a different agent. A backend sets one session's instructions with the instructions of CreateSessionRequest instead, which a device may not send."
-	return schema
-}
-
-// ModelOverwritesThinking is the ModelOverwritesThinking schema.
-type ModelOverwritesThinking string
-
-// Defines values for ModelOverwritesThinking.
-const (
-	ModelOverwritesThinkingHigh    ModelOverwritesThinking = "high"
-	ModelOverwritesThinkingLow     ModelOverwritesThinking = "low"
-	ModelOverwritesThinkingMedium  ModelOverwritesThinking = "medium"
-	ModelOverwritesThinkingMinimal ModelOverwritesThinking = "minimal"
-	ModelOverwritesThinkingNone    ModelOverwritesThinking = "none"
+type (
+	ModelOverwrites          = schema.ModelOverwrites
+	ModelOverwritesThinking  = schema.ModelOverwritesThinking
+	ModelOverwritesVerbosity = schema.ModelOverwritesVerbosity
 )
 
-// Valid indicates whether the value is a known member of the ModelOverwritesThinking enum.
-func (e ModelOverwritesThinking) Valid() bool {
-	switch e {
-	case ModelOverwritesThinkingHigh:
-		return true
-	case ModelOverwritesThinkingLow:
-		return true
-	case ModelOverwritesThinkingMedium:
-		return true
-	case ModelOverwritesThinkingMinimal:
-		return true
-	case ModelOverwritesThinkingNone:
-		return true
-	default:
-		return false
-	}
-}
-
-// ModelOverwritesVerbosity is the ModelOverwritesVerbosity schema.
-type ModelOverwritesVerbosity string
-
-// Defines values for ModelOverwritesVerbosity.
 const (
-	ModelOverwritesVerbosityHigh   ModelOverwritesVerbosity = "high"
-	ModelOverwritesVerbosityLow    ModelOverwritesVerbosity = "low"
-	ModelOverwritesVerbosityMedium ModelOverwritesVerbosity = "medium"
-)
+	ModelOverwritesThinkingHigh    = schema.ModelOverwritesThinkingHigh
+	ModelOverwritesThinkingLow     = schema.ModelOverwritesThinkingLow
+	ModelOverwritesThinkingMedium  = schema.ModelOverwritesThinkingMedium
+	ModelOverwritesThinkingMinimal = schema.ModelOverwritesThinkingMinimal
+	ModelOverwritesThinkingNone    = schema.ModelOverwritesThinkingNone
 
-// Valid indicates whether the value is a known member of the ModelOverwritesVerbosity enum.
-func (e ModelOverwritesVerbosity) Valid() bool {
-	switch e {
-	case ModelOverwritesVerbosityHigh:
-		return true
-	case ModelOverwritesVerbosityLow:
-		return true
-	case ModelOverwritesVerbosityMedium:
-		return true
-	default:
-		return false
-	}
-}
+	ModelOverwritesVerbosityHigh   = schema.ModelOverwritesVerbosityHigh
+	ModelOverwritesVerbosityLow    = schema.ModelOverwritesVerbosityLow
+	ModelOverwritesVerbosityMedium = schema.ModelOverwritesVerbosityMedium
+)
 
 // RespondRequest is the RespondRequest schema.
 type RespondRequest struct {
@@ -2133,9 +2039,26 @@ type RewindSessionRequest struct {
 	ResponseId string `json:"response_id" doc:"The response to carry on from. It is kept; everything after it is not."`
 }
 
+// Resolve refuses a rewind that names no response.
+func (r *RewindSessionRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if r.ResponseId == "" {
+		return problems(invalid(prefix, "response_id", "name the response to carry on from", nil))
+	}
+	return nil
+}
+
 // SayRequest is the SayRequest schema.
 type SayRequest struct {
 	Text string `json:"text"`
+}
+
+// Resolve refuses words that are none. A minLength would put the rule in the spec, and the
+// SDKs generated from it, for what is one rule among those Resolve holds the request to.
+func (r *SayRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if r.Text == "" {
+		return problems(invalid(prefix, "text", "there is nothing to say", nil))
+	}
+	return nil
 }
 
 // SessionSettingsRequest What to change about one running session's models. A field left out is left as it is. The same safe knobs as ModelOverwrites, plus the voice.

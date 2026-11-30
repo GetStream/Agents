@@ -155,7 +155,7 @@ func ConnectorOperatorApps(getenv func(string) string) OperatorAppLookup {
 // app the router creates and deletes in the customer's workspace (managed, server-side only),
 // and Stream's own app set for one customer by Stream staff (operator).
 func (s *Server) registerConnectorProviderApps(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "setConnectorProviderApp",
 		Method:      http.MethodPut,
 		Path:        "/v1/agents/connectors/{id}/provider-app",
@@ -182,7 +182,7 @@ func (s *Server) registerConnectorProviderApps(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
 	}, s.setConnectorProviderApp)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteConnectorProviderApp",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/connectors/{id}/provider-app",
@@ -198,7 +198,7 @@ func (s *Server) registerConnectorProviderApps(api huma.API) {
 			http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
 	}, s.deleteConnectorProviderApp)
 	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict}
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "setOperatorProviderApp",
 		Method:      http.MethodPut,
 		Path:        "/v1/ops/customers/{customer_id}/connectors/{id}/provider-app",
@@ -218,7 +218,7 @@ func (s *Server) registerConnectorProviderApps(api huma.API) {
 		},
 		Errors: staffErrors,
 	}, s.setOperatorProviderApp)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteOperatorProviderApp",
 		Method:        http.MethodDelete,
 		Path:          "/v1/ops/customers/{customer_id}/connectors/{id}/provider-app",

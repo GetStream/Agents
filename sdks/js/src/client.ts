@@ -177,17 +177,23 @@ export class Client {
    * lists are that user's own. A browser gets the token from the app's own backend, which is
    * the thing that authenticated them; nothing here mints it, because minting it needs the
    * secret and a secret in a page is a secret published.
+   *
+   * Another user than the one set disconnects the Stream clients `session.chat()` and
+   * `session.video()` built for the last one, which would go on receiving what was theirs; the
+   * next ones open once they are. The same user with a new token keeps them.
    */
   setUser(user: StreamUser | string, token: TokenSource): Promise<void>;
   /** Acts as a guest from `guestUser`, with the token it was minted with. */
   setUser(guest: Guest): Promise<void>;
-  setUser(user: StreamUser | string | Guest, token?: TokenSource): Promise<void> {
+  async setUser(user: StreamUser | string | Guest, token?: TokenSource): Promise<void> {
     if (isGuest(user)) {
       // Only who they are goes on, never the token they carry, which would otherwise be sent to
       // Stream Chat and Video as a field of the user.
-      return this.backend.setUser({ id: user.id, ...(user.name ? { name: user.name } : {}) }, token ?? user.token);
+      await this.backend.setUser({ id: user.id, ...(user.name ? { name: user.name } : {}) }, token ?? user.token);
+    } else {
+      await this.backend.setUser(user, token as TokenSource);
     }
-    return this.backend.setUser(user, token as TokenSource);
+    this.peers.followUser();
   }
 
   /**
@@ -204,11 +210,16 @@ export class Client {
   }
 
   /**
-   * Forgets the user, which is what signing out is. The Stream clients `session.chat()` and
-   * `session.video()` built stay connected as them until `disconnect`.
+   * Forgets the user, which is what signing out is, and disconnects the Stream clients
+   * `session.chat()` and `session.video()` built for them, so the device stops receiving their
+   * messages and calls. It returns at once and the disconnect runs in the background; a client
+   * opened next waits for it, up to `timeoutMs`, and `disconnect` does too. A session asked for
+   * its channel or call again opens them on the clients of whoever is signed in by then. The
+   * clients the app gave with `use` stay connected.
    */
   clearUser(): void {
     this.backend.clearUser();
+    this.peers.followUser();
   }
 
   /**
@@ -226,7 +237,8 @@ export class Client {
 
   /**
    * Disconnects the Stream chat and video clients `session.chat()` and `session.video()`
-   * built. Closing a session leaves them connected, since other sessions share them.
+   * built, once any a sign-out let go of are. Closing a session leaves them connected, since
+   * other sessions share them.
    */
   disconnect(): Promise<void> {
     return this.peers.disconnect();
