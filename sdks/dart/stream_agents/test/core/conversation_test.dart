@@ -518,7 +518,8 @@ void main() {
         '{"type":"responding","turn_id":"t2"}',
         '{"type":"responding","turn_id":"t3"}',
         '{"type":"ui_completed","turn_id":"t3","format":"openui","content":"$mira"}',
-        r'{"type":"ui_completed","turn_id":"t2","format":"openui","mode":"patch","content":"$party = 4"}',
+        r'{"type":"ui_completed","turn_id":"t2","format":"openui","mode":"patch",'
+            r'"content":"$party = 4"}',
       ]);
 
       expect(conversation.turns[1].ui?.content, kaneoFor4);
@@ -531,9 +532,11 @@ void main() {
         '{"type":"responding","turn_id":"t1"}',
         '{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$kaneo"}',
         '{"type":"responding","turn_id":"t2"}',
-        r'{"type":"ui_completed","turn_id":"t2","format":"a2ui","content":"{\"createSurface\":{}}"}',
+        r'{"type":"ui_completed","turn_id":"t2","format":"a2ui",'
+            r'"content":"{\"createSurface\":{}}"}',
         '{"type":"responding","turn_id":"t3"}',
-        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch","content":"$party = 4"}',
+        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+            r'"content":"$party = 4"}',
       ]);
 
       expect(conversation.turns[2].ui, isNull);
@@ -558,10 +561,12 @@ void main() {
         '{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$kaneo"}',
         '{"type":"responded","turn_id":"t1","text":"Here it is."}',
         '{"type":"responding","turn_id":"t2"}',
-        r'{"type":"ui_delta","turn_id":"t2","format":"openui","delta":"root = Card([hdr])\nhdr = CardHeader(\"Mira\")\n"}',
+        r'{"type":"ui_delta","turn_id":"t2","format":"openui",'
+            r'"delta":"root = Card([hdr])\nhdr = CardHeader(\"Mira\")\n"}',
         '{"type":"interrupted","turn_id":"t2"}',
         '{"type":"responding","turn_id":"t3"}',
-        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch","content":"$party = 4"}',
+        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+            r'"content":"$party = 4"}',
       ]);
 
       expect(conversation.turns[2].ui?.content, kaneoFor4);
@@ -572,9 +577,11 @@ void main() {
         '{"type":"responding","turn_id":"t1"}',
         '{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$kaneo"}',
         '{"type":"responding","turn_id":"t2"}',
-        r'{"type":"ui_completed","turn_id":"t2","format":"openui","mode":"patch","content":"$party = 4"}',
+        r'{"type":"ui_completed","turn_id":"t2","format":"openui","mode":"patch",'
+            r'"content":"$party = 4"}',
         '{"type":"responding","turn_id":"t3"}',
-        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch","content":"hdr = CardHeader(\"Mira\")"}',
+        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+            r'"content":"hdr = CardHeader(\"Mira\")"}',
       ]);
 
       expect(
@@ -591,7 +598,8 @@ void main() {
         '{"type":"ui_completed","turn_id":"t2","format":"openui","content":"$mira"}',
         '{"type":"interrupted","turn_id":"t2"}',
         '{"type":"responding","turn_id":"t3"}',
-        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch","content":"$party = 4"}',
+        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+            r'"content":"$party = 4"}',
       ]);
 
       expect(conversation.turns[1].ui?.content, 'root = Card([hdr])\nhdr = CardHeader("Mira")');
@@ -603,9 +611,11 @@ void main() {
         '{"type":"responding","turn_id":"t1"}',
         '{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$kaneo"}',
         '{"type":"responding","turn_id":"t2"}',
-        r'{"type":"ui_delta","turn_id":"t2","format":"openui","delta":"root = Card([hdr])\nhdr = CardHeader(\"Mira\")\n"}',
+        r'{"type":"ui_delta","turn_id":"t2","format":"openui",'
+            r'"delta":"root = Card([hdr])\nhdr = CardHeader(\"Mira\")\n"}',
         '{"type":"responding","turn_id":"t3"}',
-        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch","content":"$party = 4"}',
+        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+            r'"content":"$party = 4"}',
       ]);
 
       expect(conversation.turns[2].ui?.content, kaneoFor4);
@@ -629,7 +639,8 @@ void main() {
           .apply(frame('{"type":"responding","turn_id":"t3"}'))
           .apply(
             frame(
-              r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch","content":"$party = 4"}',
+              r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+              r'"content":"$party = 4"}',
             ),
           );
 
@@ -644,7 +655,8 @@ void main() {
         '{"type":"responding","turn_id":"t2"}',
         '{"type":"ui_completed","turn_id":"t2","format":"a2ui","content":""}',
         '{"type":"responding","turn_id":"t3"}',
-        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch","content":"$party = 4"}',
+        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+            r'"content":"$party = 4"}',
       ]);
 
       expect(conversation.turns[2].ui?.content, kaneoFor4);
@@ -654,22 +666,26 @@ void main() {
       // The router merged nothing, so Stream Chat's copy is the one to show.
       var conversation = after([
         '{"type":"responding","turn_id":"t1"}',
-        r'{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$party = 2\nroot = Card([hdr])"}',
+        r'{"type":"ui_completed","turn_id":"t1","format":"openui",'
+            r'"content":"$party = 2\nroot = Card([hdr])"}',
         '{"type":"responding","turn_id":"t2"}',
         '{"type":"responding","turn_id":"t3"}',
-        r'{"type":"ui_delta","turn_id":"t3","format":"openui","mode":"patch","delta":"$party = 4\n"}',
+        r'{"type":"ui_delta","turn_id":"t3","format":"openui","mode":"patch",'
+            r'"delta":"$party = 4\n"}',
       ]);
       expect(conversation.turns[2].ui?.content, '\$party = 4\nroot = Card([hdr])');
 
       conversation = conversation
           .apply(
             frame(
-              r'{"type":"ui_completed","turn_id":"t2","format":"a2ui","content":"{\"createSurface\":{}}"}',
+              r'{"type":"ui_completed","turn_id":"t2","format":"a2ui",'
+              r'"content":"{\"createSurface\":{}}"}',
             ),
           )
           .apply(
             frame(
-              r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch","content":"$party = 4"}',
+              r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+              r'"content":"$party = 4"}',
             ),
           );
 

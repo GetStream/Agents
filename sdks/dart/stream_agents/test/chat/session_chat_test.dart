@@ -313,7 +313,8 @@ void main() {
           .apply(event('{"type":"responding","turn_id":"t3"}'))
           .apply(
             event(
-              r'{"type":"ui_delta","turn_id":"t3","format":"openui","mode":"patch","delta":"$party = 4\n"}',
+              r'{"type":"ui_delta","turn_id":"t3","format":"openui","mode":"patch",'
+              r'"delta":"$party = 4\n"}',
             ),
           );
       liveUI.observe(conversation);
@@ -323,12 +324,14 @@ void main() {
       conversation = conversation
           .apply(
             event(
-              r'{"type":"ui_completed","turn_id":"t2","format":"a2ui","content":"{\"createSurface\":{}}"}',
+              r'{"type":"ui_completed","turn_id":"t2","format":"a2ui",'
+              r'"content":"{\"createSurface\":{}}"}',
             ),
           )
           .apply(
             event(
-              r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch","content":"$party = 4"}',
+              r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+              r'"content":"$party = 4"}',
             ),
           );
 
@@ -348,7 +351,8 @@ void main() {
           .apply(event('{"type":"responding","turn_id":"t3"}'))
           .apply(
             event(
-              r'{"type":"ui_delta","turn_id":"t3","format":"openui","mode":"patch","delta":"$party = 4\n"}',
+              r'{"type":"ui_delta","turn_id":"t3","format":"openui","mode":"patch",'
+              r'"delta":"$party = 4\n"}',
             ),
           )
           .apply(event('{"type":"responding","turn_id":"t4"}'));
@@ -359,13 +363,15 @@ void main() {
       // The card before the patch turns out to be A2UI; the patch has not settled yet.
       conversation = conversation.apply(
         event(
-          r'{"type":"ui_completed","turn_id":"t2","format":"a2ui","content":"{\"createSurface\":{}}"}',
+          r'{"type":"ui_completed","turn_id":"t2","format":"a2ui",'
+          r'"content":"{\"createSurface\":{}}"}',
         ),
       );
       liveUI.observe(conversation);
       conversation = conversation.apply(
         event(
-          r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch","content":"$party = 4"}',
+          r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+          r'"content":"$party = 4"}',
         ),
       );
 
