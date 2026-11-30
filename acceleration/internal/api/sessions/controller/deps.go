@@ -25,7 +25,7 @@ type Deps interface {
 	Identity(ctx context.Context) (Identity, error)
 	// Sessions returns an error when this deployment runs no sessions.
 	Sessions() (*session.Manager, error)
-	RefuseSession(ctx context.Context, appID string, request payload.CreateSessionRequest) error
+	RefuseCall(ctx context.Context, appID string, request payload.CreateSessionRequest) error
 	RefuseFloorControl(ctx context.Context, request payload.CreateSessionRequest) error
 	ConfigFor(ctx context.Context, appID string, configID, name *string) (*store.AgentConfig, error)
 	SpecOf(ctx context.Context, request payload.CreateSessionRequest, appID string, config *store.AgentConfig) session.Spec

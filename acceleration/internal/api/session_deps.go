@@ -30,10 +30,7 @@ func (d sessionDeps) Sessions() (*session.Manager, error) {
 	return d.server.sessions, nil
 }
 
-func (d sessionDeps) RefuseSession(ctx context.Context, appID string, request CreateSessionRequest) error {
-	if failure, refused := refuseSessionRequest(ctx, request); refused {
-		return failure
-	}
+func (d sessionDeps) RefuseCall(ctx context.Context, appID string, request CreateSessionRequest) error {
 	return d.server.refuseCall(ctx, appID, request)
 }
 

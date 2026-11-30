@@ -47,7 +47,7 @@ func (c CreateSession) Handle(ctx context.Context, in *payload.CreateSessionInpu
 	if err != nil {
 		return nil, err
 	}
-	if err := c.Deps.RefuseSession(ctx, identity.AppID, in.Body); err != nil {
+	if err := c.Deps.RefuseCall(ctx, identity.AppID, in.Body); err != nil {
 		return nil, err
 	}
 

@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 )
 
 // How the router validates what a request sends, in the order a request meets it:
@@ -43,19 +45,25 @@ var registered func(operation huma.Operation, input reflect.Type)
 // register declares an operation. Use it, not huma.Register, so that a field marked
 // serverside is refused from a client-side caller without the handler checking it.
 func register[I, O any](api huma.API, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
+	huma.Register(api, operation, humabind.Guarded(serverSideGuard(operation, reflect.TypeFor[I]()), handler))
+}
+
+// serverSideGuard refuses an operation's request when a caller that is not server-side sent
+// a field marked serverside. It is nil for an operation with no such field. register and
+// the controllers humabind registers both use it.
+func serverSideGuard(operation huma.Operation, input reflect.Type) humabind.Guard {
 	if registered != nil {
-		registered(operation, reflect.TypeFor[I]())
+		registered(operation, input)
 	}
-	if len(serverSideFieldsOf(reflect.TypeFor[I]())) > 0 {
-		next := handler
-		handler = func(ctx context.Context, input *I) (*O, error) {
-			if failure, refused := refuseServerSideFields(ctx, input); refused {
-				return nil, failure
-			}
-			return next(ctx, input)
+	if len(serverSideFieldsOf(input)) == 0 {
+		return nil
+	}
+	return func(ctx context.Context, input any) error {
+		if failure, refused := refuseServerSideFields(ctx, input); refused {
+			return failure
 		}
+		return nil
 	}
-	huma.Register(api, operation, handler)
 }
 
 // refuseServerSideFields is the failure a request is refused with when a caller that is not

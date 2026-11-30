@@ -2,8 +2,10 @@
 package humabind
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 
@@ -19,33 +21,61 @@ const ClientAccessibleExtension = "x-client-accessible"
 // Option adjusts the generated Huma operation for transport-specific settings.
 type Option func(*huma.Operation)
 
+// Guard refuses a request before its controller runs. The input is a pointer to the request.
+type Guard func(ctx context.Context, input any) error
+
+// API is the Huma API controllers are registered on.
+type API struct {
+	huma.API
+	// Guard returns the guard of an operation, or nil when it needs none.
+	Guard func(operation huma.Operation, input reflect.Type) Guard
+}
+
+// Guarded runs guard before handler. A nil guard refuses nothing.
+func Guarded[Input, Output any](guard Guard, handler func(context.Context, *Input) (*Output, error)) func(context.Context, *Input) (*Output, error) {
+	if guard == nil {
+		return handler
+	}
+	return func(ctx context.Context, input *Input) (*Output, error) {
+		if err := guard(ctx, input); err != nil {
+			return nil, err
+		}
+		return handler(ctx, input)
+	}
+}
+
 // register binds a controller onto api at method and path.
-func register[Input, Output any](api huma.API, method, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
-	huma.Register(api, operation(method, path, c.Spec(), opts...), c.Handle)
+func register[Input, Output any](api API, method, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
+	op := operation(method, path, c.Spec(), opts...)
+	var guard Guard
+	if api.Guard != nil {
+		guard = api.Guard(op, reflect.TypeFor[Input]())
+	}
+	huma.Register(api.API, op, Guarded(guard, c.Handle))
 }
 
 // Get registers a GET controller.
-func Get[Input, Output any](api huma.API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
+func Get[Input, Output any](api API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
 	register(api, http.MethodGet, path, c, opts...)
 }
 
 // Post registers a POST controller.
-func Post[Input, Output any](api huma.API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
+func Post[Input, Output any](api API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
 	register(api, http.MethodPost, path, c, opts...)
 }
 
 // Put registers a PUT controller.
-func Put[Input, Output any](api huma.API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
+func Put[Input, Output any](api API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
 	register(api, http.MethodPut, path, c, opts...)
 }
 
 // Patch registers a PATCH controller.
-func Patch[Input, Output any](api huma.API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
+func Patch[Input, Output any](api API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
 	register(api, http.MethodPatch, path, c, opts...)
 }
 
 // Delete registers a DELETE controller.
-func Delete[Input, Output any](api huma.API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
+func Delete[Input, Output any](api API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
 	register(api, http.MethodDelete, path, c, opts...)
 }
 

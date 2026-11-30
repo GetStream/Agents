@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
@@ -173,6 +174,10 @@ var errDeviceAgentID = forbidden("agent_id is sent server-side: the agent's Chat
 var errAnonymousConversation = forbidden("conversation_id needs a verified caller: an anonymous caller " +
 	"carries its conversation on by its session id")
 
+func init() {
+	sessionpayload.CreateSessionProblems = sessionProblems
+}
+
 // sessionProblems is what is wrong with the request, as the caller is told it. A device's request
 // that names who the agent is, or whose memories to read, in a way its credential does not
 // allow is refused alone with the 403 that says so, and a caller acting for a user Stream
@@ -271,7 +276,8 @@ func refuseDeviceIdentity(ctx context.Context, r *CreateSessionRequest) (APIErro
 }
 
 // refuseSessionRequest reports the failure a new session's request is refused with before
-// anything is made for it. createSession and the session socket both call it, so a request one
+// anything is made for it. The session socket calls it for its first frame; an HTTP request
+// is refused by Huma, from the same Resolve and the same serverside tags, so a request one
 // of them refuses the other refuses too, with the same error.
 func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (APIError, bool) {
 	if failure, refused := refuseServerSideFields(ctx, &request); refused {

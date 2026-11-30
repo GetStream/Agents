@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -20,7 +21,7 @@ import (
 type HumabindSuite struct {
 	suite.Suite
 	router chi.Router
-	api    huma.API
+	api    humabind.API
 }
 
 func TestHumabindSuite(t *testing.T) {
@@ -40,7 +41,7 @@ func (s *HumabindSuite) SetupTest() {
 		Formats:       huma.DefaultFormats,
 		DefaultFormat: "application/json",
 	}
-	s.api = humachi.New(s.router, cfg)
+	s.api = humabind.API{API: humachi.New(s.router, cfg)}
 }
 
 type sampleRequest struct {
@@ -115,6 +116,33 @@ func (s *HumabindSuite) TestBodyControllerDecodesRequestAndWritesStatusAndRespon
 	var got sampleResponse
 	s.Require().NoError(json.Unmarshal(rec.Body.Bytes(), &got))
 	s.Equal(sampleResponse{ID: "item-1", Name: "alpha"}, got)
+}
+
+func (s *HumabindSuite) TestGuardRefusesBeforeTheController() {
+	s.api.Guard = func(operation huma.Operation, input reflect.Type) humabind.Guard {
+		s.Equal("createItem", operation.OperationID)
+		s.Equal(reflect.TypeFor[echoInput](), input)
+		return func(_ context.Context, input any) error {
+			if input.(*echoInput).Body.Name == "refused" {
+				return huma.Error403Forbidden("not yours")
+			}
+			return nil
+		}
+	}
+	humabind.Post(s.api, "/v1/items", bodyEchoController{
+		spec: endpoint.Spec{
+			Name:   "createItem",
+			Status: http.StatusCreated,
+		},
+	})
+
+	for name, status := range map[string]int{"refused": http.StatusForbidden, "alpha": http.StatusCreated} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/items", bytes.NewBufferString(`{"name":"`+name+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		s.router.ServeHTTP(rec, req)
+		s.Equal(status, rec.Code, name)
+	}
 }
 
 func (s *HumabindSuite) TestBodyControllerRefusesMissingRequestBody() {
