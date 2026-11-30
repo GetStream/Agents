@@ -24,10 +24,24 @@ type Option func(*huma.Operation)
 // answered with, or nil. The input is a pointer to the request.
 type ValidateFunc func(ctx context.Context, input any) error
 
+// Validators is a list of checks that run in order before a handler. The first error stops the
+// rest and is the answer to the request.
+type Validators []ValidateFunc
+
+// Validate runs all the validators in order.
+func (v Validators) Validate(ctx context.Context, input any) error {
+	for _, validator := range v {
+		if err := validator(ctx, input); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // API is the Huma API controllers are registered on.
 type API struct {
 	huma.API
-	validators []ValidateFunc
+	validators Validators
 }
 
 // New is delegate with no validators.
@@ -44,12 +58,10 @@ func (a *API) UseValidator(validators ...ValidateFunc) {
 
 // RegisterOperation registers handler on api. The validators run in order before it, and the
 // first error is the answer.
-func RegisterOperation[Input, Output any](api huma.API, operation huma.Operation, validators []ValidateFunc, handler func(context.Context, *Input) (*Output, error)) {
+func RegisterOperation[Input, Output any](api huma.API, operation huma.Operation, validators Validators, handler func(context.Context, *Input) (*Output, error)) {
 	huma.Register(api, operation, func(ctx context.Context, input *Input) (*Output, error) {
-		for _, validate := range validators {
-			if err := validate(ctx, input); err != nil {
-				return nil, err
-			}
+		if err := validators.Validate(ctx, input); err != nil {
+			return nil, err
 		}
 		return handler(ctx, input)
 	})
