@@ -392,9 +392,10 @@ final class Responses {
 
   /// Goes back to a response and carries on from there, as though nothing after it was said.
   ///
-  /// The model forgets the later turns and they drop out of [list] and [items]. A
-  /// conversation kept in Stream Chat is rewound there too: the later turns are hidden in
-  /// the channel and kept as a branch that can be brought back.
+  /// The model forgets the later turns and they drop out of [list] and [items]. A transcript
+  /// an [AgentSession] is showing still has them, so read it back after this. A conversation
+  /// kept in Stream Chat is rewound there too: the later turns are hidden in the channel and
+  /// kept as a branch that can be brought back.
   Future<void> rewind(String responseId) {
     if (responseId.isEmpty) {
       throw ArgumentError.value(responseId, 'responseId', 'a response that was never recorded');
