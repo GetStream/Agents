@@ -12,6 +12,7 @@ import io.getstream.video.android.core.notifications.internal.service.DefaultCal
 import io.getstream.video.android.core.permission.android.StreamPermissionCheck
 import io.getstream.video.android.core.socket.common.token.TokenProvider
 import io.getstream.video.android.model.User
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -361,8 +362,10 @@ public class VoiceSession private constructor(
     private fun build(backend: Backend, credentials: StreamCredentials): StreamVideo {
         // The provider is what the SDK calls when the token expires, an hour in. Asking the
         // agents' token provider again is what keeps a long call from dropping.
+        val holding = AtomicReference(credentials.token)
         val refresh = object : TokenProvider {
-            override suspend fun loadToken(): String = backend.refreshedStreamToken()
+            override suspend fun loadToken(): String =
+                backend.refreshedStreamToken(holding.get()).also(holding::set)
         }
         return StreamVideoBuilder(
             context = context.applicationContext,

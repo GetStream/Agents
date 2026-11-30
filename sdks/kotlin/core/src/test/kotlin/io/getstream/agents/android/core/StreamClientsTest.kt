@@ -49,9 +49,9 @@ class StreamClientsTest {
             }
         }
 
-        assertEquals("", backend.refreshedStreamToken())
-        assertEquals("", backend.refreshedStreamToken())
-        assertEquals("token-3", backend.refreshedStreamToken())
+        assertEquals("", backend.refreshedStreamToken(refused = ""))
+        assertEquals("", backend.refreshedStreamToken(refused = ""))
+        assertEquals("token-3", backend.refreshedStreamToken(refused = ""))
     }
 
     @Test
@@ -62,7 +62,7 @@ class StreamClientsTest {
         val before = System.err
         System.setErr(java.io.PrintStream(written, true))
         try {
-            assertEquals("", backend.refreshedStreamToken())
+            assertEquals("", backend.refreshedStreamToken(refused = ""))
         } finally {
             System.setErr(before)
         }
@@ -83,6 +83,22 @@ class StreamClientsTest {
         assertEquals(StreamCredentials("key", User("john", "John"), "token-1"), first)
         assertEquals("token-1", again.token)
         assertEquals("token-2", refreshed.token)
+    }
+
+    @Test
+    fun `a Stream client refreshing a token the router already renewed gets the renewal, not another`() = runTest {
+        val asked = AtomicInteger()
+        val backend = Backend(apiKey = "key")
+        backend.setUser(User("john")) { "token-${asked.incrementAndGet()}" }
+        val chat = backend.streamCredentials().token
+
+        // A router request was refused for it, and renewed it.
+        backend.expireToken("Bearer $chat")
+        backend.headers()
+
+        assertEquals("token-2", backend.refreshedStreamToken(refused = chat))
+        assertEquals(2, asked.get(), "a guest would have been renewed twice")
+        assertEquals("token-3", backend.refreshedStreamToken(refused = "token-2"))
     }
 
     @Test

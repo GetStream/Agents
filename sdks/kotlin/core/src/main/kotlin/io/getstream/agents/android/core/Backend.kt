@@ -236,14 +236,20 @@ public class Backend(
     }
 
     /**
-     * A fresh token for a Stream Chat or Video client whose token expired, or the empty string
-     * when none can be had, such as offline or with the app's provider throwing. Both take a
-     * provider that never throws, and read an empty token as none: the request that needed it
-     * fails, rather than the exception reaching the thread that asked, which can be one of
-     * OkHttp's.
+     * A fresh token for a Stream Chat or Video client whose token, [refused], expired, or the
+     * empty string when none can be had, such as offline or with the app's provider throwing.
+     * Both take a provider that never throws, and read an empty token as none: the request that
+     * needed it fails, rather than the exception reaching the thread that asked, which can be one
+     * of OkHttp's.
+     *
+     * The provider is asked only while [refused] is still the token held: one renewed since, for
+     * a router request refused for the same token, is handed over as it is, since asking again
+     * would renew a guest twice.
      */
-    internal suspend fun refreshedStreamToken(): String = try {
-        streamCredentials(refresh = true).token
+    internal suspend fun refreshedStreamToken(refused: String): String = try {
+        val who = identity ?: throw AgentsException.Configuration("Stream Chat and Video need a user: call setUser")
+        if (apiKey.isEmpty()) throw AgentsException.Configuration("Stream Chat and Video need the app's Stream key")
+        token(who, stale = refused)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
