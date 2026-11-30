@@ -1923,6 +1923,8 @@ When the router cannot read or change a row because the database failed, it now 
 
 ## Breaking Changes
 
+- Swift SDK: `setUser(_:token:)` takes Stream Chat's `TokenProvider`, the closure a `ChatClient` connects with, and the SDK's own `TokenProvider` is gone; naming `Token` needs `import StreamChat` (#2790).
+
 ### The Dart SDK has no views of its own
 
 `vision_agents_ui` is gone, as the Swift and Kotlin SDKs' views went before it. A conversation is

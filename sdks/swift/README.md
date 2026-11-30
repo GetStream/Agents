@@ -29,8 +29,16 @@ is new after that. The examples reach the package by path, so they build against
 ## Using them
 
 ```swift
+import StreamAgents
+import StreamChat   // for Token
+
 let agents = StreamAgents(apiKey: "your_api_key")
-agents.setUser(User(id: "jlahey")) { try await yourBackend.agentToken() }
+agents.setUser(User(id: "jlahey")) { completion in
+    Task {
+        do { completion(.success(try Token(rawValue: try await yourBackend.agentToken()))) }
+        catch { completion(.failure(error)) }
+    }
+}
 
 // In writing. No call is joined, nothing is transcribed or spoken. It opens watched: the
 // socket is open when this returns, so session.turns grows as the reply streams in, the
@@ -58,7 +66,8 @@ let channel = try await session.chat()
 `StreamAgents(apiKey:)` reaches Stream's hosted router in the nearest healthy region; pass `url:` for another router. To pin one
 region, pass `url: try Backend.regionURL("europe-west4")`. The token
 comes from a closure because your backend mints it and it expires: it is asked for once, then
-again after a 401. The key goes in the query string and the token in the `Authorization`
+again after a 401. The closure is Stream Chat's `TokenProvider`, so the one you hand
+`ChatClient.connectUser` works here as it is; naming its `Token` needs `import StreamChat`. The key goes in the query string and the token in the `Authorization`
 header, never in a URL. A router running locally with nothing in front of it is reached by
 customer id instead: `StreamAgents(url: URL(string: "http://localhost:8080")!, customerID: "acme")`.
 

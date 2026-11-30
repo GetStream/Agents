@@ -24,7 +24,8 @@ That is the price of one artifact; do not split it back up without being asked.
   same `stream-chat-swift`, which the app adds itself; see [Views](#views).
 - Stream's types cross the public API only where an app uses Stream's own SDK: the app's
   `StreamVideo` or `ChatClient` in `use`, `chat()` answering a `ChatChannelController`,
-  `VoiceSession.call`, and `LiveReasoning.read(_:)` taking a `ChatMessage`. The exception is
+  `VoiceSession.call`, `LiveReasoning.read(_:)` taking a `ChatMessage`, and `setUser` taking
+  Stream Chat's `TokenProvider`, so one closure connects a `ChatClient` and this. The exception is
   StreamCore, which Chat and Video both stand on: its `User` is who `setUser` acts for and its
   `RawJSON` is every open-ended value, and core `@_exported import`s it as they do. Do not
   write a second `User` or JSON enum beside them. Nothing generated crosses.
@@ -299,9 +300,13 @@ model their config named.
 Async/await only. No completion handlers, no `.shared` singleton, no configuration read from
 `Info.plist` or the environment.
 
-**A token provider, not a token,** for anything with credentials. `Backend` takes a
-`TokenProvider` in `setUser` and threads it through requests, the socket handshake and a
-single 401 retry, single-flighted.
+**A token provider, not a token,** for anything with credentials. `Backend` takes Stream Chat's
+`TokenProvider` in `setUser`, asks it through `Backend.ask` (one answer heard, a second ignored
+rather than resuming a continuation twice) and threads the result through requests, the socket
+handshake and a single 401 retry, single-flighted. Inside, a token is the async `FetchToken`,
+which the string form of `setUser` and guest renewal hand over directly. There is no public
+`TokenProvider` of our own: one beside Stream Chat's is ambiguous in every app importing both.
+It is the one completion handler in the public API, so that an app writes its provider once.
 
 **Stream is set up once.** The key, the user and the token from `setUser` are the one identity
 for the router, Stream Chat and Stream Video. `VoiceSession.join()` and `session.chat()` take
@@ -454,7 +459,7 @@ Reject it if it:
 
 - mutates conversation state off the main actor, or hops per frame;
 - exposes a generated type publicly, or a Stream type outside `use`, `chat()`,
-  `VoiceSession.call` and `LiveReasoning`;
+  `VoiceSession.call`, `LiveReasoning` and `setUser`'s `TokenProvider`;
 - runs a tool that has an `approval` before `decide` allows it;
 - builds a second Stream client for a user who already has one, or disconnects one the app
   handed over;

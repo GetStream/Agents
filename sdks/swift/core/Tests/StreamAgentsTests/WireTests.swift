@@ -249,7 +249,7 @@ import Testing
     @Test func aTokenIsAskedForOnceUntilItExpires() async throws {
         let backend = Backend(apiKey: "key")
         let minted = Minted()
-        backend.setUser(User(id: "jlahey")) { "t\(await minted.next())" }
+        backend.identity.set(User(id: "jlahey")) { "t\(await minted.next())" }
 
         async let first = backend.headers()
         async let second = backend.headers()
@@ -263,7 +263,7 @@ import Testing
     @Test func aRejectedTokenIsReplacedAndTheRequestSentAgain() async throws {
         let backend = Backend(apiKey: "key", url: URL(string: "https://router.example.com")!)
         let minted = Minted()
-        backend.setUser(User(id: "jlahey")) { "t\(await minted.next())" }
+        backend.identity.set(User(id: "jlahey")) { "t\(await minted.next())" }
         let router = ExpiringRouter()
 
         let page = try await backend.client(transport: router).querySessions(sessionQueryPayload: .init())
