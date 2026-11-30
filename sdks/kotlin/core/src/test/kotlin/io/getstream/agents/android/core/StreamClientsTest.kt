@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -138,6 +139,82 @@ class StreamClientsTest {
 
         assertEquals("john", john.user)
         assertEquals("jane", jane.user)
+    }
+
+    @Test
+    fun `signing out disconnects what was built`() = runTest {
+        val peers = Peers()
+        val backend = signedIn("john")
+
+        val chat = backend.shared("chat", peers.open, peers.disconnect)
+        val video = backend.shared("video", peers.open, peers.disconnect)
+        backend.clearUser()
+        backend.setUser(User("john"), "token-for-john")
+        val again = backend.shared("chat", peers.open, peers.disconnect)
+
+        assertFalse(chat.connected)
+        assertFalse(video.connected)
+        assertNotSame(chat, again)
+        assertTrue(again.connected)
+    }
+
+    @Test
+    fun `forgetting the guest disconnects what was built`() = runTest {
+        val peers = Peers()
+        val backend = signedIn("john")
+        val store = object : GuestStore {
+            override fun read(): String? = null
+            override fun write(value: String) {}
+            override fun clear() {}
+        }
+
+        val john = backend.shared("chat", peers.open, peers.disconnect)
+        StreamAgents(backend).forgetGuest(store)
+        backend.setUser(User("john"), "token-for-john")
+        val again = backend.shared("chat", peers.open, peers.disconnect)
+
+        assertFalse(john.connected)
+        assertNotSame(john, again)
+    }
+
+    @Test
+    fun `another user's client opens once the last user's is disconnected`() = runTest {
+        val connected = Collections.synchronizedList(mutableListOf<String>())
+        val overlapped = AtomicInteger()
+        val open: suspend (StreamCredentials) -> Peer = {
+            if (connected.isNotEmpty()) overlapped.incrementAndGet()
+            connected += it.user.id
+            Peer(it.user.id)
+        }
+        val disconnect: suspend (Peer) -> Unit = {
+            // A Stream client says goodbye over the network before it is disconnected.
+            delay(50)
+            connected -= it.user
+            it.connected = false
+        }
+        val backend = signedIn("john")
+
+        val john = backend.shared("video", open, disconnect)
+        backend.setUser(User("jane"), "token-for-jane")
+        val jane = backend.shared("video", open, disconnect)
+
+        assertFalse(john.connected)
+        assertTrue(jane.connected)
+        assertEquals(listOf("jane"), connected.toList())
+        assertEquals(0, overlapped.get())
+    }
+
+    @Test
+    fun `a new token for the same user keeps their clients`() = runTest {
+        val peers = Peers()
+        val backend = signedIn("john")
+
+        val first = backend.shared("chat", peers.open, peers.disconnect)
+        backend.setUser(User("john"), "another-token")
+        val second = backend.shared("chat", peers.open, peers.disconnect)
+
+        assertSame(first, second)
+        assertTrue(first.connected)
     }
 
     @Test

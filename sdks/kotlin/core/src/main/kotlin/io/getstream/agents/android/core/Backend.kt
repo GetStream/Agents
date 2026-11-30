@@ -10,9 +10,11 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
@@ -63,7 +65,8 @@ internal const val REDACTED: String = "[redacted]"
  *
  * The key, user and token are the one identity for the router, Stream Chat and Stream Video.
  * Nothing connects when the user is set; each Stream client is built the first time a session
- * asks for it, once per key and user, and [StreamAgents.disconnect] closes it.
+ * asks for it, once per key and user. Signing out, or setting another user, disconnects it, and
+ * so does [StreamAgents.disconnect].
  *
  * Constructing one does no I/O. Pass an [OkHttpClient] to share the app's connection pool,
  * proxy and certificate pinning; [close] releases the HTTP client built around it.
@@ -131,6 +134,11 @@ public class Backend(
     private val given = ConcurrentHashMap<String, Any>()
     /** The clients built here, by kind, key and user. */
     private val built = mutableMapOf<String, Built>()
+    /**
+     * Disconnecting the clients built for whoever signed out or was replaced, which a client
+     * built next waits for, so two of a kind are never connected at once. Guarded by [built].
+     */
+    private var leaving: Job? = null
 
     /** Who this is acting for, or null until [setUser]. */
     public val user: User? get() = identity?.user
@@ -140,11 +148,18 @@ public class Backend(
      *
      * Against a router reached by customer id the token is not read, and the user id is what
      * names the end user; behind a verifying deployment the token is the whole of it.
+     *
+     * Another user than the one set disconnects the Stream Chat and Video clients built for the
+     * last one, which would go on receiving what was theirs; the same user with a new token
+     * keeps them.
      */
     public fun setUser(user: User, token: TokenProvider) {
         if (user.id.isEmpty()) throw AgentsException.Configuration("a user needs an id")
-        identity = Identity(user, token)
-        cached = null
+        synchronized(built) {
+            if (identity?.user?.id != user.id) letGo()
+            identity = Identity(user, token)
+            cached = null
+        }
     }
 
     /** Says who this device is acting for, with a token that will not be refreshed. */
@@ -157,10 +172,16 @@ public class Backend(
         setUser(User(guest.id, guest.name), guest.token)
     }
 
-    /** Forgets the user, which is what signing out is. */
+    /**
+     * Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
+     * clients built for them. The ones the app gave with `use` stay connected.
+     */
     public fun clearUser() {
-        identity = null
-        cached = null
+        synchronized(built) {
+            letGo()
+            identity = null
+            cached = null
+        }
     }
 
     /**
@@ -190,7 +211,8 @@ public class Backend(
      * The client the app gave for [kind], or the one built for the current key and user.
      *
      * Built once however many sessions ask, keyed before any token is asked for, so a second
-     * session mints nothing. One that failed to open is not kept.
+     * session mints nothing. One that failed to open is not kept. None is opened while the last
+     * user's are still being disconnected.
      */
     @Suppress("UNCHECKED_CAST")
     internal suspend fun <T : Any> shared(
@@ -199,19 +221,27 @@ public class Backend(
         disconnect: suspend (T) -> Unit,
     ): T {
         given[kind]?.let { return it as T }
-        val who = identity
-        if (apiKey.isEmpty() || who == null) {
-            throw AgentsException.Configuration(
-                "$kind connects to Stream rather than to the router, so it needs the app's Stream " +
-                    "key and a user: build StreamAgents with apiKey and call setUser",
-            )
-        }
-        val key = "$kind:$apiKey:${who.user.id}"
-        val entry = synchronized(built) {
-            built.getOrPut(key) {
-                Built(opening.async { open(streamCredentials()) }) { disconnect(it as T) }
+        var held: Pair<String, Built>?
+        do {
+            val gone = synchronized(built) { leaving }
+            gone?.join()
+            held = synchronized(built) {
+                // Read with the user, so a sign-out in between is waited for rather than missed.
+                if (leaving !== gone) return@synchronized null
+                val who = identity
+                if (apiKey.isEmpty() || who == null) {
+                    throw AgentsException.Configuration(
+                        "$kind connects to Stream rather than to the router, so it needs the app's " +
+                            "Stream key and a user: build StreamAgents with apiKey and call setUser",
+                    )
+                }
+                val key = "$kind:$apiKey:${who.user.id}"
+                key to built.getOrPut(key) {
+                    Built(opening.async { open(streamCredentials()) }) { disconnect(it as T) }
+                }
             }
-        }
+        } while (held == null)
+        val (key, entry) = held
         try {
             return entry.opening.await() as T
         } catch (e: Exception) {
@@ -224,9 +254,13 @@ public class Backend(
         }
     }
 
-    /** Disconnects every Stream client built here. The ones the app gave are left alone. */
+    /**
+     * Disconnects every Stream client built here, once those being let go are. The ones the app
+     * gave are left alone.
+     */
     internal suspend fun disconnectStream() {
-        val opened = synchronized(built) { built.values.toList().also { built.clear() } }
+        val (opened, gone) = synchronized(built) { built.values.toList().also { built.clear() } to leaving }
+        gone?.join()
         for (entry in opened) {
             val client = try {
                 entry.opening.await()
@@ -237,6 +271,30 @@ public class Backend(
                 continue
             }
             entry.disconnect(client)
+        }
+    }
+
+    /**
+     * Takes every client built here out of [built] and disconnects them in the background, after
+     * whatever was being let go before. Called holding [built].
+     */
+    private fun letGo() {
+        if (built.isEmpty()) return
+        val gone = built.values.toList()
+        built.clear()
+        val before = leaving
+        leaving = opening.launch {
+            before?.join()
+            for (entry in gone) {
+                try {
+                    entry.disconnect(entry.opening.await())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // One that never opened has nothing to disconnect, and nobody is waiting to
+                    // hear that one failed to: the user it was connected as is gone.
+                }
+            }
         }
     }
 
