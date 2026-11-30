@@ -601,6 +601,17 @@ class VisionAgentsTest {
     }
 
     @Test
+    fun `a 403 for any other reason than a server-side path is not one`() = runTest {
+        for (code in listOf("account_suspended", "tier_limit_reached", "forbidden")) {
+            router.answer = { Reply(403, envelope("permission", code, "refused")) }
+
+            val refused = assertFailsWith<AgentsException.Http> { agents.sessions.get("s1") }
+
+            assertFalse(refused.isServerSideOnly, code)
+        }
+    }
+
+    @Test
     fun `a refusal carries what the router said and the request id to quote`() = runTest {
         router.answer = {
             Reply(404, envelope("not_found", "session_not_found", "no session s1"), mapOf("X-Request-Id" to "req-1"))
