@@ -393,6 +393,47 @@ import os
         #expect(await events.next()?.string("id") == "c1")
     }
 
+    /// What is asked is shown at once, and taken back when the router refused it. A gateway's
+    /// 5xx, or a connection lost on the way back, may follow a turn that started, so there the
+    /// question stays for its answer.
+    @MainActor
+    @Test(arguments: [
+        (Self.refused, false),
+        (SessionServer.Answer.badGateway, true),
+        (SessionServer.Answer.dropped, true),
+    ])
+    func aQuestionTheRouterRefusedIsTakenBack(answer: SessionServer.Answer, kept: Bool) async throws {
+        let server = try SessionServer(answer: answer)
+        defer { server.listener.cancel() }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [],
+            watched: false)
+
+        await #expect(throws: (any Error).self) { _ = try await session.responses.create("Where is order 1042?") }
+
+        #expect(try await server.request().path == "/v1/agents/sessions/s1/responses")
+        #expect(session.conversation.turns.map(\.text) == (kept ? ["Where is order 1042?"] : []))
+    }
+
+    /// A question that never left the device, with nothing listening where the router should be
+    /// or no user to send it as, is taken back too.
+    @MainActor
+    @Test func aQuestionThatNeverLeftIsTakenBack() async throws {
+        let nobodyThere = Backend(url: URL(string: "http://127.0.0.1:1")!, customerID: "acme")
+        let nobodySignedIn = Backend(apiKey: "key", url: URL(string: "http://127.0.0.1:1")!)
+        for backend in [nobodyThere, nobodySignedIn] {
+            let session = AgentSession(backend: backend, session: Self.s1, tools: [], watched: false)
+
+            await #expect(throws: AgentsError.self) { _ = try await session.responses.create("Where is order 1042?") }
+
+            #expect(session.conversation.turns.isEmpty)
+        }
+    }
+
+    private static let refused = SessionServer.Answer(
+        status: 400, headers: ["Content-Type": "application/json"],
+        body: #"{"error":{"type":"invalid_request","code":"validation_failed","message":"text is too long"}}"#)
+
     /// Following a conversation somebody else holds fails as opening one does when its socket is
     /// refused, and leaves the session running for them.
     @MainActor

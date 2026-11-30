@@ -132,8 +132,19 @@ public struct Conversation: Sendable, Hashable {
 
     /// Whatever the caller typed, shown before the router has confirmed hearing it.
     public mutating func said(_ text: String, at now: Date = Date()) {
-        turns.append(
-            Turn(id: UUID().uuidString, speaker: .participant(nil), text: text, at: now))
+        _ = asked(text, at: now)
+    }
+
+    /// Shows what the caller asked, and names the turn it is shown as, so it can be taken back.
+    mutating func asked(_ text: String, at now: Date = Date()) -> String {
+        let id = UUID().uuidString
+        turns.append(Turn(id: id, speaker: .participant(nil), text: text, at: now))
+        return id
+    }
+
+    /// Takes back the question shown as turn `id`, which started no turn.
+    mutating func takeBack(_ id: String) {
+        turns.removeAll { $0.id == id }
     }
 
     /// Folds one event into the conversation.

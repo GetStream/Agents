@@ -51,11 +51,12 @@ public final class AgentSession: ObservableObject {
     /// This session's turns as the router wrote them down: asking, reading back, rewinding.
     ///
     /// What is asked here is shown in `turns` straight away, since a conversation in writing
-    /// is never heard back.
+    /// is never heard back, and taken back if the router refused it or never got it.
     public var responses: Responses {
         Responses(
             backend: backend, sessionID: session.id,
-            asked: { [weak self] text in self?.conversation.said(text) })
+            asked: { [weak self] text in self?.conversation.asked(text) },
+            takeBack: { [weak self] id in self?.conversation.takeBack(id) })
     }
 
     /// Where the session lives and who is asking, for the chat channel to connect as.

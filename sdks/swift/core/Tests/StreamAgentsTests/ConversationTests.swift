@@ -141,6 +141,18 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.state == .ended)
     }
 
+    /// What `responses.create` shows goes through `asked`, and the router echoing it is not
+    /// shown again either.
+    @Test func aQuestionAskedIsNotShownTwiceWhenTheRouterEchoesIt() throws {
+        var conversation = Conversation()
+
+        _ = conversation.asked("what are your hours")
+        conversation.apply(
+            try event(#"{"type":"heard","participant":{},"text":"what are your hours"}"#))
+
+        #expect(conversation.turns.count == 1)
+    }
+
     @Test func aReportedFailureIsKeptRatherThanThrown() throws {
         var conversation = Conversation()
 
