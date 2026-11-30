@@ -28,8 +28,19 @@ type ValidateFunc func(ctx context.Context, input any) error
 // API is the Huma API controllers are registered on.
 type API struct {
 	huma.API
-	// Validators run in order before every controller.
-	Validators []ValidateFunc
+	validators []ValidateFunc
+}
+
+// New is delegate with no validators.
+func New(delegate huma.API) *API {
+	return &API{
+		API: delegate,
+	}
+}
+
+// UseValidator adds validators, which run in order before every controller registered after it.
+func (a *API) UseValidator(validators ...ValidateFunc) {
+	a.validators = append(a.validators, validators...)
 }
 
 // Registered is set by the tests that check every operation's request, and nil otherwise.
@@ -51,33 +62,33 @@ func Validated[Input, Output any](operation huma.Operation, validators []Validat
 }
 
 // register binds a controller onto api at method and path.
-func register[Input, Output any](api API, method, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
+func register[Input, Output any](api *API, method, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
 	op := operation(method, path, c.Spec(), opts...)
-	huma.Register(api.API, op, Validated(op, api.Validators, c.Handle))
+	huma.Register(api.API, op, Validated(op, api.validators, c.Handle))
 }
 
 // Get registers a GET controller.
-func Get[Input, Output any](api API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
+func Get[Input, Output any](api *API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
 	register(api, http.MethodGet, path, c, opts...)
 }
 
 // Post registers a POST controller.
-func Post[Input, Output any](api API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
+func Post[Input, Output any](api *API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
 	register(api, http.MethodPost, path, c, opts...)
 }
 
 // Put registers a PUT controller.
-func Put[Input, Output any](api API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
+func Put[Input, Output any](api *API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
 	register(api, http.MethodPut, path, c, opts...)
 }
 
 // Patch registers a PATCH controller.
-func Patch[Input, Output any](api API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
+func Patch[Input, Output any](api *API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
 	register(api, http.MethodPatch, path, c, opts...)
 }
 
 // Delete registers a DELETE controller.
-func Delete[Input, Output any](api API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
+func Delete[Input, Output any](api *API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
 	register(api, http.MethodDelete, path, c, opts...)
 }
 

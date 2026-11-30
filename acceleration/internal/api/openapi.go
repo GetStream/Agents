@@ -351,11 +351,12 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	// against a newer spec sends them.
 	config.AllowAdditionalPropertiesByDefault = true
 
-	api := humachi.New(router, config)
+	api := humabind.New(humachi.New(router, config))
 	// First, so a request its next middleware refuses still names its operation.
 	api.UseMiddleware(nameHumaOperation)
 	api.UseMiddleware(s.requireStaffKey(api))
 	api.UseMiddleware(requireCustomer(api))
+	api.UseValidator(validators...)
 	s.registerHealth(api)
 	s.registerPolicies(api)
 	s.registerUserPolicies(api)
@@ -388,7 +389,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerSimulations(api)
 	s.registerCalls(api)
 	s.registerReviews(api)
-	sessions.Register(api, validators, sessionDeps{server: s})
+	sessions.Register(api, sessionDeps{server: s})
 	s.registerRuns(api)
 	s.registerGuests(api)
 	s.registerSessions(api)

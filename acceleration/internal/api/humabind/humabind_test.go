@@ -20,7 +20,7 @@ import (
 type HumabindSuite struct {
 	suite.Suite
 	router chi.Router
-	api    humabind.API
+	api    *humabind.API
 }
 
 func TestHumabindSuite(t *testing.T) {
@@ -40,7 +40,7 @@ func (s *HumabindSuite) SetupTest() {
 		Formats:       huma.DefaultFormats,
 		DefaultFormat: "application/json",
 	}
-	s.api = humabind.API{API: humachi.New(s.router, cfg)}
+	s.api = humabind.New(humachi.New(s.router, cfg))
 }
 
 type sampleRequest struct {
@@ -126,10 +126,10 @@ func (s *HumabindSuite) TestValidatorsRefuseInOrderBeforeTheController() {
 			return nil
 		}
 	}
-	s.api.Validators = []humabind.ValidateFunc{
+	s.api.UseValidator(
 		refuse("first", huma.Error403Forbidden("not yours")),
 		refuse("second", huma.Error409Conflict("taken")),
-	}
+	)
 	humabind.Post(s.api, "/v1/items", bodyEchoController{
 		spec: endpoint.Spec{
 			Name:   "createItem",
