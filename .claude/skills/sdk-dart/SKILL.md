@@ -188,7 +188,9 @@ Names chosen to not collide with what a Flutter app imports: `StreamUser` (not `
 Guests: `guestUser` reuses what the `GuestStore` holds until a minute before it expires, then
 asks again with its id and the `refresh_secret` stored beside it (`readGuest` and `writeGuest`
 keep it off the public `GuestUser`). A secret works once, so whatever comes back replaces what was
-stored; one lost or spent gets a new guest. The store is the host's (shared preferences, secure storage);
+stored; one lost or spent gets a new guest. While a guest set with `setGuest` is the identity,
+`guestUser` still goes anonymously (`Backend.anonymous`), so renewing it never sends its expired
+token. The store is the host's (shared preferences, secure storage);
 `MemoryGuestStore` is for tests and CLIs.
 
 ## Views
