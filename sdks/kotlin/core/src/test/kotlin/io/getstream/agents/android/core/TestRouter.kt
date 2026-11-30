@@ -25,6 +25,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
@@ -116,6 +117,9 @@ class TestRouter : AutoCloseable {
     /** The SDK's end of each connection passed on, by the port the server sees it come from. */
     private val passed = ConcurrentHashMap<Int, Socket>()
 
+    /** The connections, by the port the server sees, whose pipe to the SDK ends with a close frame naming no code. */
+    private val closeWithoutCode = ConcurrentHashMap.newKeySet<Int>()
+
     private val server: EmbeddedServer<*, *> = embeddedServer(CIO, port = 0, host = "127.0.0.1") {
         install(WebSockets)
         intercept(ApplicationCallPipeline.Plugins) {
@@ -157,11 +161,11 @@ class TestRouter : AutoCloseable {
                             break
                         }
                         Script.CloseWithoutCode -> {
-                            // Written to the wire as it is: the server's own close always names a code.
-                            passed[call.request.local.remotePort]?.getOutputStream()?.run {
-                                write(byteArrayOf(0x88.toByte(), 0))
-                                flush()
-                            }
+                            // The server's own close always names a code, so the bare close frame is
+                            // written by the pipe carrying the server's bytes to the SDK, once what was
+                            // sent before it is through: one writer, so it never lands inside a frame.
+                            flush()
+                            closeWithoutCode += call.request.local.remotePort
                             break
                         }
                     }
@@ -205,7 +209,7 @@ class TestRouter : AutoCloseable {
                 val inner = Socket("127.0.0.1", port)
                 passed[inner.localPort] = outer
                 pipe(outer, inner)
-                pipe(inner, outer)
+                toSdk(inner, outer)
             }
         }
         url = "http://127.0.0.1:${front.localPort}"
@@ -219,6 +223,42 @@ class TestRouter : AutoCloseable {
         front.close()
         passed.values.forEach { it.close() }
         server.stop(0, 0)
+    }
+
+    /**
+     * Copies the server's bytes to the SDK until either end goes, and then closes both. Once the
+     * connection is marked in [closeWithoutCode] and nothing more is coming from the server, it
+     * writes a close frame with no status code itself, so nothing else ever writes to the SDK.
+     */
+    private fun toSdk(from: Socket, to: Socket) = thread(isDaemon = true) {
+        val port = from.localPort
+        from.soTimeout = 50
+        val buffer = ByteArray(8192)
+        try {
+            while (true) {
+                val read = try {
+                    from.getInputStream().read(buffer)
+                } catch (_: SocketTimeoutException) {
+                    if (port in closeWithoutCode) {
+                        to.getOutputStream().run {
+                            write(byteArrayOf(0x88.toByte(), 0))
+                            flush()
+                        }
+                        // The SDK closes its end once it has read the frame, which ends this.
+                        from.soTimeout = 0
+                    }
+                    continue
+                }
+                if (read < 0) break
+                to.getOutputStream().write(buffer, 0, read)
+                to.getOutputStream().flush()
+            }
+        } catch (_: IOException) {
+            // One end went, which ends the connection.
+        } finally {
+            from.close()
+            to.close()
+        }
     }
 
     /** Copies one way of a connection until either end goes, and then closes both. */
