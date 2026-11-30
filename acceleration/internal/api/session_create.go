@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
@@ -77,7 +78,7 @@ func (s *Server) createSession(ctx context.Context, request *createSessionReques
 		// Everything that can go wrong here is the caller's spec, a provider that would not
 		// start, or a refusal about money, and each is worth reading rather than a 500 with
 		// the detail in a log the caller cannot see.
-		return nil, refusedRequest(err)
+		return nil, refusedRequest(refusalFor(ctx, err))
 	}
 	s.rememberTimezone(ctx, customerID, spec)
 	return &createSessionResponse{Body: sessionOf(ctx, created)}, nil
@@ -119,6 +120,32 @@ func unkeptAnswer(err error) (APIError, bool) {
 		}
 	}
 	return APIError{}, false
+}
+
+// errConnectorSetupRefused is what a device is told when the agent config's connector bindings
+// refuse its session. The full reason names the app's bindings and connectors.
+var errConnectorSetupRefused = invalidRequest("This agent's setup does not allow this session. " +
+	"Your app's developer can see the reason by creating the session from the app's server.")
+
+// errConnectorAccountRefused is what a device is told when the session needs one of the end
+// user's own accounts, and that account is not connected or has to be connected again. The
+// full reason names the app's binding.
+var errConnectorAccountRefused = invalidRequest("This agent uses an account you have not connected, or one you need to connect again. " +
+	"Connect or reconnect the account, then start the session again.")
+
+// refusalFor hides the reason a connector binding refused a session from an end user's device,
+// since it names the app's bindings and connectors. A device whose own account needs connecting
+// is told to connect it. A server-side caller and every other error get err unchanged.
+func refusalFor(ctx context.Context, err error) error {
+	switch {
+	case ServerSideFrom(ctx):
+		return err
+	case errors.Is(err, session.ErrConnectorAccount):
+		return errConnectorAccountRefused
+	case errors.Is(err, session.ErrConnectorSetup):
+		return errConnectorSetupRefused
+	}
+	return err
 }
 
 // rememberTimezone stores the zone a session was opened in as its user's zone, so what a
@@ -286,6 +313,13 @@ func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (AP
 	} {
 		if failure, refused := refuseReservedUserID(named[0], named[1]); refused {
 			return failure, true
+		}
+	}
+	if request.Memory != nil && request.Memory.Filter != nil {
+		for label := range *request.Memory.Filter {
+			if memory.Reserved(label) {
+				return invalidRequest("memory.filter may not name " + label + ", which the router writes"), true
+			}
 		}
 	}
 	if failure, refused := refuseReservedNewly(ctx, "CreateSession", "call.id", callAgentID(request)); refused {

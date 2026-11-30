@@ -84,7 +84,7 @@ func (s *ProxyQuotaSuite) TestOneUserSpendingTheirDayDoesNotSpendEveryoneElsesBe
 	// A response is charged to every bucket its caller falls in, and before the fix that
 	// included the proxy's address.
 	router := s.router(nil)
-	s.spend(routing.Caller{UserID: "first", IP: "127.0.0.1"})
+	s.spend(routing.Caller{UserID: "first", IP: "127.0.0.1", Verified: true})
 
 	s.Equal(http.StatusTooManyRequests, s.openSession(router, "first", ""))
 	s.NotEqual(http.StatusTooManyRequests, s.openSession(router, "second", ""),

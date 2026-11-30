@@ -209,6 +209,18 @@ func (r *SimulationRuns) Select(ctx context.Context, customerID string, filter S
 	return runs, nil
 }
 
+// CountRunning returns how many simulation runs currently hold an unexpired running lease.
+func (r *SimulationRuns) CountRunning(ctx context.Context) (int, error) {
+	n, err := r.store.global.NewSelect().Model((*SimulationRun)(nil)).
+		Where("state = ?", SimulationRunning).
+		Where("lease_until >= now()").
+		Count(ctx)
+	if err != nil {
+		return 0, stack.Wrap(fmt.Errorf("store: count running simulation runs: %w", err))
+	}
+	return n, nil
+}
+
 // Renew holds the runs of a router for the time in lease more, on Postgres's clock. It returns
 // the runs that the router must stop: runs with a stop request, and runs that are not in the
 // running state.

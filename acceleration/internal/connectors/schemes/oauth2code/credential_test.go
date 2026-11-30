@@ -554,6 +554,30 @@ func (s *OAuth2CodeSuite) TestARefreshWithAnotherClientInTheRecordSaysTheClientC
 	s.ErrorContains(err, "the customer client changed during the consent")
 	var gone *oauth2code.ClientRemovedError
 	s.False(errors.As(err, &gone))
+	var unusable *oauth2code.ClientError
+	s.True(errors.As(err, &unusable), "the router's answer keeps this text")
+}
+
+// A record that lost its secret while the client authenticates with one is an operator's
+// setting to fix; it is not a removed client.
+func (s *OAuth2CodeSuite) TestARefreshWithAClientRecordWithoutASecretSaysSo() {
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	resolved.Client.Registration = []core.ClientRegistrationMethod{core.ClientCustomer}
+	secret := srv.ClientSecret
+	lookup := func(context.Context, core.ConnectionRef, core.ResolvedManifest, core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
+		return oauth2code.Client{ID: srv.ClientID, Secret: secret}, true, nil
+	}
+	scheme := s.scheme(srv.Client(), oauth2code.Config{Clients: lookup, Now: s.clock})
+	stored, _, err := s.connect(srv, scheme, resolved)
+	s.Require().NoError(err)
+
+	secret = ""
+	s.now = s.now.Add(fakeprovider.AccessTTL)
+	_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+	var unusable *oauth2code.ClientError
+	s.Require().ErrorAs(err, &unusable)
+	s.Contains(err.Error(), "the customer client has no secret for ")
 }
 
 func (s *OAuth2CodeSuite) TestARefreshTokenDyingBeforeTheNextRefreshIsWarnedAboutWithoutATokenInTheLog() {

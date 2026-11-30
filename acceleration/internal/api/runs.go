@@ -29,6 +29,10 @@ import (
 // tool calls, short enough that a stuck model frees the caller's worker.
 const defaultRunTimeout = 2 * time.Minute
 
+// screenUncheckedMessage is what a caller is told when a policy that fails closed held a
+// response because the prompt injection screen could not check its input.
+const screenUncheckedMessage = "what the agent read could not be checked for prompt injection in time, so its answer was held: try the request again"
+
 // runSlotsPrefix starts the key each app's runs in flight are counted under.
 const runSlotsPrefix = "runs:in_flight:"
 
@@ -63,6 +67,14 @@ var (
 	// refused. The input decides it, so it is no 503 a caller retries: the same input is refused again.
 	errRunRefused = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection,
 		Message: "what the run read, its input or a tool result, reads as a prompt injection, so the agent did not answer it"}
+	// errRunUnchecked is a run whose input the screen could not check, under a policy that fails
+	// closed. Nothing is known against the input, so a caller may retry it.
+	errRunUnchecked = APIError{Type: ErrorTypeUnavailable, Code: codePromptInjectionUnchecked, Message: screenUncheckedMessage}
+	// errRunImageUnscreened is a run with an image in its input or a tool result while the prompt injection
+	// screen is on. The screen can't read images, so sending the same run again fails the same way.
+	errRunImageUnscreened = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection,
+		Message: "The agent did not answer: the run's input or a tool result has an image, and the prompt_injection screen can't read images. " +
+			"Send the run without images, or turn off prompt_injection in your policy."}
 )
 
 // createRun runs an agent config on one input as a headless text session and answers with what
@@ -98,7 +110,7 @@ func (s *Server) createRun(ctx context.Context, request *createRunRequest) (*cre
 	}
 	images, err := imagesFromWire(wires)
 	if err != nil {
-		return nil, invalidRequest(err.Error())
+		return nil, invalidContent(err)
 	}
 	tags := tagsSent(body.Tags)
 	if err := tags.Validate(); err != nil {
@@ -197,6 +209,12 @@ func runFailed(ctx context.Context, err error, otherwise error) error {
 	if answer, ok := moneyError(err); ok {
 		return answer
 	}
+	if errors.Is(err, policy.ErrScreenUnchecked) {
+		return errRunUnchecked
+	}
+	if errors.Is(err, policy.ErrScreenImages) {
+		return errRunImageUnscreened
+	}
 	if errors.Is(err, policy.ErrPromptInjection) {
 		return errRunRefused
 	}
@@ -254,12 +272,11 @@ func fetchImage(ctx context.Context, client *http.Client, source string) ([]byte
 		return nil, "", err
 	}
 	// The bytes, not the Content-Type, since a CDN may label an error page or anything else.
-	switch mime := http.DetectContentType(data); mime {
-	case "image/jpeg", "image/png", "image/webp", "image/gif":
-		return data, mime, nil
-	default:
+	mime := http.DetectContentType(data)
+	if !llm.ImageFormat(mime) {
 		return nil, "", fmt.Errorf("it is %s, not a JPEG, PNG, WebP or GIF", mime)
 	}
+	return data, mime, nil
 }
 
 // fetchAtMost is the body at source and the type it was labelled with, refused past limit

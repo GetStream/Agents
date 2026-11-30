@@ -171,15 +171,20 @@ func (s *MirrorSuite) TestAMissingFieldIsWrittenAtZero() {
 }
 
 func (s *MirrorSuite) TestOldWindowFieldsAreDropped() {
-	day := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
-	s.mirror.Write(s.ctx, []ledger.UsageWindow{s.window(usage.Daily, day, 1), s.window(usage.Monthly, day.AddDate(0, -2, 0), 7)})
+	// The days start from today because Redis deletes a hash whose expiry is already past, and the
+	// mirror expires it Retention after its last window ends. A fixed date stops working once it is
+	// that old, which is how this test failed on 2026-11-30.
+	day := time.Now().UTC()
+	monthStart, _ := usage.Window(usage.Monthly, day)
+	twoMonthsAgo := monthStart.AddDate(0, -2, 0)
+	s.mirror.Write(s.ctx, []ledger.UsageWindow{s.window(usage.Daily, day, 1), s.window(usage.Monthly, twoMonthsAgo, 7)})
 	s.mirror.Write(s.ctx, []ledger.UsageWindow{s.window(usage.Daily, day.AddDate(0, 0, 1), 2)})
 	s.mirror.Write(s.ctx, []ledger.UsageWindow{s.window(usage.Daily, day.AddDate(0, 0, 2), 3)})
 
 	s.Equal(map[string]string{
-		"daily:20261021":   "2",
-		"daily:20261022":   "3",
-		"monthly:20260801": "7",
+		usage.Field(usage.Daily, day.AddDate(0, 0, 1)): "2",
+		usage.Field(usage.Daily, day.AddDate(0, 0, 2)): "3",
+		usage.Field(usage.Monthly, twoMonthsAgo):       "7",
 	}, s.fields(usage.SubjectRef{OrganizationID: s.organization, Subject: usage.SubjectOrganization}),
 		"the day before yesterday is gone, yesterday and other intervals stay")
 }

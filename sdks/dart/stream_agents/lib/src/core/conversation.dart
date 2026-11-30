@@ -380,9 +380,17 @@ final class Conversation {
   /// ([withoutTurn], [withState]) to keep it.
   const Conversation({this.turns = const [], this.state = ConversationState.idle, this.failure})
     : _uiWritten = const {},
-      _resumedAt = const {};
+      _resumedAt = const {},
+      _delegated = const [];
 
-  const Conversation._(this.turns, this.state, this.failure, this._uiWritten, this._resumedAt);
+  const Conversation._(
+    this.turns,
+    this.state,
+    this.failure,
+    this._uiWritten,
+    this._resumedAt,
+    this._delegated,
+  );
 
   /// Oldest first. The agent's turn in flight is the last entry and grows as deltas arrive.
   final List<Turn> turns;
@@ -397,6 +405,10 @@ final class Conversation {
 
   /// When each agent turn in flight was asked or went on writing, which times its next round.
   final Map<String, DateTime> _resumedAt;
+
+  /// The skills the agent handed work to and has not heard back from, oldest first. Kept apart
+  /// from [state], which a reply or somebody talking changes while they run.
+  final List<_Delegation> _delegated;
 
   /// Whatever the caller typed, shown before the router has confirmed hearing it.
   Conversation said(String text, {DateTime? at}) => _with(
@@ -435,9 +447,7 @@ final class Conversation {
         // A text session echoes what was typed, which is already here. A call transcribes
         // what was spoken, which is the first anyone hears of it.
         if (_matchesLastParticipantTurn(event.text)) {
-          return failure == null
-              ? withState(ConversationState.idle)
-              : _with(state: ConversationState.idle, failure: null);
+          return failure == null ? withState(_resting) : _with(state: _resting, failure: null);
         }
         return _with(
           turns: [
@@ -449,7 +459,7 @@ final class Conversation {
               at: now,
             ),
           ],
-          state: ConversationState.idle,
+          state: _resting,
           failure: null,
         );
 
@@ -574,38 +584,67 @@ final class Conversation {
               final settledTurn = turn._settled(now);
               return done && !settledTurn.isDone ? settledTurn._copy(isDone: true) : settledTurn;
             })
-            .withState(ConversationState.idle);
+            .withState(_resting);
 
       case AgentEventKind.delegated:
-        return _with(state: Working([..._working, _text(event['skill'])]));
+        final delegated = [
+          ..._delegated,
+          (task: _text(event['task_id']), skill: _text(event['skill'])),
+        ];
+        return _with(state: Working(_skills(delegated)), delegated: delegated);
 
       case AgentEventKind.taskSettled || AgentEventKind.taskCancelled:
-        // A task settling after the turn finished, or the conversation ended, changes nothing.
-        if (state is! Working) {
+        // By its task, so one of two runs of a skill settles alone. A request refused before it
+        // was handed over settles with no task, and a task this never saw handed over matches
+        // nothing either: neither changes anything.
+        final task = _text(event['task_id']);
+        final index = _delegated.indexWhere((d) => d.task == task);
+        if (index == -1) {
           return this;
         }
-        final left = [..._working]..remove(_text(event['skill']));
-        return _with(state: left.isEmpty ? ConversationState.responding : Working(left));
+        final left = [..._delegated]..removeAt(index);
+        // Somebody talking, a reply being written and a conversation that ended carry on.
+        if (state is! Working) {
+          return _with(delegated: left);
+        }
+        return _with(
+          state: left.isNotEmpty
+              ? Working(_skills(left))
+              // The last one settled with something to tell: the agent answers with it.
+              : _owesReply(event)
+              ? ConversationState.responding
+              : ConversationState.idle,
+          delegated: left,
+        );
 
       case AgentEventKind.interrupted:
-        return _ended(event.turnId, now).withState(ConversationState.idle);
+        return _ended(event.turnId, now).withState(_resting);
 
       case AgentEventKind.error:
         final refused = event['code'] == 'prompt_injection' ? _refused() : this;
         return refused._with(failure: event.errorText);
 
       case AgentEventKind.left:
-        return withState(ConversationState.ended);
+        return _with(state: ConversationState.ended, delegated: const []);
 
       default:
         return this;
     }
   }
 
-  List<String> get _working => switch (state) {
-    Working(:final skills) => skills,
-    _ => const [],
-  };
+  /// What the agent is doing between replies: working on what it handed to skills, or waiting
+  /// to be spoken to.
+  ConversationState get _resting =>
+      _delegated.isEmpty ? ConversationState.idle : Working(_skills(_delegated));
+
+  /// Whether the router follows a settled task with a reply: for an answer, a question, a
+  /// failure, or work cancelled for running out of time. The other cancellations mean the
+  /// premise is gone, and nobody is owed anything for those.
+  static bool _owesReply(AgentEvent event) => event.kind == AgentEventKind.taskCancelled
+      ? _text(event['reason']) == 'deadline'
+      : [event['text'], event['question'], event['error']].any((field) => _text(field).isNotEmpty);
+
+  static List<String> _skills(List<_Delegation> delegated) => [for (final d in delegated) d.skill];
 
   /// What was typed is shown trimmed, so the echo is compared trimmed too.
   bool _matchesLastParticipantTurn(String text) =>
@@ -755,12 +794,14 @@ final class Conversation {
     Object? failure = _keep,
     Map<String, _PendingUI>? uiWritten,
     Map<String, DateTime>? resumedAt,
+    List<_Delegation>? delegated,
   }) => Conversation._(
     turns ?? this.turns,
     state ?? this.state,
     identical(failure, _keep) ? this.failure : failure as String?,
     uiWritten ?? _uiWritten,
     resumedAt ?? _resumedAt,
+    delegated ?? _delegated,
   );
 
   /// The UI written so far counts, or a delta that shows nothing new would be lost to a holder
@@ -772,7 +813,8 @@ final class Conversation {
       other.failure == failure &&
       _same(other.turns, turns) &&
       _sameEntries(other._uiWritten, _uiWritten) &&
-      _sameEntries(other._resumedAt, _resumedAt);
+      _sameEntries(other._resumedAt, _resumedAt) &&
+      _same(other._delegated, _delegated);
 
   @override
   int get hashCode => Object.hash(
@@ -781,8 +823,12 @@ final class Conversation {
     failure,
     Object.hashAllUnordered(_uiWritten.values),
     Object.hashAllUnordered(_resumedAt.values),
+    Object.hashAll(_delegated),
   );
 }
+
+/// A skill the agent handed work to, by the task the router named.
+typedef _Delegation = ({String task, String skill});
 
 /// What a turn's UI was written to.
 typedef _PendingUI = ({String format, String? version, String mode, String raw});
