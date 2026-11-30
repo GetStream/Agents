@@ -127,24 +127,29 @@ public struct ScheduledTask: Sendable, Hashable, Identifiable {
     public let createdAt: Date
     public let updatedAt: Date
 
-    public enum State: String, Sendable {
-        case active
-        case paused
+    /// Where a task stands. A state the router added after this SDK shipped is kept as it came,
+    /// and can be listed by as well.
+    public struct State: RawRepresentable, Sendable, Hashable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        public static let active = State(rawValue: "active")
+        public static let paused = State(rawValue: "paused")
         /// A one-shot that ran, or a repeat past its end.
-        case completed
+        public static let completed = State(rawValue: "completed")
         /// A one-shot whose occurrence failed, or a repeat paused after five failed occurrences in a row, a run that failed with already_called not counting. `resume` clears it.
-        case failed
-        /// A state this SDK has never heard of.
-        case unknown
+        public static let failed = State(rawValue: "failed")
     }
 
-    public enum CreatedBy: String, Sendable {
+    /// Who made a task. A maker the router added after this SDK shipped is kept as it came.
+    public struct CreatedBy: RawRepresentable, Sendable, Hashable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
         /// The model, in a conversation.
-        case agent
+        public static let agent = CreatedBy(rawValue: "agent")
         /// The app's backend.
-        case api
-        /// A maker this SDK has never heard of.
-        case unknown
+        public static let api = CreatedBy(rawValue: "api")
     }
 
     /// When a task comes due. On a change, exactly one of `at` and `in` is given.
@@ -228,12 +233,12 @@ public struct ScheduledTask: Sendable, Hashable, Identifiable {
         self.schedule = Schedule(schema.schedule)
         deliverTo = schema.deliverTo
         quietHours = schema.quietHours.map { QuietHours(start: $0.start, end: $0.end) }
-        state = State(rawValue: schema.state.rawValue) ?? .unknown
+        state = State(rawValue: schema.state.rawValue)
         nextRunAt = try schema.nextRunAt.map(dates.decode)
         upcoming = try schema.upcoming.map(dates.decode)
         lastRunAt = try schema.lastRunAt.map(dates.decode)
         consecutiveFailures = schema.consecutiveFailures
-        createdBy = CreatedBy(rawValue: schema.createdBy.rawValue) ?? .unknown
+        createdBy = CreatedBy(rawValue: schema.createdBy.rawValue)
         sessionID = schema.sessionId
         configID = schema.configId
         custom = schema.custom ?? [:]
@@ -261,32 +266,36 @@ public struct ScheduledTaskRun: Sendable, Hashable, Identifiable {
     /// Empty otherwise.
     public let error: String
 
-    public enum Trigger: String, Sendable {
+    /// Why a run happened. A trigger the router added after this SDK shipped is kept as it came.
+    public struct Trigger: RawRepresentable, Sendable, Hashable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
         /// It came due.
-        case schedule
+        public static let schedule = Trigger(rawValue: "schedule")
         /// It was run by hand.
-        case manual
-        /// A trigger this SDK has never heard of.
-        case unknown
+        public static let manual = Trigger(rawValue: "manual")
     }
 
-    public enum State: String, Sendable {
+    /// Where a run stands. A state the router added after this SDK shipped is kept as it came.
+    public struct State: RawRepresentable, Sendable, Hashable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
         /// Retries included.
-        case running
-        case delivered
-        case failed
+        public static let running = State(rawValue: "running")
+        public static let delivered = State(rawValue: "delivered")
+        public static let failed = State(rawValue: "failed")
         /// Too late to be worth delivering, or due while the task was paused.
-        case missed
-        /// A state this SDK has never heard of.
-        case unknown
+        public static let missed = State(rawValue: "missed")
     }
 
     init(_ schema: ScheduledTaskRunPayload) throws {
         id = schema.id
         taskID = schema.taskId
         scheduledFor = try RouterDates().decode(schema.scheduledFor)
-        trigger = Trigger(rawValue: schema.trigger.rawValue) ?? .unknown
-        state = State(rawValue: schema.state.rawValue) ?? .unknown
+        trigger = Trigger(rawValue: schema.trigger.rawValue)
+        state = State(rawValue: schema.state.rawValue)
         deliveredTo = schema.deliveredTo
         sessionID = schema.sessionId
         attempts = schema.attempts

@@ -217,8 +217,10 @@ to the generator. Never return a generated model or `DefaultAPI`.
 
 Rewrap deliberately:
 
-- **Enums** get an `unknown(String)`-style case or a raw-value fallback. Never `fatalError` on a
-  value the server added.
+- **Enums** the router sends become a `RawRepresentable` struct with static constants, as
+  `ToolCallState.Status` is: a value the router added keeps its `rawValue` and equals none of the
+  known ones, and a constant added later breaks no app's `switch`. Never a closed enum, an
+  `.unknown` that drops the value, a fallback to a known case, or `fatalError`.
 - **Dates** go through `RouterDates`, which `JSONDecoder.default`, the decoder `DefaultAPI` is
   built with, reads every timestamp with. It exists because Go writes as many fractional digits
   as a value needs and none when it needs none. Before iOS 26, a format style that includes

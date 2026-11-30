@@ -351,6 +351,54 @@ import Testing
         #expect(session.projectID == "health")
     }
 
+    /// A value the router adds later reaches the app by its name, and is none of the known ones.
+    @Test func aValueAddedToTheRouterLaterKeepsItsNameAndIsNoneOfTheKnownOnes() throws {
+        func decoded<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+            try JSONDecoder.default.decode(type, from: Data(json.utf8))
+        }
+        let session = Session(
+            try decoded(
+                SessionPayload.self,
+                #"{"id":"s1","agent_id":"a1","call_id":"","call_type":"default","created_at":"2026-10-02T17:00:00Z","modality":"screen","state":"archived","user_id":"jlahey"}"#
+            ))
+        let response = Response(
+            try decoded(
+                AgentResponse.self,
+                #"{"id":"r1","session_id":"s1","status":"queued","created_at":"2026-10-27T08:00:00Z"}"#))
+        let item = ResponseItem(
+            try decoded(
+                AgentResponseItem.self,
+                #"{"response_id":"r1","ordinal":0,"kind":"image","text":"","at":"2026-10-27T08:00:00Z"}"#))
+        let task = try ScheduledTask(
+            try decoded(
+                ScheduledTaskPayload.self,
+                #"""
+                {"id":"t1","user_id":"jlahey","config_id":"c1","session_id":"","title":"Stretch",
+                 "instructions":"Remind them to stretch","schedule":{"at":"2026-10-28T09:00:00"},
+                 "deliver_to":["conversation"],"state":"snoozed","next_run_at":null,"upcoming":[],
+                 "last_run_at":null,"consecutive_failures":0,"created_by":"dashboard",
+                 "created_at":"2026-10-27T08:00:00Z","updated_at":"2026-10-27T08:00:00Z"}
+                """#))
+        let run = try ScheduledTaskRun(
+            try decoded(
+                ScheduledTaskRunPayload.self,
+                #"""
+                {"id":"run1","task_id":"t1","scheduled_for":"2026-10-28T09:00:00+01:00","trigger":"retry",
+                 "state":"skipped","delivered_to":"","session_id":"s1","attempts":1,"started_at":null,
+                 "finished_at":null,"error":null}
+                """#))
+
+        #expect(session.state.rawValue == "archived")
+        #expect(session.state != .live && session.state != .ended)
+        #expect(session.modality.rawValue == "screen")
+        #expect(response.status.rawValue == "queued")
+        #expect(item.kind.rawValue == "image")
+        #expect(task.state.rawValue == "snoozed")
+        #expect(task.createdBy.rawValue == "dashboard")
+        #expect(run.trigger.rawValue == "retry")
+        #expect(run.state.rawValue == "skipped")
+    }
+
     @Test func onlyTheServerSideOnlyRefusalIsRecognisedAsOne() {
         let refusal = #"{"error":{"type":"permission","code":"server_side_only","message":"this operation is server-side only"}}"#
         #expect(AgentsError.http(HTTPFailure(status: 403, requestID: "", body: Data(refusal.utf8))).isServerSideOnly)
