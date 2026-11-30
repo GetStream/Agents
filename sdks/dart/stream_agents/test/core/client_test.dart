@@ -1466,6 +1466,28 @@ void main() {
       expect((jsonDecode((await store.read())!) as Map)['refresh_secret'], 's2');
     });
 
+    test('a guest acted as is renewed anonymously, not with its expired token', () async {
+      router.answer(
+        'POST /v1/agents/guests',
+        Answer(201, {...guest('guest-1', token: 't2'), 'refresh_secret': 's2'}),
+      );
+      final keyed = StreamAgents(url: router.url, apiKey: 'key');
+      addTearDown(keyed.close);
+      final store = MemoryGuestStore();
+      await store.write(
+        '{"id":"guest-1","token":"t1","refresh_secret":"s1","expires_at":"${DateTime.now().subtract(const Duration(hours: 1)).toUtc().toIso8601String()}"}',
+      );
+      keyed.setGuest(const GuestUser(id: 'guest-1', token: 't1'));
+
+      final renewed = await keyed.guestUser(store: store);
+
+      expect(renewed.token, 't2');
+      final request = router.arrived.single;
+      expect(request.header('Stream-Auth-Type'), 'anonymous');
+      expect(request.header('Authorization'), isNull);
+      expect(request.json, {'id': 'guest-1', 'refresh_secret': 's1'});
+    });
+
     test('a spent secret is answered with somebody new, who is remembered instead', () async {
       router.answer(
         'POST /v1/agents/guests',
@@ -1611,6 +1633,19 @@ void main() {
 
       expect(await store.read(), isNull);
       expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), isNull);
+    });
+
+    test('somebody signing in while a guest is forgotten stays signed in', () async {
+      router.answer('POST /v1/agents/sessions/query', Answer(200, pageJson([])));
+      final store = MemoryGuestStore();
+      agents.setGuest(const GuestUser(id: 'guest-1', token: 't1'));
+
+      final forgetting = agents.forgetGuest(store);
+      agents.setUser(const StreamUser(id: 'bob'), token: () async => 'token');
+      await forgetting;
+      await agents.sessions.query();
+
+      expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), 'bob');
     });
 
     test('after signing out a device with the app key asks for a guest anonymously', () async {

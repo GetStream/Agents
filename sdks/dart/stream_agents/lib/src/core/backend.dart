@@ -128,10 +128,12 @@ final class Backend {
 
   bool get _byCustomer => customerId.isNotEmpty;
 
-  /// Whether this holds the app's key and nobody to act for yet, which is how a guest is
-  /// asked for before there is one: `Stream-Auth-Type: anonymous` and no token.
+  /// Whether this holds the app's key and nobody to act for yet, or acts for a guest, which is
+  /// how a guest is asked for: `Stream-Auth-Type: anonymous` and no token. A guest's own token
+  /// is not sent, since renewing it is what the request is for once it has expired, and the
+  /// refresh secret is the proof.
   @internal
-  bool get anonymous => !_byCustomer && _identity == null;
+  bool get anonymous => !_byCustomer && (_identity?.guest ?? true);
 
   /// Who this is acting for, or null until [setUser].
   StreamUser? get user => _identity?.user;
@@ -144,18 +146,19 @@ final class Backend {
   /// kept. Stream clients already built stay connected until they are disconnected.
   ///
   /// Throws an [ArgumentError] for a user with an empty id.
-  void setUser(StreamUser user, {required TokenProvider token}) {
-    if (user.id.isEmpty) {
-      throw ArgumentError.value(user.id, 'user.id', 'a user needs an id');
-    }
-    _identity = _Identity(user, token);
-    _dropToken();
-  }
+  void setUser(StreamUser user, {required TokenProvider token}) =>
+      _set(_Identity(user, token, guest: false));
 
   /// Acts as [guest] from here on, under the guest's name, or none when it has none.
-  void setGuest(GuestUser guest) => setUser(
-    StreamUser(id: guest.id, name: guest.name.isEmpty ? null : guest.name),
-    token: () async => guest.token,
+  ///
+  /// Asking for a guest again, to renew this one once its token has expired, goes anonymously
+  /// with the refresh secret the store keeps, never with the expired token.
+  void setGuest(GuestUser guest) => _set(
+    _Identity(
+      StreamUser(id: guest.id, name: guest.name.isEmpty ? null : guest.name),
+      () async => guest.token,
+      guest: true,
+    ),
   );
 
   /// Forgets the user, which is what signing out is.
@@ -360,6 +363,14 @@ final class Backend {
     return true;
   }
 
+  void _set(_Identity identity) {
+    if (identity.user.id.isEmpty) {
+      throw ArgumentError.value(identity.user.id, 'user.id', 'a user needs an id');
+    }
+    _identity = identity;
+    _dropToken();
+  }
+
   /// Forgets the token held, and any being fetched, so the next request asks again.
   void _dropToken() {
     _pendingToken = null;
@@ -379,10 +390,13 @@ final class Backend {
 
 /// Who [Backend] acts for and how to prove it, replaced whole by [Backend.setUser].
 final class _Identity {
-  _Identity(this.user, this.token);
+  _Identity(this.user, this.token, {required this.guest});
 
   final StreamUser user;
   final TokenProvider token;
+
+  /// Set by [Backend.setGuest].
+  final bool guest;
 }
 
 final class _Built {
