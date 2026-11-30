@@ -101,6 +101,12 @@ export class VoiceSession {
    * joined since.
    */
   private generation = 0;
+  /**
+   * The join whose call is being dialled, if any. A leave does not wait on it, since dialling
+   * can stall for as long as the network does: the leave moves `generation` on instead, and the
+   * join hangs up whatever it lands on.
+   */
+  private dialling: Promise<void> | undefined;
   /** The call the last flow ended on, so a later one is joined on a fresh instance of it. */
   private previous: Call | undefined;
   private remoteSpeaking = false;
@@ -191,7 +197,8 @@ export class VoiceSession {
    * again. A join while leaving waits until the call is left, and then joins only if leaving
    * left the session running. A leave asked for before a join has started dialling wins: that
    * join resolves without dialling, as in the Swift and Kotlin SDKs, so `call` stays undefined
-   * and `status` idle. Read those, not the promise, to tell whether this device is on the call.
+   * and `status` idle. So does a join a leave was asked during, once it has hung up the call
+   * it landed on. Read those, not the promise, to tell whether this device is on the call.
    */
   join(options: { camera?: boolean } = {}): Promise<void> {
     const phase = this.phase;
@@ -210,7 +217,12 @@ export class VoiceSession {
     if (phase.kind === "joined") {
       return Promise.resolve();
     }
-    const after = phase.kind === "leaving" ? phase.done.catch(() => undefined) : Promise.resolve();
+    // A join left while it was dialling may still be landing, and it hangs up what it lands on.
+    // Dialling again before it has would have two calls of the same id in the video client at
+    // once, the stale one's leave taking the new one's place there with it.
+    const stale = this.dialling?.catch(() => undefined);
+    const left = phase.kind === "leaving" ? phase.done.catch(() => undefined) : undefined;
+    const after = Promise.all([left, stale]);
     const done: Promise<void> = after.then(async () => {
       if (!("done" in this.phase) || this.phase.done !== done) {
         // A leave was asked for after this join and before it dialled: leaving wins, and a call
@@ -223,12 +235,22 @@ export class VoiceSession {
         this.failed(cause);
         throw cause;
       }
+      const generation = this.generation;
+      this.dialling = done;
       try {
-        await this.connect(options.camera ?? false);
+        await this.connect(options.camera ?? false, generation);
       } catch (cause) {
+        if (generation !== this.generation) {
+          // Left while dialling: how a join nobody wants any more failed is not news.
+          return;
+        }
         this.moved(done, { kind: "failed" });
         this.failed(cause);
         throw cause;
+      } finally {
+        if (this.dialling === done) {
+          this.dialling = undefined;
+        }
       }
       this.moved(done, { kind: "joined" });
     });
@@ -236,10 +258,14 @@ export class VoiceSession {
     return done;
   }
 
-  /** Turns this device's microphone off or on. The agent stays on the call either way. */
+  /**
+   * Turns this device's microphone off or on. The agent stays on the call either way. Before
+   * the call is joined it says how to join: muted, the microphone is never turned on.
+   */
   async setMuted(muted: boolean): Promise<void> {
     const call = this.snapshot.call;
     if (!call) {
+      this.change({ muted });
       return;
     }
     const generation = this.generation;
@@ -316,16 +342,25 @@ export class VoiceSession {
     return this.hangUp("close");
   }
 
-  private async connect(camera: boolean): Promise<void> {
+  /**
+   * Dials the call. A leave asked for meanwhile moves `generation` on from `generation` without
+   * waiting for this; what this then lands on is hung up here rather than published.
+   */
+  private async connect(camera: boolean, generation: number): Promise<void> {
+    const stale = () => generation !== this.generation;
     // Joining again after leaving, or after a join failed, is connecting again.
     this.change({});
     const video = await this.session.video();
+    if (stale()) {
+      return;
+    }
     const client = video.client as unknown as StreamVideoClient;
     // One Call is one join: after a failed join or a leave, the next one is a fresh instance.
     const call = this.previous
       ? client.call(this.previous.type, this.previous.id)
       : (video.call as Call);
     this.previous = call;
+    const muted = this.snapshot.muted;
 
     try {
       if (camera) {
@@ -335,7 +370,8 @@ export class VoiceSession {
       } else {
         await call.camera.disable();
       }
-      await call.microphone.enable();
+      // Muted before joining stays muted: a microphone turned on here would be published.
+      await (muted ? call.microphone.disable() : call.microphone.enable());
       // Created rather than only joined: which of this device and the agent arrives first is
       // a race, and the agent's own join creates it the same way.
       await call.join({ create: true });
@@ -344,12 +380,26 @@ export class VoiceSession {
       await Promise.allSettled([call.microphone.disable(), call.camera.disable()]);
       throw cause;
     }
+    if (stale()) {
+      // Left while this dialled: hung up, and not left listening or filming, rather than shown
+      // as joined on a call that whoever left it is no longer on.
+      await Promise.allSettled([call.microphone.disable(), call.camera.disable()]);
+      await call.leave().catch(() => undefined);
+      return;
+    }
 
     this.follow(call);
     if (camera) {
       this.look(call);
     }
-    this.change({ call, client, muted: false, cameraEnabled: camera, failure: undefined });
+    const wanted = this.snapshot.muted;
+    this.change({ call, client, muted, cameraEnabled: camera, failure: undefined });
+    if (wanted !== muted) {
+      // Muted or unmuted while dialling. A failure is kept in the snapshot by setMuted.
+      void this.setMuted(wanted).catch(() => undefined);
+    }
+    // The session may have ended while this dialled, before anything here was following it.
+    this.sessionChanged();
   }
 
   /** Keeps what went wrong for the snapshot, as an Error whatever was thrown. */
@@ -383,6 +433,8 @@ export class VoiceSession {
       () => remote.unsubscribe(),
       () => local.unsubscribe(),
       this.session.state.subscribe(() => this.change({})),
+      // Not the state's own: it says ended before the session has said why.
+      this.session.conversation.subscribe(() => this.sessionChanged()),
       speech,
       () => this.heardOnCall(),
     );
@@ -404,6 +456,29 @@ export class VoiceSession {
     }, VOICE_DETECTION_MS);
   }
 
+  /**
+   * The session stopped being live under the call, which `status` alone would show as idle.
+   * Ended normally, the conversation is over and so is the call: it is left. A socket that
+   * dropped is not proof of that, since the router may still hold the call with the agent on
+   * it, so the call is kept and only the failure is shown.
+   */
+  private sessionChanged(): void {
+    if (this.session.live || !this.snapshot.call || this.phase.kind === "leaving") {
+      return;
+    }
+    // A page that let go of the session ended only its own socket: the router keeps the call
+    // going while voice is on, so this device stays on it.
+    if (this.session.detached) {
+      return;
+    }
+    const failure = this.session.failure;
+    if (failure) {
+      this.change({ failure });
+      return;
+    }
+    void this.hangUp("keep", ended()).catch(() => undefined);
+  }
+
   /** The agent is heard on the call, or this device left it: nothing is starting any more. */
   private heardOnCall(): void {
     clearTimeout(this.starting);
@@ -411,17 +486,24 @@ export class VoiceSession {
   }
 
   /**
-   * Leaves once the join or the leave under way, if any, is over, and is what a join asked for
-   * meanwhile waits on.
+   * Leaves once the leave under way, or a join not yet dialling, is over, and is what a join
+   * asked for meanwhile waits on. A join already dialling is not waited on: it may never answer,
+   * and it hangs up whatever it lands on by itself. `failure` is why, when nobody asked.
    */
-  private hangUp(then: "close" | "stop-watching" | "keep"): Promise<void> {
-    const before = "done" in this.phase ? this.phase.done : undefined;
-    const done: Promise<void> = this.leaveCall(before, then).finally(() => this.moved(done, { kind: "left" }));
+  private hangUp(then: "close" | "stop-watching" | "keep", failure?: Error): Promise<void> {
+    const before = "done" in this.phase && this.phase.done !== this.dialling ? this.phase.done : undefined;
+    const done: Promise<void> = this.leaveCall(before, then, failure).finally(() =>
+      this.moved(done, { kind: "left" }),
+    );
     this.phase = { kind: "leaving", done };
     return done;
   }
 
-  private async leaveCall(before: Promise<void> | undefined, then: "close" | "stop-watching" | "keep"): Promise<void> {
+  private async leaveCall(
+    before: Promise<void> | undefined,
+    then: "close" | "stop-watching" | "keep",
+    failure: Error | undefined,
+  ): Promise<void> {
     await before?.catch(() => undefined);
     const call = this.snapshot.call;
     this.generation++;
@@ -431,7 +513,7 @@ export class VoiceSession {
     }
     this.remoteSpeaking = false;
     this.localSpeaking = false;
-    this.snapshot = Object.freeze({ muted: false, cameraEnabled: false, status: "idle" });
+    this.snapshot = Object.freeze({ muted: false, cameraEnabled: false, status: "idle", failure });
     this.notify();
     try {
       await call?.leave();
