@@ -241,22 +241,26 @@ void main() {
       () async {
         final peers = _Peers();
         final reported = <Object>[];
-        await runZonedGuarded(() async {
-          final backend = _signedIn('john');
-          await backend.shared(
-            'chat',
-            open: peers.open,
-            disconnect: (_) async => throw StateError('bye failed'),
-          );
-          backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane');
-          final jane = await backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
-          await backend.disconnectStream();
+        final backend = _signedIn('john');
+        await backend.shared(
+          'chat',
+          open: peers.open,
+          disconnect: (_) async => throw StateError('bye failed'),
+        );
+        // Only the sign-in runs in the zone, so the disconnect it starts reports there, and a
+        // failed expectation below still fails the test rather than vanishing into it.
+        runZonedGuarded(
+          () => backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane'),
+          (error, _) => reported.add(error),
+        );
+        final jane = await backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
+        await backend.disconnectStream();
 
-          expect(jane.connected, isFalse);
-        }, (error, _) => reported.add(error));
-
+        expect(jane.connected, isFalse);
         expect(reported, [isA<StateError>()]);
       },
+      // An Error that stalled the disconnect would stall the next opening for good.
+      timeout: const Timeout(Duration(seconds: 5)),
     );
 
     test("the next user's client opens even when the last user's goodbye failed", () async {

@@ -344,10 +344,10 @@ final class Backend {
           // under.
           if (leaving != null) {
             await leaving;
-            // Let go while it waited: the user changed or signed out, so it is opened as
-            // nobody, rather than as whoever is set now.
+            // Let go while it waited: the user changed or signed out, so it is not opened at
+            // all, rather than as whoever is set now.
             if (built.disconnected) {
-              throw _letGo;
+              throw _letGo();
             }
           }
           return open(await streamCredentials());
@@ -366,7 +366,7 @@ final class Backend {
       rethrow;
     }
     if (entry.disconnected) {
-      throw _letGo;
+      throw _letGo();
     }
     return client;
   }
@@ -589,7 +589,7 @@ bool expireBackendToken(Backend backend, Map<String, String> refused) =>
     backend._expireToken(refused);
 
 /// What a session waiting on a client that was let go or disconnected is told.
-final _letGo = StateError(
+StateError _letGo() => StateError(
   'this Stream client was disconnected while it was opening: the user signed out or changed, '
   'or the clients were disconnected',
 );
