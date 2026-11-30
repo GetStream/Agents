@@ -288,10 +288,11 @@ public struct Agent: Sendable {
     }
 }
 
-/// Conversations: opening one, and finding the ones there were.
+/// Conversations: opening one, finding the ones there were, and everything done to one by its
+/// id.
 ///
-/// From `Agent.sessions` every call is about that agent: opening names it, and listing is
-/// narrowed to it.
+/// From `Agent.sessions` opening names that agent, and listing is narrowed to it. A call by id
+/// acts on that session whichever agent holds it.
 public struct Sessions: Sendable {
     private let agents: StreamAgents
     private let agent: String?

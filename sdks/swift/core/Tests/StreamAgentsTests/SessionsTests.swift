@@ -193,12 +193,12 @@ import os
             ])
     }
 
-    @Test func rewindingThroughEitherSessionsGoesBackToTheResponseNamed() async throws {
+    @Test func rewindingGoesBackToTheResponseNamed() async throws {
         let server = try SessionServer(answer: .init(status: 204, headers: [:], body: ""))
         defer { server.listener.cancel() }
         let agents = StreamAgents(url: try await server.url(), customerID: "acme")
 
-        try await agents.agent("myagent").sessions.responses("s1").rewind(to: "r2")
+        try await agents.sessions.responses("s1").rewind(to: "r2")
         try await agents.sessions.responses("s3").rewind(to: "r4")
 
         for (session, response) in [("s1", "r2"), ("s3", "r4")] {
