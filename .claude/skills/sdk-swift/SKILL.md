@@ -150,21 +150,20 @@ control frames yourself.
   the stream, so `failure` stays nil. Any other close throws `socketClosed` with the router's
   `closeReason`, never URLSession's description of the connection going.
 
-**No automatic reconnection yet.** `respond` and `tool_result` are not idempotent, so the SDK
-never replays them itself. The socket reports `socketClosed` and the caller decides. `start()`
-tries again only when the socket never opened (the token could not be had, the router refused
-the upgrade), since then nothing was said over it; one that stopped once open is not opened
-again.
+**No automatic reconnection yet.** `tool_result` and `tool_approval` are not idempotent, so the
+SDK never resends a command itself, and a question goes over HTTP under a request id of its own.
+The socket reports `socketClosed` and the caller decides. `start()` tries again only when the
+socket never opened (the token could not be had, the router refused the upgrade), since then
+nothing was said over it; one that stopped once open is not opened again.
 
-The router can resume a socket now (#1211, the `watchSession` description in
-`acceleration/internal/api/handwritten.go`), and the Go SDK does it for a text session
-(`sdks/go/stream/accelerated.go`). A watcher opened with `resumable=true` is sent `resumed`
-first and a `cursor` on every frame but `hearing`; reopened with the last `cursor`, it is sent
-the frames after it again, then the live ones. `resumed.complete` false means some were lost, so
-the turns are read back from `responses`, and a command the router stopped is `interrupted` and
-never run again: ask once more under a new request id. A restart closes a resumable socket with
-1012 and a relay that ended with 1011, which are the cues to reconnect. Adding reconnection here
-means building on that, not replaying anything.
+The router can resume a socket now (#1211), and the Go SDK does it for a text session
+(`sdks/go/stream/accelerated.go`); the whole contract is in the `sdk` skill, in its paragraph on
+resuming `watchSession`. Reconnection here would build on it: open with `resumable=true`; keep
+the last `cursor` received, since not every frame carries one; on any close but 1000, which
+means the session ended, reopen with that `cursor` and the `request_id` of the question being
+waited on, and stop on a 4xx refusal; read the turns back from `responses` when `resumed`
+says `complete` is false; and ask once more, under a new request id, a question whose receipt
+in `resumed.command` says the router stopped it on its way down (`interrupted`).
 
 Backgrounding will break the socket; that is iOS, not a bug. Do not promise uninterrupted
 background streaming, and do not hold a chat socket open with repeated background tasks.
