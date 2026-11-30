@@ -266,7 +266,10 @@ void main() {
       final guest = '${const Guest(id: 'guest-1', token: 'secret-token', name: 'Ada')}';
 
       expect(printed, allOf(contains('ada'), contains('key'), isNot(contains('secret-token'))));
-      expect(guest, allOf(contains('guest-1'), isNot(contains('secret-token'))));
+      expect(
+        guest,
+        allOf(contains('guest-1'), contains('[redacted]'), isNot(contains('secret-token'))),
+      );
     });
 
     test('a user with no id is refused, and whoever was set stays', () {

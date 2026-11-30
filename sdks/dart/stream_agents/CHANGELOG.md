@@ -8,6 +8,9 @@
   out. `withUser` and `withGuest` are removed. `StreamCredentials.userId` is now `user.id`, and
   `Backend.userId` is `backend.user?.id`.
 - `forgetGuest` also clears the user, so signing a guest out is one call.
+- The HTTP client is the `Backend`'s: `Backend(httpClient:)` takes it, `StreamAgents(httpClient:)`
+  hands it on, and `StreamAgents.withBackend(backend)` no longer takes one. `close()` closes it
+  when the SDK made it.
 - `GuestUser` is now `Guest`, and `guestUser` takes its name, custom and `fresh` as a
   `GuestOptions` value: `guestUser(options: GuestOptions(name: 'Ada'), store: store)`.
 - `StreamCredentials` and `Guest` never print their token: `toString()` shows who they are and
@@ -35,13 +38,6 @@
 - `StreamUser` - the user's id, name and image. Stream Chat and Stream Video show the name and
   picture.
 
-🐞 Fixed
-
-- A guest from `guestUser(store:)` kept working only a day: once the router refused their token,
-  every request failed until the app restarted, and asking for the guest again sent the expired
-  token. `setGuest` now renews the token through the store when the router refuses it, a guest
-  from a store asks for guests anonymously with the refresh secret, and two renewals at once
-  spend the secret once.
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go
   through `responses.create`, and `say`, `interrupt`, `events` and `addTools` throw a
   `StateError` saying so.
@@ -55,6 +51,14 @@
   while it runs, such as "Comparing 40 flights", otherwise its display title, such as "Checking
   the weather", falling back to the tool's name.
 - `session.toolCallsForTurn(turnId)` - the calls one agent turn made, to show under its message.
+
+🐞 Fixed
+
+- A guest from `guestUser(store:)` kept working only a day: once the router refused their token,
+  every request failed until the app restarted, and asking for the guest again sent the expired
+  token. `setGuest` now renews the token through the store when the router refuses it, a guest
+  from a store asks for guests anonymously with the refresh secret, and two renewals at once
+  spend the secret once.
 
 ## 0.7.0
 

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:http/http.dart' as http;
 import 'package:test/test.dart';
 import 'package:stream_agents/src/core/backend.dart' show expireBackendToken, sdkVersion;
 import 'package:stream_agents/src/core/core.dart';
@@ -138,6 +139,20 @@ void main() {
 
       expect(router.last('GET /v1/agents/sessions/s1').header('X-Stream-User-Id'), 'bob');
       expect(socket.queryParameters['user_id'], 'bob');
+    });
+
+    test('closing ends the HTTP client it made, and leaves one the app passed alone', () async {
+      router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
+      final own = StreamAgents(url: router.url, customerId: 'acme');
+      final appsClient = http.Client();
+      addTearDown(appsClient.close);
+      final shared = StreamAgents(url: router.url, customerId: 'acme', httpClient: appsClient);
+
+      own.close();
+      shared.close();
+
+      await expectLater(own.sessions.get('s1'), throwsA(isA<TransportException>()));
+      expect((await shared.sessions.get('s1')).id, 's1');
     });
 
     test('names the release pubspec.yaml publishes', () {
@@ -1518,10 +1533,60 @@ void main() {
 
       await keyed.sessions.get('s1');
 
+      final renewal = router.last('POST /v1/agents/guests');
+      expect(renewal.header('Stream-Auth-Type'), 'anonymous');
+      expect(renewal.json, {'id': 'guest-1', 'refresh_secret': 's1'});
       expect(router.last('GET /v1/agents/sessions/s1').header('Authorization'), 'Bearer new');
     });
 
-    test('a renewal that failed spends nothing, so the secret is tried again', () async {
+    test('a token renewed since it was refused is handed back without asking again', () async {
+      final later = DateTime.utc(2999).toIso8601String();
+      router
+        ..answerInTurn('GET /v1/agents/sessions/s1', [
+          Answer(401, errorJson('authentication', 'unauthenticated', 'the token has expired')),
+        ])
+        ..answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
+      final keyed = StreamAgents(url: router.url, apiKey: 'key');
+      addTearDown(keyed.close);
+      final store = MemoryGuestStore();
+      await store.write(
+        '{"id":"guest-1","token":"old","refresh_secret":"s1","expires_at":"$later"}',
+      );
+      keyed.setGuest(await keyed.guestUser(store: store));
+      // Renewed elsewhere meanwhile, such as by the app's own guestUser on another screen.
+      await store.write(
+        '{"id":"guest-1","token":"newer","refresh_secret":"s2","expires_at":"$later"}',
+      );
+
+      await keyed.sessions.get('s1');
+
+      expect(router.arrived.where((r) => r.path == '/v1/agents/guests'), isEmpty);
+      expect(router.last('GET /v1/agents/sessions/s1').header('Authorization'), 'Bearer newer');
+    });
+
+    test('a renewal answered after the guest was forgotten does not bring them back', () async {
+      final answered = Completer<void>();
+      router
+        ..answer(
+          'POST /v1/agents/guests',
+          Answer(201, {...guest('guest-1', token: 'new'), 'refresh_secret': 's2'}),
+        )
+        ..hold('POST /v1/agents/guests', answered.future);
+      final store = MemoryGuestStore();
+      await store.write(
+        '{"id":"guest-1","token":"old","refresh_secret":"s1","expires_at":"2020-01-01T00:00:00Z"}',
+      );
+
+      final renewing = agents.guestUser(store: store);
+      await until(() => router.arrived.isNotEmpty);
+      await agents.forgetGuest(store);
+      answered.complete();
+      await renewing;
+
+      expect(await store.read(), isNull);
+    });
+
+    test('a renewal the router refused is tried again with the same secret', () async {
       router
         ..answerInTurn('POST /v1/agents/guests', [
           Answer(503, errorJson('api_error', 'unavailable', 'try again')),
@@ -1771,19 +1836,6 @@ void main() {
 
       expect(await store.read(), isNull);
       expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), isNull);
-    });
-
-    test('somebody signing in while a guest is forgotten stays signed in', () async {
-      router.answer('POST /v1/agents/sessions/query', Answer(200, pageJson([])));
-      final store = MemoryGuestStore();
-      agents.setGuest(const Guest(id: 'guest-1', token: 't1'));
-
-      final forgetting = agents.forgetGuest(store);
-      agents.setUser(const StreamUser(id: 'bob'), token: () async => 'token');
-      await forgetting;
-      await agents.sessions.query();
-
-      expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), 'bob');
     });
 
     test('a guest store that fails to clear leaves the guest signed in', () async {

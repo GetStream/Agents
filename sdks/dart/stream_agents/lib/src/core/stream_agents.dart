@@ -2,7 +2,6 @@ import 'package:http/http.dart' as http;
 
 import 'agent_session.dart';
 import 'backend.dart';
-import 'convert.dart';
 import 'errors.dart';
 import 'generated/api.dart' as api;
 import 'guests.dart';
@@ -11,7 +10,6 @@ import 'router.dart';
 import 'scheduled_tasks.dart';
 import 'sessions.dart';
 import 'tools.dart';
-import 'wire.dart';
 
 /// The router, as a device sees it.
 ///
@@ -35,26 +33,20 @@ import 'wire.dart';
 ///
 /// The constructor does no I/O.
 final class StreamAgents {
+  /// An injected [httpClient] is the caller's and is never closed here. See [Backend].
   StreamAgents({Uri? url, String customerId = '', String apiKey = '', http.Client? httpClient})
     : this.withBackend(
-        Backend(url: url, customerId: customerId, apiKey: apiKey),
-        httpClient: httpClient,
+        Backend(url: url, customerId: customerId, apiKey: apiKey, httpClient: httpClient),
       );
 
-  /// An injected [httpClient] is the caller's and is never closed here.
-  StreamAgents.withBackend(this.backend, {http.Client? httpClient})
-    : _client = httpClient ?? http.Client(),
-      _ownsClient = httpClient == null {
-    _operations = api.Operations(HttpWire(backend, _client));
+  StreamAgents.withBackend(this.backend) {
+    // ignore: invalid_use_of_internal_member
+    _operations = backend.operations;
     sessions = Sessions(_operations, backend);
     scheduledTasks = ScheduledTasks(_operations);
-    backend.renewGuest = (store, refused) =>
-        _guest(const GuestOptions(), store: store, refused: refused);
   }
 
   final Backend backend;
-  final http.Client _client;
-  final bool _ownsClient;
   late final api.Operations _operations;
 
   /// This caller's conversations, whichever agent held them.
@@ -136,52 +128,15 @@ final class StreamAgents {
   /// new guests in an hour is a 429 `rate_limited`: wait [RouterException.retryAfterSeconds]
   /// before asking again. A guest coming back with its refresh secret is not counted.
   Future<Guest> guestUser({GuestOptions options = const GuestOptions(), GuestStore? store}) =>
-      _guest(options, store: store);
+      // ignore: invalid_use_of_internal_member
+      backend.guest(options, store: store);
 
   /// Forgets the remembered guest without minting another, and the user, which is what
   /// signing a guest out is.
-  ///
-  /// Somebody who signs in while the store is clearing stays signed in, and a store that fails
-  /// to clear leaves the user as they were.
+  /// A store that fails to clear leaves the user as they were.
   Future<void> forgetGuest(GuestStore store) async {
-    final user = backend.user;
     await store.clear();
-    if (backend.user == user) {
-      backend.clearUser();
-    }
-  }
-
-  /// The guest [store] holds, or a new one. [refused] is a token the router refused: a
-  /// remembered guest holding it is renewed whatever its expiry says, and one holding another
-  /// was renewed since, so it is handed back.
-  Future<Guest> _guest(GuestOptions options, {GuestStore? store, String? refused}) async {
-    final held = store == null || options.fresh ? null : await readGuest(store);
-    final expires = held?.guest.expiresAt;
-    if (held != null &&
-        held.guest.token != refused &&
-        (expires == null || expires.isAfter(DateTime.now().add(_leeway)))) {
-      backend.guests.remember(store!, held.guest.id);
-      return held.guest;
-    }
-    // An id with no secret proves nothing and is ignored, so it is only sent with one.
-    final secret = held?.refreshSecret;
-    Future<api.GuestUser> mint() => _operations.createGuestUser(
-      body: api.GuestUserRequest(
-        id: secret == null ? null : held?.guest.id,
-        refreshSecret: secret,
-        name: options.name,
-        custom: options.custom,
-      ),
-    );
-    // A secret works once, and spending it again would be answered with somebody new, so the
-    // renewal it already went to is waited for, or handed back, instead.
-    final answer = secret == null ? await mint() : await backend.guests.renewing(secret, mint);
-    final minted = guestOf(answer);
-    if (store != null) {
-      await writeGuest(store, minted, refreshSecret: answer.refreshSecret);
-      backend.guests.remember(store, minted.id);
-    }
-    return minted;
+    backend.clearUser();
   }
 
   /// Disconnects the Stream Chat and Video clients built for sessions, and none the app
@@ -189,15 +144,8 @@ final class StreamAgents {
   Future<void> disconnect() => backend.disconnectStream();
 
   /// Closes the HTTP client, if this created it. Sessions close on their own.
-  void close() {
-    if (_ownsClient) {
-      _client.close();
-    }
-  }
+  void close() => backend.close();
 }
-
-/// A token about to expire is as good as expired by the time it reaches the router.
-const _leeway = Duration(minutes: 1);
 
 /// One agent: its conversations, and holding a new one.
 ///

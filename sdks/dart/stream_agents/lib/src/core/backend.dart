@@ -1,7 +1,11 @@
+import 'package:http/http.dart' as http;
 import 'package:meta/meta.dart';
 
+import 'convert.dart';
+import 'generated/api.dart' as api;
 import 'guests.dart';
 import 'models.dart';
+import 'wire.dart';
 
 /// The release this is: the `version` in pubspec.yaml, which a package cannot read when it runs.
 const sdkVersion = '0.7.0';
@@ -92,7 +96,12 @@ final class StreamCredentials {
 /// Every request and handshake is sent as a device's: `Stream-Auth-Type: jwt` on requests,
 /// and `stream-auth-type=jwt` in a socket's query.
 final class Backend {
-  Backend({Uri? url, this.customerId = '', this.apiKey = ''}) : url = url ?? defaultUrl {
+  /// An injected [httpClient] is the caller's and is never closed here; pass one to share the
+  /// app's connection pool, proxy and certificate pinning.
+  Backend({Uri? url, this.customerId = '', this.apiKey = '', http.Client? httpClient})
+    : url = url ?? defaultUrl,
+      _http = httpClient ?? http.Client(),
+      _ownsHttp = httpClient == null {
     if (customerId.isEmpty && apiKey.isEmpty) {
       throw ArgumentError('a backend needs a customerId or an apiKey');
     }
@@ -133,11 +142,12 @@ final class Backend {
   @internal
   final guests = Guests();
 
-  /// Asks the router for the guest [store] holds again, renewing it when it still holds the
-  /// [refused] token: what [setGuest] renews a guest with. Set by the `StreamAgents` built on
-  /// this, which is what reaches the router.
+  final http.Client _http;
+  final bool _ownsHttp;
+
+  /// The router's operations, over this backend's credentials and HTTP client.
   @internal
-  Future<Guest> Function(GuestStore store, String refused)? renewGuest;
+  late final operations = api.Operations(HttpWire(this, _http));
 
   /// The app's own clients by kind, kept whoever signs in.
   final _given = <String, Object>{};
@@ -399,6 +409,53 @@ final class Backend {
     _dropToken();
   }
 
+  /// The guest [store] holds, or a new one: what `StreamAgents.guestUser` answers.
+  ///
+  /// [refused] is a token the router refused: a remembered guest holding it is renewed whatever
+  /// its expiry says, and one holding another was renewed since, so it is handed back.
+  @internal
+  Future<Guest> guest(GuestOptions options, {GuestStore? store, String? refused}) async {
+    final held = store == null || options.fresh ? null : await readGuest(store);
+    final expires = held?.guest.expiresAt;
+    if (held != null &&
+        held.guest.token != refused &&
+        (expires == null || expires.isAfter(DateTime.now().add(_leeway)))) {
+      guests.remember(store!, held.guest.id);
+      return held.guest;
+    }
+    // An id with no secret proves nothing and is ignored, so it is only sent with one.
+    final secret = held?.refreshSecret;
+    Future<api.GuestUser> mint() => operations.createGuestUser(
+      body: api.GuestUserRequest(
+        id: secret == null ? null : held?.guest.id,
+        refreshSecret: secret,
+        name: options.name,
+        custom: options.custom,
+      ),
+    );
+    // A secret works once, and spending it again would be answered with somebody new, so the
+    // renewal it already went to is waited for, or handed back, instead.
+    final answer = secret == null ? await mint() : await guests.renewing(secret, mint);
+    final minted = guestOf(answer);
+    if (store != null) {
+      // A renewal is written back only over the guest it renewed: one answered after the store
+      // was cleared, or given a fresh guest, would bring the previous person back on the next
+      // launch.
+      if (secret == null || (await readGuest(store))?.refreshSecret == secret) {
+        await writeGuest(store, minted, refreshSecret: answer.refreshSecret);
+      }
+      guests.remember(store, minted.id);
+    }
+    return minted;
+  }
+
+  /// Closes the HTTP client, if this created it.
+  void close() {
+    if (_ownsHttp) {
+      _http.close();
+    }
+  }
+
   /// What [setGuest] acts with: the token the guest came with, and once the router refused it,
   /// the one the store they came from is renewed to.
   TokenProvider _tokenFor(Guest guest) {
@@ -407,12 +464,11 @@ final class Backend {
     String? handed;
     return () async {
       final refused = handed;
-      final renew = renewGuest;
-      if (store == null || refused == null || renew == null) {
+      if (store == null || refused == null) {
         handed = guest.token;
         return guest.token;
       }
-      final renewed = await renew(store, refused);
+      final renewed = await this.guest(const GuestOptions(), store: store, refused: refused);
       if (renewed.id != guest.id) {
         throw StateError(
           'guest ${guest.id} could not be renewed, so the router made another, ${renewed.id}, '
@@ -466,6 +522,9 @@ final class _Built {
 /// there is no token provider, or when the refused request carried no `Authorization`.
 bool expireBackendToken(Backend backend, Map<String, String> refused) =>
     backend._expireToken(refused);
+
+/// A token about to expire is as good as expired by the time it reaches the router.
+const _leeway = Duration(minutes: 1);
 
 String _join(String base, String path) =>
     base.endsWith('/') ? '${base.substring(0, base.length - 1)}$path' : '$base$path';

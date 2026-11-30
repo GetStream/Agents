@@ -338,7 +338,8 @@ final class Guest {
 
   /// Who the guest is, never their token.
   @override
-  String toString() => 'Guest(id: $id, name: $name, custom: $custom, expiresAt: $expiresAt)';
+  String toString() =>
+      'Guest(id: $id, token: [redacted], name: $name, custom: $custom, expiresAt: $expiresAt)';
 }
 
 /// Who a new guest is, for a transcript a person reads later.

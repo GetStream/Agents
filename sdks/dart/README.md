@@ -258,7 +258,8 @@ for now, throws a `StateError`, and your backend mints the guest instead.
 A guest is kept in the `GuestStore` you hand it (shared preferences, secure storage) and reused
 until it expires, then comes back as the same guest with the refresh secret kept beside it. It
 works once, so the store keeps what each answer hands back; one lost or already spent gets a new
-guest. Lists come a page at a time: ask again with the page's `nextCursor`, which is
+guest. A guest passed to `setGuest` is renewed through that store when the router refuses their
+token, which it does a day after minting, so a long-running app keeps working. Lists come a page at a time: ask again with the page's `nextCursor`, which is
 null on the last one.
 
 A query is ordered by when the agent last answered, newest first, unless `sort` says otherwise:
