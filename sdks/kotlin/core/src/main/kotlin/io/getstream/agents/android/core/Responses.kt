@@ -88,7 +88,7 @@ public class Responses internal constructor(
             backend.send(
                 HttpMethod.Post,
                 path(),
-                ResponseSchema.serializer(),
+                ResponseSchema.serializer().kept,
                 body = wire.encodeToString(CreateResponseRequest.serializer(), request),
                 // Never sent again by OkHttp on a dropped connection, so a failure to connect is
                 // one that never reached the router, rather than a resend's after it did.
@@ -110,8 +110,8 @@ public class Responses internal constructor(
      * went back to.
      */
     public suspend fun list(limit: Int? = null, cursor: String? = null): Page<AgentResponse> {
-        val page = backend.get(path(), AgentResponsePage.serializer(), queryOf("limit" to limit, "cursor" to cursor))
-        return Page(page.items.map(AgentResponse::of), page.hasMore, page.nextCursor?.ifEmpty { null })
+        val page = backend.get(path(), AgentResponsePage.serializer().kept, queryOf("limit" to limit, "cursor" to cursor))
+        return Page(page.items(page.schema.items).map(AgentResponse::of), page.schema.hasMore, page.schema.nextCursor?.ifEmpty { null })
     }
 
     /**
@@ -123,10 +123,10 @@ public class Responses internal constructor(
     public suspend fun items(responseId: String? = null, limit: Int? = null, cursor: String? = null): Page<ResponseItem> {
         val page = backend.get(
             path("items"),
-            AgentResponseItemPage.serializer(),
+            AgentResponseItemPage.serializer().kept,
             queryOf("response_id" to responseId, "limit" to limit, "cursor" to cursor),
         )
-        return Page(page.items.map(ResponseItem::of), page.hasMore, page.nextCursor?.ifEmpty { null })
+        return Page(page.items(page.schema.items).map(ResponseItem::of), page.schema.hasMore, page.schema.nextCursor?.ifEmpty { null })
     }
 
     /**

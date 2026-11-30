@@ -6,6 +6,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -172,5 +173,85 @@ class WireTest {
             """{"type":"object","properties":{"order_id":{"type":"string","description":"the order number"}},"required":["order_id"]}""",
             schema.toString(),
         )
+    }
+
+    /**
+     * Every value the router documents has a constant spelled as the router spells it, read
+     * against the generated client, which is generated from the spec.
+     */
+    @Test
+    fun `every value the router documents has a constant spelled as it is`() {
+        fun documented(values: List<String>) = values.toSet() - "unknown_default_open_api"
+        val named = listOf(
+            Triple(
+                "Session.State",
+                documented(io.getstream.agents.android.core.generated.SessionState.entries.map { it.value }),
+                listOf(Session.State.Live, Session.State.Ended).map { it.wire },
+            ),
+            Triple(
+                "Session.Modality",
+                documented(io.getstream.agents.android.core.generated.SessionModality.entries.map { it.value }),
+                listOf(Session.Modality.Text, Session.Modality.Voice, Session.Modality.Video).map { it.wire },
+            ),
+            Triple(
+                "AgentResponse.Status",
+                documented(io.getstream.agents.android.core.generated.AgentResponse.Status.entries.map { it.value }),
+                listOf(
+                    AgentResponse.Status.Running,
+                    AgentResponse.Status.Completed,
+                    AgentResponse.Status.Failed,
+                    AgentResponse.Status.Cancelled,
+                    AgentResponse.Status.Refused,
+                ).map { it.wire },
+            ),
+            Triple(
+                "ResponseItem.Kind",
+                documented(io.getstream.agents.android.core.generated.AgentResponseItem.Kind.entries.map { it.value }),
+                listOf(
+                    ResponseItem.Kind.Said,
+                    ResponseItem.Kind.Thought,
+                    ResponseItem.Kind.ToolCall,
+                    ResponseItem.Kind.ToolResult,
+                    ResponseItem.Kind.Answer,
+                    ResponseItem.Kind.Blocked,
+                    ResponseItem.Kind.Error,
+                ).map { it.wire },
+            ),
+            Triple(
+                "ScheduledTask.State",
+                documented(io.getstream.agents.android.core.generated.ScheduledTask.State.entries.map { it.value }),
+                listOf(
+                    ScheduledTask.State.Active,
+                    ScheduledTask.State.Paused,
+                    ScheduledTask.State.Completed,
+                    ScheduledTask.State.Failed,
+                ).map { it.wire },
+            ),
+            Triple(
+                "ScheduledTask.CreatedBy",
+                documented(io.getstream.agents.android.core.generated.ScheduledTask.CreatedBy.entries.map { it.value }),
+                listOf(ScheduledTask.CreatedBy.Agent, ScheduledTask.CreatedBy.Api).map { it.wire },
+            ),
+            Triple(
+                "ScheduledTaskRun.Trigger",
+                documented(io.getstream.agents.android.core.generated.ScheduledTaskRun.Trigger.entries.map { it.value }),
+                listOf(ScheduledTaskRun.Trigger.Schedule, ScheduledTaskRun.Trigger.Manual).map { it.wire },
+            ),
+            Triple(
+                "ScheduledTaskRun.State",
+                documented(io.getstream.agents.android.core.generated.ScheduledTaskRun.State.entries.map { it.value }),
+                listOf(
+                    ScheduledTaskRun.State.Running,
+                    ScheduledTaskRun.State.Delivered,
+                    ScheduledTaskRun.State.Failed,
+                    ScheduledTaskRun.State.Missed,
+                ).map { it.wire },
+            ),
+        )
+
+        for ((type, values, constants) in named) {
+            assertTrue(values.isNotEmpty(), "$type was not read from the generated client")
+            assertEquals(values, constants.toSet(), "$type: the router documents $values, the SDK names $constants")
+        }
     }
 }

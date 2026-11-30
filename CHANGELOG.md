@@ -727,6 +727,7 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 - Kotlin SDK: `SessionSocket` and `Command` are internal. `SessionSocket` had no public constructor and nothing returned one; `Command`'s cases and `encode()` were public, so code that built or encoded a frame no longer compiles. `AgentSession`'s `say`, `interrupt`, `decide`, `declineLogin` and `close` send the same frames (#2775).
 - Kotlin SDK: `StreamAgents.attach` takes `start` (default `true`). Source compatible, but code compiled against the old signature must be recompiled (#2776).
 - Swift SDK: `AgentEvent.Kind` is a `RawRepresentable` struct, not an enum, and names every frame the router writes (`said`, `speaking`, `blocked` and nine more). `AgentEvent.kind` is never nil, `Kind.allCases` is gone, and a `switch` over it needs a `default` (#2787).
+- Kotlin SDK: `Session.State`, `Session.Modality`, `AgentResponse.Status`, `ResponseItem.Kind`, `ScheduledTask.State`, `ScheduledTask.CreatedBy`, `ScheduledTaskRun.Trigger` and `ScheduledTaskRun.State` are value classes over the router's string, not enums: a value the router added later keeps its name in `wire` instead of reading as `Unknown`, and a session in a state this SDK does not know is no longer `Ended`. `Unknown`, `entries` and `name` are gone, a `when` over one needs an `else`, `AgentResponse.Status.Refused` is new, and `ScheduledTaskQuery` sends any state rather than throwing for `Unknown`.
 
 ### `CustomConnectorRequest`'s endpoint is optional in the Go, Rust, PHP and Python SDKs
 
