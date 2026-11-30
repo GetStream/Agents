@@ -3,8 +3,14 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"net/http"
+	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -183,6 +189,58 @@ func TestRequestsFollowTheValidationRules(t *testing.T) {
 		}
 	}
 	require.Greater(t, checked, 100, "the bodies of the operations are read")
+}
+
+// TestRequestStructsFollowTheValidationRules checks what Huma's schema registry does not hold: the
+// parameters of a request, and whether its body is a pointer. It reads them from the source.
+func TestRequestStructsFollowTheValidationRules(t *testing.T) {
+	files := token.NewFileSet()
+	marked := 0
+	err := filepath.WalkDir(".", func(path string, _ fs.DirEntry, err error) error {
+		if err != nil || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		file, err := parser.ParseFile(files, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			field, ok := node.(*ast.Field)
+			if !ok || field.Tag == nil {
+				return true
+			}
+			raw, err := strconv.Unquote(field.Tag.Value)
+			require.NoError(t, err)
+			tag, at := reflect.StructTag(raw), files.Position(field.Pos())
+
+			_, pointer := field.Type.(*ast.StarExpr)
+			if pointer && len(field.Names) == 1 && field.Names[0].Name == "Body" && tag.Get("required") == "true" {
+				t.Errorf("%s: a required body is a value, not a pointer tagged required", at)
+			}
+			value, ok := tag.Lookup(serverSideTag)
+			if !ok {
+				return true
+			}
+			marked++
+			if value != "true" {
+				t.Errorf(`%s: the field must be tagged serverside:"true"`, at)
+			}
+			for _, parameter := range []string{"path", "query", "header", "cookie"} {
+				if _, ok := tag.Lookup(parameter); !ok {
+					continue
+				}
+				switch field.Type.(type) {
+				case *ast.ArrayType, *ast.MapType, *ast.InterfaceType:
+				default:
+					t.Errorf("%s: a %s parameter marked %s is not a slice, map or interface, so a zero value cannot be told from not sent", at, parameter, serverSideTag)
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	require.NoError(t, err)
+	require.NotZero(t, marked, "the serverside fields are found")
 }
 
 // taggedServerSide is every field marked serverside in t and the types it holds.
