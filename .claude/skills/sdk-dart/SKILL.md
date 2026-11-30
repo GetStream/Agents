@@ -72,18 +72,18 @@ holds the app's own client, which `StreamAgents.disconnect()` never touches; it 
 `shared` built. Beside a `customerId` the key is Stream's alone and the router is reached by
 customer id.
 
-`shared`, `give`, `headers`, `requestUri`, `disconnectStream` and `anonymous` are `@internal`, as
-are the constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`: an app
-reaches them through `StreamAgents`, `useChat` and `useVideo`. The token provider is private
-(`_tokenProvider`): it is passed in as `token:` and never read back. `socketUri` stays public
-beside the exported `SessionSocket`, for a caller following a session itself.
-
 - `chat`: `agents.useChat(client)` and `session.chat()`, which answers the
   conversation's `Channel`, unwatched. A session with no conversation is a `StateError`.
 - `rtc`: `agents.useVideo(client)` and `VoiceSession.join()`, which joins the
   session's `callType:callId`. Leaving disposes nothing.
 - Dart has no overloading, hence `useChat` and `useVideo` rather than Kotlin's `use`. A
   client for another user, or a missing key, user or token, is an `ArgumentError`.
+
+`shared`, `give`, `headers`, `requestUri`, `disconnectStream` and `anonymous` are `@internal`, as
+are the constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`: an app
+reaches them through `StreamAgents`, `useChat` and `useVideo`. The token provider is private
+(`_tokenProvider`): it is passed in as `token:` and never read back. `socketUri` stays public
+beside the exported `SessionSocket`, for a caller following a session itself.
 
 ## State
 
