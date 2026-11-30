@@ -51,7 +51,6 @@ AgentResponse responseOf(api.AgentResponse wire) => AgentResponse(
 ResponseItem itemOf(api.AgentResponseItem wire) => ResponseItem(
   responseId: wire.responseId,
   ordinal: wire.ordinal,
-  sessionId: wire.sessionId ?? '',
   kind: switch (wire.kind) {
     'said' => ItemKind.said,
     'thought' => ItemKind.thought,

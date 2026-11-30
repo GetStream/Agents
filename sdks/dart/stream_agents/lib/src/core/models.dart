@@ -276,7 +276,6 @@ final class ResponseItem {
     required this.responseId,
     required this.ordinal,
     required this.at,
-    this.sessionId = '',
     this.kind = ItemKind.unknown,
     this.type = '',
     this.text = '',
@@ -289,7 +288,6 @@ final class ResponseItem {
 
   /// The position within the response.
   final int ordinal;
-  final String sessionId;
   final ItemKind kind;
 
   /// The router's own name for the kind, which is all there is for an unknown one.

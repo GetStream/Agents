@@ -719,6 +719,7 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 ## Breaking Changes
 
 - Python SDK: `MCPBaseServer` now implements `connect()`, `disconnect()`, `__aenter__`, and `__aexit__` directly, adds the `connection_state` property (`MCPConnectionState`), and requires custom subclasses to implement `_open_session`, `_server_description`, and `_supervisor_name` (#2655).
+- Dart SDK: public members that Swift and Kotlin keep private are no longer public. `AgentSession.rewind` is gone (call `session.responses.rewind`), and so are `AgentSession.interim` and `ResponseItem.sessionId` (read items through `session.responses`, which names the session). The constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`, and `Backend`'s `headers`, `requestUri`, `give`, `shared`, `disconnectStream`, `anonymous` and `token`, are `@internal`: open sessions with `sessions.create`, `chat`, `voice` and `attach`, and hand Stream clients over with `useChat` and `useVideo`.
 
 ### `CustomConnectorRequest`'s endpoint is optional in the Go, Rust, PHP and Python SDKs
 

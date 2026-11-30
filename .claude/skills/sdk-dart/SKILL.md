@@ -72,6 +72,11 @@ holds the app's own client, which `StreamAgents.disconnect()` never touches; it 
 `shared` built. Beside a `customerId` the key is Stream's alone and the router is reached by
 customer id.
 
+`shared`, `give`, `headers`, `requestUri`, `disconnectStream`, `anonymous` and `token` are
+`@internal`, as are the constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and
+`SearchRouter`: an app reaches them through `StreamAgents`, `useChat` and `useVideo`. `socketUri`
+stays public beside the exported `SessionSocket`, for a caller following a session itself.
+
 - `chat`: `agents.useChat(client)` and `session.chat()`, which answers the
   conversation's `Channel`, unwatched. A session with no conversation is a `StateError`.
 - `rtc`: `agents.useVideo(client)` and `VoiceSession.join()`, which joins the
@@ -158,7 +163,7 @@ final session = await agents.agent('support').sessions.create();
 ```
 
 The constructor does no I/O. Advanced forms take an options value (`SessionOptions`,
-`ForkOptions`, `SessionQuery`, `SearchOptions`), not thirty named parameters.
+`ForkOptions`, `ScheduledTaskQuery`), not thirty named parameters.
 
 Names chosen to not collide with what a Flutter app imports: `SearchRouter` (not `Router`),
 `AgentImage` (not `ImageSource`), commands suffixed `Command`. Stream Chat also exports a

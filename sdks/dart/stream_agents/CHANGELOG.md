@@ -2,6 +2,13 @@
 
 🔄 Changed
 
+- `AgentSession.rewind` is removed: call `session.responses.rewind`. `AgentSession.interim` and
+  `ResponseItem.sessionId` are removed too; items are read through `session.responses`, which
+  names the session.
+- The constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`, and
+  `Backend`'s `headers`, `requestUri`, `give`, `shared`, `disconnectStream`, `anonymous` and
+  `token`, are `@internal`. Open sessions with `sessions.create`, `chat`, `voice` and `attach`,
+  and hand Stream clients over with `useChat` and `useVideo`.
 - `sessions.create` opens the session and follows it, as `chat` and `voice` do: it returns an
   `AgentSession` once the socket is open, and answers the device's tools. It returned a `Session`
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with
