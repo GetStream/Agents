@@ -181,7 +181,10 @@ class ConversationTest {
     fun `a reported failure is kept rather than thrown`() {
         val conversation = Conversation().after("""{"type":"error","context":"tts","error":"the voice is unknown"}""")
 
-        assertEquals("the voice is unknown", conversation.failure)
+        val failure = assertIs<AgentsException.Reported>(conversation.failure)
+        assertEquals("", failure.code)
+        assertEquals("tts", failure.context, "which part of the agent failed")
+        assertEquals("the voice is unknown", failure.message)
     }
 
     @Test
@@ -193,7 +196,7 @@ class ConversationTest {
         )
 
         assertEquals(Conversation.State.Idle, conversation.state)
-        assertEquals("the model is overloaded", conversation.failure)
+        assertEquals("the model is overloaded", conversation.failure?.message)
         assertEquals(listOf("Let me"), conversation.turns.map { it.text })
         assertTrue(conversation.turns.single().isDone)
     }
@@ -228,7 +231,7 @@ class ConversationTest {
             assertTrue(turn.isDone)
             assertEquals(false, assertIs<TurnStep.Reasoning>(turn.steps.single()).isStreaming)
             assertEquals(Conversation.State.Idle, failed.state)
-            assertEquals("the model is overloaded", failed.failure)
+            assertEquals("the model is overloaded", failed.failure?.message)
             assertEquals(false, TurnMessage.messages(failed, userId = "jlahey", isConnected = true).single().isGenerating)
         }
 
@@ -257,7 +260,7 @@ class ConversationTest {
 
         assertEquals(answered.turns, failed.turns)
         assertEquals(Conversation.State.Idle, failed.state)
-        assertEquals("late", failed.failure)
+        assertEquals("late", failed.failure?.message)
     }
 
     @Test
@@ -297,7 +300,7 @@ class ConversationTest {
         )
 
         assertEquals(Conversation.State.Idle, conversation.state)
-        assertEquals("the model is overloaded", conversation.failure)
+        assertEquals("the model is overloaded", conversation.failure?.message)
     }
 
     @Test
@@ -314,7 +317,7 @@ class ConversationTest {
 
         assertEquals(Conversation.State.Responding, responding.state)
         assertEquals(false, responding.turns.single().isDone)
-        assertEquals("the voice is unknown", responding.failure)
+        assertEquals("the voice is unknown", responding.failure?.message)
         assertEquals(Conversation.State.Working(listOf("think")), working.state)
     }
 
@@ -326,7 +329,7 @@ class ConversationTest {
         )
 
         assertEquals(Conversation.State.Ended, conversation.state)
-        assertEquals("agent: not joined", conversation.failure)
+        assertEquals("agent: not joined", conversation.failure?.message)
     }
 
     @Test
@@ -354,7 +357,7 @@ class ConversationTest {
             """{"type":"responded","turn_id":"t1","text":"Hi"}""",
             """{"type":"interrupted","turn_id":"t1"}""",
         )
-        assertEquals("the transcriber is gone", stillFailed.failure)
+        assertEquals("the transcriber is gone", stillFailed.failure?.message)
     }
 
     @Test
@@ -717,7 +720,7 @@ class ConversationTest {
         val writing = Conversation().after(
             """{"type":"responding","turn_id":"t1"}""",
             """{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"root = Card([hdr"}""",
-        ).copy(failure = "the voice is unknown")
+        ).copy(failure = AgentsException.Reported("", "tts", "the voice is unknown"))
 
         val conversation = writing.after("""{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"])\n"}""")
 
@@ -918,7 +921,10 @@ class ConversationTest {
         assertEquals("", turn.text)
         assertNull(turn.ui)
         assertEquals(listOf("r1"), turn.steps.map { it.id })
-        assertEquals("refused", conversation.failure)
+        val failure = assertIs<AgentsException.Reported>(conversation.failure)
+        assertEquals("prompt_injection", failure.code, "a program branches on the code, not the words")
+        assertEquals("llm", failure.context)
+        assertEquals("refused", failure.message)
     }
 
     @Test

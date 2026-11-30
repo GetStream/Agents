@@ -164,11 +164,11 @@ public class Conversation private constructor(
     /** What the agent is doing. */
     public val state: State,
     /**
-     * What the agent reported going wrong, or null. Errors arrive as events rather than being
-     * thrown, because nobody is awaiting the socket. It lasts until the agent shows it works
-     * again: it next hears, starts answering or speaks.
+     * What the agent reported going wrong, as an [AgentsException.Reported], or null. Errors
+     * arrive as events rather than being thrown, because nobody is awaiting the socket. It lasts
+     * until the agent shows it works again: it next hears, starts answering or speaks.
      */
-    public val failure: String?,
+    public val failure: AgentsException?,
     /**
      * What each agent turn's UI block wrote so far, by turn id: the deltas, or a patch before it
      * is merged, until the turn's UI is settled. Kept apart from [Turn.ui], which is what shows
@@ -202,21 +202,21 @@ public class Conversation private constructor(
     public constructor(
         turns: List<Turn> = emptyList(),
         state: State = State.Idle,
-        failure: String? = null,
+        failure: AgentsException? = null,
     ) : this(turns, state, failure, emptyMap(), emptyMap(), emptySet(), emptySet(), emptySet())
 
     /** This conversation with the given parts changed, and the UI being written kept. */
     public fun copy(
         turns: List<Turn> = this.turns,
         state: State = this.state,
-        failure: String? = this.failure,
+        failure: AgentsException? = this.failure,
     ): Conversation = Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, unspoken)
 
     public operator fun component1(): List<Turn> = turns
 
     public operator fun component2(): State = state
 
-    public operator fun component3(): String? = failure
+    public operator fun component3(): AgentsException? = failure
 
     override fun equals(other: Any?): Boolean =
         this === other ||
@@ -441,7 +441,10 @@ public class Conversation private constructor(
                 val ends = endsTurn(event, turnId)
                 (if (event.string("code") == PROMPT_INJECTION) refused() else this)
                     .let { if (ends && turnId.isNotEmpty()) it.ended(turnId, at).cutOff(turnId) else it }
-                    .copy(failure = event.errorText, state = if (ends) State.Idle else state)
+                    .copy(
+                        failure = AgentsException.Reported(event.string("code"), event.string("context"), event.errorText),
+                        state = if (ends) State.Idle else state,
+                    )
             }
 
             AgentEvent.Kind.Left -> copy(state = State.Ended)

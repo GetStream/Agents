@@ -130,6 +130,25 @@ class WireTest {
         assertNull(stepUp.expiresAt)
     }
 
+    /**
+     * What a voice session reports a failure as: a cancellation, a leave or a screen going away,
+     * is none; the SDK's own failures keep their kind; anything else is a failure to get through
+     * with it inside.
+     */
+    @Test
+    fun `a cancellation is no failure and the SDK's own are not wrapped`() {
+        class MicrophoneDenied : Exception("denied")
+
+        assertNull(AgentsException.reporting(kotlinx.coroutines.CancellationException()))
+        assertNull(AgentsException.reporting(null))
+        val own = AgentsException.Configuration("set a user")
+        assertEquals(own, AgentsException.reporting(own), "the SDK's own failure was wrapped")
+        val denied = MicrophoneDenied()
+        val wrapped = AgentsException.reporting(denied)
+        assertTrue(wrapped is AgentsException.Transport, "a failure from elsewhere is not a failure to get through")
+        assertEquals(denied, wrapped.cause)
+    }
+
     @Test
     fun `arguments a model mangled decode to nothing rather than throwing`() {
         val call = AgentEvent.ToolCall("c1", "t", "{not json", "", "")
