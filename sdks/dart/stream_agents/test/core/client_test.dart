@@ -1474,10 +1474,11 @@ void main() {
       final keyed = StreamAgents(url: router.url, apiKey: 'key');
       addTearDown(keyed.close);
       final store = MemoryGuestStore();
+      final expired = DateTime.now().subtract(const Duration(hours: 1)).toUtc();
       await store.write(
-        '{"id":"guest-1","token":"t1","refresh_secret":"s1","expires_at":"${DateTime.now().subtract(const Duration(hours: 1)).toUtc().toIso8601String()}"}',
+        '{"id":"guest-1","token":"t1","refresh_secret":"s1","expires_at":"${expired.toIso8601String()}"}',
       );
-      keyed.setGuest(const GuestUser(id: 'guest-1', token: 't1'));
+      keyed.setGuest(GuestUser(id: 'guest-1', token: 't1', expiresAt: expired));
 
       final renewed = await keyed.guestUser(store: store);
 
@@ -1486,6 +1487,38 @@ void main() {
       expect(request.header('Stream-Auth-Type'), 'anonymous');
       expect(request.header('Authorization'), isNull);
       expect(request.json, {'id': 'guest-1', 'refresh_secret': 's1'});
+    });
+
+    test('a guest whose token still works asks for a fresh guest with it', () async {
+      router.answer('POST /v1/agents/guests', Answer(201, guest('guest-2', token: 't2')));
+      final keyed = StreamAgents(url: router.url, apiKey: 'key');
+      addTearDown(keyed.close);
+      keyed.setGuest(
+        GuestUser(
+          id: 'guest-1',
+          token: 't1',
+          expiresAt: DateTime.now().add(const Duration(hours: 1)),
+        ),
+      );
+
+      await keyed.guestUser(fresh: true);
+
+      final request = router.arrived.single;
+      expect(request.header('Stream-Auth-Type'), 'jwt');
+      expect(request.header('Authorization'), 'Bearer t1');
+    });
+
+    test('a signed-in user asks for a guest with their own token', () async {
+      router.answer('POST /v1/agents/guests', Answer(201, guest('guest-1')));
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => 'token-for-ada');
+      addTearDown(keyed.close);
+
+      await keyed.guestUser();
+
+      final request = router.arrived.single;
+      expect(request.header('Stream-Auth-Type'), 'jwt');
+      expect(request.header('Authorization'), 'Bearer token-for-ada');
     });
 
     test('a spent secret is answered with somebody new, who is remembered instead', () async {
@@ -1646,6 +1679,16 @@ void main() {
       await agents.sessions.query();
 
       expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), 'bob');
+    });
+
+    test('a guest store that fails to clear leaves the guest signed in', () async {
+      router.answer('POST /v1/agents/sessions/query', Answer(200, pageJson([])));
+      agents.setGuest(const GuestUser(id: 'guest-1', token: 't1'));
+
+      await expectLater(agents.forgetGuest(_UnclearableStore()), throwsStateError);
+      await agents.sessions.query();
+
+      expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), 'guest-1');
     });
 
     test('after signing out a device with the app key asks for a guest anonymously', () async {
@@ -1976,4 +2019,16 @@ void main() {
       expect(page.nextCursor, 'runs-2');
     });
   });
+}
+
+/// A store whose disk is full: what it holds cannot be cleared.
+final class _UnclearableStore implements GuestStore {
+  @override
+  Future<String?> read() async => null;
+
+  @override
+  Future<void> write(String value) async {}
+
+  @override
+  Future<void> clear() async => throw StateError('the disk is full');
 }

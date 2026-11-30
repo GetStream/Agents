@@ -128,12 +128,19 @@ final class Backend {
 
   bool get _byCustomer => customerId.isNotEmpty;
 
-  /// Whether this holds the app's key and nobody to act for yet, or acts for a guest, which is
-  /// how a guest is asked for: `Stream-Auth-Type: anonymous` and no token. A guest's own token
-  /// is not sent, since renewing it is what the request is for once it has expired, and the
-  /// refresh secret is the proof.
+  /// Whether this holds the app's key and nobody to act for yet, or a guest whose token has
+  /// expired, which is how a guest is asked for: `Stream-Auth-Type: anonymous` and no token. An
+  /// expired token is never sent: renewing it is what the request is for, and the refresh
+  /// secret is the proof.
   @internal
-  bool get anonymous => !_byCustomer && (_identity?.guest ?? true);
+  bool get anonymous {
+    if (_byCustomer) {
+      return false;
+    }
+    final who = _identity;
+    final expires = who?.expiresAt;
+    return who == null || (expires != null && !expires.isAfter(DateTime.now()));
+  }
 
   /// Who this is acting for, or null until [setUser].
   StreamUser? get user => _identity?.user;
@@ -146,18 +153,17 @@ final class Backend {
   /// kept. Stream clients already built stay connected until they are disconnected.
   ///
   /// Throws an [ArgumentError] for a user with an empty id.
-  void setUser(StreamUser user, {required TokenProvider token}) =>
-      _set(_Identity(user, token, guest: false));
+  void setUser(StreamUser user, {required TokenProvider token}) => _set(_Identity(user, token));
 
   /// Acts as [guest] from here on, under the guest's name, or none when it has none.
   ///
-  /// Asking for a guest again, to renew this one once its token has expired, goes anonymously
-  /// with the refresh secret the store keeps, never with the expired token.
+  /// Once its token has expired, asking for a guest again to renew it goes anonymously with
+  /// the refresh secret the store keeps, never with the expired token.
   void setGuest(GuestUser guest) => _set(
     _Identity(
       StreamUser(id: guest.id, name: guest.name.isEmpty ? null : guest.name),
       () async => guest.token,
-      guest: true,
+      expiresAt: guest.expiresAt,
     ),
   );
 
@@ -390,13 +396,13 @@ final class Backend {
 
 /// Who [Backend] acts for and how to prove it, replaced whole by [Backend.setUser].
 final class _Identity {
-  _Identity(this.user, this.token, {required this.guest});
+  _Identity(this.user, this.token, {this.expiresAt});
 
   final StreamUser user;
   final TokenProvider token;
 
-  /// Set by [Backend.setGuest].
-  final bool guest;
+  /// When a guest's token stops working, as [Backend.setGuest] was told.
+  final DateTime? expiresAt;
 }
 
 final class _Built {

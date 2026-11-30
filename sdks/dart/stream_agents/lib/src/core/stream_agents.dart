@@ -162,10 +162,14 @@ final class StreamAgents {
   /// Forgets the remembered guest without minting another, and the user, which is what
   /// signing a guest out is.
   ///
-  /// The user is cleared before the store is, so somebody signing in while it clears stays.
+  /// Somebody who signs in while the store is clearing stays signed in, and a store that fails
+  /// to clear leaves the user as they were.
   Future<void> forgetGuest(GuestStore store) async {
-    backend.clearUser();
+    final user = backend.user;
     await store.clear();
+    if (backend.user == user) {
+      backend.clearUser();
+    }
   }
 
   /// Disconnects the Stream Chat and Video clients built for sessions, and none the app
