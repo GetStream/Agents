@@ -23,9 +23,11 @@ public interface GuestStore {
 }
 
 /**
- * A guest kept in one file, such as `File(context.filesDir, "vision-agents-guest.json")`.
+ * A guest kept in one file, such as `File(context.noBackupFilesDir, "stream-agents-guest.json")`.
  *
- * What it holds is a token scoped to one guest, so app-private storage is enough.
+ * What it holds is a token scoped to one guest and the secret that renews it, so app-private
+ * storage is enough. Keep it out of backups, as `noBackupFilesDir` does: a file in `filesDir` is
+ * copied by Android's auto backup and restored onto another device, secret included.
  */
 public class FileGuestStore(private val file: File) : GuestStore {
     override fun read(): String? = try {
