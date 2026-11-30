@@ -129,7 +129,8 @@ public struct StreamAgents: Sendable {
     /// The reminders and later work agents hold for this user.
     public var scheduledTasks: ScheduledTasks { ScheduledTasks(backend: backend) }
 
-    /// Says who this device is acting for, and how to prove it. See `Backend.setUser`.
+    /// Says who this device is acting for, and how to prove it. See `Backend.setUser`: another
+    /// user than the one set disconnects the Stream clients built for the last one.
     public func setUser(_ user: User, token: @escaping TokenProvider) {
         backend.setUser(user, token: token)
     }
@@ -139,12 +140,15 @@ public struct StreamAgents: Sendable {
         backend.setUser(user, token: token)
     }
 
-    /// Acts as this guest from here on.
+    /// Acts as this guest from here on. A guest from `guestUser(store:)` is renewed through that
+    /// store once the router refuses their token, which lasts a day, so an app left running
+    /// carries on as them.
     public func setUser(_ guest: Guest) {
         backend.setUser(guest)
     }
 
-    /// Forgets the user, which is what signing out is.
+    /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
+    /// clients built for them. The ones the app gave with `use` stay connected.
     public func clearUser() {
         backend.clearUser()
     }
@@ -165,7 +169,8 @@ public struct StreamAgents: Sendable {
         try await backend.guest(options, store: store)
     }
 
-    /// Forgets the remembered guest without minting another, which is what signing out is.
+    /// Forgets the remembered guest without minting another, which is what signing out is, and
+    /// disconnects the Stream clients built for them, as `clearUser` does.
     public func forgetGuest(store: any GuestStore) throws {
         try store.clear()
         backend.clearUser()

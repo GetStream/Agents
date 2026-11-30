@@ -348,6 +348,35 @@ import os
     }
   }
 
+  /// The model writes the limit, so one past what an Int holds is read as none rather than
+  /// trapping, and the camera's one frame answers.
+  @Test func aLimitNoIntHoldsIsAnsweredWithTheFramesThereAre() async throws {
+    let server = try ToolEventServer(remoteTool: "get_video_frames", arguments: #"{"limit":1e300}"#)
+    defer { server.listener.cancel() }
+    let url = try #require(try await server.addresses.first(where: { @Sendable _ in true }))
+    let frames = CameraFrames()
+    frames.record(Data([0xff, 0xd8, 0xff]), at: Date())
+    let session = AgentSession(
+      backend: Backend(url: url, customerID: "test"),
+      session: Session(
+        .init(
+          agentId: "test", callId: "", callType: "agent", createdAt: Date(), id: "test",
+          modality: .voice, state: .live, text: false, userId: "test")),
+      tools: [])
+    session.cameraFrames = frames
+    await session.start()
+    do {
+      let data = try #require(try await server.commands.first(where: { @Sendable _ in true }))
+      let command = try JSONDecoder().decode([String: RawJSON].self, from: data)
+      let parts = try #require(command["output"]?.arrayValue)
+      #expect(parts.count == 2, "what the frame is, then the frame")
+      await session.detach()
+    } catch {
+      await session.detach()
+      throw error
+    }
+  }
+
   @Test(arguments: [true, false])
   func aToolThatAsksFirstWaitsForThePerson(allowed: Bool) async throws {
     let server = try ApprovalServer()

@@ -610,6 +610,7 @@ struct SessionServer {
         try #require(try await addresses.first(where: { @Sendable _ in true }))
     }
 
+    /// The next request that arrived, in the order they did.
     func request() async throws -> Request {
         try #require(try await requests.first(where: { @Sendable _ in true }))
     }
@@ -645,7 +646,6 @@ struct SessionServer {
                         Request(
                             method: line[0], path: path, query: target.count > 1 ? target[1] : "",
                             headers: headers, body: fields))
-                    request.finish()
                     return
                 }
             }

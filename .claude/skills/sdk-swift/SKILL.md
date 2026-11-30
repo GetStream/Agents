@@ -308,14 +308,21 @@ true)`, so an hour-long call outlives its token and two clients refreshing at on
 `agents.use(_:)` hands over the app's own `ChatClient` or `StreamVideo`, which is used first,
 kept across `setUser` and never disconnected here; one connected as another user is a
 `.configuration` error. `agents.disconnect()` closes only what was built, and closing a session
-closes nothing. A client is built only when a session first asks for one.
+closes nothing. Signing out (`clearUser`, `forgetGuest`) and `setUser` with another user
+disconnect what was built for the last user, since it would go on receiving what was theirs, and
+a client built next waits for that, so two of a kind are never connected at once; the same user
+with a new token keeps them. A client is built only when a session first asks for one.
 
 **Guests.** `agents.guestUser(_:store:)` mints a guest (`createGuestUser`), or hands back the
 one a `GuestStore` remembers; one whose token has expired is asked for again with its id and
 the `refresh_secret` the store keeps beside it, which the router answers with the same guest, a
 fresh token and the next secret. A secret works once, so whatever comes back replaces what was
 stored; one lost or spent gets a new guest. The secret stays in the store, never on `Guest`.
-`setUser(_ guest:)` acts as them, and `forgetGuest(store:)` clears the store and the user. `GuestStore` is three methods so an app
+`setUser(_ guest:)` acts as them, and `forgetGuest(store:)` clears the store and the user.
+A guest from a store is renewed through it once the router refuses their token (a day after it
+was minted): `Backend.guests` remembers each guest's store, a renewal goes anonymously, since the
+expired token proves nothing and the secret does, and one secret is spent on one renewal, which
+two at once share. A renewal answered with another guest is an error, never acted on. `GuestStore` is three methods so an app
 keeps the guest wherever it keeps things, the keychain included; `FileGuestStore(url:)` is the
 one provided, and a store holding something unreadable means a new guest, not an error.
 `GuestOptions(fresh: true)` is a "not me" button. Claiming a guest's history for an account is
