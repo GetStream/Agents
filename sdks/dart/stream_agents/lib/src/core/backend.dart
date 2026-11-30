@@ -90,8 +90,9 @@ final class StreamCredentials {
 ///
 /// The key, the user and the token are also what Stream Chat and Stream Video connect with,
 /// so Stream is set up once. Nothing connects when the user is set: each Stream client is
-/// built the first time a session asks for it, once per key and user. Beside a `customerId`
-/// the key is Stream's alone, and the router is still reached by customer id.
+/// built the first time a session asks for it, once per key and user. Signing out, or setting
+/// another user, disconnects it. Beside a `customerId` the key is Stream's alone, and the router
+/// is still reached by customer id.
 ///
 /// Every request and handshake is sent as a device's: `Stream-Auth-Type: jwt` on requests,
 /// and `stream-auth-type=jwt` in a socket's query.
@@ -155,6 +156,10 @@ final class Backend {
   /// The clients built here, by kind, key and user.
   final _built = <String, _Built>{};
 
+  /// Disconnecting the clients built for whoever signed out or was replaced, which a client
+  /// built next waits for, so two of a kind are never connected at once.
+  Future<void>? _leaving;
+
   Future<String>? _pendingToken;
 
   /// What [_pendingToken] was fetched as, once it has finished: what a 401 is checked against,
@@ -184,7 +189,9 @@ final class Backend {
   /// Against a router reached by customer id the token is not read, and the user's id is what
   /// names the end user; behind a verifying deployment the token is the whole of it. The token
   /// held for whoever was set before is dropped, and one still being fetched for them is never
-  /// kept. Stream clients already built stay connected until they are disconnected.
+  /// kept. Another user than the one set disconnects the Stream Chat and Video clients built
+  /// for the last one, which would go on receiving what was theirs; the same user with a new
+  /// token keeps them.
   ///
   /// Throws an [ArgumentError] for a user with an empty id.
   void setUser(StreamUser user, {required TokenProvider token}) => _set(_Identity(user, token));
@@ -199,10 +206,13 @@ final class Backend {
     token: _tokenFor(guest),
   );
 
-  /// Forgets the user, which is what signing out is.
+  /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
+  /// clients built for them. The ones the app gave with `useChat` and `useVideo` stay connected.
   void clearUser() {
     _identity = null;
     _dropToken();
+    _leaving = _disconnecting([..._built.values], after: _leaving);
+    _built.clear();
   }
 
   /// What every request carries.
@@ -305,7 +315,9 @@ final class Backend {
 
   /// The Stream client of this [kind]: the one the app gave, or the one for this key and the
   /// current user, already built or built now by [open]. Sessions asking at once share one
-  /// opening, and one that fails to open is opened again by the next to ask.
+  /// opening, and one that fails to open is opened again by the next to ask. None is opened
+  /// while the last user's are still being disconnected, and a session waiting on one that the
+  /// user signed out of or changed from is not handed it.
   ///
   /// For chat and rtc.
   @internal
@@ -319,14 +331,22 @@ final class Backend {
     }
     final who = _requireStreamIdentity();
     final key = '$kind:$apiKey:${who.user.id}';
-    final entry = _built.putIfAbsent(
-      key,
-      // Started now rather than on a later turn, so it opens as the user it is kept under.
-      () => _Built(
-        (() async => open(await streamCredentials()))(),
+    final entry = _built.putIfAbsent(key, () {
+      final leaving = _leaving;
+      return _Built(
+        who.user.id,
+        (() async {
+          // Only awaited when there is something to wait for: an `await` always yields, and
+          // with nothing being disconnected the opening starts now, as the user it is kept
+          // under.
+          if (leaving != null) {
+            await leaving;
+          }
+          return open(await streamCredentials());
+        })(),
         (client) => disconnect(client as T),
-      ),
-    );
+      );
+    });
     final T client;
     try {
       client = await entry.opening as T;
@@ -337,12 +357,16 @@ final class Backend {
       rethrow;
     }
     if (entry.disconnected) {
-      throw StateError('the Stream clients were disconnected while this one was opening');
+      throw StateError(
+        'this Stream client was disconnected while it was opening: the user signed out or '
+        'changed, or the clients were disconnected',
+      );
     }
     return client;
   }
 
-  /// Disconnects every Stream client built here, for every user, and none the app gave.
+  /// Disconnects every Stream client built here, for every user, once those being let go are,
+  /// and none the app gave.
   @internal
   Future<void> disconnectStream() async {
     final built = [..._built.values];
@@ -350,16 +374,44 @@ final class Backend {
     for (final entry in built) {
       entry.disconnected = true;
     }
+    await _leaving;
     for (final entry in built) {
-      final Object client;
-      try {
-        client = await entry.opening;
-      } catch (_) {
-        // It never opened, so there is nothing to disconnect.
-        continue;
-      }
-      await entry.disconnect(client);
+      await _disconnect(entry);
     }
+  }
+
+  /// Disconnects [built] once what was being disconnected before is, or hands back what was.
+  ///
+  /// A goodbye that fails is dropped: nobody waits to hear of it, since the user it was
+  /// connected as is gone, and the next user's client must not wait on it for good.
+  static Future<void>? _disconnecting(List<_Built> built, {required Future<void>? after}) {
+    if (built.isEmpty) {
+      return after;
+    }
+    for (final entry in built) {
+      entry.disconnected = true;
+    }
+    return () async {
+      await after;
+      for (final entry in built) {
+        try {
+          await _disconnect(entry);
+        } on Exception {
+          continue;
+        }
+      }
+    }();
+  }
+
+  static Future<void> _disconnect(_Built entry) async {
+    final Object client;
+    try {
+      client = await entry.opening;
+    } catch (_) {
+      // It never opened, so there is nothing to disconnect.
+      return;
+    }
+    await entry.disconnect(client);
   }
 
   Future<String> _token() async {
@@ -405,6 +457,12 @@ final class Backend {
     if (identity.user.id.isEmpty) {
       throw ArgumentError.value(identity.user.id, 'user.id', 'a user needs an id');
     }
+    final left = [
+      for (final entry in _built.values)
+        if (entry.user != identity.user.id) entry,
+    ];
+    _built.removeWhere((_, entry) => entry.user != identity.user.id);
+    _leaving = _disconnecting(left, after: _leaving);
     _identity = identity;
     _dropToken();
   }
@@ -501,12 +559,14 @@ final class _Identity {
 }
 
 final class _Built {
-  _Built(this.opening, this.disconnect);
+  _Built(this.user, this.opening, this.disconnect);
 
+  /// The id of the user it is connected as.
+  final String user;
   final Future<Object> opening;
   final Future<void> Function(Object client) disconnect;
 
-  /// Set by [Backend.disconnectStream], so a session still waiting on the opening is not
+  /// Set once it is let go or disconnected, so a session still waiting on the opening is not
   /// handed a client being disconnected.
   bool disconnected = false;
 }

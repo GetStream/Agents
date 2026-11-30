@@ -29,7 +29,7 @@ import 'tools.dart';
 /// identity for the router, Stream Chat and Stream Video. `session.chat()` and `VoiceSession`
 /// build one client of each per user however many sessions ask, or use the app's own, and
 /// [disconnect] closes the ones built. The user can change while the app runs: [setUser]
-/// again, or [clearUser] to sign out.
+/// again, or [clearUser] to sign out, which disconnects the ones built for the last user.
 ///
 /// The constructor does no I/O.
 final class StreamAgents {
@@ -58,7 +58,8 @@ final class StreamAgents {
   /// One agent, by the name its config was stored under.
   Agent agent(String name) => Agent._(this, name);
 
-  /// Says who this device is acting for, and how to prove it. See [Backend.setUser].
+  /// Says who this device is acting for, and how to prove it. See [Backend.setUser]: another
+  /// user than the one set disconnects the Stream clients built for the last one.
   void setUser(StreamUser user, {required TokenProvider token}) =>
       backend.setUser(user, token: token);
 
@@ -67,7 +68,8 @@ final class StreamAgents {
   /// [Backend.setGuest].
   void setGuest(Guest guest) => backend.setGuest(guest);
 
-  /// Forgets the user, which is what signing out is.
+  /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
+  /// clients built for them. The ones the app gave with `useChat` and `useVideo` stay connected.
   void clearUser() => backend.clearUser();
 
   /// Holds a conversation in writing: no call is joined, nothing is transcribed or spoken.
@@ -132,15 +134,17 @@ final class StreamAgents {
       backend.guest(options, store: store);
 
   /// Forgets the remembered guest without minting another, and the user, which is what
-  /// signing a guest out is.
+  /// signing a guest out is, and disconnects the Stream clients built for them, as [clearUser]
+  /// does.
   /// A store that fails to clear leaves the user as they were.
   Future<void> forgetGuest(GuestStore store) async {
     await store.clear();
     backend.clearUser();
   }
 
-  /// Disconnects the Stream Chat and Video clients built for sessions, and none the app
-  /// handed over. Leaving a call or closing a session disconnects nothing.
+  /// Disconnects the Stream Chat and Video clients built for sessions, once those a sign-out or
+  /// another user let go are, and none the app handed over. Leaving a call or closing a session
+  /// disconnects nothing.
   Future<void> disconnect() => backend.disconnectStream();
 
   /// Closes the HTTP client, if this created it. Sessions close on their own.

@@ -184,8 +184,9 @@ agents.useChat(yourChatClient);
 
 Otherwise the SDK connects a `StreamChatClient` with the agents' API key, user and token the
 first time a session asks, and reuses it for that user's sessions on the same `StreamAgents`.
-`agents.disconnect()` closes the client the SDK connected, which stays connected across `setUser`
-and `clearUser` until then, and leaves the app's own alone.
+Signing out (`clearUser` or `forgetGuest`), or `setUser` with another user, disconnects the
+client the SDK connected for the last user, and so does `agents.disconnect()`; the same user with
+a new token keeps it. The app's own is left alone.
 
 ### Following the agent's reasoning
 
@@ -248,8 +249,9 @@ agents.useVideo(yourStreamVideo);
 
 Otherwise the SDK connects a `StreamVideo` with the agents' API key, user and token the first
 time a session joins, and reuses it for that user's calls on the same `StreamAgents`.
-`agents.disconnect()` closes the client the SDK connected, which stays connected across `setUser`
-and `clearUser` until then, and leaves the app's own alone.
+Signing out (`clearUser` or `forgetGuest`), or `setUser` with another user, disconnects the
+client the SDK connected for the last user, and so does `agents.disconnect()`; the same user with
+a new token keeps it. The app's own is left alone.
 
 ## Main types
 

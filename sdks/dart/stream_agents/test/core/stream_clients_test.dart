@@ -30,6 +30,17 @@ Backend _signedIn(String user) =>
     Backend(url: Uri.parse('http://localhost'), apiKey: 'key')
       ..setUser(StreamUser(id: user), token: () async => 'token-for-$user');
 
+/// Waits until [done], failing after a deadline rather than hanging.
+Future<void> _until(bool Function() done) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 5));
+  while (!done()) {
+    if (DateTime.now().isAfter(deadline)) {
+      fail('timed out');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
 void main() {
   group('Stream clients', () {
     test('the token is asked for once, and again only on a refresh', () async {
@@ -147,16 +158,69 @@ void main() {
       expect(tries, 2);
     });
 
-    test('another user gets a client of their own', () async {
+    test("another user's client opens once the last user's is disconnected", () async {
+      final connected = <String>{};
+      var overlapped = false;
+      Future<_Peer> open(StreamCredentials credentials) async {
+        if (connected.isNotEmpty) {
+          overlapped = true;
+        }
+        connected.add(credentials.user.id);
+        return _Peer(credentials.user.id);
+      }
+
+      Future<void> disconnect(_Peer peer) async {
+        // A Stream client says goodbye over the network before it is disconnected.
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        connected.remove(peer.user);
+        peer.connected = false;
+      }
+
+      final backend = _signedIn('john');
+
+      final john = await backend.shared('video', open: open, disconnect: disconnect);
+      backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane');
+      final jane = await backend.shared('video', open: open, disconnect: disconnect);
+
+      expect(jane.user, 'jane');
+      expect(john.connected, isFalse);
+      expect(overlapped, isFalse, reason: "jane's client opened while john's was connected");
+      expect(connected, {'jane'});
+    });
+
+    test('a new token for the same user keeps their clients', () async {
+      final peers = _Peers();
+      final agents = StreamAgents.withBackend(_signedIn('john'));
+
+      final first = await agents.backend.shared(
+        'chat',
+        open: peers.open,
+        disconnect: peers.disconnect,
+      );
+      agents.setUser(const StreamUser(id: 'john'), token: () async => 'another-token');
+      final second = await agents.backend.shared(
+        'chat',
+        open: peers.open,
+        disconnect: peers.disconnect,
+      );
+
+      expect(second, same(first));
+      expect(first.connected, isTrue);
+    });
+
+    test("the next user's client opens even when the last user's goodbye failed", () async {
       final peers = _Peers();
       final backend = _signedIn('john');
 
-      final john = await backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
+      await backend.shared(
+        'chat',
+        open: peers.open,
+        disconnect: (_) async => throw const SocketClosedException(1006, 'gone'),
+      );
       backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane');
       final jane = await backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
 
-      expect([john.user, jane.user], ['john', 'jane']);
-      expect(john.connected, isTrue);
+      expect(jane.user, 'jane');
     });
 
     test("the app's own client is used, kept, and left connected", () async {
@@ -196,22 +260,38 @@ void main() {
       expect(peers.built, isEmpty);
     });
 
-    test('a client opened as the user changes is opened for the user it was asked for', () async {
+    test('a client opening as the user changes opens for the user it was asked for, and is '
+        'then disconnected rather than handed over', () async {
       final opened = <StreamCredentials>[];
+      final peers = <_Peer>[];
       final backend = _signedIn('john');
 
       final john = backend.shared(
         'chat',
         open: (credentials) async {
           opened.add(credentials);
-          return _Peer(credentials.user.id);
+          final peer = _Peer(credentials.user.id);
+          peers.add(peer);
+          return peer;
         },
-        disconnect: (_) async {},
+        disconnect: (peer) async => peer.connected = false,
       );
       backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane');
 
-      expect((await john).user, 'john');
+      await expectLater(john, throwsStateError);
       expect([for (final c in opened) (c.user.id, c.token)], [('john', 'token-for-john')]);
+      await _until(() => !peers.single.connected);
+    });
+
+    test('a session waiting while the user signs out is not handed the client', () async {
+      final peers = _Peers();
+      final backend = _signedIn('john');
+
+      final waiting = backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
+      backend.clearUser();
+
+      await expectLater(waiting, throwsStateError);
+      await _until(() => peers.built.length == 1 && !peers.built.single.connected);
     });
   });
 
@@ -312,6 +392,56 @@ void main() {
         throwsArgumentError,
       );
       expect(peers.built, isEmpty);
+    });
+
+    test('signing out disconnects what was built', () async {
+      final peers = _Peers();
+      final agents = StreamAgents.withBackend(_signedIn('john'));
+
+      final chat = await agents.backend.shared(
+        'chat',
+        open: peers.open,
+        disconnect: peers.disconnect,
+      );
+      final video = await agents.backend.shared(
+        'video',
+        open: peers.open,
+        disconnect: peers.disconnect,
+      );
+      agents.clearUser();
+
+      await _until(() => !chat.connected && !video.connected);
+    });
+
+    test('forgetting the guest disconnects what was built', () async {
+      final peers = _Peers();
+      final agents = StreamAgents.withBackend(_signedIn('john'));
+
+      final chat = await agents.backend.shared(
+        'chat',
+        open: peers.open,
+        disconnect: peers.disconnect,
+      );
+      await agents.forgetGuest(MemoryGuestStore());
+
+      await _until(() => !chat.connected);
+    });
+
+    test("disconnecting returns once a sign-out's disconnect has finished", () async {
+      final agents = StreamAgents.withBackend(_signedIn('john'));
+      final john = await agents.backend.shared(
+        'chat',
+        open: (credentials) async => _Peer(credentials.user.id),
+        disconnect: (peer) async {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          peer.connected = false;
+        },
+      );
+
+      agents.clearUser();
+      await agents.disconnect();
+
+      expect(john.connected, isFalse);
     });
 
     test('disconnecting closes what was built, and the next session opens anew', () async {
