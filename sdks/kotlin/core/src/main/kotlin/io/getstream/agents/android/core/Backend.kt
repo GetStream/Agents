@@ -36,6 +36,7 @@ public data class User(
  * should not end when it does. It is asked once, then again after a 401.
  */
 public fun interface TokenProvider {
+    /** A token for the user, minted by the app's backend. A failure here fails the request that asked. */
     public suspend fun token(): String
 }
 
@@ -70,7 +71,9 @@ internal const val REDACTED: String = "[redacted]"
  */
 public class Backend(
     url: String = DEFAULT_URL,
+    /** The customer a router with nothing in front of it is reached by, or empty. */
     public val customerId: String = "",
+    /** The app's public Stream key, or empty. Never a secret: a device holds none. */
     public val apiKey: String = "",
     okHttpClient: OkHttpClient? = null,
 ) : AutoCloseable {

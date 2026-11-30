@@ -664,11 +664,13 @@ public data class ShownToolCall(
 
 /** A call of one of your tools, waiting for the person to allow it. */
 public class ToolApprovalRequest internal constructor(
+    /** The call waiting: which tool, and what the model gave it. */
     public val call: AgentEvent.ToolCall,
     /** The question the tool asks. */
     public val approval: AgentTool.Approval,
     internal val tool: AgentTool,
 ) {
+    /** The call's id, which [AgentSession.decide] answers it by. */
     public val id: String get() = call.id
 
     /** The model's own words for why it wants the call, from the argument the approval names, or the empty string. */

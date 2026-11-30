@@ -15,10 +15,13 @@ import kotlinx.serialization.json.JsonObject
  * preferences, or [FileGuestStore].
  */
 public interface GuestStore {
+    /** What [write] last kept, or null when there is nothing, or it cannot be read. */
     public fun read(): String?
 
+    /** Keeps [value], replacing what was there. It holds the guest's token and refresh secret. */
     public fun write(value: String)
 
+    /** Forgets what was kept. */
     public fun clear()
 }
 
