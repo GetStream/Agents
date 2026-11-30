@@ -621,7 +621,12 @@ final class Conversation {
         return _ended(event.turnId, now).withState(_resting);
 
       case AgentEventKind.error:
-        final refused = event['code'] == 'prompt_injection' ? _refused() : this;
+        // Flagged by the prompt injection screen, or held because the screen could not check it
+        // in time: either way the router drops the reply, so its text must not stay on screen.
+        final code = event['code'];
+        final refused = code == 'prompt_injection' || code == 'prompt_injection_unchecked'
+            ? _refused()
+            : this;
         return refused._with(failure: event.errorText);
 
       case AgentEventKind.left:

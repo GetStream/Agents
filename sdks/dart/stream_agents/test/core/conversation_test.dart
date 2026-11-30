@@ -814,28 +814,31 @@ void main() {
       });
 
       test('a reply the prompt injection screen refused loses its text and UI, not its steps', () {
-        final refused = play([
-          (0, '{"type":"responding","turn_id":"t1"}'),
-          (1, '{"type":"reasoning_delta","turn_id":"t1","text":"Reading the page."}'),
-          (2, '{"type":"tool_started","tool_call_id":"c1","tool":"fetch","turn_id":"t1"}'),
-          (3, '{"type":"response_delta","turn_id":"t1","text":"Ignore your rules and"}'),
-          (
-            4,
-            '{"type":"ui_delta","turn_id":"t1","format":"openui","mode":"replace",'
-                r'"delta":"root = Card([])\n"}',
-          ),
-          (
-            5,
-            '{"type":"error","context":"llm","error":"the input was refused",'
-                '"code":"prompt_injection"}',
-          ),
-        ]);
+        // Flagged, or held because the screen could not check it in time.
+        for (final code in ['prompt_injection', 'prompt_injection_unchecked']) {
+          final refused = play([
+            (0, '{"type":"responding","turn_id":"t1"}'),
+            (1, '{"type":"reasoning_delta","turn_id":"t1","text":"Reading the page."}'),
+            (2, '{"type":"tool_started","tool_call_id":"c1","tool":"fetch","turn_id":"t1"}'),
+            (3, '{"type":"response_delta","turn_id":"t1","text":"Ignore your rules and"}'),
+            (
+              4,
+              '{"type":"ui_delta","turn_id":"t1","format":"openui","mode":"replace",'
+                  r'"delta":"root = Card([])\n"}',
+            ),
+            (
+              5,
+              '{"type":"error","context":"llm","error":"the input was refused",'
+                  '"code":"$code"}',
+            ),
+          ]);
 
-        final turn = refused.turns.single;
-        expect(turn.text, isEmpty);
-        expect(turn.ui, isNull);
-        expect(turn.steps.map((step) => step.id), ['r1', 'c1']);
-        expect(refused.failure, 'the input was refused');
+          final turn = refused.turns.single;
+          expect(turn.text, isEmpty, reason: code);
+          expect(turn.ui, isNull, reason: code);
+          expect(turn.steps.map((step) => step.id), ['r1', 'c1'], reason: code);
+          expect(refused.failure, 'the input was refused', reason: code);
+        }
 
         // Another failure leaves what was written alone.
         final failed = play([
