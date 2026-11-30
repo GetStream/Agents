@@ -674,8 +674,17 @@ void main() {
         final first = asked.turns.single.steps.single as ReasoningStep;
         expect(first.at, ms(1000));
         expect(first.duration, const Duration(milliseconds: 4250));
+      });
 
-        // After writing, the next round is timed from when the model went on.
+      test('times a round after writing from when the model went on', () {
+        // A model that sends its thinking in one burst, just before it writes.
+        final asked = play([
+          (1000, '{"type":"responding","turn_id":"t1"}'),
+          (5000, '{"type":"reasoning_delta","turn_id":"t1","text":"Lisbon, "}'),
+          (5001, '{"type":"reasoning_delta","turn_id":"t1","text":"this weekend."}'),
+          (5250, '{"type":"response_delta","turn_id":"t1","text":"Sunny."}'),
+        ]);
+
         final wentOn = play([
           (7000, '{"type":"reasoning_delta","turn_id":"t1","text":"And Sunday?"}'),
           (8000, '{"type":"response_delta","turn_id":"t1","text":" Sunday too."}'),
@@ -686,12 +695,20 @@ void main() {
         expect(second.duration, const Duration(milliseconds: 2750));
       });
 
-      test('a round stays open while the model thinks, and UI being written closes it', () {
+      test('a round stays open while the model thinks', () {
         final thinking = play([
           (0, '{"type":"responding","turn_id":"t1"}'),
           (300, '{"type":"reasoning_delta","turn_id":"t1","text":"A card fits."}'),
         ]);
+
         expect((thinking.turns.single.steps.single as ReasoningStep).isStreaming, isTrue);
+      });
+
+      test('UI being written closes the round', () {
+        final thinking = play([
+          (0, '{"type":"responding","turn_id":"t1"}'),
+          (300, '{"type":"reasoning_delta","turn_id":"t1","text":"A card fits."}'),
+        ]);
 
         final carding = play([
           (
@@ -795,10 +812,17 @@ void main() {
           '{"type":"tool_updated","id":"nope","turn_id":"t1","text":"Working","verbatim":false}',
           '{"type":"tool_ran","tool_call_id":"nope","turn_id":"t1","error":""}',
           '{"type":"tool_ran","tool_call_id":"c1","turn_id":"t9","error":""}',
-          '{"type":"reasoning_delta","turn_id":"t1","text":""}',
         ]) {
           expect(identical(before.apply(frame(json)), before), isTrue, reason: json);
         }
+      });
+
+      test('thinking with no text changes nothing', () {
+        final before = play([(0, '{"type":"responding","turn_id":"t1"}')]);
+
+        final after = before.apply(frame('{"type":"reasoning_delta","turn_id":"t1","text":""}'));
+
+        expect(identical(after, before), isTrue);
       });
 
       test('thinking for a turn never seen starts it', () {
@@ -839,8 +863,9 @@ void main() {
           expect(turn.steps.map((step) => step.id), ['r1', 'c1'], reason: code);
           expect(refused.failure, 'the input was refused', reason: code);
         }
+      });
 
-        // Another failure leaves what was written alone.
+      test('a reply that failed for another reason keeps what it wrote', () {
         final failed = play([
           (0, '{"type":"responding","turn_id":"t1"}'),
           (3, '{"type":"response_delta","turn_id":"t1","text":"Half"}'),

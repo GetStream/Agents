@@ -170,6 +170,16 @@ await channel.watch();
 
 Import `stream_chat` with a prefix: it exports a `TokenProvider` of its own.
 
+The channel opens on the app's own client when it hands one over, connected as the same user:
+
+```dart
+agents.useChat(yourChatClient);
+```
+
+Otherwise the SDK connects a `StreamChatClient` with the agents' API key, user and token the
+first time a session asks, and reuses it for that user's sessions on the same `StreamAgents`.
+`agents.disconnect()` closes the client the SDK connected and leaves the app's own alone.
+
 Asking an incognito session for its channel throws a `StateError`, since it keeps none.
 
 Show an incognito session from its socket instead: `session.turnMessages` is the conversation in
@@ -183,16 +193,6 @@ for (final message in session.turnMessages) {
   // For each part with a reasoning step, message.reasoning[part.id] is its whole thinking.
 }
 ```
-
-The channel opens on the app's own client when it hands one over, connected as the same user:
-
-```dart
-agents.useChat(yourChatClient);
-```
-
-Otherwise the SDK connects a `StreamChatClient` with the agents' API key, user and token the
-first time a session asks, and reuses it for that user's sessions on the same `StreamAgents`.
-`agents.disconnect()` closes the client the SDK connected and leaves the app's own alone.
 
 ### Following the agent's reasoning
 

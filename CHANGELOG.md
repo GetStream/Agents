@@ -1,9 +1,5 @@
 # Unreleased
 
-## Breaking Changes
-
-- The Dart SDK's `AgentEventKind` gains `reasoningDelta`, so a `switch` over it with no default needs the case (#2200).
-
 ## Features
 
 ### A sync removes the pages its `knowledge/urls.yaml` no longer lists
@@ -722,6 +718,7 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 
 ## Breaking Changes
 
+- Dart SDK: `AgentEventKind` gains `reasoningDelta`, so a `switch` over it with no `default` needs the new case (#2200).
 - Python SDK: `MCPBaseServer` now implements `connect()`, `disconnect()`, `__aenter__`, and `__aexit__` directly, adds the `connection_state` property (`MCPConnectionState`), and requires custom subclasses to implement `_open_session`, `_server_description`, and `_supervisor_name` (#2655).
 
 ### `CustomConnectorRequest`'s endpoint is optional in the Go, Rust, PHP and Python SDKs

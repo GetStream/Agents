@@ -105,7 +105,9 @@ final class Turn {
   final DateTime at;
   final TurnUI? ui;
 
-  /// The agent's rounds of thinking and tool calls, in order. Empty on a participant's turn.
+  /// The agent's rounds of thinking and tool calls, in order.
+  ///
+  /// Empty on a participant's turn.
   final List<TurnStep> steps;
 
   /// Whether the agent answered with nothing left to come, or was cut off.
@@ -156,6 +158,11 @@ final class Turn {
       );
     }
     return this;
+  }
+
+  Turn _finished(DateTime now) {
+    final settled = _settled(now);
+    return settled.isDone ? settled : settled._copy(isDone: true);
   }
 
   /// A provider may give a call a round's id (`r1`), so only calls are compared.
@@ -222,8 +229,9 @@ final class ReasoningStep extends TurnStep {
   /// The thinking so far.
   final String text;
 
-  /// When the model was asked or went on writing, as a kept reply's step is timed, not when its
-  /// first words arrived.
+  /// When the model was asked or went on writing, not when its first words arrived.
+  ///
+  /// A kept reply's step is timed the same way.
   @override
   final DateTime at;
 
@@ -580,10 +588,7 @@ final class Conversation {
         final done = event['pending_work'] != true;
         return written
             ._resumed(event.turnId, null)
-            ._amend(event.turnId, (turn) {
-              final settledTurn = turn._settled(now);
-              return done && !settledTurn.isDone ? settledTurn._copy(isDone: true) : settledTurn;
-            })
+            ._amend(event.turnId, (turn) => done ? turn._finished(now) : turn._settled(now))
             .withState(_resting);
 
       case AgentEventKind.delegated:
@@ -699,10 +704,7 @@ final class Conversation {
   }
 
   Conversation _ended(String turnId, DateTime now) =>
-      _settleUI(turnId, now)._resumed(turnId, null)._amend(turnId, (turn) {
-        final settledTurn = turn._settled(now);
-        return settledTurn.isDone ? settledTurn : settledTurn._copy(isDone: true);
-      });
+      _settleUI(turnId, now)._resumed(turnId, null)._amend(turnId, (turn) => turn._finished(now));
 
   /// What a refused reply streamed is not the answer: its text and UI go, as from a kept
   /// conversation, and its steps stay.

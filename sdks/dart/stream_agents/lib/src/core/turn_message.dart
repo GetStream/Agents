@@ -1,11 +1,10 @@
 import 'agent_session.dart';
 import 'conversation.dart';
 
-/// A message of an incognito session, which keeps no channel, in the shape a kept one has in
-/// Stream Chat, so Stream's AI components show both alike.
+/// A message of an incognito session, in the shape a kept one has in Stream Chat.
 ///
-/// The agent's turns between two of the person's are one reply, as the router writes a reply
-/// whose tools it waited on.
+/// Stream's AI components show both alike. The agent's turns between two of the person's are
+/// one reply, as the router writes a reply whose tools it waited on.
 final class TurnMessage {
   TurnMessage._({
     required this.id,
@@ -34,8 +33,10 @@ final class TurnMessage {
   /// Whether the agent is still writing it.
   final bool isGenerating;
 
-  /// The reply's `ai_reasoning` and `ai_tool_call` steps, in order, as `AIMessagePart.parseAll`
-  /// reads them. Rounds are numbered from `r1` across the reply.
+  /// The reply's `ai_reasoning` and `ai_tool_call` steps, in order.
+  ///
+  /// Each is the record `AIMessagePart.parseAll` reads. Rounds are numbered from `r1` across the
+  /// reply.
   final List<({String type, Map<String, Object?> payload})> steps;
 
   /// The whole of each round of thinking, by its step's id.

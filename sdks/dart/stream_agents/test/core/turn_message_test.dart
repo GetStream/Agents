@@ -128,7 +128,7 @@ void main() {
       );
     });
 
-    test('a message built again unchanged is equal, and one whose step or card moved is not', () {
+    test('a message built again unchanged is equal', () {
       final running = play([
         ...toolTurn.take(4),
         (
@@ -143,6 +143,19 @@ void main() {
       // Built twice from the same conversation, with maps that are not the same objects.
       expect(reply(running), reply(running));
       expect(reply(running).hashCode, reply(running).hashCode);
+    });
+
+    test('a message whose call completed is not equal to the one before', () {
+      final running = play([
+        ...toolTurn.take(4),
+        (
+          1700,
+          '{"type":"ui_completed","turn_id":"t1","format":"openui","mode":"replace",'
+              r'"content":"root = Card([])"}',
+        ),
+      ], from: asked);
+      TurnMessage reply(Conversation conversation) =>
+          TurnMessage.messages(conversation, userId: 'ada', isConnected: true).last;
 
       final ran = play([
         (
@@ -150,7 +163,20 @@ void main() {
           '{"type":"tool_ran","tool_call_id":"call_1","turn_id":"t1","tool":"weather","error":""}',
         ),
       ], from: running);
-      expect(reply(ran), isNot(reply(running)), reason: 'the call completed');
+      expect(reply(ran), isNot(reply(running)));
+    });
+
+    test('a message whose card changed is not equal to the one before', () {
+      final running = play([
+        ...toolTurn.take(4),
+        (
+          1700,
+          '{"type":"ui_completed","turn_id":"t1","format":"openui","mode":"replace",'
+              r'"content":"root = Card([])"}',
+        ),
+      ], from: asked);
+      TurnMessage reply(Conversation conversation) =>
+          TurnMessage.messages(conversation, userId: 'ada', isConnected: true).last;
 
       final recarded = play([
         (
@@ -159,7 +185,7 @@ void main() {
               r'"content":"root = Card([Text(\"Sunny\")])"}',
         ),
       ], from: running);
-      expect(reply(recarded), isNot(reply(running)), reason: 'the card changed');
+      expect(reply(recarded), isNot(reply(running)));
     });
 
     test('a reply with UI carries its latest card as a kept one does', () {
