@@ -243,7 +243,7 @@ try await sessions.update(page.items[0].id, title: "Old pricing")
 try await session.pin()                                     // session.session.pinnedAt says when
 try await sessions.unpin(page.items[0].id)                  // by id, for one read back from a query
 
-try await agents.close(sessionID: page.items[0].id)         // stops it, keeps the transcript
+try await sessions.close(page.items[0].id)                  // stops it, keeps the transcript
 try await sessions.delete(page.items[0].id)                 // and this deletes it
 ```
 
@@ -276,12 +276,12 @@ let found = try await router.search("perioperative antibiotic guidance")
 the `id` of a `Response`, not the `turnID` a socket event carries:
 
 ```swift
-let turns = try await agents.responses(sessionID: session.id).items
-try await agents.rewind(sessionID: session.id, to: turns[0].id)
+let turns = try await agents.sessions.responses(session.id).list().items
+try await agents.sessions.responses(session.id).rewind(to: turns[0].id)
 let branch = try await session.fork(ForkOptions(responseID: turns[0].id))
 ```
 
-Follow the fork with `attach(sessionID:)`. It keeps the parent's overwrites, or runs on the
+Follow the fork with `sessions.attach(_:)`. It keeps the parent's overwrites, or runs on the
 config it names: models are the backend's to choose, and the router refuses a device that names them.
 
 A session, typed or spoken, is kept in Stream Chat unless it is `incognito`, and a conversation
@@ -350,7 +350,7 @@ caller a device. It is sent even against a local router with no proxy in front, 
 router would otherwise assume a caller is a backend.
 
 **Somebody else's conversation.** A session belongs to whoever opened it, so `sessions.query()`
-only ever lists this caller's own and `attach(sessionID:)` does not find one opened elsewhere. On a
+only ever lists this caller's own and `sessions.attach(_:)` does not find one opened elsewhere. On a
 deployment verifying tokens, that boundary is the `user_id` the token names; a caller with no
 token is anonymous, and an anonymous claim to a signed-in user's name reaches nothing.
 

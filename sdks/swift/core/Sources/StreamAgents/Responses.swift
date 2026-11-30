@@ -131,9 +131,13 @@ public struct Responses: Sendable {
     /// Goes back to a response and carries on from there, as though nothing after it was said.
     ///
     /// The model forgets the later turns and they drop out of `list` and `items`. A transcript
-    /// an `AgentSession` is showing still has them, so read it back after this.
+    /// an `AgentSession` is showing still has them, so read it back after this. A conversation
+    /// kept in Stream Chat is rewound there too: the later turns are hidden in the channel and
+    /// kept as a branch that can be brought back.
     public func rewind(to responseID: String) async throws {
-        try await StreamAgents(backend: backend).rewind(sessionID: sessionID, to: responseID)
+        try await backend.call {
+            try await $0.rewindSession(id: sessionID, rewindSessionRequest: .init(responseId: responseID))
+        }
     }
 }
 

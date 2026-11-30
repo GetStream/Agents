@@ -289,9 +289,9 @@ public final class AgentSession: ObservableObject {
     }
 
     /// Continues this conversation as a new session held in writing, leaving this one as it
-    /// was. Follow the fork with `StreamAgents.attach(sessionID:)`.
+    /// was. Follow the fork with `sessions.attach(_:)`.
     public func fork(_ options: ForkOptions = ForkOptions()) async throws -> Session {
-        try await StreamAgents(backend: backend).fork(sessionID: session.id, options)
+        try await StreamAgents(backend: backend).sessions.fork(session.id, options)
     }
 
     /// Gives the agent more of your tools while the conversation runs, such as the ones a card
@@ -533,7 +533,7 @@ public final class AgentSession: ObservableObject {
         }
         if stopping, !told {
             // Nothing the router reads from here is open, so only a request reaches it.
-            try? await StreamAgents(backend: backend).close(sessionID: session.id)
+            try? await StreamAgents(backend: backend).sessions.close(session.id)
         }
     }
 

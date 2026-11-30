@@ -181,7 +181,7 @@ import os
         options.custom = ["branch": .string("b")]
         options.incognito = true
 
-        _ = try await agents.fork(sessionID: "s1", options)
+        _ = try await agents.sessions.fork("s1", options)
 
         let request = try await server.request()
         #expect(request.path == "/v1/agents/sessions/s1/fork")
@@ -193,12 +193,12 @@ import os
             ])
     }
 
-    @Test func rewindingByIDOrThroughResponsesGoesBackToTheResponseNamed() async throws {
+    @Test func rewindingThroughEitherSessionsGoesBackToTheResponseNamed() async throws {
         let server = try SessionServer(answer: .init(status: 204, headers: [:], body: ""))
         defer { server.listener.cancel() }
         let agents = StreamAgents(url: try await server.url(), customerID: "acme")
 
-        try await agents.rewind(sessionID: "s1", to: "r2")
+        try await agents.agent("myagent").sessions.responses("s1").rewind(to: "r2")
         try await agents.sessions.responses("s3").rewind(to: "r4")
 
         for (session, response) in [("s1", "r2"), ("s3", "r4")] {
@@ -572,7 +572,7 @@ import os
         defer { server.listener.cancel() }
         let agents = StreamAgents(url: try await server.url(), customerID: "acme")
 
-        await #expect(throws: AgentsError.self) { _ = try await agents.attach(sessionID: "s1") }
+        await #expect(throws: AgentsError.self) { _ = try await agents.sessions.attach("s1") }
         _ = try await agents.sessions.get("s1")
 
         var requests = server.requests.makeAsyncIterator()
@@ -616,7 +616,7 @@ import os
         defer { server.listener.cancel() }
         let agents = StreamAgents(url: try await server.url(), customerID: "acme")
 
-        let session = try await agents.attach(sessionID: "s1", start: false)
+        let session = try await agents.sessions.attach("s1", start: false)
         _ = try await agents.sessions.get("s1")
 
         #expect(!session.isConnected)
