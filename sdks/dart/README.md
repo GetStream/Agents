@@ -174,9 +174,9 @@ final session = await agents.agent('support').sessions.create(
 
 ### Going back, and branching off
 
-`responses.rewind` takes back every turn after the one kept, so the next message carries on from there.
-`fork` branches a new session off one instead, leaving the original as it was. A turn's id is
-the `id` of an `AgentResponse`, not the `turnId` a socket event carries:
+`responses.rewind` takes back every turn after the one kept, so the next message carries on
+from there. `fork` branches a new session off one instead, leaving the original as it was. A
+turn's id is the `id` of an `AgentResponse`, not the `turnId` a socket event carries:
 
 ```dart
 final turns = (await session.responses.list()).items;
