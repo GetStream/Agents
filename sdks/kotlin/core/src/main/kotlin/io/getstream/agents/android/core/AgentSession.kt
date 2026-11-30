@@ -219,7 +219,7 @@ public class AgentSession internal constructor(
      * Opens the socket and starts following the conversation. Doing this twice does nothing, and
      * so does doing it after [close]. One whose socket failed to open can be started again.
      *
-     * The calls that return an [AgentSession] have already called it, but [StreamAgents.attach]
+     * The calls that return an [AgentSession] have already called it, but [Sessions.attach]
      * with `start = false`.
      */
     public suspend fun start() {
@@ -395,7 +395,7 @@ public class AgentSession internal constructor(
     /**
      * Continues this conversation as a new session, leaving this one as it was.
      *
-     * Follow the fork with [StreamAgents.attach].
+     * Follow the fork with [Sessions.attach].
      */
     public suspend fun fork(options: ForkOptions = ForkOptions()): Session =
         Sessions(backend).fork(session.id, options)
@@ -523,7 +523,7 @@ public class AgentSession internal constructor(
      * Calls of this session's tools still running here are stopped, as nothing could answer them.
      * Safe to call more than once, and after [close].
      *
-     * Nothing here follows it again: [StreamAgents.attach] it to. [conversation] keeps the state
+     * Nothing here follows it again: [Sessions.attach] it to. [conversation] keeps the state
      * it last had rather than [Conversation.State.Ended], because the conversation goes on; the
      * router ends it once nobody has watched it for a while.
      */

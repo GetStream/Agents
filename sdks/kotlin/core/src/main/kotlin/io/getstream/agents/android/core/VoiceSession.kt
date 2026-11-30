@@ -399,7 +399,7 @@ public class VoiceSession private constructor(
             agents: StreamAgents,
             sessionId: String,
             tools: List<AgentTool> = emptyList(),
-        ): VoiceSession = VoiceSession(context, agents.attach(sessionId, tools), createdLocally = false)
+        ): VoiceSession = VoiceSession(context, agents.sessions.attach(sessionId, tools), createdLocally = false)
     }
 }
 
