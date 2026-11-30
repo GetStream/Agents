@@ -166,6 +166,19 @@ class VisionAgentsTest {
     }
 
     @Test
+    fun `a device signed out acts for nobody`() = runTest {
+        val keyed = StreamAgents(url = router.url, apiKey = "key-1")
+        keyed.setUser(User("u1"), "token-1")
+
+        keyed.clearUser()
+
+        assertNull(keyed.backend.user)
+        assertFailsWith<AgentsException.Configuration> { keyed.sessions.query() }
+        assertTrue(router.requests.isEmpty())
+        keyed.close()
+    }
+
+    @Test
     fun `a session request carries what was set and nothing the schema defaults`() = runTest {
         router.answer = { Reply(201, sessionJson()) }
 

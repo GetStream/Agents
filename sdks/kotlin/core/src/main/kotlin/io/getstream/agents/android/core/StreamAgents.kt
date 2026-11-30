@@ -64,6 +64,9 @@ public class StreamAgents(public val backend: Backend) : AutoCloseable {
     /** Acts as this guest from here on. */
     public fun setUser(guest: Guest): Unit = backend.setUser(guest)
 
+    /** Forgets the user, which is what signing out is. See [Backend.clearUser]. */
+    public fun clearUser(): Unit = backend.clearUser()
+
     /** One agent, by the name its config was synced under. */
     public fun agent(name: String): Agent = Agent(this, name)
 
