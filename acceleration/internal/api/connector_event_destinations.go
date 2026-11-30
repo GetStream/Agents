@@ -129,7 +129,7 @@ type listEventDestinationsResponse struct {
 // four are server-side only: a destination's secret is the app's backend's to hold, as every
 // connector operation is (registerConnectors).
 func (s *Server) registerEventDestinations(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "createConnectorEventDestination",
 		Method:        http.MethodPost,
 		Path:          "/v1/agents/connectors/{id}/event-destinations",
@@ -155,7 +155,7 @@ func (s *Server) registerEventDestinations(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.createEventDestination)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listConnectorEventDestinations",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/connectors/{id}/event-destinations",
@@ -166,7 +166,7 @@ func (s *Server) registerEventDestinations(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of destinations"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listEventDestinations)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteConnectorEventDestination",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/connectors/{id}/event-destinations/{destination_id}",
@@ -178,7 +178,7 @@ func (s *Server) registerEventDestinations(api huma.API) {
 		Responses: map[string]*huma.Response{"204": {Description: "The destination is removed"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.deleteEventDestination)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "rotateConnectorEventDestinationSecret",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/connectors/{id}/event-destinations/{destination_id}/rotate-secret",

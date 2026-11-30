@@ -215,7 +215,7 @@ type connectionToolsResponse struct {
 // server-side only, like every connection operation: credentials are secret, and a user's
 // connection is the backend's to manage for the user it acts for.
 func (s *Server) registerConnectionTools(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "putConnectionCredentials",
 		Method:      http.MethodPut,
 		Path:        "/v1/agents/connections/{id}/credentials",
@@ -236,7 +236,7 @@ func (s *Server) registerConnectionTools(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.putConnectionCredentials)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "validateConnection",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/connections/{id}/validate",
@@ -257,7 +257,7 @@ func (s *Server) registerConnectionTools(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "What the validate found"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.validateConnection)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listConnectionTools",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/connections/{id}/tools",

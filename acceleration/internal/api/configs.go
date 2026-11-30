@@ -135,10 +135,7 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if s.store == nil {
 		return nil, errNoConfigs
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if message, ok := configComplaint(ctx, *request.Body); !ok {
+	if message, ok := configComplaint(ctx, request.Body); !ok {
 		return nil, invalidRequest(message)
 	}
 	if err := retiredComplaint(request.Body.Plugins, request.Body.PluginEvents, request.Body.McpServers); err != nil {
@@ -153,7 +150,7 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 		return nil, invalidRequest(message)
 	}
 
-	config := storedConfig(*request.Body, customerID)
+	config := storedConfig(request.Body, customerID)
 	s.defaultVoiceSTS(ctx, &config, request.Body.Sts != nil)
 	if message, ok := textSubagentComplaint(&config, request.Body.Subagent); !ok {
 		return nil, invalidRequest(message)
@@ -252,10 +249,7 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if s.store == nil {
 		return nil, errNoConfigs
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if message, ok := configComplaint(ctx, *request.Body); !ok {
+	if message, ok := configComplaint(ctx, request.Body); !ok {
 		return nil, invalidRequest(message)
 	}
 	if err := retiredComplaint(request.Body.Plugins, request.Body.PluginEvents, request.Body.McpServers); err != nil {
@@ -275,7 +269,7 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 		return nil, invalidRequest(message)
 	}
 
-	config := storedConfig(*request.Body, customerID)
+	config := storedConfig(request.Body, customerID)
 	if message, ok := textSubagentComplaint(&config, request.Body.Subagent); !ok {
 		return nil, invalidRequest(message)
 	}
@@ -493,17 +487,11 @@ func (s *Server) createSkill(ctx context.Context, request *createSkillRequest) (
 	if s.store == nil {
 		return nil, errNoConfigs
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if message, ok := skillComplaint(*request.Body); !ok {
-		return nil, invalidRequest(message)
-	}
 	config, err := s.store.AgentConfigs.Get(ctx, customerID, request.Body.ConfigId)
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
 	}
-	if message, ok := skillSandboxComplaint([]SkillRequest{*request.Body}, config.Sandbox.Provider != ""); !ok {
+	if message, ok := skillSandboxComplaint([]SkillRequest{request.Body}, config.Sandbox.Provider != ""); !ok {
 		return nil, invalidRequest(message)
 	}
 
@@ -511,7 +499,7 @@ func (s *Server) createSkill(ctx context.Context, request *createSkillRequest) (
 		return nil, invalidRequest(message)
 	}
 
-	skill := storedSkill(*request.Body, customerID)
+	skill := storedSkill(request.Body, customerID)
 	if err := s.store.Skills.Insert(ctx, &skill); err != nil {
 		return nil, storeFailure(err, errSkillNameTaken)
 	}
@@ -549,17 +537,11 @@ func (s *Server) updateSkill(ctx context.Context, request *updateSkillRequest) (
 	if s.store == nil {
 		return nil, errNoConfigs
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if message, ok := skillComplaint(*request.Body); !ok {
-		return nil, invalidRequest(message)
-	}
 	config, err := s.store.AgentConfigs.Get(ctx, customerID, request.Body.ConfigId)
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
 	}
-	if message, ok := skillSandboxComplaint([]SkillRequest{*request.Body}, config.Sandbox.Provider != ""); !ok {
+	if message, ok := skillSandboxComplaint([]SkillRequest{request.Body}, config.Sandbox.Provider != ""); !ok {
 		return nil, invalidRequest(message)
 	}
 
@@ -568,7 +550,7 @@ func (s *Server) updateSkill(ctx context.Context, request *updateSkillRequest) (
 		return nil, unknownOr(err, store.ErrNoSkill, errUnknownSkill)
 	}
 
-	skill := storedSkill(*request.Body, customerID)
+	skill := storedSkill(request.Body, customerID)
 	if message, ok := skillNameComplaint(skill.Name); !ok && skill.Name != strings.TrimSpace(existing.Name) {
 		return nil, invalidRequest(message)
 	}
@@ -1445,36 +1427,41 @@ func keytermsOf(list *[]string) []string {
 	return stt.CleanKeyterms(*list)
 }
 
-// skillComplaint reports what is wrong with a skill, if anything. A skill without a
-// description is one the fast model would never know when to reach for.
-func skillComplaint(request SkillRequest) (string, bool) {
-	if strings.TrimSpace(request.ConfigId) == "" {
-		return "a skill belongs to an agent config, so one has to be named", false
-	}
-	if strings.TrimSpace(request.Name) == "" {
-		return "a skill needs a name", false
-	}
-	if strings.TrimSpace(request.Description) == "" {
-		return "a skill needs a description, which is how the model decides when to use it", false
-	}
-	if strings.TrimSpace(request.Instructions) == "" {
-		return "a skill needs instructions, which is what the subagent answers under", false
-	}
-	files := value(request.Files)
+// Resolve refuses a skill that is missing what the model reads it by. A skill without a
+// description is one the fast model would never know when to reach for. Its agent config
+// is named where the skill is created or changed, since a config's sync names it by the
+// request itself.
+func (r *SkillRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	found := problems(
+		blankProblem(prefix, "name", r.Name, "a skill needs a name"),
+		blankProblem(prefix, "description", r.Description, "a skill needs a description, which is how the model decides when to use it"),
+		blankProblem(prefix, "instructions", r.Instructions, "a skill needs instructions, which is what the subagent answers under"),
+	)
+	files := value(r.Files)
 	if len(files) > maxSkillFiles {
-		return fmt.Sprintf("a skill may bring at most %d files", maxSkillFiles), false
+		return append(found, invalid(prefix, "files", fmt.Sprintf("a skill may bring at most %d files", maxSkillFiles), nil))
 	}
 	size := 0
-	for name, content := range files {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
 		if !harness.ValidSkillFile(name) {
-			return fmt.Sprintf("skill file %.64q is not a path inside the skill's folder", name), false
+			found = append(found, invalid(prefix, "files", fmt.Sprintf("skill file %.64q is not a path inside the skill's folder", name), nil))
 		}
-		size += len(content)
+		size += len(files[name])
 	}
 	if size > maxSkillBytes {
-		return fmt.Sprintf("a skill's files may hold at most %d bytes in all", maxSkillBytes), false
+		found = append(found, invalid(prefix, "files", fmt.Sprintf("a skill's files may hold at most %d bytes in all", maxSkillBytes), nil))
 	}
-	return "", true
+	return found
+}
+
+// Resolve names the agent config the skill is created for.
+func (r *createSkillRequest) Resolve(_ huma.Context) []error {
+	return problems(blankProblem(&huma.PathBuffer{}, "body.config_id", r.Body.ConfigId, "a skill belongs to an agent config, so one has to be named"))
+}
+
+// Resolve names the agent config the skill belongs to.
+func (r *updateSkillRequest) Resolve(_ huma.Context) []error {
+	return problems(blankProblem(&huma.PathBuffer{}, "body.config_id", r.Body.ConfigId, "a skill belongs to an agent config, so one has to be named"))
 }
 
 // skillNameComplaint refuses a name a skill is being given that its folder in the sandbox
@@ -1825,7 +1812,7 @@ func optional(text string) *string {
 
 // registerConfigs declares the operations served in configs.go.
 func (s *Server) registerConfigs(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listAgentConfigs",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/configs",
@@ -1841,7 +1828,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listAgentConfigs)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createAgentConfig",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/configs",
@@ -1859,7 +1846,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
 	}, s.createAgentConfig)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getAgentConfig",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/configs/{id}",
@@ -1869,7 +1856,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getAgentConfig)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateAgentConfig",
 		Method:      http.MethodPut,
 		Path:        "/v1/agents/configs/{id}",
@@ -1884,7 +1871,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.updateAgentConfig)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "deleteAgentConfig",
 		Method:      http.MethodDelete,
 		Path:        "/v1/agents/configs/{id}",
@@ -1901,7 +1888,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusConflict},
 	}, s.deleteAgentConfig)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listSkills",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/skills",
@@ -1911,7 +1898,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listSkills)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createSkill",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/skills",
@@ -1929,7 +1916,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.createSkill)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getSkill",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/skills/{id}",
@@ -1939,7 +1926,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getSkill)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateSkill",
 		Method:      http.MethodPut,
 		Path:        "/v1/agents/skills/{id}",
@@ -1952,7 +1939,7 @@ func (s *Server) registerConfigs(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.updateSkill)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "deleteSkill",
 		Method:      http.MethodDelete,
 		Path:        "/v1/agents/skills/{id}",
@@ -1977,7 +1964,7 @@ type listAgentConfigsResponse struct {
 }
 
 type createAgentConfigRequest struct {
-	Body *AgentConfigRequest `required:"true"`
+	Body AgentConfigRequest
 }
 
 type createAgentConfigResponse struct {
@@ -1993,8 +1980,8 @@ type getAgentConfigResponse struct {
 }
 
 type updateAgentConfigRequest struct {
-	Id   string              `path:"id" doc:"The resource, as returned when it was created."`
-	Body *AgentConfigRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body AgentConfigRequest
 }
 
 type updateAgentConfigResponse struct {
@@ -2655,7 +2642,7 @@ type listSkillsResponse struct {
 }
 
 type createSkillRequest struct {
-	Body *SkillRequest `required:"true"`
+	Body SkillRequest
 }
 
 type createSkillResponse struct {
@@ -2671,8 +2658,8 @@ type getSkillResponse struct {
 }
 
 type updateSkillRequest struct {
-	Id   string        `path:"id" doc:"The resource, as returned when it was created."`
-	Body *SkillRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body SkillRequest
 }
 
 type updateSkillResponse struct {

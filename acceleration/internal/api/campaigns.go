@@ -96,9 +96,6 @@ func (s *Server) createCampaign(ctx context.Context, request *createCampaignRequ
 	if s.store == nil {
 		return nil, errNoCampaigns
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	body := request.Body
 	name := strings.TrimSpace(value(body.Name))
 	if name == "" {
@@ -183,7 +180,7 @@ func (s *Server) campaign(ctx context.Context, id string) (string, store.Campaig
 // configAndSequence is the config and the sequence a request leaves a campaign with, nil for
 // one it leaves as it is. The step rings with the campaign's config, so setting either one
 // sets both.
-func (s *Server) configAndSequence(ctx context.Context, customerID string, body *CampaignRequest, configID string, current campaign.Sequence) (*string, json.RawMessage, error) {
+func (s *Server) configAndSequence(ctx context.Context, customerID string, body CampaignRequest, configID string, current campaign.Sequence) (*string, json.RawMessage, error) {
 	var sequence *campaign.Sequence
 	if body.Sequence != nil {
 		parsed, err := sequenceOf(*body.Sequence)
@@ -357,9 +354,6 @@ func (s *Server) updateCampaign(ctx context.Context, request *updateCampaignRequ
 	if err != nil {
 		return nil, err
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	body := request.Body
 	if body.Type != nil && string(*body.Type) != current.Type {
 		return nil, invalidRequest("a campaign's type never changes")
@@ -440,9 +434,6 @@ func (s *Server) launchCampaign(ctx context.Context, request *launchCampaignRequ
 	}
 	if s.phone == nil {
 		return nil, errNoCampaigns
-	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
 	}
 	if current.State != store.Draft {
 		return nil, campaignInState(current.State, "launched")
@@ -622,9 +613,6 @@ func (s *Server) duplicateCampaign(ctx context.Context, request *duplicateCampai
 	if err != nil {
 		return nil, err
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	copied, err := s.store.Campaigns.Duplicate(ctx, customerID, current.ID, request.Body.Contacts)
 	if errors.Is(err, store.ErrCampaignLocked) {
 		return nil, APIError{Type: ErrorTypeConflict, Code: codeCampaignLocked,
@@ -667,7 +655,7 @@ const serverSideOnly = "Server-side only: it needs a server-side token, so it ca
 // registerCampaigns declares the operations served in campaigns.go.
 func (s *Server) registerCampaigns(api huma.API) {
 	failures := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listCampaigns",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/campaigns",
@@ -678,7 +666,7 @@ func (s *Server) registerCampaigns(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listCampaigns)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createCampaign",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/campaigns",
@@ -692,7 +680,7 @@ func (s *Server) registerCampaigns(api huma.API) {
 		},
 		Errors: failures,
 	}, s.createCampaign)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCampaign",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/campaigns/{id}",
@@ -703,7 +691,7 @@ func (s *Server) registerCampaigns(api huma.API) {
 		},
 		Errors: failures,
 	}, s.getCampaign)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateCampaign",
 		Method:      http.MethodPatch,
 		Path:        "/v1/agents/campaigns/{id}",
@@ -716,7 +704,7 @@ func (s *Server) registerCampaigns(api huma.API) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.updateCampaign)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteCampaign",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/campaigns/{id}",
@@ -728,7 +716,7 @@ func (s *Server) registerCampaigns(api huma.API) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.deleteCampaign)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "launchCampaign",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/campaigns/{id}/launch",
@@ -743,7 +731,7 @@ func (s *Server) registerCampaigns(api huma.API) {
 		},
 		Errors: append(failures, http.StatusPaymentRequired, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable),
 	}, s.launchCampaign)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "pauseCampaign",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/campaigns/{id}/pause",
@@ -756,7 +744,7 @@ func (s *Server) registerCampaigns(api huma.API) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.pauseCampaign)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "resumeCampaign",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/campaigns/{id}/resume",
@@ -769,7 +757,7 @@ func (s *Server) registerCampaigns(api huma.API) {
 		},
 		Errors: append(failures, http.StatusPaymentRequired, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable),
 	}, s.resumeCampaign)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "stopCampaign",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/campaigns/{id}/stop",
@@ -780,7 +768,7 @@ func (s *Server) registerCampaigns(api huma.API) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.stopCampaign)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "duplicateCampaign",
 		Method:        http.MethodPost,
 		Path:          "/v1/agents/campaigns/{id}/duplicate",
@@ -792,7 +780,7 @@ func (s *Server) registerCampaigns(api huma.API) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.duplicateCampaign)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCampaignAnalytics",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/campaigns/{id}/analytics",
@@ -817,7 +805,7 @@ type listCampaignsResponse struct {
 }
 
 type createCampaignRequest struct {
-	Body *CampaignRequest `required:"true"`
+	Body CampaignRequest
 }
 
 type campaignRequest struct {
@@ -829,18 +817,18 @@ type campaignResponse struct {
 }
 
 type updateCampaignRequest struct {
-	Id   string           `path:"id" doc:"The resource, as returned when it was created."`
-	Body *CampaignRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body CampaignRequest
 }
 
 type launchCampaignRequest struct {
-	Id   string                 `path:"id" doc:"The resource, as returned when it was created."`
-	Body *LaunchCampaignRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body LaunchCampaignRequest
 }
 
 type duplicateCampaignRequest struct {
-	Id   string                    `path:"id" doc:"The resource, as returned when it was created."`
-	Body *DuplicateCampaignRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body DuplicateCampaignRequest
 }
 
 type campaignAnalyticsResponse struct {

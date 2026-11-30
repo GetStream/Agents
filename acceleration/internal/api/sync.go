@@ -160,7 +160,7 @@ type syncAgentResponse struct {
 }
 
 func (s *Server) registerSync(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "syncAgent",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sync",
@@ -352,9 +352,6 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	for _, skill := range skills {
 		// Filled in by upsertSkills, since a new config has no id yet.
 		skill.ConfigId = name
-		if message, ok := skillComplaint(skill); !ok {
-			return nil, invalidRequest(message)
-		}
 		named = append(named, strings.TrimSpace(skill.Name))
 	}
 	if message, ok, err := s.newSkillNamesComplaint(ctx, customerID, existing.ID, named); err != nil {

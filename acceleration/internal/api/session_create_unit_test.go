@@ -10,36 +10,35 @@ import (
 // A device opens a session on the models, limits, greeting, cost labels and phone line its
 // app's backend chose; only the backend may name them.
 func TestADeviceMayNotChooseASessionsPhoneModelsOrLabels(t *testing.T) {
-	models := "llm, stt, tts, sts, search, voice, max_tokens, max_tool_rounds and model_overwrites are sent server-side"
 	fields := map[string]struct {
 		sent    CreateSessionRequest
 		refusal string
 	}{
 		"phone":            {CreateSessionRequest{Phone: &SessionPhone{Number: "+15550100"}}, "phone is sent server-side"},
 		"vendor call":      {CreateSessionRequest{Phone: &SessionPhone{VendorCallId: new("v3:call")}}, "phone is sent server-side"},
-		"llm":              {CreateSessionRequest{Llm: new("openai/gpt-5")}, models},
-		"stt":              {CreateSessionRequest{Stt: new("deepgram/nova-3")}, models},
-		"tts":              {CreateSessionRequest{Tts: new("cartesia/sonic-3")}, models},
-		"sts":              {CreateSessionRequest{Sts: new("openai/gpt-realtime")}, models},
-		"search":           {CreateSessionRequest{Search: new("exa/search")}, models},
-		"voice":            {CreateSessionRequest{Voice: new("marin")}, models},
-		"max_tokens":       {CreateSessionRequest{MaxTokens: new(64000)}, models},
-		"max_tool_rounds":  {CreateSessionRequest{MaxToolRounds: new(-1)}, models},
-		"model_overwrites": {CreateSessionRequest{ModelOverwrites: &ModelOverwrites{Thinking: new(ModelOverwritesThinking("high"))}}, models},
+		"llm":              {CreateSessionRequest{Llm: new("openai/gpt-5")}, "llm is sent server-side"},
+		"stt":              {CreateSessionRequest{Stt: new("deepgram/nova-3")}, "stt is sent server-side"},
+		"tts":              {CreateSessionRequest{Tts: new("cartesia/sonic-3")}, "tts is sent server-side"},
+		"sts":              {CreateSessionRequest{Sts: new("openai/gpt-realtime")}, "sts is sent server-side"},
+		"search":           {CreateSessionRequest{Search: new("exa/search")}, "search is sent server-side"},
+		"voice":            {CreateSessionRequest{Voice: new("marin")}, "voice is sent server-side"},
+		"max_tokens":       {CreateSessionRequest{MaxTokens: new(64000)}, "max_tokens is sent server-side"},
+		"max_tool_rounds":  {CreateSessionRequest{MaxToolRounds: new(-1)}, "max_tool_rounds is sent server-side"},
+		"model_overwrites": {CreateSessionRequest{ModelOverwrites: &ModelOverwrites{Thinking: new(ModelOverwritesThinking("high"))}}, "model_overwrites is sent server-side"},
 		"greeting":         {CreateSessionRequest{Greeting: &Greeting{Text: "Your refund is approved."}}, "greeting is sent server-side"},
-		"tags":             {CreateSessionRequest{Tags: &map[string]string{"project": "another"}}, "tags are sent server-side"},
+		"tags":             {CreateSessionRequest{Tags: &map[string]string{"project": "another"}}, "tags is sent server-side"},
 		"empty phone":      {CreateSessionRequest{Phone: &SessionPhone{}}, "phone is sent server-side"},
-		"empty llm":        {CreateSessionRequest{Llm: new("")}, models},
-		"empty stt":        {CreateSessionRequest{Stt: new("")}, models},
-		"empty tts":        {CreateSessionRequest{Tts: new("")}, models},
-		"empty sts":        {CreateSessionRequest{Sts: new("")}, models},
-		"empty search":     {CreateSessionRequest{Search: new("")}, models},
-		"empty voice":      {CreateSessionRequest{Voice: new("")}, models},
-		"zero max_tokens":  {CreateSessionRequest{MaxTokens: new(0)}, models},
-		"zero tool rounds": {CreateSessionRequest{MaxToolRounds: new(0)}, models},
-		"empty overwrites": {CreateSessionRequest{ModelOverwrites: &ModelOverwrites{}}, models},
+		"empty llm":        {CreateSessionRequest{Llm: new("")}, "llm is sent server-side"},
+		"empty stt":        {CreateSessionRequest{Stt: new("")}, "stt is sent server-side"},
+		"empty tts":        {CreateSessionRequest{Tts: new("")}, "tts is sent server-side"},
+		"empty sts":        {CreateSessionRequest{Sts: new("")}, "sts is sent server-side"},
+		"empty search":     {CreateSessionRequest{Search: new("")}, "search is sent server-side"},
+		"empty voice":      {CreateSessionRequest{Voice: new("")}, "voice is sent server-side"},
+		"zero max_tokens":  {CreateSessionRequest{MaxTokens: new(0)}, "max_tokens is sent server-side"},
+		"zero tool rounds": {CreateSessionRequest{MaxToolRounds: new(0)}, "max_tool_rounds is sent server-side"},
+		"empty overwrites": {CreateSessionRequest{ModelOverwrites: &ModelOverwrites{}}, "model_overwrites is sent server-side"},
 		"empty greeting":   {CreateSessionRequest{Greeting: &Greeting{}}, "greeting is sent server-side"},
-		"empty tags":       {CreateSessionRequest{Tags: &map[string]string{}}, "tags are sent server-side"},
+		"empty tags":       {CreateSessionRequest{Tags: &map[string]string{}}, "tags is sent server-side"},
 	}
 	backend := context.WithValue(context.Background(), serverSideContextKey{}, true)
 	for field, refused := range fields {

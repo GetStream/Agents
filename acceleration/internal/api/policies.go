@@ -120,7 +120,7 @@ type policyResponse struct {
 
 func (s *Server) registerPolicies(api huma.API) {
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getAppPolicy",
 		Method:      http.MethodGet,
 		Path:        "/v1/policies/app",
@@ -134,7 +134,7 @@ func (s *Server) registerPolicies(api huma.API) {
 		},
 		Errors: errs,
 	}, s.getAppPolicy)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateAppPolicy",
 		Method:      http.MethodPut,
 		Path:        "/v1/policies/app",
@@ -145,7 +145,7 @@ func (s *Server) registerPolicies(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The policy was stored"}},
 		Errors:    errs,
 	}, s.updateAppPolicy)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getOrganizationPolicy",
 		Method:      http.MethodGet,
 		Path:        "/v1/policies/organization",
@@ -157,7 +157,7 @@ func (s *Server) registerPolicies(api huma.API) {
 		},
 		Errors: errs,
 	}, s.getOrganizationPolicy)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateOrganizationPolicy",
 		Method:      http.MethodPut,
 		Path:        "/v1/policies/organization",

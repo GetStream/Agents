@@ -766,11 +766,11 @@ func (s *SessionCreateSuite) TestADeviceIsToldWhichServerSideFieldItMayNotSend()
 	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
 		status, failure := device.failure(http.MethodPost, "/v1/agents/sessions", history)
 		s.Equal(http.StatusForbidden, status, "%s", device.kind)
-		s.Equal(errDeviceHistory.Message, failure, "%s", device.kind)
+		s.Equal(deviceRefusal("history").Message, failure, "%s", device.kind)
 
 		status, failure = device.failure(http.MethodPost, "/v1/agents/sessions", instructions)
 		s.Equal(http.StatusForbidden, status, "%s", device.kind)
-		s.Equal(errDeviceInstructions.Message, failure, "%s", device.kind)
+		s.Equal(deviceRefusal("instructions").Message, failure, "%s", device.kind)
 	}
 }
 

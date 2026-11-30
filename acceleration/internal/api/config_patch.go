@@ -121,7 +121,7 @@ type agentConfigResponse struct {
 }
 
 func (s *Server) registerConfigPatch(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "patchAgentConfig",
 		Method:      http.MethodPatch,
 		Path:        "/v1/agents/configs/{id}",

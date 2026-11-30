@@ -73,10 +73,7 @@ func (s *Server) saveBusinessProfile(ctx context.Context, request *saveBusinessP
 	if err != nil {
 		return nil, err
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	profile := profileOf(customerID, *request.Body)
+	profile := profileOf(customerID, request.Body)
 	if err := s.store.BusinessProfiles.Upsert(ctx, &profile); err != nil {
 		return nil, err
 	}
@@ -117,11 +114,8 @@ func (s *Server) createUseCase(ctx context.Context, request *createUseCaseReques
 	if err != nil {
 		return nil, err
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	useCase := store.UseCase{CustomerID: customerID}
-	writeUseCase(&useCase, *request.Body)
+	writeUseCase(&useCase, request.Body)
 	if err := s.dlc.Create(ctx, &useCase, request.Body.Numbers); err != nil {
 		return nil, dlcError(err)
 	}
@@ -145,14 +139,11 @@ func (s *Server) updateUseCase(ctx context.Context, request *updateUseCaseReques
 	if err != nil {
 		return nil, err
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	useCase, err := s.store.UseCases.Get(ctx, customerID, request.Id)
 	if err != nil {
 		return nil, dlcError(err)
 	}
-	writeUseCase(&useCase, *request.Body)
+	writeUseCase(&useCase, request.Body)
 	if err := s.dlc.Update(ctx, &useCase, request.Body.Numbers); err != nil {
 		return nil, dlcError(err)
 	}
@@ -240,9 +231,6 @@ func (s *Server) createOptOut(ctx context.Context, request *createOptOutRequest)
 	if err != nil {
 		return nil, err
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	optOut := store.OptOut{
 		CustomerID: customerID,
 		Recipient:  strings.TrimSpace(request.Body.Recipient),
@@ -319,9 +307,6 @@ func (s *Server) setSandboxRecipients(ctx context.Context, request *setSandboxRe
 	if err != nil {
 		return nil, err
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	if s.gate == nil {
 		return nil, invalidRequest("this deployment has no sandbox")
 	}
@@ -386,10 +371,7 @@ func (s *Server) reviewUseCase(ctx context.Context, request *reviewUseCaseReques
 	if s.dlc == nil {
 		return nil, errNoDLC
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	body := *request.Body
+	body := request.Body
 	if body.Decision != dlc.Approve && strings.TrimSpace(body.Notes) == "" {
 		return nil, invalidRequest("say what is wrong in notes: the app reads them to fix it")
 	}
@@ -665,7 +647,7 @@ func (*BusinessProfile) TransformSchema(_ huma.Registry, schema *huma.Schema) *h
 }
 
 type saveBusinessProfileRequest struct {
-	Body *BusinessProfileRequest
+	Body BusinessProfileRequest
 }
 
 type businessProfileResponse struct {
@@ -875,12 +857,12 @@ type useCasePageResponse struct {
 }
 
 type createUseCaseRequest struct {
-	Body *UseCaseRequest
+	Body UseCaseRequest
 }
 
 type updateUseCaseRequest struct {
 	Id   string `path:"id"`
-	Body *UseCaseRequest
+	Body UseCaseRequest
 }
 
 type useCaseIDRequest struct {
@@ -911,7 +893,7 @@ type optOutPageResponse struct {
 }
 
 type createOptOutRequest struct {
-	Body *CreateOptOutRequest
+	Body CreateOptOutRequest
 }
 
 type optOutResponse struct {
@@ -927,7 +909,7 @@ type phoneSandboxResponse struct {
 }
 
 type setSandboxRecipientsRequest struct {
-	Body *SetSandboxRecipientsRequest
+	Body SetSandboxRecipientsRequest
 }
 
 type listUseCasesForReviewRequest struct {
@@ -946,7 +928,7 @@ type useCaseForReviewResponse struct {
 
 type reviewUseCaseRequest struct {
 	Id   string `path:"id"`
-	Body *ReviewUseCaseRequest
+	Body ReviewUseCaseRequest
 }
 
 // registerDLC declares the 10DLC operations: an app's profile, use cases, opt-outs and
@@ -956,7 +938,7 @@ func (s *Server) registerDLC(api huma.API) {
 	withNotFound := append(slices.Clone(customerErrors), http.StatusNotFound)
 	withConflict := append(slices.Clone(withNotFound), http.StatusConflict)
 
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getBusinessProfile",
 		Method:      http.MethodGet,
 		Path:        "/v1/phone/business-profile",
@@ -965,7 +947,7 @@ func (s *Server) registerDLC(api huma.API) {
 		Responses:   map[string]*huma.Response{"200": {Description: "The profile"}},
 		Errors:      withNotFound,
 	}, s.getBusinessProfile)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "saveBusinessProfile",
 		Method:      http.MethodPut,
 		Path:        "/v1/phone/business-profile",
@@ -975,7 +957,7 @@ func (s *Server) registerDLC(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The profile as saved"}},
 		Errors:    customerErrors,
 	}, s.saveBusinessProfile)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listUseCases",
 		Method:      http.MethodGet,
 		Path:        "/v1/phone/use-cases",
@@ -984,7 +966,7 @@ func (s *Server) registerDLC(api huma.API) {
 		Responses:   map[string]*huma.Response{"200": {Description: "A page of use cases"}},
 		Errors:      customerErrors,
 	}, s.listUseCases)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createUseCase",
 		Method:      http.MethodPost,
 		Path:        "/v1/phone/use-cases",
@@ -995,7 +977,7 @@ func (s *Server) registerDLC(api huma.API) {
 		Responses:     map[string]*huma.Response{"201": {Description: "The draft"}},
 		Errors:        customerErrors,
 	}, s.createUseCase)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getUseCase",
 		Method:      http.MethodGet,
 		Path:        "/v1/phone/use-cases/{id}",
@@ -1004,7 +986,7 @@ func (s *Server) registerDLC(api huma.API) {
 		Responses:   map[string]*huma.Response{"200": {Description: "The use case"}},
 		Errors:      withNotFound,
 	}, s.getUseCase)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateUseCase",
 		Method:      http.MethodPut,
 		Path:        "/v1/phone/use-cases/{id}",
@@ -1014,7 +996,7 @@ func (s *Server) registerDLC(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The use case"}},
 		Errors:    withConflict,
 	}, s.updateUseCase)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteUseCase",
 		Method:        http.MethodDelete,
 		Path:          "/v1/phone/use-cases/{id}",
@@ -1024,7 +1006,7 @@ func (s *Server) registerDLC(api huma.API) {
 		Responses:     map[string]*huma.Response{"204": {Description: "Deleted"}},
 		Errors:        withConflict,
 	}, s.deleteUseCase)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "submitUseCase",
 		Method:      http.MethodPost,
 		Path:        "/v1/phone/use-cases/{id}/submit",
@@ -1035,7 +1017,7 @@ func (s *Server) registerDLC(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The submitted use case"}},
 		Errors:    withConflict,
 	}, s.submitUseCase)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listUseCaseReviews",
 		Method:      http.MethodGet,
 		Path:        "/v1/phone/use-cases/{id}/reviews",
@@ -1044,7 +1026,7 @@ func (s *Server) registerDLC(api huma.API) {
 		Responses:   map[string]*huma.Response{"200": {Description: "A page of moves"}},
 		Errors:      withNotFound,
 	}, s.listUseCaseReviews)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listOptOuts",
 		Method:      http.MethodGet,
 		Path:        "/v1/phone/opt-outs",
@@ -1053,7 +1035,7 @@ func (s *Server) registerDLC(api huma.API) {
 		Responses:   map[string]*huma.Response{"200": {Description: "A page of opt-outs"}},
 		Errors:      customerErrors,
 	}, s.listOptOuts)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createOptOut",
 		Method:      http.MethodPost,
 		Path:        "/v1/phone/opt-outs",
@@ -1064,7 +1046,7 @@ func (s *Server) registerDLC(api huma.API) {
 		Responses:     map[string]*huma.Response{"201": {Description: "The opt-out, or the one already recorded"}},
 		Errors:        customerErrors,
 	}, s.createOptOut)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "revokeOptOut",
 		Method:        http.MethodDelete,
 		Path:          "/v1/phone/opt-outs/{id}",
@@ -1074,7 +1056,7 @@ func (s *Server) registerDLC(api huma.API) {
 		Responses:     map[string]*huma.Response{"204": {Description: "Revoked"}},
 		Errors:        withNotFound,
 	}, s.revokeOptOut)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getPhoneSandbox",
 		Method:      http.MethodGet,
 		Path:        "/v1/phone/sandbox",
@@ -1084,7 +1066,7 @@ func (s *Server) registerDLC(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The sandbox"}},
 		Errors:    customerErrors,
 	}, s.getPhoneSandbox)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "setSandboxRecipients",
 		Method:      http.MethodPut,
 		Path:        "/v1/phone/sandbox/recipients",
@@ -1095,7 +1077,7 @@ func (s *Server) registerDLC(api huma.API) {
 	}, s.setSandboxRecipients)
 
 	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict}
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listUseCasesForReview",
 		Method:      http.MethodGet,
 		Path:        "/v1/ops/use-cases",
@@ -1107,7 +1089,7 @@ func (s *Server) registerDLC(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of use cases"}},
 		Errors:    staffErrors,
 	}, s.listUseCasesForReview)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getUseCaseForReview",
 		Method:      http.MethodGet,
 		Path:        "/v1/ops/use-cases/{id}",
@@ -1118,7 +1100,7 @@ func (s *Server) registerDLC(api huma.API) {
 		Responses:   map[string]*huma.Response{"200": {Description: "The use case"}},
 		Errors:      staffErrors,
 	}, s.getUseCaseForReview)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "reviewUseCase",
 		Method:      http.MethodPost,
 		Path:        "/v1/ops/use-cases/{id}/review",

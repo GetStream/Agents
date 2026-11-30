@@ -77,9 +77,6 @@ func (s *Server) createVoice(ctx context.Context, request *createVoiceRequest) (
 	if s.voices == nil {
 		return nil, errNoVoices
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	if strings.TrimSpace(request.Body.Name) == "" {
 		return nil, invalidRequest("a voice needs a name")
 	}
@@ -126,9 +123,6 @@ func (s *Server) updateVoice(ctx context.Context, request *updateVoiceRequest) (
 	}
 	if s.voices == nil {
 		return nil, errNoVoices
-	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
 	}
 	if strings.TrimSpace(request.Body.Name) == "" {
 		return nil, invalidRequest("a voice needs a name")
@@ -179,9 +173,6 @@ func (s *Server) addVoiceSample(ctx context.Context, request *addVoiceSampleRequ
 	if s.voices == nil {
 		return nil, errNoVoices
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	if len(request.Body.Audio) == 0 {
 		return nil, invalidRequest("a recording with no audio in it is not a recording")
 	}
@@ -217,11 +208,7 @@ func (s *Server) prepareVoice(ctx context.Context, request *prepareVoiceRequest)
 		return nil, errNoVoices
 	}
 
-	var providers []string
-	if request.Body != nil && request.Body.Providers != nil {
-		providers = *request.Body.Providers
-	}
-	for _, provider := range providers {
+	for _, provider := range value(request.Body.Providers) {
 		if !slices.Contains(s.voices.Providers(), provider) {
 			return nil, invalidRequest(provider + " cannot be given a voice of your own")
 		}
@@ -238,7 +225,7 @@ func (s *Server) prepareVoice(ctx context.Context, request *prepareVoiceRequest)
 		return nil, invalidRequest("add a recording before preparing the voice")
 	}
 
-	if err := s.voices.Prepare(ctx, customerID, request.Id, providers); err != nil {
+	if err := s.voices.Prepare(ctx, customerID, request.Id, value(request.Body.Providers)); err != nil {
 		return nil, unknownOr(refusedVoice(err), store.ErrNoVoice, errUnknownVoice)
 	}
 
@@ -384,9 +371,6 @@ func (s *Server) previewVoice(ctx context.Context, request *previewVoiceRequest)
 	if s.voices == nil {
 		return nil, errNoVoices
 	}
-	if request.Body == nil || strings.TrimSpace(request.Body.Provider) == "" {
-		return nil, invalidRequest("name the provider to hear the voice through")
-	}
 	if _, err := s.store.Voices.Get(ctx, customerID, request.Id); err != nil {
 		return nil, unknownOr(err, store.ErrNoVoice, errUnknownVoice)
 	}
@@ -488,7 +472,7 @@ func text(value *string) string {
 
 // registerVoices declares the operations served in voices.go.
 func (s *Server) registerVoices(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listVoices",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/voices",
@@ -498,7 +482,7 @@ func (s *Server) registerVoices(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listVoices)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createVoice",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/voices",
@@ -516,7 +500,7 @@ func (s *Server) registerVoices(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
 	}, s.createVoice)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getVoice",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/voices/{id}",
@@ -526,7 +510,7 @@ func (s *Server) registerVoices(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getVoice)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateVoice",
 		Method:      http.MethodPut,
 		Path:        "/v1/agents/voices/{id}",
@@ -541,7 +525,7 @@ func (s *Server) registerVoices(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.updateVoice)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "deleteVoice",
 		Method:      http.MethodDelete,
 		Path:        "/v1/agents/voices/{id}",
@@ -556,7 +540,7 @@ func (s *Server) registerVoices(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.deleteVoice)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:     "addVoiceSample",
 		Method:          http.MethodPost,
 		Path:            "/v1/agents/voices/{id}/samples",
@@ -574,7 +558,7 @@ func (s *Server) registerVoices(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.addVoiceSample)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "prepareVoice",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/voices/{id}/prepare",
@@ -590,7 +574,7 @@ func (s *Server) registerVoices(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.prepareVoice)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "previewVoice",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/voices/{id}/preview",
@@ -605,7 +589,7 @@ func (s *Server) registerVoices(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.previewVoice)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listVoiceProviders",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/voices/providers",
@@ -617,7 +601,7 @@ func (s *Server) registerVoices(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listVoiceProviders)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listLibraryVoices",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/voices/library",
@@ -632,7 +616,7 @@ func (s *Server) registerVoices(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listLibraryVoices)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "previewLibraryVoice",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/voices/library/{provider}/{voice}/preview",
@@ -654,7 +638,7 @@ type listVoicesResponse struct {
 }
 
 type createVoiceRequest struct {
-	Body *VoiceRequest `required:"true"`
+	Body VoiceRequest
 }
 
 type createVoiceResponse struct {
@@ -670,8 +654,8 @@ type getVoiceResponse struct {
 }
 
 type updateVoiceRequest struct {
-	Id   string        `path:"id" doc:"The resource, as returned when it was created."`
-	Body *VoiceRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body VoiceRequest
 }
 
 type updateVoiceResponse struct {
@@ -683,8 +667,8 @@ type deleteVoiceRequest struct {
 }
 
 type addVoiceSampleRequest struct {
-	Id   string              `path:"id" doc:"The resource, as returned when it was created."`
-	Body *VoiceSampleRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body VoiceSampleRequest
 }
 
 type addVoiceSampleResponse struct {
@@ -692,8 +676,8 @@ type addVoiceSampleResponse struct {
 }
 
 type prepareVoiceRequest struct {
-	Id   string               `path:"id" doc:"The resource, as returned when it was created."`
-	Body *PrepareVoiceRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body PrepareVoiceRequest
 }
 
 type prepareVoiceResponse struct {
@@ -701,8 +685,8 @@ type prepareVoiceResponse struct {
 }
 
 type previewVoiceRequest struct {
-	Id   string               `path:"id" doc:"The resource, as returned when it was created."`
-	Body *VoicePreviewRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body VoicePreviewRequest
 }
 
 type previewVoiceResponse struct {
@@ -808,6 +792,14 @@ type VoicePreview struct {
 type VoicePreviewRequest struct {
 	Provider string  `json:"provider" doc:"Which provider's copy of the voice to hear."`
 	Text     *string `json:"text,omitempty" doc:"What to say. Omitted says a short greeting."`
+}
+
+// Resolve refuses a preview that names no provider.
+func (r *VoicePreviewRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if strings.TrimSpace(r.Provider) == "" {
+		return problems(invalid(prefix, "provider", "name the provider to hear the voice through", nil))
+	}
+	return nil
 }
 
 // VoiceProviders is the VoiceProviders schema.

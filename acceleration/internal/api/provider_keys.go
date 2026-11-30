@@ -76,9 +76,6 @@ func (s *Server) putProviderKey(ctx context.Context, request *putProviderKeyRequ
 		return nil, errNoProviderKeys
 	}
 	sent := request.Body
-	if sent == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	region := value(sent.Region)
 	if region == "" {
 		region = pricing.DefaultRegion
@@ -204,7 +201,7 @@ func providerKeyOf(key store.ProviderKey) ProviderKey {
 
 // registerProviderKeys declares the operations served in provider_keys.go.
 func (s *Server) registerProviderKeys(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listProviderKeys",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/provider-keys",
@@ -217,7 +214,7 @@ func (s *Server) registerProviderKeys(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listProviderKeys)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "putProviderKey",
 		Method:      http.MethodPut,
 		Path:        "/v1/agents/provider-keys",
@@ -238,7 +235,7 @@ func (s *Server) registerProviderKeys(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.putProviderKey)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "deleteProviderKey",
 		Method:      http.MethodDelete,
 		Path:        "/v1/agents/provider-keys/{provider}",
@@ -265,7 +262,7 @@ type listProviderKeysResponse struct {
 }
 
 type putProviderKeyRequest struct {
-	Body *ProviderKeyRequest `required:"true"`
+	Body ProviderKeyRequest
 }
 
 type putProviderKeyResponse struct {
