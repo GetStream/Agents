@@ -120,7 +120,20 @@ class VoiceSessionTest {
         voice.session.close()
     }
 
-    /** A voice session on a session this device attached to, so leaving closes nothing. */
+    @Test
+    fun `leaving a voice session this device attached to lets go of its session without stopping it`() = runBlocking {
+        val voice = attach()
+        assertTrue(voice.session.isConnected.value)
+
+        voice.leave()
+
+        assertFalse(voice.session.isConnected.value, "the attached session still watches after leaving")
+        assertTrue(eventually { router.socketsClosed.isNotEmpty() })
+        assertNull(router.sent.tryReceive().getOrNull(), "leaving an attached session told the router to close it")
+        assertEquals(emptyList(), router.requests.filter { it.path.endsWith("/stop") }.map { it.path })
+    }
+
+    /** A voice session on a session this device attached to, so leaving stops nothing. */
     private suspend fun attach(): VoiceSession = VoiceSession.attach(ContextWrapper(null), agents, "s1")
 
     /** Whether [job] finished within five seconds. */

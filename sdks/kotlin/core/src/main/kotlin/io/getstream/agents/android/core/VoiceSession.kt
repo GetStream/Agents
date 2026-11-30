@@ -46,17 +46,17 @@ public fun StreamAgents.use(video: StreamVideo) {
  * text conversation uses. The app must hold `RECORD_AUDIO`, and `CAMERA` for a camera, before
  * [join]: asking for them is a screen's job, not this.
  *
- * Always finish with [leave] or [end]. [end] closes [session]. [leave] closes it only for a
- * session this device started; one made with [attach] leaves the call but keeps [session]
- * watching, so its transcript can still be shown, and the app then closes it or lets go of it
- * with [AgentSession.close] or [AgentSession.detach]. Nothing does this for you: a session never
- * closed or detached keeps its socket open and stays a watcher on the router.
+ * Always finish with [leave] or [end]. [end] closes [session]. [leave] closes it for a session
+ * this device started, and for one made with [attach] lets go of it with [AgentSession.detach],
+ * leaving it running for whoever else follows it. Either way [session] stops following the
+ * conversation, so its transcript no longer changes. A voice session never left keeps its socket
+ * open and stays a watcher on the router.
  */
 public class VoiceSession private constructor(
     private val context: Context,
     /** The conversation: the transcript, and what the agent is doing. */
     public val session: AgentSession,
-    /** True when this device started the session; leaving closes only one this device owns. */
+    /** True when this device started the session; leaving closes one this device owns and detaches any other. */
     private val createdLocally: Boolean,
 ) {
     private val joined = MutableStateFlow<Call?>(null)
@@ -215,8 +215,9 @@ public class VoiceSession private constructor(
     }
 
     /**
-     * Leaves this device's call. Closes the router session only if this device started it; an
-     * attached device navigating away leaves it running. The Video client stays connected for
+     * Leaves this device's call. Closes the router session if this device started it; an
+     * attached device navigating away lets go of it with [AgentSession.detach], leaving it
+     * running, and its transcript stops changing here. The Video client stays connected for
      * the next call, until [StreamAgents.disconnect]. After leaving, [join] does nothing: another
      * call needs another [VoiceSession].
      */
@@ -254,7 +255,7 @@ public class VoiceSession private constructor(
             joined.value.also { joined.value = null }
         }
         call?.leave()
-        if (closeSession) session.close()
+        if (closeSession) session.close() else session.detach()
         synchronized(lock) { phase = phase.left() }
     }
 
