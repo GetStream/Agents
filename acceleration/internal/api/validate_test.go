@@ -12,6 +12,8 @@ import (
 	"github.com/danielgtaylor/huma/v2/humatest"
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 )
 
 type probeBody struct {
@@ -153,12 +155,12 @@ func TestRequestsFollowTheValidationRules(t *testing.T) {
 		input     reflect.Type
 	}
 	var operations []operationInput
-	registered = func(operation huma.Operation, input reflect.Type) {
+	humabind.Registered = func(operation huma.Operation, input reflect.Type) {
 		operations = append(operations, operationInput{operation, input})
 	}
-	t.Cleanup(func() { registered = nil })
+	t.Cleanup(func() { humabind.Registered = nil })
 	(&Server{}).newAPI(chi.NewRouter())
-	registered = nil
+	humabind.Registered = nil
 	require.Greater(t, len(operations), 200, "every operation is registered through register")
 
 	for _, one := range operations {

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -119,20 +118,16 @@ func (s *HumabindSuite) TestBodyControllerDecodesRequestAndWritesStatusAndRespon
 }
 
 func (s *HumabindSuite) TestValidatorsRefuseInOrderBeforeTheController() {
-	refuse := func(name string, failure error) humabind.ValidatorFor {
-		return func(operation huma.Operation, input reflect.Type) humabind.Validator {
+	refuse := func(name string, failure error) humabind.ValidateFunc {
+		return func(_ context.Context, operation *huma.Operation, input any) error {
 			s.Equal("createItem", operation.OperationID)
-			s.Equal(reflect.TypeFor[echoInput](), input)
-			return func(_ context.Context, input any) error {
-				if sent := input.(*echoInput).Body.Name; sent == name || sent == "both" {
-					return failure
-				}
-				return nil
+			if sent := input.(*echoInput).Body.Name; sent == name || sent == "both" {
+				return failure
 			}
+			return nil
 		}
 	}
-	s.api.Validators = []humabind.ValidatorFor{
-		func(huma.Operation, reflect.Type) humabind.Validator { return nil },
+	s.api.Validators = []humabind.Validator{
 		refuse("first", huma.Error403Forbidden("not yours")),
 		refuse("second", huma.Error409Conflict("taken")),
 	}

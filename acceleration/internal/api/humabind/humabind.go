@@ -21,34 +21,39 @@ const ClientAccessibleExtension = "x-client-accessible"
 // Option adjusts the generated Huma operation for transport-specific settings.
 type Option func(*huma.Operation)
 
-// Validator refuses a request before its handler runs. The input is a pointer to the request.
-type Validator func(ctx context.Context, input any) error
+// Validator refuses a request before its handler runs.
+type Validator interface {
+	// ValidateInput returns the error the request is answered with, or nil. The input is a
+	// pointer to the request.
+	ValidateInput(ctx context.Context, operation *huma.Operation, input any) error
+}
 
-// ValidatorFor returns the validator of an operation, or nil when it needs none.
-type ValidatorFor func(operation huma.Operation, input reflect.Type) Validator
+// ValidateFunc is a function that is a Validator.
+type ValidateFunc func(ctx context.Context, operation *huma.Operation, input any) error
+
+// ValidateInput calls f.
+func (f ValidateFunc) ValidateInput(ctx context.Context, operation *huma.Operation, input any) error {
+	return f(ctx, operation, input)
+}
 
 // API is the Huma API controllers are registered on.
 type API struct {
 	huma.API
 	// Validators run in order before every controller.
-	Validators []ValidatorFor
+	Validators []Validator
 }
 
-// Validated runs the operation's validators in order before handler. The first error is
-// the answer.
-func Validated[Input, Output any](operation huma.Operation, validators []ValidatorFor, handler func(context.Context, *Input) (*Output, error)) func(context.Context, *Input) (*Output, error) {
-	var needed []Validator
-	for _, validatorFor := range validators {
-		if validator := validatorFor(operation, reflect.TypeFor[Input]()); validator != nil {
-			needed = append(needed, validator)
-		}
-	}
-	if len(needed) == 0 {
-		return handler
+// Registered is set by the tests that check every operation's request, and nil otherwise.
+var Registered func(operation huma.Operation, input reflect.Type)
+
+// Validated runs the validators in order before handler. The first error is the answer.
+func Validated[Input, Output any](operation huma.Operation, validators []Validator, handler func(context.Context, *Input) (*Output, error)) func(context.Context, *Input) (*Output, error) {
+	if Registered != nil {
+		Registered(operation, reflect.TypeFor[Input]())
 	}
 	return func(ctx context.Context, input *Input) (*Output, error) {
-		for _, validator := range needed {
-			if err := validator(ctx, input); err != nil {
+		for _, validator := range validators {
+			if err := validator.ValidateInput(ctx, &operation, input); err != nil {
 				return nil, err
 			}
 		}

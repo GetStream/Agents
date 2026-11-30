@@ -39,13 +39,10 @@ func isServerSideField(field reflect.StructField) bool {
 	return field.Tag.Get(serverSideTag) == "true"
 }
 
-// registered is set by the tests that check every operation's request, and nil otherwise.
-var registered func(operation huma.Operation, input reflect.Type)
-
 // validators run in order before the handler of every operation, the ones register declares
 // and the controllers humabind registers.
-var validators = []humabind.ValidatorFor{
-	serverSideValidator,
+var validators = []humabind.Validator{
+	humabind.ValidateFunc(validateServerSideFields),
 }
 
 // register declares an operation. Use it, not huma.Register, so that a field marked
@@ -54,21 +51,16 @@ func register[I, O any](api huma.API, operation huma.Operation, handler func(con
 	huma.Register(api, operation, humabind.Validated(operation, validators, handler))
 }
 
-// serverSideValidator refuses an operation's request when a caller that is not server-side sent
-// a field marked serverside. It is nil for an operation with no such field.
-func serverSideValidator(operation huma.Operation, input reflect.Type) humabind.Validator {
-	if registered != nil {
-		registered(operation, input)
-	}
-	if len(serverSideFieldsOf(input)) == 0 {
+// validateServerSideFields refuses a request when a caller that is not server-side sent a field
+// marked serverside.
+func validateServerSideFields(ctx context.Context, _ *huma.Operation, input any) error {
+	if ServerSideFrom(ctx) || len(serverSideFieldsOf(reflect.TypeOf(input))) == 0 {
 		return nil
 	}
-	return func(ctx context.Context, input any) error {
-		if failure, refused := refuseServerSideFields(ctx, input); refused {
-			return failure
-		}
-		return nil
+	if failure, refused := refuseServerSideFields(ctx, input); refused {
+		return failure
 	}
+	return nil
 }
 
 // refuseServerSideFields is the failure a request is refused with when a caller that is not
