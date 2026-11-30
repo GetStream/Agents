@@ -18,6 +18,7 @@ import {
   type ToolCallContext,
 } from "../src/index.js";
 import { TestRouter, type Connection } from "./router.js";
+import { registerChat, registerVideo, type VideoConstructor } from "../src/stream.js";
 import { EVENT_PATH, QUERY_PATH, arrive, channelPage, chatClient, chatMessage, heldIds, rewind, until, watch } from "./stream-chat.js";
 
 describe("Socket", () => {
@@ -2110,6 +2111,68 @@ describe("Session", () => {
     const chat = await session.chat();
 
     assert.equal(chat.client, client);
+    await session.close();
+  });
+
+  // A session remembers its channel and call, but signing out disconnects the clients they were
+  // opened on: the next ask has to open them again on the clients of whoever is signed in now.
+  it("opens chat and the call again once signing out disconnected the clients they were on", async () => {
+    class Chat {
+      userID?: string;
+      disconnected = false;
+      channel(type: string, id: string): unknown {
+        return { type, id };
+      }
+      async connectUser(user: { id: string }): Promise<void> {
+        this.userID = user.id;
+      }
+      async disconnectUser(): Promise<void> {
+        this.disconnected = true;
+      }
+    }
+    class Video {
+      readonly streamClient: { userID?: string };
+      disconnected = false;
+      constructor(options: { user: { id: string } }) {
+        this.streamClient = { userID: options.user.id };
+      }
+      call(type: string, id: string): unknown {
+        return { type, id };
+      }
+      async disconnectUser(): Promise<void> {
+        this.disconnected = true;
+      }
+    }
+    registerChat(Chat);
+    registerVideo(Video as VideoConstructor);
+    const page = new Client({ url: router.url, customerId: "local", apiKey: "vak_live_x" });
+    await page.setUser({ id: "john" }, "token-for-john");
+    router.serve("POST", "/v1/agents/sessions", {
+      status: 201,
+      body: {
+        id: "sess_1",
+        call_id: "sess_1",
+        conversation_id: "agent:support-1",
+        user_id: "john",
+        agent_id: "john",
+        state: "live",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    const opening = Session.open(page, { start_voice: true });
+    await router.socket();
+    const session = await opening;
+    const before = { chat: (await session.chat()).client as Chat, video: (await session.video()).client as Video };
+
+    page.clearUser();
+    await page.setUser({ id: "john" }, "another-token-for-john");
+    await until(() => before.chat.disconnected && before.video.disconnected, "signing out left john connected");
+    const after = { chat: (await session.chat()).client as Chat, video: (await session.video()).client as Video };
+
+    assert.notEqual(after.chat, before.chat, "chat is still on the client signing out disconnected");
+    assert.notEqual(after.video, before.video, "the call is still on the client signing out disconnected");
+    assert.equal(after.chat.disconnected, false);
+    assert.equal(after.video.disconnected, false);
     await session.close();
   });
 
