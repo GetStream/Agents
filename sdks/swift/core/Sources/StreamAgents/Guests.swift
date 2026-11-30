@@ -103,7 +103,7 @@ extension Backend {
 
     /// What `setUser` acts as a guest with: the token they came with, and once the router refused
     /// it, the one the store they came from is renewed to. A guest from no store keeps theirs.
-    func token(for guest: Guest) -> TokenProvider {
+    func token(for guest: Guest) -> FetchToken {
         let store = guests.store(of: guest.id)
         // The token handed out last, nil until the first is: asked again, it is the one refused.
         let handed = AllocatedUnfairLock<String?>(nil)

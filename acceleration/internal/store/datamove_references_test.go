@@ -532,8 +532,6 @@ var words = map[string]string{
 	"requests":               "error_code error_message modality model organization_tier price_version provider purpose region ship_error sku",
 	"stats_hourly":           "modality model provider",
 	"stats_daily":            "modality model provider",
-	"stats_tags_hourly":      "modality tag_key tag_value",
-	"stats_tags_daily":       "modality tag_key tag_value",
 	"turn_latency_hourly":    "leg",
 	"customer_activity":      "area client last_refusal_code",
 	"policies":               "scope",

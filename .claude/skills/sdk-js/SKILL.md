@@ -170,6 +170,21 @@ loop over `events()`.
 - Session options keep the wire's snake_case names, with camelCase only where the phones' name
   differs from the wire's and a port would reach for it: `modelOverwrites`, `returnUrl`.
 
+## Stream Chat and Video clients belong to the signed-in user
+
+`StreamPeers` (`stream.ts`) builds one `StreamChat` and one `StreamVideoClient` per key and user,
+shared by every session. `client.use` hands over the app's own instead, which are never
+disconnected here. Only the signed-in user's built clients are kept: `clearUser` and `setUser`
+with another user take the last user's out at once and disconnect them in the background
+(`followUser`), since they would go on receiving that person's messages and calls. A client
+built next waits for that, so two of a kind are never connected at once, which Stream Video warns
+against, but no longer than `timeoutMs`: a token fetch or a connect can hang, and must not stall
+every user after it. One asked for as a user who signed out while it waited is refused rather
+than connected. A session remembers its channel and call, so `peers.letGo` counts each let-go and
+a session opened before it moved opens them again. The same user with a new token keeps them,
+and `disconnect` waits for a sign-out's disconnect before closing the rest.
+`GetStream/Agents#2736` does the same for Swift, without the bound or the refusal.
+
 ## nil means omit
 
 A field left out of `AgentOptions` or `Pipeline` is left out of the request, so the config or

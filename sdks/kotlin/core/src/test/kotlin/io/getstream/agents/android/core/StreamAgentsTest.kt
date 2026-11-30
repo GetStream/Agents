@@ -171,6 +171,19 @@ class VisionAgentsTest {
     }
 
     @Test
+    fun `a device signed out acts for nobody`() = runTest {
+        val keyed = StreamAgents(url = router.url, apiKey = "key-1")
+        keyed.setUser(User("u1"), "token-1")
+
+        keyed.clearUser()
+
+        assertNull(keyed.backend.user)
+        assertFailsWith<AgentsException.Configuration> { keyed.sessions.query() }
+        assertTrue(router.requests.isEmpty())
+        keyed.close()
+    }
+
+    @Test
     fun `a session request carries what was set and nothing the schema defaults`() = runTest {
         router.answer = { Reply(201, sessionJson()) }
 
@@ -393,11 +406,11 @@ class VisionAgentsTest {
     fun `a filter serialises to the wire's own keys`() {
         val filter = SessionFilter.And(
             SessionFilter.Or(SessionFilter.ProjectId("a"), SessionFilter.ProjectIdIn(listOf("b", "c"))),
-            SessionFilter.Text("billing"),
+            SessionFilter.Agent("billing"),
         )
 
         assertEquals(
-            """{"${'$'}and":[{"${'$'}or":[{"project_id":{"${'$'}eq":"a"}},{"project_id":{"${'$'}in":["b","c"]}}]},{"text":{"${'$'}q":"billing"}}]}""",
+            """{"${'$'}and":[{"${'$'}or":[{"project_id":{"${'$'}eq":"a"}},{"project_id":{"${'$'}in":["b","c"]}}]},{"agent":{"${'$'}eq":"billing"}}]}""",
             filter.toJson().toString(),
         )
     }
@@ -411,7 +424,6 @@ class VisionAgentsTest {
         sessions.query(sort = listOf(SessionSort(SessionSortField.LastMessageAt, direction = 1)))
         sessions.query(sort = listOf(SessionSort(SessionSortField.Pinned)))
         sessions.query(sort = listOf(SessionSort(SessionSortField.Pinned), SessionSort(SessionSortField.LastMessageAt, 1)))
-        sessions.query(filter = SessionFilter.Text("pricing"), sort = listOf(SessionSort(SessionSortField.Relevance)))
 
         assertEquals(
             listOf(
@@ -419,7 +431,6 @@ class VisionAgentsTest {
                 """{"filter":{},"sort":[{"field":"last_message_at","direction":1}]}""",
                 """{"filter":{},"sort":[{"field":"pinned","direction":-1}]}""",
                 """{"filter":{},"sort":[{"field":"pinned","direction":-1},{"field":"last_message_at","direction":1}]}""",
-                """{"filter":{"text":{"${'$'}q":"pricing"}},"sort":[{"field":"relevance","direction":-1}]}""",
             ),
             router.requests.map { it.body },
         )
@@ -480,17 +491,6 @@ class VisionAgentsTest {
     }
 
     @Test
-    fun `a search refuses a filter that already holds words`() = runTest {
-        assertFailsWith<AgentsException.Configuration> {
-            agents.sessions.search("billing", filter = SessionFilter.Text("pricing"))
-        }
-        assertFailsWith<AgentsException.Configuration> {
-            agents.sessions.search("billing", filter = SessionFilter.And(SessionFilter.ProjectId("a"), SessionFilter.Text("pricing")))
-        }
-        assertTrue(router.requests.isEmpty())
-    }
-
-    @Test
     fun `pinning and unpinning send only the pin, and a pinned session says when`() = runTest {
         val pinned = sessionJson().dropLast(1) + ""","pinned_at":"2026-11-10T09:00:00Z"}"""
         router.answer = { if (it.body.contains("true")) Reply(200, pinned) else Reply(200, sessionJson()) }
@@ -526,6 +526,19 @@ class VisionAgentsTest {
         agents.sessions.get("a/b c")
 
         assertEquals("/v1/agents/sessions/a%2Fb%20c", router.requests.single().path)
+    }
+
+    @Test
+    fun `an id that is a dot segment or empty is refused, since it would name another path`() = runTest {
+        router.answer = { Reply(200, sessionJson()) }
+
+        for (id in listOf(".", "..", "")) {
+            assertFailsWith<AgentsException.Configuration> { agents.sessions.get(id) }
+            assertFailsWith<AgentsException.Configuration> { agents.sessions.delete(id) }
+            assertFailsWith<AgentsException.Configuration> { agents.sessions.responses(id).rewind("r1") }
+            assertFailsWith<AgentsException.Configuration> { agents.scheduledTasks.pause(id) }
+        }
+        assertEquals(emptyList(), router.requests.map { "${it.method} ${it.path}" })
     }
 
     @Test
@@ -925,6 +938,62 @@ class VisionAgentsTest {
 
         assertFailsWith<AgentsException.Http> { keyed.sessions.get("s1") }
         assertEquals(emptyList(), router.requests.filter { it.method == "POST" }.map { it.path })
+        keyed.close()
+    }
+
+    @Test
+    fun `a guest forgotten while their token is renewed stays forgotten`() = runBlocking {
+        val store = FileGuestStore(File(Files.createTempDirectory("guest").toFile(), "guest.json"))
+        store.write("""{"id":"guest-1","token":"old","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s1"}""")
+        router.answer = {
+            when {
+                it.method == "POST" -> {
+                    // Long enough for the person to sign out before the renewal is answered.
+                    Thread.sleep(300)
+                    Reply(201, """{"id":"guest-1","token":"new","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s2"}""")
+                }
+                it.header("Authorization") == "Bearer old" -> Reply(401, envelope("authentication", "unauthenticated", "expired"))
+                else -> Reply(200, sessionJson())
+            }
+        }
+        val keyed = StreamAgents(url = router.url, apiKey = "key")
+        keyed.setUser(keyed.guestUser(store = store))
+
+        val request = async(Dispatchers.IO) { runCatching { keyed.sessions.get("s1") } }
+        Thread.sleep(150)
+        keyed.forgetGuest(store)
+        val answered = request.await()
+
+        assertNull(store.read(), "the renewal wrote the forgotten guest back")
+        assertTrue(answered.isFailure, "the request went through as the guest signed out")
+        assertEquals(emptyList(), router.requests.filter { it.header("Authorization") == "Bearer new" }.map { it.path })
+        keyed.close()
+    }
+
+    @Test
+    fun `signing out while a guest is renewed keeps the renewal but not the request`() = runBlocking {
+        val store = FileGuestStore(File(Files.createTempDirectory("guest").toFile(), "guest.json"))
+        store.write("""{"id":"guest-1","token":"old","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s1"}""")
+        router.answer = {
+            when {
+                it.method == "POST" -> {
+                    Thread.sleep(300)
+                    Reply(201, """{"id":"guest-1","token":"new","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s2"}""")
+                }
+                it.header("Authorization") == "Bearer old" -> Reply(401, envelope("authentication", "unauthenticated", "expired"))
+                else -> Reply(200, sessionJson())
+            }
+        }
+        val keyed = StreamAgents(url = router.url, apiKey = "key")
+        keyed.setUser(keyed.guestUser(store = store))
+
+        val request = async(Dispatchers.IO) { runCatching { keyed.sessions.get("s1") } }
+        Thread.sleep(150)
+        keyed.backend.clearUser()
+        val answered = request.await()
+
+        assertEquals("s2", Json.parseToJsonElement(store.read()!!).jsonObject["refresh_secret"]?.jsonPrimitive?.content)
+        assertTrue(answered.isFailure, "the request went through as the guest signed out")
         keyed.close()
     }
 

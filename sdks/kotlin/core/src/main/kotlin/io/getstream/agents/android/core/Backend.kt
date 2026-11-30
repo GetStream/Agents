@@ -40,6 +40,7 @@ public data class User(
  * should not end when it does. It is asked once, then again after a 401.
  */
 public fun interface TokenProvider {
+    /** A token for the user, minted by the app's backend. A failure here fails the request that asked. */
     public suspend fun token(): String
 }
 
@@ -75,7 +76,9 @@ internal const val REDACTED: String = "[redacted]"
  */
 public class Backend(
     url: String = DEFAULT_URL,
+    /** The customer a router with nothing in front of it is reached by, or empty. */
     public val customerId: String = "",
+    /** The app's public Stream key, or empty. Never a secret: a device holds none. */
     public val apiKey: String = "",
     okHttpClient: OkHttpClient? = null,
 ) : AutoCloseable {
@@ -418,6 +421,10 @@ public class Backend(
                 return@TokenProvider guest.token
             }
             val renewed = guest(GuestOptions(), store, refused)
+            // Signed out while it was renewed: the store keeps the renewal, the request does not.
+            if (identity?.user?.id != guest.id) {
+                throw AgentsException.Configuration("guest ${guest.id} was signed out while their token was renewed")
+            }
             if (renewed.id != guest.id) {
                 throw AgentsException.Configuration(
                     "guest ${guest.id} could not be renewed, so the router made another, ${renewed.id}, " +
@@ -448,13 +455,21 @@ public class Backend(
     /**
      * The URL for a path under the router, with its segments encoded and the API key, the
      * public half of the credential, in the query.
+     *
+     * A segment that is empty, `.` or `..` is refused: encoding leaves it as it is, and the URL
+     * would then name another path of the router, with this caller's credentials. An empty one
+     * makes `sessions/` or `sessions//responses`, which a router cleans into another route.
      */
-    internal fun url(vararg segments: String, query: List<Pair<String, String>> = emptyList()): String =
-        URLBuilder(url).apply {
+    internal fun url(vararg segments: String, query: List<Pair<String, String>> = emptyList()): String {
+        segments.firstOrNull { it.isEmpty() || it == "." || it == ".." }?.let {
+            throw AgentsException.Configuration("\"$it\" is not an id: as a path segment it names another path")
+        }
+        return URLBuilder(url).apply {
             appendPathSegments(segments.toList(), encodeSlash = true)
             if (customerId.isEmpty() && apiKey.isNotEmpty()) parameters.append("api_key", apiKey)
             query.forEach { (name, value) -> parameters.append(name, value) }
         }.buildString()
+    }
 
     /**
      * The socket URL for a path under the router.

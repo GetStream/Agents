@@ -15,17 +15,22 @@ import kotlinx.serialization.json.JsonObject
  * preferences, or [FileGuestStore].
  */
 public interface GuestStore {
+    /** What [write] last kept, or null when there is nothing, or it cannot be read. */
     public fun read(): String?
 
+    /** Keeps [value], replacing what was there. It holds the guest's token and refresh secret. */
     public fun write(value: String)
 
+    /** Forgets what was kept. */
     public fun clear()
 }
 
 /**
- * A guest kept in one file, such as `File(context.filesDir, "vision-agents-guest.json")`.
+ * A guest kept in one file, such as `File(context.noBackupFilesDir, "stream-agents-guest.json")`.
  *
- * What it holds is a token scoped to one guest, so app-private storage is enough.
+ * What it holds is a token scoped to one guest and the secret that renews it, so app-private
+ * storage is enough. Keep it out of backups, as `noBackupFilesDir` does: a file in `filesDir` is
+ * copied by Android's auto backup and restored onto another device, secret included.
  */
 public class FileGuestStore(private val file: File) : GuestStore {
     override fun read(): String? = try {
@@ -75,10 +80,13 @@ public data class GuestOptions(
  * secret included, and the secret stays in the store: [Guest] does not carry it.
  *
  * [refused] is a token the router refused: a remembered guest holding it is renewed whatever its
- * expiry says, and one holding another was renewed since, so it is handed back.
+ * expiry says, and one holding another was renewed since, so it is handed back. Such a renewal
+ * runs behind a request rather than for the app, so a store that no longer holds what it was
+ * renewed from (the guest was forgotten meanwhile) is left as it is, and the renewal is refused.
  */
 internal suspend fun Backend.guest(options: GuestOptions, store: GuestStore?, refused: String? = null): Guest {
-    val held = if (options.fresh) null else store?.read()?.let(::remembered)
+    val stored = if (options.fresh) null else store?.read()
+    val held = stored?.let(::remembered)
     if (held != null && held.token != refused) {
         val expiry = instantOrNull(held.expiresAt)
         if (expiry == null || expiry > Clock.System.now()) {
@@ -100,6 +108,9 @@ internal suspend fun Backend.guest(options: GuestOptions, store: GuestStore?, re
         post(listOf("v1", "agents", "guests"), GuestUserRequest.serializer(), request, GuestSchema.serializer(), anonymously)
     }
     val minted = if (secret != null) renewing(secret, mint) else mint()
+    if (refused != null && store != null && store.read() != stored) {
+        throw AgentsException.Configuration("guest ${held?.id} was signed out while their token was renewed")
+    }
     store?.write(wire.encodeToString(GuestSchema.serializer(), minted))
     store?.let { rememberGuest(minted.id, it) }
     return Guest.of(minted)
