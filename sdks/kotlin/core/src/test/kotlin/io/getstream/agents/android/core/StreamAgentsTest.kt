@@ -524,10 +524,10 @@ class VisionAgentsTest {
     }
 
     @Test
-    fun `an id that is a dot segment is refused, since it would name another path`() = runTest {
+    fun `an id that is a dot segment or empty is refused, since it would name another path`() = runTest {
         router.answer = { Reply(200, sessionJson()) }
 
-        for (id in listOf(".", "..")) {
+        for (id in listOf(".", "..", "")) {
             assertFailsWith<AgentsException.Configuration> { agents.sessions.get(id) }
             assertFailsWith<AgentsException.Configuration> { agents.sessions.delete(id) }
             assertFailsWith<AgentsException.Configuration> { agents.sessions.responses(id).rewind("r1") }
