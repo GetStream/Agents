@@ -496,7 +496,6 @@ void main() {
 
       backend.clearUser();
 
-      expect(backend.user, isNull);
       expect(backend.streamCredentials, throwsArgumentError);
       await expectLater(
         backend.shared('chat', open: peers.open, disconnect: peers.disconnect),

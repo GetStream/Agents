@@ -324,6 +324,8 @@ final class Guest {
   /// When the token stops working, or null when the router did not say.
   final DateTime? expiresAt;
 
+  /// Equal when every field is, the name, custom and expiry included: a guest read back from a
+  /// store equals the one written to it, and one whose name, custom or expiry changed does not.
   @override
   bool operator ==(Object other) =>
       other is Guest &&

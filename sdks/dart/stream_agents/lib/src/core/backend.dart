@@ -43,6 +43,8 @@ final class StreamUser {
   /// A picture of them, as a URL.
   final String? image;
 
+  /// Equal when the id, the name and the image are: the name and image count, since they are
+  /// what Stream Chat and Stream Video show.
   @override
   bool operator ==(Object other) =>
       other is StreamUser && other.id == id && other.name == name && other.image == image;
@@ -63,6 +65,7 @@ final class StreamCredentials {
   final StreamUser user;
   final String token;
 
+  /// Equal when the key, the user and the token are: a renewed token is a new credential.
   @override
   bool operator ==(Object other) =>
       other is StreamCredentials &&
