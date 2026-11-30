@@ -135,6 +135,7 @@ final class VoiceSession {
   /// A join while one is under way, or after the call is joined, does nothing. One after
   /// [leave] or [end], which are for good, joins nothing either, and says so in
   /// [VoiceState.failure]. Leaving while it is under way wins: the call it joined is left again.
+  /// A join that failed can be tried again.
   Future<void> join({bool camera = false}) async {
     final state = _state.value;
     if (_left > 0) {
