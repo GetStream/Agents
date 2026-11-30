@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -1161,6 +1162,20 @@ class AgentSessionTest {
         assertEquals(1011, failure.code)
         assertEquals("internal error", failure.reason)
         assertFalse(chat.isConnected.value)
+    }
+
+    @Test
+    fun `a socket the network dropped refuses what is sent with the socket's failure, and closing it still ends it`() = runBlocking {
+        val chat = agents.chat()
+        val listening = chat.on(AgentEvent.Kind.Heard) {}
+
+        router.script.send(Script.HangUp)
+
+        until { chat.failure.value != null }
+        assertIs<AgentsException.SocketClosed>(assertFails { chat.say("still there?") })
+        assertIs<AgentsException.SocketClosed>(assertFails { chat.interrupt() })
+        chat.close()
+        assertTrue(listening.isCancelled)
     }
 
     @Test

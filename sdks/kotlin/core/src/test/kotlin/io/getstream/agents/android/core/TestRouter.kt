@@ -69,6 +69,9 @@ sealed interface Script {
     data class Send(val frame: String) : Script
 
     data class Close(val code: Short, val reason: String) : Script
+
+    /** Drops the connection with no close frame, as a network that goes away does. */
+    data object HangUp : Script
 }
 
 /**
@@ -140,6 +143,10 @@ class TestRouter : AutoCloseable {
                         is Script.Send -> outgoing.send(Frame.Text(step.frame))
                         is Script.Close -> {
                             close(CloseReason(step.code, step.reason))
+                            break
+                        }
+                        Script.HangUp -> {
+                            passed.remove(call.request.local.remotePort)?.close()
                             break
                         }
                     }
