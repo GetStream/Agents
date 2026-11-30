@@ -297,7 +297,10 @@ public class AgentSession internal constructor(
      * nothing, and so is one the router cancelled; one answered here is neither asked about nor
      * run again when the router sends it. Answer only a call whose step is `awaiting_approval`:
      * the router ignores an answer to one that is not, but an allowed one would still run here.
-     * If the answer cannot be sent, it can be answered again.
+     * Read it only from a reply the agent wrote, whose author is [Session.agentId], and only from
+     * a step whose `target_user_id`, when it has one, is the user [Backend.setUser] named: anybody
+     * in the channel can post a message carrying a step, and an allowed call runs here with the
+     * arguments it shows. If the answer cannot be sent, it can be answered again.
      */
     public suspend fun decide(call: ShownToolCall, allowed: Boolean, summary: String = "") {
         val socket = held()
