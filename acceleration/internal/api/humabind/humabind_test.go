@@ -118,16 +118,23 @@ func (s *HumabindSuite) TestBodyControllerDecodesRequestAndWritesStatusAndRespon
 	s.Equal(sampleResponse{ID: "item-1", Name: "alpha"}, got)
 }
 
-func (s *HumabindSuite) TestInterceptorRefusesBeforeTheController() {
-	s.api.Interceptor = func(operation huma.Operation, input reflect.Type) humabind.Interceptor {
-		s.Equal("createItem", operation.OperationID)
-		s.Equal(reflect.TypeFor[echoInput](), input)
-		return func(_ context.Context, input any) error {
-			if input.(*echoInput).Body.Name == "refused" {
-				return huma.Error403Forbidden("not yours")
+func (s *HumabindSuite) TestInterceptorsRefuseInOrderBeforeTheController() {
+	refuse := func(name string, failure error) humabind.InterceptorFor {
+		return func(operation huma.Operation, input reflect.Type) humabind.Interceptor {
+			s.Equal("createItem", operation.OperationID)
+			s.Equal(reflect.TypeFor[echoInput](), input)
+			return func(_ context.Context, input any) error {
+				if sent := input.(*echoInput).Body.Name; sent == name || sent == "both" {
+					return failure
+				}
+				return nil
 			}
-			return nil
 		}
+	}
+	s.api.Interceptors = []humabind.InterceptorFor{
+		func(huma.Operation, reflect.Type) humabind.Interceptor { return nil },
+		refuse("first", huma.Error403Forbidden("not yours")),
+		refuse("second", huma.Error409Conflict("taken")),
 	}
 	humabind.Post(s.api, "/v1/items", bodyEchoController{
 		spec: endpoint.Spec{
@@ -136,7 +143,12 @@ func (s *HumabindSuite) TestInterceptorRefusesBeforeTheController() {
 		},
 	})
 
-	for name, status := range map[string]int{"refused": http.StatusForbidden, "alpha": http.StatusCreated} {
+	for name, status := range map[string]int{
+		"first":  http.StatusForbidden,
+		"second": http.StatusConflict,
+		"both":   http.StatusForbidden,
+		"alpha":  http.StatusCreated,
+	} {
 		req := httptest.NewRequest(http.MethodPost, "/v1/items", bytes.NewBufferString(`{"name":"`+name+`"}`))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()

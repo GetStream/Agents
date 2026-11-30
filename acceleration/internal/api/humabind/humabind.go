@@ -21,24 +21,36 @@ const ClientAccessibleExtension = "x-client-accessible"
 // Option adjusts the generated Huma operation for transport-specific settings.
 type Option func(*huma.Operation)
 
-// Interceptor refuses a request before its controller runs. The input is a pointer to the request.
+// Interceptor refuses a request before its handler runs. The input is a pointer to the request.
 type Interceptor func(ctx context.Context, input any) error
+
+// InterceptorFor returns the interceptor of an operation, or nil when it needs none.
+type InterceptorFor func(operation huma.Operation, input reflect.Type) Interceptor
 
 // API is the Huma API controllers are registered on.
 type API struct {
 	huma.API
-	// Interceptor returns the interceptor of an operation, or nil when it needs none.
-	Interceptor func(operation huma.Operation, input reflect.Type) Interceptor
+	// Interceptors run in order before every controller.
+	Interceptors []InterceptorFor
 }
 
-// Intercepted runs interceptor before handler. A nil interceptor refuses nothing.
-func Intercepted[Input, Output any](interceptor Interceptor, handler func(context.Context, *Input) (*Output, error)) func(context.Context, *Input) (*Output, error) {
-	if interceptor == nil {
+// Intercept runs the operation's interceptors in order before handler. The first error is
+// the answer.
+func Intercept[Input, Output any](operation huma.Operation, interceptors []InterceptorFor, handler func(context.Context, *Input) (*Output, error)) func(context.Context, *Input) (*Output, error) {
+	var needed []Interceptor
+	for _, interceptorFor := range interceptors {
+		if interceptor := interceptorFor(operation, reflect.TypeFor[Input]()); interceptor != nil {
+			needed = append(needed, interceptor)
+		}
+	}
+	if len(needed) == 0 {
 		return handler
 	}
 	return func(ctx context.Context, input *Input) (*Output, error) {
-		if err := interceptor(ctx, input); err != nil {
-			return nil, err
+		for _, interceptor := range needed {
+			if err := interceptor(ctx, input); err != nil {
+				return nil, err
+			}
 		}
 		return handler(ctx, input)
 	}
@@ -47,11 +59,7 @@ func Intercepted[Input, Output any](interceptor Interceptor, handler func(contex
 // register binds a controller onto api at method and path.
 func register[Input, Output any](api API, method, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
 	op := operation(method, path, c.Spec(), opts...)
-	var interceptor Interceptor
-	if api.Interceptor != nil {
-		interceptor = api.Interceptor(op, reflect.TypeFor[Input]())
-	}
-	huma.Register(api.API, op, Intercepted(interceptor, c.Handle))
+	huma.Register(api.API, op, Intercept(op, api.Interceptors, c.Handle))
 }
 
 // Get registers a GET controller.
