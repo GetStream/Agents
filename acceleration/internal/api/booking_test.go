@@ -86,6 +86,8 @@ func (s *BookingSuite) TestANumberWithCreditIsAskedOfTheVendor() {
 
 // ProxiedBookingSuite buys behind Stream's proxy, which says in KYCHeader whether the
 // organization passed identity verification: the router must carry it to the phone service.
+// Its authenticator declares kinds, but the server's ProxyDeclaresKind (app mode) is off: the
+// KYC check does not read it. A missing header is tested in internal/auth (TestTheProxyNamesKYC).
 type ProxiedBookingSuite struct {
 	RouterSuite
 }
