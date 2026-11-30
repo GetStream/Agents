@@ -152,10 +152,26 @@ public class AgentSession internal constructor(
      * Calls [handler] with every event of [kind], such as [AgentEvent.Kind.ToolCallFinished], on
      * the session's scope until the returned job is cancelled or the session closes. It is
      * subscribed before this returns, so it misses nothing sent after.
+     *
+     * A handler that throws is not called again for that event, and goes on hearing the next
+     * ones: what it threw is written to the standard error stream, which Android shows in
+     * logcat, and neither stops the session nor crashes the app. Catch inside the handler to
+     * deal with a failure yourself.
      */
     public fun on(kind: AgentEvent.Kind, handler: suspend (AgentEvent) -> Unit): Job =
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            broadcast.filter { it.kind == kind }.collect { handler(it) }
+            broadcast.filter { it.kind == kind }.collect { event ->
+                try {
+                    handler(event)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // The session's scope has no handler of its own, so a throw left to escape
+                    // here would reach the thread's and crash the app over one handler's mistake.
+                    System.err.println("a handler of ${kind.wire} events threw, and goes on hearing them")
+                    e.printStackTrace()
+                }
+            }
         }
 
     /**

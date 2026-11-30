@@ -410,6 +410,32 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a handler that throws neither crashes the app nor stops hearing its kind`() = runBlocking {
+        val crashed = CopyOnWriteArrayList<Throwable>()
+        val before = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, e -> crashed += e }
+        try {
+            val chat = agents.chat()
+            val heard = CopyOnWriteArrayList<String>()
+            chat.on(AgentEvent.Kind.Heard) {
+                heard += it.text
+                if (it.text == "first") error("the app's handler failed")
+            }
+
+            router.script.send(Script.Send("""{"type":"heard","text":"first"}"""))
+            router.script.send(Script.Send("""{"type":"heard","text":"second"}"""))
+
+            until { heard.size == 2 }
+            assertEquals(listOf("first", "second"), heard.toList())
+            assertEquals(emptyList(), crashed.toList())
+            assertTrue(chat.isConnected.value)
+            chat.close()
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(before)
+        }
+    }
+
+    @Test
     fun `a request for frames with no camera on is left for the video worker that owns it`() = runBlocking {
         val voice = agents.chat()
 
