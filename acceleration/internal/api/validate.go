@@ -42,15 +42,21 @@ func isServerSideField(field reflect.StructField) bool {
 // registered is set by the tests that check every operation's request, and nil otherwise.
 var registered func(operation huma.Operation, input reflect.Type)
 
+// validators run in order before the handler of every operation, the ones register declares
+// and the controllers humabind registers.
+var validators = []humabind.ValidatorFor{
+	serverSideValidator,
+}
+
 // register declares an operation. Use it, not huma.Register, so that a field marked
 // serverside is refused from a client-side caller without the handler checking it.
 func register[I, O any](api huma.API, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
-	huma.Register(api, operation, humabind.Intercept(operation, interceptors, handler))
+	huma.Register(api, operation, humabind.Validated(operation, validators, handler))
 }
 
-// serverSideInterceptor refuses an operation's request when a caller that is not server-side sent
+// serverSideValidator refuses an operation's request when a caller that is not server-side sent
 // a field marked serverside. It is nil for an operation with no such field.
-func serverSideInterceptor(operation huma.Operation, input reflect.Type) humabind.Interceptor {
+func serverSideValidator(operation huma.Operation, input reflect.Type) humabind.Validator {
 	if registered != nil {
 		registered(operation, input)
 	}

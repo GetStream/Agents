@@ -118,9 +118,9 @@ func (s *HumabindSuite) TestBodyControllerDecodesRequestAndWritesStatusAndRespon
 	s.Equal(sampleResponse{ID: "item-1", Name: "alpha"}, got)
 }
 
-func (s *HumabindSuite) TestInterceptorsRefuseInOrderBeforeTheController() {
-	refuse := func(name string, failure error) humabind.InterceptorFor {
-		return func(operation huma.Operation, input reflect.Type) humabind.Interceptor {
+func (s *HumabindSuite) TestValidatorsRefuseInOrderBeforeTheController() {
+	refuse := func(name string, failure error) humabind.ValidatorFor {
+		return func(operation huma.Operation, input reflect.Type) humabind.Validator {
 			s.Equal("createItem", operation.OperationID)
 			s.Equal(reflect.TypeFor[echoInput](), input)
 			return func(_ context.Context, input any) error {
@@ -131,8 +131,8 @@ func (s *HumabindSuite) TestInterceptorsRefuseInOrderBeforeTheController() {
 			}
 		}
 	}
-	s.api.Interceptors = []humabind.InterceptorFor{
-		func(huma.Operation, reflect.Type) humabind.Interceptor { return nil },
+	s.api.Validators = []humabind.ValidatorFor{
+		func(huma.Operation, reflect.Type) humabind.Validator { return nil },
 		refuse("first", huma.Error403Forbidden("not yours")),
 		refuse("second", huma.Error409Conflict("taken")),
 	}

@@ -21,34 +21,34 @@ const ClientAccessibleExtension = "x-client-accessible"
 // Option adjusts the generated Huma operation for transport-specific settings.
 type Option func(*huma.Operation)
 
-// Interceptor refuses a request before its handler runs. The input is a pointer to the request.
-type Interceptor func(ctx context.Context, input any) error
+// Validator refuses a request before its handler runs. The input is a pointer to the request.
+type Validator func(ctx context.Context, input any) error
 
-// InterceptorFor returns the interceptor of an operation, or nil when it needs none.
-type InterceptorFor func(operation huma.Operation, input reflect.Type) Interceptor
+// ValidatorFor returns the validator of an operation, or nil when it needs none.
+type ValidatorFor func(operation huma.Operation, input reflect.Type) Validator
 
 // API is the Huma API controllers are registered on.
 type API struct {
 	huma.API
-	// Interceptors run in order before every controller.
-	Interceptors []InterceptorFor
+	// Validators run in order before every controller.
+	Validators []ValidatorFor
 }
 
-// Intercept runs the operation's interceptors in order before handler. The first error is
+// Validated runs the operation's validators in order before handler. The first error is
 // the answer.
-func Intercept[Input, Output any](operation huma.Operation, interceptors []InterceptorFor, handler func(context.Context, *Input) (*Output, error)) func(context.Context, *Input) (*Output, error) {
-	var needed []Interceptor
-	for _, interceptorFor := range interceptors {
-		if interceptor := interceptorFor(operation, reflect.TypeFor[Input]()); interceptor != nil {
-			needed = append(needed, interceptor)
+func Validated[Input, Output any](operation huma.Operation, validators []ValidatorFor, handler func(context.Context, *Input) (*Output, error)) func(context.Context, *Input) (*Output, error) {
+	var needed []Validator
+	for _, validatorFor := range validators {
+		if validator := validatorFor(operation, reflect.TypeFor[Input]()); validator != nil {
+			needed = append(needed, validator)
 		}
 	}
 	if len(needed) == 0 {
 		return handler
 	}
 	return func(ctx context.Context, input *Input) (*Output, error) {
-		for _, interceptor := range needed {
-			if err := interceptor(ctx, input); err != nil {
+		for _, validator := range needed {
+			if err := validator(ctx, input); err != nil {
 				return nil, err
 			}
 		}
@@ -59,7 +59,7 @@ func Intercept[Input, Output any](operation huma.Operation, interceptors []Inter
 // register binds a controller onto api at method and path.
 func register[Input, Output any](api API, method, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
 	op := operation(method, path, c.Spec(), opts...)
-	huma.Register(api.API, op, Intercept(op, api.Interceptors, c.Handle))
+	huma.Register(api.API, op, Validated(op, api.Validators, c.Handle))
 }
 
 // Get registers a GET controller.

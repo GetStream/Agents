@@ -388,7 +388,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerSimulations(api)
 	s.registerCalls(api)
 	s.registerReviews(api)
-	controllers := humabind.API{API: api, Interceptors: interceptors}
+	controllers := humabind.API{API: api, Validators: validators}
 	sessions.Register(controllers, sessionDeps{server: s})
 	s.registerRuns(api)
 	s.registerGuests(api)
