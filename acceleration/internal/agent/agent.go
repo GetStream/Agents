@@ -16,7 +16,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2568,24 +2567,14 @@ var requests = []string{
 	"could you", "can you", "may i have", "go ahead with your",
 }
 
-// lastStamp is the last turn stamp handed out.
-var lastStamp atomic.Int64
-
-// turnStamp names a turn: the time in nanoseconds, moved past the last stamp handed out.
+// turnStamp names a turn with llm.Stamp.
 // Why: the clock alone can name two turns alike. A clock that ticks in microseconds (macOS)
 // or not at all until every goroutine waits (a test's fake clock) starts the follow-up to an
 // answer in the same instant as the reply before it. Each sentence's synthesis is named
 // after its turn, so the follow-up's would then be the earlier reply's, already finished:
 // never recorded as being said, a voice lost under it took nothing the caller was owed.
 func turnStamp() string {
-	now := time.Now().UnixNano()
-	for {
-		last := lastStamp.Load()
-		next := max(now, last+1)
-		if lastStamp.CompareAndSwap(last, next) {
-			return strconv.FormatInt(next, 10)
-		}
-	}
+	return llm.Stamp()
 }
 
 // respond asks the harness to reply to a turn.
