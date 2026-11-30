@@ -115,7 +115,7 @@ private suspend fun connect(
     // Stream calls this on a worker thread of its own, and waits for the answer.
     val tokens = object : TokenProvider {
         override fun loadToken(): String =
-            unused.getAndSet(null) ?: runBlocking { backend.streamCredentials(refresh = true).token }
+            unused.getAndSet(null) ?: runBlocking { backend.refreshedStreamToken() }
     }
     val connecting = client.connectUser(
         User(id = user.id, name = user.name, image = user.image),

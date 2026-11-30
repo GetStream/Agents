@@ -30,6 +30,23 @@ class StreamClientsTest {
         Backend(apiKey = "key").apply { setUser(User(user), "token-for-$user") }
 
     @Test
+    fun `a token Chat or Video asks for that cannot be had is empty, never thrown into their threads`() = runTest {
+        val failing = AtomicInteger()
+        val backend = Backend(apiKey = "key")
+        backend.setUser(User("john")) {
+            when (failing.incrementAndGet()) {
+                1 -> throw AgentsException.Transport(java.io.IOException("offline"))
+                2 -> error("the app's own provider failed")
+                else -> "token-3"
+            }
+        }
+
+        assertEquals("", backend.refreshedStreamToken())
+        assertEquals("", backend.refreshedStreamToken())
+        assertEquals("token-3", backend.refreshedStreamToken())
+    }
+
+    @Test
     fun `the token is asked for once, and again only on a refresh`() = runTest {
         val asked = AtomicInteger()
         val backend = Backend(apiKey = "key")
