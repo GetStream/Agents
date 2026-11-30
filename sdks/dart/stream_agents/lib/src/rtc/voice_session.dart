@@ -22,8 +22,10 @@ extension VideoClients on StreamAgents {
   }
 }
 
-/// Where a spoken conversation is: the call this device is on, microphone, camera, and why it
-/// failed.
+/// This device's side of a spoken conversation.
+///
+/// The call it is on, whether its microphone is muted and its camera on, and why the last join
+/// or change failed.
 final class VoiceState {
   const VoiceState({this.call, this.isMuted = false, this.isCameraEnabled = false, this.failure});
 
@@ -32,8 +34,9 @@ final class VoiceState {
   final bool isMuted;
   final bool isCameraEnabled;
 
-  /// Why the last join or change failed, or null once one has worked. Kept rather than
-  /// thrown, since joining is usually started from a widget where there is nobody to throw to.
+  /// Why the last join or change failed, or null once one has worked.
+  ///
+  /// Kept rather than thrown, so a join that nobody awaits still reports why it failed.
   final Object? failure;
 
   bool get isJoined => call != null;
