@@ -151,6 +151,22 @@ class VoiceSessionTest {
         assertEquals(emptyList(), router.requests.filter { it.path.endsWith("/stop") }.map { it.path })
     }
 
+    @Test
+    fun `leaving or ending with the router out of reach does not throw, and leaves for good`() = runBlocking {
+        for (ending in listOf<suspend (VoiceSession) -> Unit>({ it.leave() }, { it.end() })) {
+            val voice = VoiceSession.start(ContextWrapper(null), agents)
+            router.script.send(Script.HangUp)
+            assertTrue(eventually { voice.session.failure.value != null })
+            router.answer = { Reply(hangUp = true) }
+
+            ending(voice)
+
+            voice.join()
+            assertTrue(voice.failure.value?.message.orEmpty().contains("has left its call"), "${voice.failure.value}")
+            router.answer = { Reply(200, VOICE_SESSION) }
+        }
+    }
+
     /** A voice session on a session this device attached to, so leaving stops nothing. */
     private suspend fun attach(): VoiceSession = VoiceSession.attach(ContextWrapper(null), agents, "s1")
 

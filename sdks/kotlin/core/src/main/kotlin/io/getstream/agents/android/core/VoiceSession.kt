@@ -20,7 +20,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 private const val KIND = "video"
@@ -83,6 +82,9 @@ public class VoiceSession private constructor(
 
     /** Where [following] runs, for as long as the call is joined. */
     private val watch = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** The call being joined, whose microphone a mute reaches before it is [joined]. Set under [lock]. */
+    private var pending: Call? = null
 
     /** Follows [session] while the call is joined, to hang up when it ends. Set under [lock]. */
     private var following: Job? = null
@@ -160,7 +162,11 @@ public class VoiceSession private constructor(
             call.camera.setDirection(CameraDirection.Back)
             call.camera.setEnabled(camera)
             // Muted before joining stays muted: a microphone turned on here would be published.
-            call.microphone.setEnabled(!muted.value)
+            // Held as pending under the lock, so a mute while it joins reaches this call at once.
+            synchronized(lock) {
+                pending = call
+                call.microphone.setEnabled(!muted.value)
+            }
             // Created rather than only joined: which of this and the agent's own join arrives
             // first is a race, and the agent creates it the same way.
             when (val result = call.join(create = true)) {
@@ -193,6 +199,7 @@ public class VoiceSession private constructor(
             // call that did not start, which is what `failure` reports.
             error = e
         } finally {
+            synchronized(lock) { pending = null }
             joining?.leave()
             // A join a leave overtook reports nothing: leaving is what was asked for.
             synchronized(lock) {
@@ -206,14 +213,15 @@ public class VoiceSession private constructor(
 
     /**
      * Turns this device's microphone off or on. The agent stays on the call either way. Before
-     * the call is joined, or while it is being joined, it says how to join: muted, the microphone
-     * is never turned on.
+     * the call is joined it says how to join: muted, the microphone is never turned on. While the
+     * call is being joined it reaches that call at once, and the join ends as the last word on it
+     * said.
      */
     public fun setMuted(muted: Boolean) {
         // Under the lock, so a leave on another thread takes the call first or after, never
         // between: a left call is not muted or unmuted.
         synchronized(lock) {
-            joined.value?.microphone?.setEnabled(!muted)
+            (joined.value ?: pending)?.microphone?.setEnabled(!muted)
             this.muted.value = muted
         }
     }
@@ -273,15 +281,15 @@ public class VoiceSession private constructor(
     }
 
     /**
-     * Waits for [session] to stop being live under the joined call. Ended normally, such as
-     * closed from another screen or ended by the agent, the conversation is over and so is the
-     * call: it is left, and [failure] says why. A socket that dropped is not proof of that, since
-     * the router may still hold the call with the agent on it, so the call is kept and only the
-     * failure is shown.
+     * Waits for [session] to stop following the conversation under the joined call. Ended
+     * normally, such as closed from another screen or ended by the router, the conversation is
+     * over and so is the call: it is left, and [failure] says why. A socket that dropped is not
+     * proof of that, since the router may still hold the call with the agent on it, so the call is
+     * kept and only the failure is shown. The agent moving between the call and writing sends a
+     * `left` that ends [Conversation.state] but not the session, and is not this.
      */
     private suspend fun hangUpWhenEnded() {
-        session.conversation.first { it.state == Conversation.State.Ended }
-        val dropped = session.failure.value
+        val dropped = session.awaitStop()
         if (dropped != null) {
             stoppedBy.value = dropped
             return
@@ -297,7 +305,8 @@ public class VoiceSession private constructor(
     private suspend fun leaveCall(closeSession: Boolean, because: Throwable? = null) {
         val call = synchronized(lock) {
             // A leave of its own is not the session ending under the call. Cancelling it from
-            // inside itself is harmless: nothing below waits once it has the call.
+            // inside itself is harmless: detaching lets go whether or not it is cancelled, and the
+            // phase below is reached either way.
             following?.cancel()
             following = null
             phase = phase.leave()
@@ -306,9 +315,13 @@ public class VoiceSession private constructor(
             because?.let { stoppedBy.value = it }
             joined.value.also { joined.value = null }
         }
-        call?.leave()
-        if (closeSession) session.close() else session.detach()
-        synchronized(lock) { phase = phase.left() }
+        try {
+            call?.leave()
+            // Neither throws for the router being out of reach: closing tells it as a best effort.
+            if (closeSession) session.close() else session.detach()
+        } finally {
+            synchronized(lock) { phase = phase.left() }
+        }
     }
 
     /**
