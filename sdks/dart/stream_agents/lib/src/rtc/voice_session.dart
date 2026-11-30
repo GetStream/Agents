@@ -134,8 +134,9 @@ final class VoiceSession {
   ///
   /// It joins on the client handed over with `useVideo`, or else on one built from the
   /// agents' key, user and token, which every voice session then shares. Without a key and a
-  /// user there is nothing to join with, which is an [ArgumentError], as is a client connected
-  /// as somebody other than the user `setUser` named: the call is not theirs.
+  /// user there is nothing to join with, and a client connected as somebody other than the user
+  /// `setUser` named is not joined, since the call is not theirs: both are an [ArgumentError] in
+  /// [VoiceState.failure]. Joining never throws; why it failed is in the state.
   ///
   /// Leaving while it is under way wins: the call it joined is left again.
   Future<void> join({bool camera = false}) async {
@@ -186,6 +187,11 @@ final class VoiceSession {
         _look(joined);
       }
     } on Exception catch (error) {
+      if (left == _left) {
+        _state.value = _state.value._with(isJoining: false, failure: error);
+      }
+    } on ArgumentError catch (error) {
+      // Nothing to join with, or a client that is somebody else's: a call that did not start.
       if (left == _left) {
         _state.value = _state.value._with(isJoining: false, failure: error);
       }

@@ -18,6 +18,8 @@
 - `useChat` and `useVideo` keep the app's client whoever `setUser` names next. A client connected
   as somebody other than the user set is refused by `session.chat()` and `VoiceSession.join()`
   rather than when it is handed over.
+- `VoiceSession.join()` never throws: a missing key or user, or a video client connected as
+  somebody else, is an `ArgumentError` in `VoiceState.failure`, as every other failed join is.
 
 - `AgentSession.rewind` is removed: call `session.responses.rewind`. `AgentSession.interim` and
   `ResponseItem.sessionId` are removed too; items are read through `session.responses`, which

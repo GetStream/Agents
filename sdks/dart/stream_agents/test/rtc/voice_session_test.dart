@@ -140,8 +140,10 @@ void main() {
     test('joining needs the Stream app\'s key, which a customer id alone is not', () async {
       final voice = await VoiceSession.attach(agents, 'voice-1');
 
-      await expectLater(voice.join(), throwsArgumentError);
+      await voice.join();
 
+      expect(voice.state.value.failure, isA<ArgumentError>());
+      expect(voice.state.value.isJoining, isFalse);
       expect(voice.call, isNull);
       await voice.end();
     });
@@ -159,8 +161,12 @@ void main() {
       keyed.useVideo(bobs);
       final voice = await VoiceSession.attach(keyed, 'voice-1');
 
-      await expectLater(voice.join(), throwsArgumentError);
+      await voice.join();
 
+      expect(
+        voice.state.value.failure,
+        isA<ArgumentError>().having((e) => e.message, 'message', contains('bob')),
+      );
       expect(voice.call, isNull);
       await voice.end();
       await bobs.dispose();
