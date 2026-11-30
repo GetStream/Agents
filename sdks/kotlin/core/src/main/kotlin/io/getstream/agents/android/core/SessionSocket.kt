@@ -11,7 +11,11 @@ import io.ktor.websocket.readText
 import java.io.IOException
 import java.net.ProtocolException
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.ClosedSendChannelException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
@@ -125,12 +129,20 @@ internal class SessionSocket(
      * Sends one command. Fails with [AgentsException.SocketClosed] if the socket is not open,
      * including one the network dropped.
      */
+    @OptIn(ExperimentalCoroutinesApi::class) // getCompleted, read only once it has completed.
     suspend fun send(command: Command) {
         val ws = connection ?: throw AgentsException.SocketClosed(0, "the socket is not open")
         try {
             ws.send(Frame.Text(command.encode()))
         } catch (_: ClosedSendChannelException) {
             throw AgentsException.SocketClosed(0, "the socket is closed")
+        } catch (_: CancellationException) {
+            // OkHttp's engine closes the sending side with a cancellation once the router closes
+            // the socket, even normally. One that is not the caller's own is that close, and must
+            // not look to the caller as if it had been cancelled.
+            currentCoroutineContext().ensureActive()
+            val reason = ws.closeReason.takeIf { it.isCompleted }?.getCompleted()
+            throw AgentsException.SocketClosed(reason?.code?.toInt() ?: 0, reason?.message ?: "the socket is closed")
         } catch (e: IOException) {
             // A connection that failed closes its sending side with what failed it, which is
             // then what sending throws: the same drop the events end with.

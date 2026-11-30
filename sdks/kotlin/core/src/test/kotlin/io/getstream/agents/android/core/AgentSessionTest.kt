@@ -31,6 +31,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
@@ -1320,6 +1321,19 @@ class AgentSessionTest {
         until { !chat.isConnected.value }
         assertNull(chat.failure.value)
         assertEquals(Conversation.State.Ended, chat.conversation.value.state)
+    }
+
+    @Test
+    fun `sending after the router ended the session says the socket closed, not that the caller was cancelled`() = runBlocking {
+        val chat = agents.chat()
+
+        router.script.send(Script.Close(1000, "the session ended"))
+        until { !chat.isConnected.value }
+
+        assertFailsWith<AgentsException.SocketClosed> { chat.say("hello?") }
+        assertFailsWith<AgentsException.SocketClosed> { chat.interrupt() }
+        assertTrue(isActive, "the caller was not cancelled")
+        chat.close()
     }
 
     @Test
