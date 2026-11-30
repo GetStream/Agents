@@ -42,6 +42,9 @@ final class HttpWire implements Wire {
   }) async {
     final anonymously = operation == 'createGuestUser' && backend.anonymous;
     final encoded = body == null ? null : jsonEncode(body);
+    // Read before the first attempt, which takes its token for this same user before it
+    // awaits anything: a refusal is sent again only while they are still the one set.
+    final sentFor = backend.user?.id;
     var response = await _attempt(
       method,
       path,
@@ -55,7 +58,7 @@ final class HttpWire implements Wire {
     }
     if (!anonymously &&
         response.statusCode == 401 &&
-        expireBackendToken(backend, response.request!.headers)) {
+        expireBackendToken(backend, response.request!.headers, sentFor: sentFor)) {
       response = await _attempt(
         method,
         path,
