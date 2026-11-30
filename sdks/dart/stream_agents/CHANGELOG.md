@@ -15,6 +15,7 @@
   `GuestOptions` value: `guestUser(options: GuestOptions(name: 'Ada'), store: store)`.
 - `StreamCredentials` and `Guest` never print their token: `toString()` shows who they are and
   `[redacted]`.
+- `Guest` equality also compares `name`, `custom` and `expiresAt`, not only `id` and `token`.
 - `useChat` and `useVideo` keep the app's client whoever `setUser` names next. A client connected
   as somebody other than the user set is refused by `session.chat()` and `VoiceSession.join()`
   rather than when it is handed over.
@@ -37,8 +38,12 @@
 
 - `StreamUser` - the user's id, name and image. Stream Chat and Stream Video show the name and
   picture.
-- `setUser`, `setGuest` and `clearUser` - change who one `StreamAgents` acts for while the app
-  runs, such as on sign-in and sign-out.
+- `setUser`, `setGuest` and `clearUser` - change who one `StreamAgents` (or `Backend`) acts for
+  while the app runs, such as on sign-in and sign-out. `Backend.user` is who it acts for.
+- `GuestOptions` - a new guest's name and custom data, and `fresh` to mint one whatever is
+  remembered.
+- `Backend.close()` - closes the HTTP client, if the `Backend` made it.
+- `StreamUser` and `StreamCredentials` equality - equal when every field is.
 
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go
   through `responses.create`, and `say`, `interrupt`, `events` and `addTools` throw a

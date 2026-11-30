@@ -54,6 +54,16 @@ void main() {
       agents.useChat(client);
 
       await expectLater(sessionOf(agents).chat(), throwsArgumentError);
+      await client.dispose();
+    });
+
+    test('a client handed over before setUser names its user opens their conversation', () async {
+      final client = stream.StreamChatClient('stream-key');
+      // What connecting as bob leaves, without reaching Stream.
+      // ignore: invalid_use_of_internal_member
+      client.state.currentUser = stream.OwnUser(id: 'bob');
+      agents.useChat(client);
+
       agents.setUser(const StreamUser(id: 'bob'), token: () async => 't');
       final channel = await sessionOf(agents).chat();
 

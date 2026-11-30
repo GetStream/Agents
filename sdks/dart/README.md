@@ -213,7 +213,10 @@ await agents.sessions.delete(session.id);
 ### Guests, finding conversations, looking something up
 
 ```dart
-final guest = await agents.guestUser(options: const GuestOptions(name: 'Ada'), store: yourGuestStore);
+final guest = await agents.guestUser(
+  options: const GuestOptions(name: 'Ada'),
+  store: yourGuestStore,
+);
 agents.setGuest(guest);
 
 final found = await agents.sessions.search('refund');
@@ -259,8 +262,8 @@ A guest is kept in the `GuestStore` you hand it (shared preferences, secure stor
 until it expires, then comes back as the same guest with the refresh secret kept beside it. It
 works once, so the store keeps what each answer hands back; one lost or already spent gets a new
 guest. A guest passed to `setGuest` is renewed through that store when the router refuses their
-token, which it does a day after minting, so a long-running app keeps working. Lists come a page at a time: ask again with the page's `nextCursor`, which is
-null on the last one.
+token, which it does a day after minting, so a long-running app keeps working. Lists come a page
+at a time: ask again with the page's `nextCursor`, which is null on the last one.
 
 A query is ordered by when the agent last answered, newest first, unless `sort` says otherwise:
 `last_message_at` either way, `pinned` to list the pinned conversations first (alone, or followed

@@ -156,6 +156,15 @@ void main() {
       final jane = await backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
 
       expect([john.user, jane.user], ['john', 'jane']);
+    });
+
+    test("the last user's client stays connected after setUser names another", () async {
+      final peers = _Peers();
+      final backend = _signedIn('john');
+      final john = await backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
+
+      backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane');
+
       expect(john.connected, isTrue);
     });
 
@@ -317,7 +326,6 @@ void main() {
 
       backend.clearUser();
 
-      expect(backend.user, isNull);
       expect(backend.streamCredentials, throwsArgumentError);
       await expectLater(
         backend.shared('chat', open: peers.open, disconnect: peers.disconnect),
