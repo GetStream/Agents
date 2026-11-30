@@ -18,16 +18,20 @@ import Testing
     }
 
     /// Every frame the router's `frameOf` writes has a constant here with the same name, so an
-    /// event added there, or one spelled differently on either side, fails this.
+    /// event added there, or a constant spelled differently, fails this. A frame the router stops
+    /// writing keeps its constant, since older routers still send it.
     @Test func everyFrameTheRouterWritesIsAKindNamedHere() throws {
         let repo = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().appendingPathComponent("../../../../..").standardized
         let router = try String(
             contentsOf: repo.appendingPathComponent("acceleration/internal/api/sessionws.go"), encoding: .utf8)
-        // `"tool_call." + phase` is written whole as its three phases.
-        let written = Set(router.matches(of: /"type":\s*"([a-z_.]+)"/).map { String($0.output.1) })
+        // `"tool_call." + phase` is written whole as each phase `tool_call_state.go` declares.
+        let phases = try String(
+            contentsOf: repo.appendingPathComponent("acceleration/internal/session/tool_call_state.go"), encoding: .utf8
+        ).matches(of: /ToolCallPhase = "([a-z_]+)"/).map { "tool_call.\($0.output.1)" }
+        let written = Set(router.matches(of: /"type":\s*"([A-Za-z0-9_.]+)"/).map { String($0.output.1) })
             .subtracting(["tool_call."])
-            .union(["tool_call.started", "tool_call.progress", "tool_call.finished"])
+            .union(phases)
         let named: [AgentEvent.Kind] = [
             .joined, .participantJoined, .participantLeft, .hearing, .heard, .decision, .responding,
             .responseDelta, .reasoningDelta, .uiDelta, .uiCompleted, .responded, .spoke, .turn,
@@ -40,10 +44,9 @@ import Testing
         ]
 
         #expect(written.count > 40, "frameOf was not read: \(written.sorted())")
+        #expect(phases.count == 3, "tool_call_state.go's phases were not read: \(phases)")
         let unnamed = written.subtracting(named.map(\.rawValue))
         #expect(unnamed.isEmpty, "the router writes frames AgentEvent.Kind does not name: \(unnamed.sorted())")
-        let gone = Set(named.map(\.rawValue)).subtracting(written)
-        #expect(gone.isEmpty, "AgentEvent.Kind names frames the router no longer writes: \(gone.sorted())")
     }
 
     @Test func anEventWithoutATypeIsRefused() {

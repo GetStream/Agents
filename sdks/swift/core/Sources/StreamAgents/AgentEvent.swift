@@ -87,8 +87,7 @@ public struct AgentEvent: Sendable, Hashable {
         /// One of the agent's utterances started being heard on the call. It comes before its
         /// `spoke`.
         public static let speaking = Kind(rawValue: "speaking")
-        /// A guardrail refused the turn, saying why in `reason`. The turn still reports
-        /// `responding` and `responded`.
+        /// A guardrail refused the turn, saying why in `reason`.
         public static let blocked = Kind(rawValue: "blocked")
         /// One attempt at a provider: what for, which model, and how long it took.
         public static let modelCall = Kind(rawValue: "model_call")
@@ -107,8 +106,8 @@ public struct AgentEvent: Sendable, Hashable {
         public static let commandAccepted = Kind(rawValue: "command_accepted")
         /// A command an `interrupt` naming its request stopped, with its last receipt.
         public static let commandStopped = Kind(rawValue: "command_stopped")
-        /// The first frame of a socket opened to resume where another left off: the `cursor` it
-        /// carries on from, and `complete`, false when some frames since were no longer kept.
+        /// The first frame of a socket opened with `resumable=true`: the `cursor` it carries on
+        /// from, and `complete`, false when some frames after it were no longer kept.
         public static let resumed = Kind(rawValue: "resumed")
     }
 
