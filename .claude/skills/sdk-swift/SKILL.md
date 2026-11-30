@@ -287,8 +287,8 @@ let turn = try await session.responses.create("Where is order 1042?")
 `sessions.create` returns once the session's socket is open, so the tools in its options are
 answered from the first turn, as in JS. `watch = false` opens it with no socket. `agents.chat`
 and `agents.voice` open as it does, the one held in writing and the other a `VoiceSession`, the
-same as `VoiceSession.start`, which takes `SessionOptions` too. `attach(sessionID:)` returns
-once the socket is open too, and throws if it cannot; `attach(sessionID:start: false)` returns
+same as `VoiceSession.start`, which takes `SessionOptions` too. `sessions.attach(_:)` returns
+once the socket is open too, and throws if it cannot; `sessions.attach(_:start: false)` returns
 before, since watching an ended conversation waits seconds while the router carries it on, and
 a screen shows the conversation's channel meanwhile (`swift_assistant`'s `AgentChat`).
 
