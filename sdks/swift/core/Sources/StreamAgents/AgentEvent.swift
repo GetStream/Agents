@@ -261,8 +261,11 @@ extension AgentEvent {
     /// event is not one. The old grant keeps working until the step-up succeeds, and the same
     /// call works afterwards in the same session.
     ///
-    /// An app cannot finish the step-up yet: `launchURL` takes `handoffToken` only from a page
-    /// on the dashboard's origin, as for a `connector_authorization` attachment.
+    /// The person grants it as they sign in to a connector: in a session opened with a
+    /// `SessionOptions.returnURL` in the app's own scheme, open `authorizationURL` in a web
+    /// authentication sheet whose callback is that scheme, and the router carries the consent
+    /// back to the app. A session opened without one sends it back to the dashboard, which a
+    /// phone cannot open.
     public var connectorScopeRequired: ConnectorScopeRequired? {
         guard kind == .connectorScopeRequired else { return nil }
         return ConnectorScopeRequired(
@@ -288,6 +291,15 @@ extension AgentEvent {
         public let launchURL: String
         public let handoffToken: String
         public let expiresAt: Date?
+
+        /// What an app opens to grant it: `launchURL` with `handoffToken` in its fragment, which
+        /// no server and no Referer sees. Nil when the router sent no launch page.
+        public var authorizationURL: URL? {
+            guard !launchURL.isEmpty, !handoffToken.isEmpty,
+                let token = handoffToken.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed)
+            else { return nil }
+            return URL(string: "\(launchURL)#handoff_token=\(token)")
+        }
     }
 }
 

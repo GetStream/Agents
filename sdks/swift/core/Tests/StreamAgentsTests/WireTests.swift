@@ -172,6 +172,24 @@ import Testing
         #expect(asked.expiresAt == Date(timeIntervalSince1970: 1_791_374_400))
     }
 
+    /// An app finishes a step-up the way the router's launch page takes a native app's handoff:
+    /// `launch_url#handoff_token=<handoff_token>`, the token never in the query.
+    @Test func aStepUpIsOpenedWithItsHandoffInTheFragment() throws {
+        func stepUp(launch: String, token: String) throws -> AgentEvent.ConnectorScopeRequired? {
+            let frame = #"{"type":"connector_scope_required","name":"crm","connector_id":"custom_crm","connection_id":"conn-1","scopes":[],"authorization_id":"attempt-1","launch_url":"\#(launch)","handoff_token":"\#(token)","expires_at":"2026-10-07T12:00:00Z"}"#
+            return try JSONDecoder().decode(AgentEvent.self, from: Data(frame.utf8)).connectorScopeRequired
+        }
+        let launch = "https://router.example/v1/agents/connectors/oauth/launch/attempt-1"
+        let token = "q5Xn0dZJb9C2_4bKzWm-Y1t3o8pLr6vHs7aEeUiFgQw"
+
+        let url = try #require(try stepUp(launch: launch, token: token)?.authorizationURL)
+
+        #expect(url.absoluteString == "\(launch)#handoff_token=\(token)")
+        #expect(url.query == nil)
+        #expect(try stepUp(launch: "", token: token)?.authorizationURL == nil)
+        #expect(try stepUp(launch: launch, token: "")?.authorizationURL == nil)
+    }
+
     @Test func anotherKindIsNotAStepUp() throws {
         let event = try JSONDecoder().decode(
             AgentEvent.self, from: Data(#"{"type":"tool_ran","tool":"lookup_order"}"#.utf8))
