@@ -141,7 +141,8 @@ void main() {
 
     setUp(() async {
       router = await _Router.start();
-      agents = StreamAgents(url: router.url, customerId: 'acme', userId: 'ada');
+      agents = StreamAgents(url: router.url, customerId: 'acme')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
       client = stream.StreamChatClient('stream-key');
       session = await agents.attach('s1');
     });

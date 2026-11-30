@@ -11,7 +11,8 @@ import 'fake_router.dart';
 /// a test says arrives in it is all it holds.
 class FakeSessions extends AgentSessions {
   FakeSessions._(this._router)
-    : _agents = StreamAgents(url: _router.url, customerId: 'acme', userId: 'ada');
+    : _agents = StreamAgents(url: _router.url, customerId: 'acme')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
 
   static Future<FakeSessions> onRouter() async => FakeSessions._(await FakeRouter.start());
 

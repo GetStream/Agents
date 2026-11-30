@@ -27,12 +27,7 @@ class AgentSessions {
       ? Assistant.agents.attach(sessionId, tools: Assistant.tools)
       : Assistant.agents
             .agent(Assistant.agentName)
-            .chat(
-              SessionOptions(
-                tools: Assistant.tools,
-                returnUrl: Assistant.returnUrl,
-              ),
-            );
+            .chat(SessionOptions(tools: Assistant.tools, returnUrl: Assistant.returnUrl));
 
   /// The channel [session] is kept in, watched with its latest [pageSize] messages.
   Future<stream.Channel> channel(AgentSession session, {required int pageSize}) async {

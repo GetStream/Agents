@@ -62,15 +62,24 @@ installs a process-wide instance and collides with a host that has its own.
 
 ## Stream is set up once
 
-The key, `userId` and token are the one identity for the router, Stream Chat and Stream Video.
-`Backend` fetches the token single-flighted once and reuses it across router requests, socket
-handshakes and Stream clients, refreshing only on an HTTP 401 (with a single retry) or
-`streamCredentials(refresh: true)`. `Backend.shared(kind, open:, disconnect:)` holds one client
-per `kind:apiKey:userId`: sessions asking at once share one opening, one that failed to open is
-opened again, and `withUser` keeps the registry so another user gets their own. `Backend.give`
-holds the app's own client, which `StreamAgents.disconnect()` never touches; it closes only what
-`shared` built. Beside a `customerId` the key is Stream's alone and the router is reached by
-customer id.
+The key, and the user and token `setUser` is given, are the one identity for the router, Stream
+Chat and Stream Video. The client is built without a user, as in Swift and Kotlin:
+`setUser(StreamUser(id:, name:, image:), token:)` names one, `setGuest(guest)` acts as a guest
+(Dart has no overloading, so not a `setUser` taking a guest), and `clearUser()` (or
+`forgetGuest`, which also clears the store) signs out. `StreamUser` is not `User`, which
+`stream_chat` and `stream_video` both export. An empty id is an `ArgumentError`.
+
+`Backend` mirrors Kotlin's: one `_identity` (user and token provider) replaced whole by `setUser`
+and cleared by `clearUser`, a token fetched single-flighted once and reused across router
+requests, socket handshakes and Stream clients, refreshing only on an HTTP 401 (with a single
+retry) or `streamCredentials(refresh: true)`. Setting or clearing the user drops the token held,
+and a fetch started for the previous user is never kept. `Backend.shared(kind, open:,
+disconnect:)` holds one built client per `kind:apiKey:user.id`: sessions asking at once share one
+opening, which starts at once so it opens as the user it is kept under, and one that failed to
+open is opened again. Built clients stay connected across `setUser` and `clearUser` until
+`StreamAgents.disconnect()`. `Backend.give` holds the app's own client by kind, kept whoever
+signs in, which `disconnect()` never touches. Beside a `customerId` the key is Stream's alone
+and the router is reached by customer id.
 
 `shared`, `give`, `headers`, `requestUri`, `disconnectStream` and `anonymous` are `@internal`, as
 are the constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`: an app
@@ -83,7 +92,11 @@ beside the exported `SessionSocket`, for a caller following a session itself.
 - `rtc`: `agents.useVideo(client)` and `VoiceSession.join()`, which joins the
   session's `callType:callId`. Leaving disposes nothing.
 - Dart has no overloading, hence `useChat` and `useVideo` rather than Kotlin's `use`. A
-  client for another user, or a missing key, user or token, is an `ArgumentError`.
+  missing key or user is an `ArgumentError`, and so is a client connected as somebody other
+  than the user set, refused by `session.chat()` and `VoiceSession.join()` rather than at
+  hand-over, since the user can change after it.
+- Chat connects `stream.User(id, name, image)` and video `User.regular(userId, name, image)`,
+  so both show the user's name and picture.
 
 ## State
 
@@ -160,13 +173,15 @@ headers or body.
 
 ```dart
 final agents = StreamAgents(url: url, customerId: 'acme');
+agents.setUser(const StreamUser(id: 'ada', name: 'Ada'), token: tokenProvider);
 final session = await agents.agent('support').sessions.create();
 ```
 
-The constructor does no I/O. Advanced forms take an options value (`SessionOptions`,
+The constructor does no I/O and takes no user: one client lives as long as the app, and the
+user changes on it, never by building a copy. Advanced forms take an options value (`SessionOptions`,
 `ForkOptions`, `ScheduledTaskQuery`), not thirty named parameters.
 
-Names chosen to not collide with what a Flutter app imports: `SearchRouter` (not `Router`),
+Names chosen to not collide with what a Flutter app imports: `StreamUser` (not `User`), `SearchRouter` (not `Router`),
 `AgentImage` (not `ImageSource`), commands suffixed `Command`. Stream Chat also exports a
 `Command`; a host importing both hides one.
 

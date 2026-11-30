@@ -2,6 +2,16 @@
 
 🔄 Changed
 
+- The user is set on the client rather than built into it. `StreamAgents(...)` and `Backend(...)`
+  take no `userId` or `token`: build the client once, then `setUser(StreamUser(id:, name:,
+  image:), token:)` names the user, `setGuest(guest)` acts as a guest and `clearUser()` signs
+  out. `withUser` and `withGuest` are removed. `StreamCredentials.userId` is now `user.id`, and
+  `Backend.userId` is `backend.user?.id`.
+- `forgetGuest` also clears the user, so signing a guest out is one call.
+- `useChat` and `useVideo` keep the app's client whoever `setUser` names next. A client connected
+  as somebody other than the user set is refused by `session.chat()` and `VoiceSession.join()`
+  rather than when it is handed over.
+
 - `AgentSession.rewind` is removed: call `session.responses.rewind`. `AgentSession.interim` and
   `ResponseItem.sessionId` are removed too; items are read through `session.responses`, which
   names the session.
@@ -18,6 +28,8 @@
 
 ✅ Added
 
+- `StreamUser` - the user's id, name and image. Stream Chat and Stream Video show the name and
+  picture.
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go
   through `responses.create`, and `say`, `interrupt`, `events` and `addTools` throw a
   `StateError` saying so.
