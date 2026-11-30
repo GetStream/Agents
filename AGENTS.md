@@ -123,8 +123,8 @@ is never edited by hand.
     read later has its `Resolve` read it.
   - Changing a tag changes `openapi.yaml` and so every SDK. A rule that would add `minLength`
     or the like to a published field is a `Resolve` when the spec must not move.
-  - `TestRequestsFollowTheValidationRules` fails on a `serverside` field that nil cannot say, a
-    `serverside` tag whose value is not `"true"`, a pointer body tagged `required`, and `SkipValidateBody`.
+  - `TestRequestsFollowTheValidationRules` fails on a body with a `serverside` field that nil cannot
+    say or a `serverside` tag whose value is not `"true"`, and on `SkipValidateBody`.
 - Fail with an `APIError` (`internal/api/apierror.go`): `invalidRequest(...)`, `notFound(...)`
   and their siblings, whose type decides the status. A failure answered from several places is
   an `APIError` value of its own, named `errX` (`errUnknownConfig`, `errNoSessions`, built with

@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"reflect"
 	"slices"
 	"strconv"
 
@@ -43,16 +42,9 @@ func (a *API) UseValidator(validators ...ValidateFunc) {
 	a.validators = append(a.validators, validators...)
 }
 
-// InputType is the key of an operation's Metadata that holds the type of its request.
-const InputType = "inputType"
-
 // RegisterOperation registers handler on api. The validators run in order before it, and the
 // first error is the answer.
 func RegisterOperation[Input, Output any](api huma.API, operation huma.Operation, validators []ValidateFunc, handler func(context.Context, *Input) (*Output, error)) {
-	if operation.Metadata == nil {
-		operation.Metadata = map[string]any{}
-	}
-	operation.Metadata[InputType] = reflect.TypeFor[Input]()
 	huma.Register(api, operation, func(ctx context.Context, input *Input) (*Output, error) {
 		for _, validate := range validators {
 			if err := validate(ctx, input); err != nil {

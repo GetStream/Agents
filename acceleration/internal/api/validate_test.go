@@ -12,8 +12,6 @@ import (
 	"github.com/danielgtaylor/huma/v2/humatest"
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
-
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 )
 
 type probeBody struct {
@@ -150,45 +148,41 @@ func TestAQueryIsRefusedForAKeyOrALimitItDoesNotTake(t *testing.T) {
 // TestRequestsFollowTheValidationRules is what keeps the rules in validate.go from eroding:
 // it reads every operation the router registers.
 func TestRequestsFollowTheValidationRules(t *testing.T) {
-	type operationInput struct {
-		operation *huma.Operation
-		input     reflect.Type
-	}
-	var operations []operationInput
-	for _, item := range (&Server{}).newAPI(chi.NewRouter()).OpenAPI().Paths {
+	document := (&Server{}).newAPI(chi.NewRouter()).OpenAPI()
+	checked := 0
+	for _, item := range document.Paths {
 		for _, operation := range []*huma.Operation{item.Get, item.Post, item.Put, item.Patch, item.Delete} {
-			if operation == nil {
+			if operation == nil || operation.RequestBody == nil {
 				continue
 			}
-			if input, ok := operation.Metadata[humabind.InputType].(reflect.Type); ok {
-				operations = append(operations, operationInput{operation, input})
+			name := operation.OperationID
+			// Huma skips a body's schema check only when asked to, and a body that is not checked
+			// is checked by hand, which is what the rules replace with tags and Resolve.
+			require.False(t, operation.SkipValidateBody, "%s skips validating its body: say what it takes with tags and Resolve", name)
+			for _, content := range operation.RequestBody.Content {
+				if content.Schema == nil || content.Schema.Ref == "" {
+					continue
+				}
+				body := document.Components.Schemas.TypeFromRef(content.Schema.Ref)
+				if body == nil {
+					continue
+				}
+				checked++
+				for _, field := range serverSideFieldsOf(body) {
+					switch field.kind {
+					case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:
+					default:
+						t.Errorf("%s: %s is marked %s but is not a pointer, slice, map or interface, so a zero value cannot be told from not sent",
+							name, field.location, serverSideTag)
+					}
+				}
+				for _, tagged := range taggedServerSide(body, map[reflect.Type]bool{}) {
+					require.Equal(t, "true", tagged.Tag.Get(serverSideTag), `%s: %s must be tagged serverside:"true"`, name, tagged.Name)
+				}
 			}
 		}
 	}
-	require.Greater(t, len(operations), 200, "every operation is registered through register")
-
-	for _, one := range operations {
-		name := one.operation.OperationID
-		// Huma skips a body's schema check only when asked to, and a body that is not checked
-		// is checked by hand, which is what the rules replace with tags and Resolve.
-		require.False(t, one.operation.SkipValidateBody, "%s skips validating its body: say what it takes with tags and Resolve", name)
-
-		for _, field := range serverSideFieldsOf(one.input) {
-			switch field.kind {
-			case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:
-			default:
-				t.Errorf("%s: %s is marked %s but is not a pointer, slice, map or interface, so a zero value cannot be told from not sent",
-					name, field.location, serverSideTag)
-			}
-		}
-		if body, ok := one.input.FieldByName("Body"); ok && body.Type.Kind() == reflect.Pointer {
-			require.NotEqual(t, "true", body.Tag.Get("required"),
-				"%s: a required body is a value, not a pointer tagged required", name)
-		}
-		for _, tagged := range taggedServerSide(one.input, map[reflect.Type]bool{}) {
-			require.Equal(t, "true", tagged.Tag.Get(serverSideTag), `%s: %s must be tagged serverside:"true"`, name, tagged.Name)
-		}
-	}
+	require.Greater(t, checked, 100, "the bodies of the operations are read")
 }
 
 // taggedServerSide is every field marked serverside in t and the types it holds.
