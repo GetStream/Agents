@@ -27,6 +27,7 @@ private const val ITEM_PAGE = 200
  */
 public class Responses internal constructor(
     private val backend: Backend,
+    /** The session whose turns these are. */
     public val sessionId: String,
     /** Shows what was asked in a live transcript, before the router has started on it. */
     private val asked: (String) -> Unit = {},
