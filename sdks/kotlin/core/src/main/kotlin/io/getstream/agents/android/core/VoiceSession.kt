@@ -13,9 +13,15 @@ import io.getstream.video.android.core.permission.android.StreamPermissionCheck
 import io.getstream.video.android.core.socket.common.token.TokenProvider
 import io.getstream.video.android.model.User
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 private const val KIND = "video"
 
@@ -69,6 +75,12 @@ public class VoiceSession private constructor(
     @Volatile private var phase = CallPhase()
     private val lock = Any()
 
+    /** Where [following] runs, for as long as the call is joined. */
+    private val watch = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** Follows [session] while the call is joined, to hang up when it ends. Set under [lock]. */
+    private var following: Job? = null
+
     /** The Stream call this device is on, once it has joined. */
     public val call: StateFlow<Call?> = joined.asStateFlow()
 
@@ -78,7 +90,12 @@ public class VoiceSession private constructor(
     /** Whether this device's camera is on. */
     public val isCameraEnabled: StateFlow<Boolean> = cameraOn.asStateFlow()
 
-    /** Why joining failed, or null. Set rather than thrown, since joining runs in an effect. */
+    /**
+     * Why joining failed, or why the session stopped under the joined call, or null. Set rather
+     * than thrown, since joining runs in an effect. A session that ended normally while the call
+     * was joined leaves the call and says so here; one whose socket dropped keeps the call, since
+     * the agent may still be on it, and its failure shows here.
+     */
     public val failure: StateFlow<Throwable?> = stoppedBy.asStateFlow()
 
     /**
@@ -157,6 +174,7 @@ public class VoiceSession private constructor(
                 stoppedBy.value = null
                 joined.value = call
                 joining = null
+                following = watch.launch { hangUpWhenEnded() }
             }
         } catch (e: CancellationException) {
             throw e
@@ -240,11 +258,38 @@ public class VoiceSession private constructor(
         session.cameraFrames = null
     }
 
-    private suspend fun leaveCall(closeSession: Boolean) {
+    /**
+     * Waits for [session] to stop being live under the joined call. Ended normally, such as
+     * closed from another screen or ended by the agent, the conversation is over and so is the
+     * call: it is left, and [failure] says why. A socket that dropped is not proof of that, since
+     * the router may still hold the call with the agent on it, so the call is kept and only the
+     * failure is shown.
+     */
+    private suspend fun hangUpWhenEnded() {
+        session.conversation.first { it.state == Conversation.State.Ended }
+        val dropped = session.failure.value
+        if (dropped != null) {
+            stoppedBy.value = dropped
+            return
+        }
+        leaveCall(
+            closeSession = false,
+            because = AgentsException.Configuration(
+                "this session has ended; start or attach a voice session again",
+            ),
+        )
+    }
+
+    private suspend fun leaveCall(closeSession: Boolean, because: Throwable? = null) {
         val call = synchronized(lock) {
+            // A leave of its own is not the session ending under the call. Cancelling it from
+            // inside itself is harmless: nothing below waits once it has the call.
+            following?.cancel()
+            following = null
             phase = phase.leave()
             stopLooking()
             cameraOn.value = false
+            because?.let { stoppedBy.value = it }
             joined.value.also { joined.value = null }
         }
         call?.leave()
