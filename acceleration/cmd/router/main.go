@@ -629,7 +629,7 @@ func newAuthenticator(ctx context.Context, settings config.Config, configs *stor
 		return nil, fmt.Errorf("auth.mode=%s has no authenticator in this binary: a deployment "+
 			"answering for itself embeds the module and passes api.WithAuthenticator", auth.Custom)
 	case auth.JWT:
-		return auth.NewJWT(settings.Auth.PublicKey)
+		return auth.NewJWT(settings.Auth.PublicKey, settings.Auth.PublicKeyPrevious)
 	}
 
 	if configs == nil {

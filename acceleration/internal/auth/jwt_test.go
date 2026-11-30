@@ -304,3 +304,67 @@ func (s *JWTSuite) TestNoVerifyParsesClaimsWithoutCheckingSignature() {
 	s.Equal("user-1", principal.UserID)
 	s.Equal(KindAuthenticated, principal.Kind)
 }
+
+func (s *JWTSuite) TestKeyRotationAcceptsCurrentAndPreviousPublicKey() {
+	prevPub, prevPriv, err := ed25519.GenerateKey(rand.Reader)
+	s.Require().NoError(err)
+	prevDER, err := x509.MarshalPKIXPublicKey(prevPub)
+	s.Require().NoError(err)
+	prevPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: prevDER}))
+
+	authenticator, err := NewJWT(s.publicKeyPEM, prevPEM)
+	s.Require().NoError(err)
+
+	r := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+	r.Header.Set("Authorization", "Bearer "+s.sign(prevPriv, s.validClaims()))
+
+	principal, err := authenticator.Authenticate(s.T().Context(), r)
+	s.Require().NoError(err)
+	s.Equal("app-1", principal.AppID)
+}
+
+func (s *JWTSuite) TestUsageCategoriesAndTeamAreReadFromClaims() {
+	claims := s.validClaims()
+	claims.UsageCategories = []string{"support", "voice"}
+	claims.Team = "sales"
+
+	r := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+	r.Header.Set("Authorization", "Bearer "+s.sign(s.privateKey, claims))
+
+	principal, err := s.auth.Authenticate(s.T().Context(), r)
+	s.Require().NoError(err)
+	s.Equal([]string{"support", "team:sales", "voice"}, principal.UsageCategories)
+}
+
+func (s *JWTSuite) TestReservedTeamPrefixInUsageCategoriesIsRefused() {
+	claims := s.validClaims()
+	claims.UsageCategories = []string{"team:sales"}
+
+	r := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+	r.Header.Set("Authorization", "Bearer "+s.sign(s.privateKey, claims))
+
+	_, err := s.auth.Authenticate(s.T().Context(), r)
+	s.Require().ErrorIs(err, ErrInvalidUsageCategories)
+}
+
+func (s *JWTSuite) TestGuestAndAnonymousAuthTypesMapToKind() {
+	guestClaims := s.validClaims()
+	guestClaims.AuthType = string(KindGuest)
+	r := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+	r.Header.Set("Authorization", "Bearer "+s.sign(s.privateKey, guestClaims))
+
+	principal, err := s.auth.Authenticate(s.T().Context(), r)
+	s.Require().NoError(err)
+	s.Equal(KindGuest, principal.Kind)
+	s.False(principal.ServerSide)
+
+	anonClaims := s.validClaims()
+	anonClaims.AuthType = AuthTypeAnonymous
+	r2 := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+	r2.Header.Set("Authorization", "Bearer "+s.sign(s.privateKey, anonClaims))
+
+	principal, err = s.auth.Authenticate(s.T().Context(), r2)
+	s.Require().NoError(err)
+	s.Equal(KindAnonymous, principal.Kind)
+	s.False(principal.ServerSide)
+}

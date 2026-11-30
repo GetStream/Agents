@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
 // JWTClaims is the payload signed with Ed25519 (EdDSA) and sent to the router.
@@ -20,10 +22,12 @@ import (
 // customer_id and app_id directly and signature verification is skipped.
 type JWTClaims struct {
 	jwt.RegisteredClaims
-	CustomerID string `json:"customer_id,omitempty"`
-	AppID      string `json:"app_id,omitempty"`
-	UserID     string `json:"user_id,omitempty"`
-	AuthType   string `json:"auth_type,omitempty"`
+	CustomerID      string   `json:"customer_id,omitempty"`
+	AppID           string   `json:"app_id,omitempty"`
+	UserID          string   `json:"user_id,omitempty"`
+	AuthType        string   `json:"auth_type,omitempty"`
+	UsageCategories []string `json:"usage_categories,omitempty"`
+	Team            string   `json:"team,omitempty"`
 }
 
 // PublicKeyApp is the tenant and Ed25519 public key an api_key resolves to.
@@ -54,14 +58,24 @@ func ParseEd25519PublicKey(publicKeyPEM string) (ed25519.PublicKey, error) {
 	return key, nil
 }
 
-// NewJWT verifies gateway-signed EdDSA JWTs against a single Ed25519 public key
-// (proxied mode).
-func NewJWT(publicKeyPEM string) (Authenticator, error) {
-	key, err := ParseEd25519PublicKey(publicKeyPEM)
-	if err != nil {
-		return nil, err
+// NewJWT verifies gateway-signed EdDSA JWTs against one or more PEM-encoded
+// Ed25519 public keys (current, plus an optional previous key during rotation).
+func NewJWT(publicKeyPEMs ...string) (Authenticator, error) {
+	var keys []ed25519.PublicKey
+	for _, raw := range publicKeyPEMs {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		key, err := ParseEd25519PublicKey(raw)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
 	}
-	return jwtAuth{publicKey: key}, nil
+	if len(keys) == 0 {
+		return nil, errors.New("auth: jwt public key is required")
+	}
+	return jwtAuth{publicKeys: keys}, nil
 }
 
 // NewJWTWithLookup verifies EdDSA JWTs against the Ed25519 public key resolved
@@ -80,9 +94,9 @@ func NewJWTNoVerify() Authenticator {
 }
 
 type jwtAuth struct {
-	publicKey ed25519.PublicKey
-	lookup    PublicKeyLookup
-	noVerify  bool
+	publicKeys []ed25519.PublicKey
+	lookup     PublicKeyLookup
+	noVerify   bool
 }
 
 func (j jwtAuth) Authenticate(ctx context.Context, r *http.Request) (Principal, error) {
@@ -100,7 +114,7 @@ func (j jwtAuth) Authenticate(ctx context.Context, r *http.Request) (Principal, 
 		return principalFromClaims(claims.CustomerID, claims.AppID, apiKey, claims)
 	}
 
-	key := j.publicKey
+	keys := j.publicKeys
 	var customerID, appID string
 	if j.lookup != nil {
 		if apiKey == "" {
@@ -113,18 +127,12 @@ func (j jwtAuth) Authenticate(ctx context.Context, r *http.Request) (Principal, 
 		if len(app.PublicKey) != ed25519.PublicKeySize {
 			return Principal{}, ErrUnauthenticated
 		}
-		key = app.PublicKey
+		keys = []ed25519.PublicKey{app.PublicKey}
 		customerID = app.OrganizationID
 		appID = app.AppID
 	}
 
-	var claims JWTClaims
-	_, err := jwt.ParseWithClaims(raw, &claims,
-		func(*jwt.Token) (any, error) { return key, nil },
-		// Pin EdDSA so a token cannot downgrade to "none" or confuse the public key as an HMAC secret.
-		jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
-		jwt.WithExpirationRequired(),
-	)
+	claims, err := verifyEdDSA(raw, keys)
 	if err != nil {
 		return Principal{}, ErrUnauthenticated
 	}
@@ -136,6 +144,22 @@ func (j jwtAuth) Authenticate(ctx context.Context, r *http.Request) (Principal, 
 	return principalFromClaims(customerID, appID, apiKey, claims)
 }
 
+func verifyEdDSA(raw string, keys []ed25519.PublicKey) (JWTClaims, error) {
+	for _, key := range keys {
+		var claims JWTClaims
+		_, err := jwt.ParseWithClaims(raw, &claims,
+			func(*jwt.Token) (any, error) { return key, nil },
+			// Pin EdDSA so a token cannot downgrade to "none" or confuse the public key as an HMAC secret.
+			jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
+			jwt.WithExpirationRequired(),
+		)
+		if err == nil {
+			return claims, nil
+		}
+	}
+	return JWTClaims{}, ErrUnauthenticated
+}
+
 func principalFromClaims(customerID, appID, apiKey string, claims JWTClaims) (Principal, error) {
 	customerID = strings.TrimSpace(customerID)
 	appID = strings.TrimSpace(appID)
@@ -143,25 +167,52 @@ func principalFromClaims(customerID, appID, apiKey string, claims JWTClaims) (Pr
 		return Principal{}, ErrUnauthenticated
 	}
 
+	categories, err := jwtCategories(claims)
+	if err != nil {
+		return Principal{}, err
+	}
+
 	userID := strings.TrimSpace(claims.UserID)
-	serverSide := strings.EqualFold(strings.TrimSpace(claims.AuthType), AuthTypeServer)
+	authType := strings.TrimSpace(claims.AuthType)
 
 	kind := KindAuthenticated
+	serverSide := false
 	switch {
-	case serverSide:
+	case strings.EqualFold(authType, AuthTypeServer):
 		kind = KindServer
-	case userID == "":
+		serverSide = true
+	case strings.EqualFold(authType, AuthTypeAnonymous), userID == "":
 		kind = KindAnonymous
+	case strings.EqualFold(authType, string(KindGuest)):
+		kind = KindGuest
 	}
 
 	return Principal{
-		OrganizationID: customerID,
-		AppID:          appID,
-		UserID:         userID,
-		Kind:           kind,
-		ServerSide:     serverSide,
-		APIKey:         apiKey,
+		OrganizationID:  customerID,
+		AppID:           appID,
+		UserID:          userID,
+		Kind:            kind,
+		ServerSide:      serverSide,
+		APIKey:          apiKey,
+		UsageCategories: categories,
 	}, nil
+}
+
+func jwtCategories(claims JWTClaims) ([]string, error) {
+	var categories []string
+	for _, category := range claims.UsageCategories {
+		if _, isTeam := usage.TeamOf(category); isTeam {
+			return nil, fmt.Errorf("%w: %s is reserved, use the team claim", ErrInvalidUsageCategories, usage.TeamPrefix)
+		}
+		categories = append(categories, category)
+	}
+	if claims.Team != "" {
+		if strings.Contains(claims.Team, ":") {
+			return nil, fmt.Errorf("%w: the team claim is one name of 1 to %d letters, digits, _ . and -", ErrInvalidUsageCategories, usage.MaxTeamLength)
+		}
+		categories = append(categories, usage.TeamPrefix+claims.Team)
+	}
+	return checkedCategories(categories)
 }
 
 // jwtToken extracts the bearer token from Authorization for HTTP requests or

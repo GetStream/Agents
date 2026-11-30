@@ -54,6 +54,11 @@ const pongWait = 90 * time.Second
 // for the access line.
 func newUpgrader(mode auth.Mode) websocket.Upgrader {
 	return websocket.Upgrader{
+		// Browser WebSockets pass the JWT via `Sec-WebSocket-Protocol: bearer, <jwt>`.
+		// RFC 6455 requires the server to echo one of the client's offered subprotocols
+		// on 101 or browsers abort the handshake; selecting "bearer" satisfies the browser
+		// without echoing the JWT itself back into response headers or proxy logs.
+		Subprotocols: []string{"bearer"},
 		CheckOrigin: func(r *http.Request) bool {
 			origin := r.Header.Get("Origin")
 			return origin == "" || originAllowed(mode, origin)

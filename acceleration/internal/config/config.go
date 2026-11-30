@@ -390,6 +390,8 @@ type Auth struct {
 	Mode string `koanf:"mode"`
 	// PublicKey is the gateway's PEM-encoded Ed25519 public key used to verify JWTs in jwt mode.
 	PublicKey string `koanf:"public_key"`
+	// PublicKeyPrevious is the previous Ed25519 public key accepted during rotation.
+	PublicKeyPrevious string `koanf:"public_key_previous"`
 	// KMSKey names the KMS key that unwraps each ROUTER_AUTH_KEK_V<n>_WRAPPED at startup, so
 	// the keyring itself is in no variable. Empty reads only the plain keys.
 	KMSKey string `koanf:"kms_key"`
@@ -739,6 +741,7 @@ var variables = map[string]string{
 	"shutdown.drain":             "ROUTER_SHUTDOWN_DRAIN",
 	"auth.mode":                  "ROUTER_AUTH_MODE",
 	"auth.public_key":            "ROUTER_AUTH_PUBLIC_KEY",
+	"auth.public_key_previous":   "ROUTER_AUTH_PUBLIC_KEY_PREVIOUS",
 	"auth.kms_key":               "ROUTER_AUTH_KMS_KEY",
 	"auth.app_keys_kms_key":      "ROUTER_AUTH_APP_KEYS_KMS_KEY",
 	"auth.app_keys_seal":         "ROUTER_AUTH_APP_KEYS_SEAL",
@@ -1628,6 +1631,7 @@ func (c Config) export() error {
 		"shutdown.drain":                c.Shutdown.Drain.String(),
 		"auth.mode":                     c.Auth.Mode,
 		"auth.public_key":               c.Auth.PublicKey,
+		"auth.public_key_previous":      c.Auth.PublicKeyPrevious,
 		"auth.kms_key":                  c.Auth.KMSKey,
 		"auth.app_keys_kms_key":         c.Auth.AppKeysKMSKey,
 		"auth.app_keys_seal":            fmt.Sprint(c.Auth.AppKeysSeal),
