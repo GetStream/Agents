@@ -1,4 +1,5 @@
 import Foundation
+import StreamChat
 import StreamCore
 
 /// The one identity Stream's own SDKs connect with: the app's key, the user `setUser` named
@@ -10,11 +11,36 @@ public struct StreamCredentials: Sendable, Hashable {
     public let token: String
 }
 
-/// Hands over a token for the user, and a fresh one when asked again.
-///
-/// A provider rather than a string, because a token expires and an hour-long conversation
-/// should not end when it does. It is asked once, then again after a 401.
-public typealias TokenProvider = @Sendable () async throws -> String
+/// How the SDK itself asks for a token, whatever the app handed `setUser`: once, then again
+/// after a 401.
+typealias FetchToken = @Sendable () async throws -> String
+
+/// The one answer a completion-style token provider gives. Released unanswered, it fails the
+/// fetch, so a provider that returned without calling its completion, such as one whose `self`
+/// was gone, does not leave the token being fetched forever.
+private final class TokenAnswer: Sendable {
+    private let waiting: AllocatedUnfairLock<CheckedContinuation<String, any Error>?>
+
+    init(_ continuation: CheckedContinuation<String, any Error>) {
+        waiting = AllocatedUnfairLock(continuation)
+    }
+
+    func resume(with result: Result<String, any Error>) {
+        take()?.resume(with: result)
+    }
+
+    deinit {
+        take()?.resume(
+            throwing: AgentsError.configuration("the token provider let go of its completion without calling it"))
+    }
+
+    private func take() -> CheckedContinuation<String, any Error>? {
+        waiting.withLock { held in
+            defer { held = nil }
+            return held
+        }
+    }
+}
 
 /// Where the router is and who is asking.
 ///
@@ -87,23 +113,42 @@ public struct Backend: Sendable {
 
     /// Says who this device is acting for, and how to prove it.
     ///
+    /// `token` is Stream Chat's `TokenProvider`, so the closure an app hands `ChatClient`'s
+    /// `connectUser` works here too, called on the main queue as Stream Chat calls it. It is
+    /// asked once, then again after a 401, because a token expires and an hour-long conversation
+    /// should not end when it does. An answer after the first is ignored; a completion let go of
+    /// without being called fails the request. One kept and never called holds every request
+    /// until the next `setUser`.
+    ///
     /// On a local router the token is not read, and the user id is what names the end user.
     /// Another user than the one set disconnects the Stream Chat and Video clients built for the
     /// last one; the same user with a new token keeps them.
     public func setUser(_ user: User, token: @escaping TokenProvider) {
-        identity.set(user, token: token)
+        identity.set(user, token: { try await Self.ask(token) })
     }
 
     /// Says who this device is acting for, with a token that will not be refreshed.
     public func setUser(_ user: User, token: String) {
-        setUser(user, token: { token })
+        identity.set(user, token: { token })
     }
 
     /// Acts as a guest from here on. A guest from `guestUser(store:)` is renewed through that
     /// store once the router refuses their token, which expires a day after it was minted; one
     /// from anywhere else keeps the token it came with.
     public func setUser(_ guest: Guest) {
-        setUser(User(id: guest.id, name: guest.name.isEmpty ? nil : guest.name), token: token(for: guest))
+        identity.set(User(id: guest.id, name: guest.name.isEmpty ? nil : guest.name), token: token(for: guest))
+    }
+
+    /// One token from a provider that answers through a completion, asked on the main queue as
+    /// Stream Chat asks it. The first answer is the one heard, and a completion the provider lets
+    /// go of without calling fails the request rather than holding every request after it.
+    static func ask(_ provider: @escaping TokenProvider) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            let answer = TokenAnswer(continuation)
+            DispatchQueue.main.async {
+                provider { answer.resume(with: $0.map(\.rawValue)) }
+            }
+        }
     }
 
     /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
@@ -235,7 +280,7 @@ public struct Backend: Sendable {
 final class Identity: Sendable {
     private struct State {
         var user: User?
-        var provider: TokenProvider?
+        var provider: FetchToken?
         var token: Task<String, any Error>?
         /// What `token` was fetched as, once it has finished: what a 401 is checked against,
         /// and what makes it one a refresh may drop.
@@ -262,7 +307,7 @@ final class Identity: Sendable {
 
     /// Acts for `user` from here on. The clients built for anybody else are disconnected: they
     /// would go on receiving what was theirs.
-    func set(_ user: User, token: @escaping TokenProvider) {
+    func set(_ user: User, token: @escaping FetchToken) {
         state.withLock {
             let left = $0.built.values.filter { $0.user != user.id }
             $0 = State(

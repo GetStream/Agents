@@ -46,6 +46,7 @@ public struct Responses: Sendable {
     /// `uiAction` is what the person did in the UI an earlier reply showed, which `text` says in
     /// their words, such as StreamChatAI's `AIUIAction.json`. Their message carries it, and the
     /// model is told it after the text.
+    @discardableResult
     public func create(
         _ text: String, images: [ImageSource] = [], maxOutputTokens: Int? = nil,
         reasoningEffort: String? = nil, uiAction: [String: RawJSON]? = nil

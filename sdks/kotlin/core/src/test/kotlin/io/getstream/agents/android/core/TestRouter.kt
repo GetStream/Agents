@@ -25,6 +25,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
@@ -69,6 +70,12 @@ sealed interface Script {
     data class Send(val frame: String) : Script
 
     data class Close(val code: Short, val reason: String) : Script
+
+    /** Drops the connection with no close frame, as a network that goes away does. */
+    data object HangUp : Script
+
+    /** Closes with a close frame that carries no status code, which the far end reads as 1005. */
+    data object CloseWithoutCode : Script
 }
 
 /**
@@ -92,6 +99,9 @@ class TestRouter : AutoCloseable {
     /** What the socket's handshake is answered with in place of the upgrade, or null to upgrade. */
     @Volatile var refuseHandshake: Reply? = null
 
+    /** Whether only the next handshake is refused with [refuseHandshake], and the ones after it upgraded. */
+    @Volatile var refuseOnce: Boolean = false
+
     /** Holds every handshake, once recorded, until this completes, or none when it is null. */
     @Volatile var holdHandshake: CompletableDeferred<Unit>? = null
 
@@ -106,6 +116,9 @@ class TestRouter : AutoCloseable {
 
     /** The SDK's end of each connection passed on, by the port the server sees it come from. */
     private val passed = ConcurrentHashMap<Int, Socket>()
+
+    /** The connections, by the port the server sees, whose pipe to the SDK ends with a close frame naming no code. */
+    private val closeWithoutCode = ConcurrentHashMap.newKeySet<Int>()
 
     private val server: EmbeddedServer<*, *> = embeddedServer(CIO, port = 0, host = "127.0.0.1") {
         install(WebSockets)
@@ -122,6 +135,7 @@ class TestRouter : AutoCloseable {
             holdHandshake?.await()
             val refusal = refuseHandshake
             if (refusal != null) {
+                if (refuseOnce) refuseHandshake = null
                 refusal.headers.forEach { (name, value) -> call.response.header(name, value) }
                 call.respondText(refusal.body, ContentType.Application.Json, HttpStatusCode.fromValue(refusal.status))
                 finish()
@@ -140,6 +154,18 @@ class TestRouter : AutoCloseable {
                         is Script.Send -> outgoing.send(Frame.Text(step.frame))
                         is Script.Close -> {
                             close(CloseReason(step.code, step.reason))
+                            break
+                        }
+                        Script.HangUp -> {
+                            passed.remove(call.request.local.remotePort)?.close()
+                            break
+                        }
+                        Script.CloseWithoutCode -> {
+                            // The server's own close always names a code, so the bare close frame is
+                            // written by the pipe carrying the server's bytes to the SDK, once what was
+                            // sent before it is through: one writer, so it never lands inside a frame.
+                            flush()
+                            closeWithoutCode += call.request.local.remotePort
                             break
                         }
                     }
@@ -183,7 +209,7 @@ class TestRouter : AutoCloseable {
                 val inner = Socket("127.0.0.1", port)
                 passed[inner.localPort] = outer
                 pipe(outer, inner)
-                pipe(inner, outer)
+                toSdk(inner, outer)
             }
         }
         url = "http://127.0.0.1:${front.localPort}"
@@ -197,6 +223,42 @@ class TestRouter : AutoCloseable {
         front.close()
         passed.values.forEach { it.close() }
         server.stop(0, 0)
+    }
+
+    /**
+     * Copies the server's bytes to the SDK until either end goes, and then closes both. Once the
+     * connection is marked in [closeWithoutCode] and nothing more is coming from the server, it
+     * writes a close frame with no status code itself, so nothing else ever writes to the SDK.
+     */
+    private fun toSdk(from: Socket, to: Socket) = thread(isDaemon = true) {
+        val port = from.localPort
+        from.soTimeout = 50
+        val buffer = ByteArray(8192)
+        try {
+            while (true) {
+                val read = try {
+                    from.getInputStream().read(buffer)
+                } catch (_: SocketTimeoutException) {
+                    if (port in closeWithoutCode) {
+                        to.getOutputStream().run {
+                            write(byteArrayOf(0x88.toByte(), 0))
+                            flush()
+                        }
+                        // The SDK closes its end once it has read the frame, which ends this.
+                        from.soTimeout = 0
+                    }
+                    continue
+                }
+                if (read < 0) break
+                to.getOutputStream().write(buffer, 0, read)
+                to.getOutputStream().flush()
+            }
+        } catch (_: IOException) {
+            // One end went, which ends the connection.
+        } finally {
+            from.close()
+            to.close()
+        }
     }
 
     /** Copies one way of a connection until either end goes, and then closes both. */

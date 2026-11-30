@@ -12,8 +12,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -23,11 +26,13 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
@@ -50,6 +55,11 @@ private const val EVENT_BUFFER = 256
  *
  * The session owns a scope, and [close] ends it. It is not tied to a screen: an `AndroidX`
  * `ViewModel` that holds one and closes it in `onCleared` is the usual home.
+ *
+ * Always end one with [close], or let go of it with [detach] to leave the conversation running
+ * for its other watchers. Nothing ends it for you: one that is dropped without either keeps its
+ * socket open and its scope running, and the router counts it as watching the conversation,
+ * until the socket drops or the process ends.
  *
  * One opened with [SessionOptions.watch] false has no socket: its turns go in through
  * [responses] and come back out of [Responses.items], and what needs the socket throws
@@ -98,6 +108,9 @@ public class AgentSession internal constructor(
      * session showing it is connected.
      */
     private var phase = Phase.Idle
+
+    /** Whether [close] or [delete] has ended the session, after which [close] does nothing. Held with [lifecycle]. */
+    private var closing = false
     private val lifecycle = Any()
 
     private val state = MutableStateFlow(Conversation())
@@ -152,10 +165,29 @@ public class AgentSession internal constructor(
      * Calls [handler] with every event of [kind], such as [AgentEvent.Kind.ToolCallFinished], on
      * the session's scope until the returned job is cancelled or the session closes. It is
      * subscribed before this returns, so it misses nothing sent after.
+     *
+     * A handler that throws, an `Error` such as `TODO()`'s included, is not called again for that
+     * event, and goes on hearing the next ones: what it threw is written to the standard error
+     * stream, which Android shows in logcat, and neither stops the session nor crashes the app. So
+     * does a `CancellationException` of the handler's own, such as the one `withTimeout` throws:
+     * only cancelling the returned job, or closing the session, ends the subscription. Catch inside
+     * the handler to deal with a failure yourself.
      */
     public fun on(kind: AgentEvent.Kind, handler: suspend (AgentEvent) -> Unit): Job =
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            broadcast.filter { it.kind == kind }.collect { handler(it) }
+            broadcast.filter { it.kind == kind }.collect { event ->
+                try {
+                    handler(event)
+                } catch (e: Throwable) {
+                    // Cancelled itself, which is the job or the session ending, this ends it. A
+                    // cancellation the handler raised, such as a timeout of its own, is its failure.
+                    currentCoroutineContext().ensureActive()
+                    // The session's scope has no handler of its own, so a throw left to escape
+                    // here would reach the thread's and crash the app over one handler's mistake.
+                    System.err.println("a handler of ${kind.wire} events threw, and goes on hearing them")
+                    e.printStackTrace()
+                }
+            }
         }
 
     /**
@@ -182,7 +214,8 @@ public class AgentSession internal constructor(
      * Opens the socket and starts following the conversation. Doing this twice does nothing, and
      * so does doing it after [close]. One whose socket failed to open can be started again.
      *
-     * The calls that return an [AgentSession] have already called it.
+     * The calls that return an [AgentSession] have already called it, but [StreamAgents.attach]
+     * with `start = false`.
      */
     public suspend fun start() {
         val socket = held()
@@ -297,7 +330,10 @@ public class AgentSession internal constructor(
      * nothing, and so is one the router cancelled; one answered here is neither asked about nor
      * run again when the router sends it. Answer only a call whose step is `awaiting_approval`:
      * the router ignores an answer to one that is not, but an allowed one would still run here.
-     * If the answer cannot be sent, it can be answered again.
+     * Read it only from a reply the agent wrote, whose author is [Session.agentId], and only from
+     * a step whose `target_user_id`, when it has one, is the user [Backend.setUser] named: anybody
+     * in the channel can post a message carrying a step, and an allowed call runs here with the
+     * arguments it shows. If the answer cannot be sent, it can be answered again.
      */
     public suspend fun decide(call: ShownToolCall, allowed: Boolean, summary: String = "") {
         val socket = held()
@@ -432,32 +468,71 @@ public class AgentSession internal constructor(
     }
 
     /**
-     * Stops the session and closes the socket. Safe to call more than once. What it recorded and
-     * remembered is kept; [delete] takes it away.
+     * Stops the session and closes the socket. Safe to call more than once: the calls after the
+     * first do nothing. What it recorded and remembered is kept; [delete] takes it away, and
+     * [detach] lets go of it without stopping it.
+     *
+     * Everything here is let go of first, whatever happens next: the socket, the scope, the
+     * [on] handlers and the tool calls still running. Then the router is told, over the socket
+     * while it is carrying the conversation, and over HTTP when it is not, such as before
+     * [start], while it starts, after [detach], or once the socket stopped. Telling it is a best
+     * effort: offline, or with the router refusing, this still returns, the failure is written to
+     * the standard error stream, and the router ends the session once nobody has watched it for a
+     * while.
      */
     public suspend fun close() {
-        // Before anything is awaited, so that a start under way does not go on to connect.
-        synchronized(lifecycle) { if (phase != Phase.Closed) phase = Phase.Closing }
-        if (socket == null) {
-            try {
-                Sessions(backend).close(session.id)
-            } catch (e: AgentsException.Http) {
-                // Already gone, which is what closing wanted.
-                if (e.status != 404) throw e
-            }
-        } else {
-            try {
+        val was = synchronized(lifecycle) {
+            if (closing) return
+            closing = true
+            // Before anything is awaited, so that a start under way does not go on to connect.
+            phase.also { if (it != Phase.Closed) phase = Phase.Closing }
+        }
+        // Not cancellable, so a caller that goes away while closing still lets go of all of it.
+        val told = withContext(NonCancellable) {
+            val sent = socket != null && was == Phase.Connected && try {
                 socket.send(Command.Close)
-            } catch (_: AgentsException) {
-                // Already gone, which is what closing wanted.
+                true
+            } catch (_: Exception) {
+                false
+            }
+            end()
+            sent
+        }
+        if (told) return
+        try {
+            Sessions(backend).close(session.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // A 404 is a session already gone, which is what closing wanted; anything else leaves
+            // it to the router's own timeout, as nothing here watches it any more.
+            if (!(e is AgentsException.Http && e.status == 404)) {
+                System.err.println("session ${session.id} was let go of, but the router could not be told to stop it: $e")
             }
         }
-        end()
+    }
+
+    /**
+     * Stops following the conversation and closes the socket, leaving the session running for
+     * whoever else follows it, such as a call's screen following a conversation a chat holds.
+     * Calls of this session's tools still running here are stopped, as nothing could answer them.
+     * Safe to call more than once, and after [close].
+     *
+     * Nothing here follows it again: [StreamAgents.attach] it to. [conversation] keeps the state
+     * it last had rather than [Conversation.State.Ended], because the conversation goes on; the
+     * router ends it once nobody has watched it for a while.
+     */
+    public suspend fun detach() {
+        // Before anything is awaited, so that a start under way does not go on to connect.
+        synchronized(lifecycle) { if (phase != Phase.Closed) phase = Phase.Closing }
+        // Not cancellable, so a caller that goes away while detaching still lets go of all of it.
+        withContext(NonCancellable) { release() }
     }
 
     /** Deletes this conversation and closes the socket. See [Sessions.delete]. */
     public suspend fun delete() {
         Sessions(backend).delete(session.id)
+        synchronized(lifecycle) { closing = true }
         end()
     }
 
@@ -493,7 +568,24 @@ public class AgentSession internal constructor(
             "responses.items()",
     )
 
+    /**
+     * Waits until this stops following the conversation, and says why: null for a session that
+     * ended, was closed or was let go of, or the failure of a socket that dropped. A `left` event
+     * is not this: the router sends one whenever the agent moves between a call and writing, and
+     * the socket stays open; a session that ends closes it.
+     */
+    internal suspend fun awaitStop(): AgentsException? {
+        connected.first { !it }
+        return stoppedBy.value
+    }
+
     private suspend fun end() {
+        release()
+        state.update { it.copy(state = Conversation.State.Ended) }
+    }
+
+    /** Lets go of the socket and of everything running here, leaving the conversation as it was. */
+    private suspend fun release() {
         synchronized(lifecycle) {
             phase = Phase.Closed
             connected.value = false
@@ -501,7 +593,6 @@ public class AgentSession internal constructor(
         socket?.close()
         scope.cancel()
         held.value = emptyList()
-        state.update { it.copy(state = Conversation.State.Ended) }
     }
 
     private fun apply(event: AgentEvent) {
@@ -664,11 +755,13 @@ public data class ShownToolCall(
 
 /** A call of one of your tools, waiting for the person to allow it. */
 public class ToolApprovalRequest internal constructor(
+    /** The call waiting: which tool, and what the model gave it. */
     public val call: AgentEvent.ToolCall,
     /** The question the tool asks. */
     public val approval: AgentTool.Approval,
     internal val tool: AgentTool,
 ) {
+    /** The call's id, which [AgentSession.decide] answers it by. */
     public val id: String get() = call.id
 
     /** The model's own words for why it wants the call, from the argument the approval names, or the empty string. */

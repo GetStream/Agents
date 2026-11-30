@@ -1,5 +1,7 @@
 package io.getstream.agents.android.core
 
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
 /**
@@ -20,6 +22,7 @@ import okhttp3.OkHttpClient
  * every session shares one client of each.
  */
 public class StreamAgents(public val backend: Backend) : AutoCloseable {
+    /** A client on a [Backend] built from these. See [Backend]. */
     public constructor(
         url: String = Backend.DEFAULT_URL,
         customerId: String = "",
@@ -56,13 +59,20 @@ public class StreamAgents(public val backend: Backend) : AutoCloseable {
             backend.onToolError = value
         }
 
-    /** Says who this device is acting for, and how to prove it. See [Backend.setUser]. */
+    /**
+     * Says who this device is acting for, and how to prove it. See [Backend.setUser]: another
+     * user than the one set disconnects the Stream clients built for the last one.
+     */
     public fun setUser(user: User, token: TokenProvider): Unit = backend.setUser(user, token)
 
+    /** Says who this device is acting for, with a token that will not be refreshed. See [Backend.setUser]. */
     public fun setUser(user: User, token: String): Unit = backend.setUser(user, token)
 
     /** Acts as this guest from here on. */
     public fun setUser(guest: Guest): Unit = backend.setUser(guest)
+
+    /** Forgets the user, which is what signing out is. See [Backend.clearUser]. */
+    public fun clearUser(): Unit = backend.clearUser()
 
     /** One agent, by the name its config was synced under. */
     public fun agent(name: String): Agent = Agent(this, name)
@@ -96,10 +106,29 @@ public class StreamAgents(public val backend: Backend) : AutoCloseable {
      *
      * Use this after a relaunch, on another screen, or for a fork: it is how a conversation is
      * carried on. A session opened by somebody else is not found, because reading one is
-     * reading a conversation.
+     * reading a conversation. One whose socket cannot open throws why, and is left running.
+     *
+     * With [start] false it comes back before its socket opens, which can take seconds while the
+     * router carries an ended conversation on, so a screen can show the conversation's history
+     * meanwhile. [AgentSession.start] then follows it.
      */
-    public suspend fun attach(sessionId: String, tools: List<AgentTool> = emptyList()): AgentSession =
-        AgentSession(backend, sessions.get(sessionId), tools).also { it.start() }
+    public suspend fun attach(
+        sessionId: String,
+        tools: List<AgentTool> = emptyList(),
+        start: Boolean = true,
+    ): AgentSession {
+        val attached = AgentSession(backend, sessions.get(sessionId), tools)
+        if (!start) return attached
+        try {
+            attached.start()
+        } catch (e: Throwable) {
+            // Nothing here follows it, but the session is the caller's to end, so it is let go of
+            // rather than stopped, even when the caller was cancelled.
+            withContext(NonCancellable) { attached.detach() }
+            throw e
+        }
+        return attached
+    }
 
     /**
      * Gets or creates a guest, so somebody can talk to an agent before they sign up.
@@ -116,7 +145,10 @@ public class StreamAgents(public val backend: Backend) : AutoCloseable {
     public suspend fun guestUser(options: GuestOptions = GuestOptions(), store: GuestStore? = null): Guest =
         backend.guest(options, store)
 
-    /** Forgets the remembered guest without minting another, which is what signing out is. */
+    /**
+     * Forgets the remembered guest without minting another, which is what signing out is, and
+     * disconnects the Stream clients built for them, as [Backend.clearUser] does.
+     */
     public fun forgetGuest(store: GuestStore) {
         store.clear()
         backend.clearUser()

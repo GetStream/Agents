@@ -32,6 +32,7 @@ public data class Turn(
      */
     val isDone: Boolean = false,
 ) {
+    /** Who said the turn. */
     public sealed interface Speaker {
         /** A person, on the call or typing. Null when the router did not say who. */
         public data class Person(val participant: Participant?) : Speaker
@@ -40,6 +41,7 @@ public data class Turn(
         public data object Agent : Speaker
     }
 
+    /** Whether the agent said it. */
     public val isAgent: Boolean get() = speaker == Speaker.Agent
 
     /**
@@ -129,9 +131,15 @@ public sealed interface TurnStep {
         /** How long it ran, once it is no longer running. */
         val duration: Duration? = null,
     ) : TurnStep {
+        /** Where the call is. [wire] is the router's own name for it. */
         public enum class Status(public val wire: String) {
+            /** Started and not yet answered. */
             Running("running"),
+
+            /** Answered. */
             Completed("completed"),
+
+            /** Ended with an error. */
             Failed("failed"),
         }
     }
@@ -180,6 +188,7 @@ public class Conversation private constructor(
      */
     private val cut: Set<String>,
 ) {
+    /** A conversation holding these, empty and idle by default. */
     public constructor(
         turns: List<Turn> = emptyList(),
         state: State = State.Idle,
@@ -227,6 +236,7 @@ public class Conversation private constructor(
             this(format, event.string("version").ifEmpty { null }, event.string("mode"), text)
     }
 
+    /** What the agent is doing. */
     public sealed interface State {
         /** Waiting to be spoken to. */
         public data object Idle : State

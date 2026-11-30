@@ -6,7 +6,6 @@ import io.getstream.agents.android.core.generated.SessionFilter as FilterSchema
 import io.getstream.agents.android.core.generated.SessionMemory
 import io.getstream.agents.android.core.generated.SessionSort as SortSchema
 import io.getstream.agents.android.core.generated.SessionSortField as SortFieldSchema
-import io.getstream.agents.android.core.generated.TextMatch
 import java.util.TimeZone
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -142,11 +141,13 @@ public data class ForkOptions(
  * Which conversations to list, in the shape the router takes.
  *
  * Only ever this caller's own, whatever is asked for: the router narrows a device to its own
- * sessions, so this cannot be widened to anybody else's. A device filters on the project, the
- * agent and a text search, combined with [And] and [Or]:
+ * sessions, so this cannot be widened to anybody else's. A device filters on the project and the
+ * agent, combined with [And] and [Or]:
  *
  *     SessionFilter.Or(SessionFilter.ProjectId("a"), SessionFilter.ProjectId("b"))
- *     SessionFilter.And(SessionFilter.ProjectIdIn(listOf("a", "b")), SessionFilter.Text("billing"))
+ *     SessionFilter.And(SessionFilter.ProjectIdIn(listOf("a", "b")), SessionFilter.Agent("support"))
+ *
+ * Words are searched for with [Sessions.search], which is why there is no text filter.
  *
  * [And] and [Or] each take 1 to 10 filters and nest up to 3 deep. [toJson] is what is sent.
  */
@@ -174,15 +175,6 @@ public sealed class SessionFilter {
         override fun schema(): FilterSchema = FilterSchema(agent = Equals(eq))
     }
 
-    /**
-     * Only those whose title, description, project or agent name match these words:
-     * `{"text": {"$q": q}}`. Once per filter, on its own or as a direct item of the outermost
-     * [And], and never inside an [Or]. [Sessions.search] sets it for you.
-     */
-    public data class Text(val q: String) : SessionFilter() {
-        override fun schema(): FilterSchema = FilterSchema(text = TextMatch(q))
-    }
-
     /** Every one of these holds: `{"$and": [...]}`. */
     public data class And(val filters: List<SessionFilter>) : SessionFilter() {
         public constructor(vararg filters: SessionFilter) : this(filters.toList())
@@ -205,9 +197,6 @@ public enum class SessionSortField {
 
     /** Pinned conversations first. Only descending, alone or followed by [LastMessageAt]. */
     Pinned,
-
-    /** Best match first, which only sorts a filter holding [SessionFilter.Text]. Only descending. */
-    Relevance,
 }
 
 /** One key to order by: [direction] is -1 for descending, the default, or 1 for ascending. */
@@ -216,7 +205,6 @@ public data class SessionSort(val field: SessionSortField, val direction: Int = 
         field = when (field) {
             SessionSortField.LastMessageAt -> SortFieldSchema.last_message_at
             SessionSortField.Pinned -> SortFieldSchema.pinned
-            SessionSortField.Relevance -> SortFieldSchema.relevance
         },
         direction = when (direction) {
             -1 -> SortSchema.Direction.Minus1

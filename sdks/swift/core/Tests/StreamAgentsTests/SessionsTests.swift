@@ -317,7 +317,7 @@ import os
         defer { server.listener.cancel() }
         let gate = Gate()
         let backend = Backend(apiKey: "key", url: try await server.url())
-        backend.setUser(User(id: "jlahey")) {
+        backend.identity.set(User(id: "jlahey")) {
             await gate.pass()
             return "token"
         }
