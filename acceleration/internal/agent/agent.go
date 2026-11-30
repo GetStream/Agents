@@ -2567,12 +2567,11 @@ var requests = []string{
 	"could you", "can you", "may i have", "go ahead with your",
 }
 
-// turnStamp names a turn with llm.Stamp.
-// Why: the clock alone can name two turns alike. A clock that ticks in microseconds (macOS)
-// or not at all until every goroutine waits (a test's fake clock) starts the follow-up to an
-// answer in the same instant as the reply before it. Each sentence's synthesis is named
-// after its turn, so the follow-up's would then be the earlier reply's, already finished:
-// never recorded as being said, a voice lost under it took nothing the caller was owed.
+// turnStamp names a turn with llm.Stamp, which never repeats.
+// Why: two turns can start in the same clock reading (a coarse clock on macOS, or a test's
+// fake clock), and each sentence's synthesis is named after its turn. A follow-up with the
+// same name as the earlier reply would look already finished: it would never be recorded
+// as said, and if the voice dropped during it, the replacement voice would not say it again.
 func turnStamp() string {
 	return llm.Stamp()
 }
