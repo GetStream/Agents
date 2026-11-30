@@ -2,15 +2,18 @@
 
 🔄 Changed
 
-- `AgentSession.rewind` is removed: call `session.responses.rewind`. `AgentSession.interim` and
-  `ResponseItem.sessionId` are removed too; items are read through `session.responses`, which
-  names the session.
+- `AgentSession.rewind` is removed: call `session.responses.rewind`.
+- `AgentSession.interim` is removed, with nothing in its place: no session asks for
+  `hearing` events while somebody is part way through saying something.
+- `ResponseItem.sessionId` is removed: read items through `session.responses`, whose
+  `sessionId` names the session.
 - The constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`, and
   `Backend`'s `headers`, `requestUri`, `give`, `shared`, `disconnectStream` and `anonymous`,
-  are `@internal`. `Backend.token` and `Sessions.agent` are private: the token provider is
-  still passed as `token:` and never read back (`streamCredentials()` hands over a token).
-  Open sessions with `sessions.create`, `chat`, `voice` and `attach`, and hand Stream clients
-  over with `useChat` and `useVideo`.
+  are `@internal`. Open sessions with `sessions.create`, `chat`, `voice` and `attach`, and hand
+  Stream clients over with `useChat` and `useVideo`.
+- `Backend.token` is private: the token provider is still passed as `token:`, and
+  `streamCredentials()` hands over a fetched token.
+- `Sessions.agent` is private: it is the name passed to `agents.agent(name)`.
 - `sessions.create` opens the session and follows it, as `chat` and `voice` do: it returns an
   `AgentSession` once the socket is open, and answers the device's tools. It returned a `Session`
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with
