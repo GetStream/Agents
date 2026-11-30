@@ -586,6 +586,11 @@ public final class AgentSession: ObservableObject {
     private func stopped(_ attempt: UUID, _ error: (any Error)?) {
         guard isCurrent(attempt) else { return }
         lifecycle = .dropped(Self.reason(error))
+        // Nothing could send what they return, so they are stopped, as detaching stops them.
+        for call in running.values {
+            call.cancel()
+        }
+        running = [:]
         approvals = []
         conversation.state = .ended
         finishSubscribers()

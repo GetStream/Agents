@@ -77,6 +77,44 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.turns.count == 1)
     }
 
+    /// On a call a person can say the same thing twice, such as "yes" to two questions, and both
+    /// are what was said.
+    @Test func aLineSaidTwiceOnACallIsShownTwice() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"heard","participant":{},"text":"yes"}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(try event(#"{"type":"responded","turn_id":"t1","text":""}"#))
+        conversation.apply(try event(#"{"type":"heard","participant":{},"text":"yes"}"#))
+        conversation.apply(try event(#"{"type":"heard","participant":{},"text":"yes"}"#))
+
+        #expect(conversation.turns.filter { !$0.speaker.isAgent }.map(\.text) == ["yes", "yes", "yes"])
+    }
+
+    /// Only the echo of a typed question is the same question: saying it again afterwards is not.
+    @Test func aTypedQuestionIsHeardBackOnceAndSayingItAgainIsShown() throws {
+        var conversation = Conversation()
+
+        conversation.said("what are your hours")
+        conversation.apply(try event(#"{"type":"heard","participant":{},"text":"what are your hours"}"#))
+        conversation.apply(try event(#"{"type":"heard","participant":{},"text":"what are your hours"}"#))
+
+        #expect(conversation.turns.map(\.text) == ["what are your hours", "what are your hours"])
+    }
+
+    @Test func aFailureIsClearedByTheNextQuestionOrReply() throws {
+        var conversation = Conversation()
+        let failed = try event(#"{"type":"error","context":"llm","error":"the model failed"}"#)
+
+        conversation.apply(failed)
+        conversation.said("try again")
+        #expect(conversation.failure == nil, "a new question")
+
+        conversation.apply(failed)
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2"}"#))
+        #expect(conversation.failure == nil, "a reply under way")
+    }
+
     @Test func aDelegatedSkillIsNamedWhileItRuns() throws {
         var conversation = Conversation()
 

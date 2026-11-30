@@ -495,6 +495,31 @@ import os
         #expect(next.path == "/v1/agents/sessions/s1")
     }
 
+    /// A socket that dropped stops this device's tools still running, as detaching does: nothing
+    /// could send what they return.
+    @MainActor
+    @Test func aToolStillRunningWhenTheSocketDropsIsStopped() async throws {
+        let server = try RouterServer(upgrades: [.drop])
+        defer { server.listener.cancel() }
+        let stopped = OSAllocatedUnfairLock(initialState: false)
+        let lookup = AgentTool(name: "local_lookup", description: "Read local state") { _ in
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                stopped.withLock { $0 = true }
+                throw error
+            }
+            return "slept through it"
+        }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [lookup])
+
+        await session.start()
+        try await waitUntil { session.state == .ended }
+
+        try await waitUntil { stopped.withLock { $0 } }
+    }
+
     /// Attaching without starting opens no socket, so a screen can read the conversation while
     /// the router carries it on; starting it then follows the conversation.
     @MainActor

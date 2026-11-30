@@ -291,6 +291,10 @@ public struct StreamAgents: Sendable {
     /// With `start` false it comes back before its socket opens, which can take seconds while
     /// the router carries an ended conversation on, so a screen can show the conversation's
     /// channel meanwhile. `start()` then follows it, and `failure` says why it could not.
+    ///
+    /// `tools` are what answer the tools the session was opened with: the router hands this
+    /// device the calls of its side's tools, and offers the model nothing new. A tool the session
+    /// never had is given to it with `add(tools:)`.
     public func attach(sessionID: String, tools: [AgentTool] = [], start: Bool = true) async throws -> AgentSession {
         let session = try await sessions.get(sessionID)
         let attached = await AgentSession(backend: backend, session: session, tools: tools)
