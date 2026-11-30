@@ -13,7 +13,9 @@ npm install @stream-io/stream-agents
 
 Node 22 or newer, or any browser. No runtime dependencies: `fetch`, `WebSocket` and Web
 Crypto are all taken from the runtime. `session.chat()` works with `stream-chat` 9 or 10
-(10 needs Node 22.18 or newer).
+(10 needs Node 22.18 or newer), once `import "@stream-io/stream-agents/chat"` has run, which
+loads stream-chat; an app that hands its own `StreamChat` to `client.use({ chat })` needs no
+such import.
 
 ## The three ways to say who is calling
 
@@ -48,7 +50,10 @@ Search is the one routed modality a page may reach: `api.router({ config: "healt
 `url` falls back to `STREAM_ACCELERATION_URL`, then Stream's hosted router, so it is only
 passed for a self-hosted or local one. The hosted router routes to the nearest healthy region; to pin one region,
 pass `region: "europe-west4"` or set `STREAM_ACCELERATION_REGION` instead. `customerId`, `apiKey` and `apiSecret` fall back to
-`STREAM_ACCELERATION_CUSTOMER_ID`, `STREAM_API_KEY` and `STREAM_API_SECRET`.
+`STREAM_ACCELERATION_CUSTOMER_ID`, `STREAM_API_KEY` and `STREAM_API_SECRET`. So a client made
+with only an `apiKey` where `STREAM_API_SECRET` is set, as in server-side rendering, holds the
+app's secret until `setUser` names a user: pass `apiSecret: ""` to a client meant to act for a
+user rather than for the app.
 
 The hosted router is reached through Stream's authenticating proxy, which wants the
 credential spelled its own way; that is on by default for it. A self-hosted deployment
@@ -114,11 +119,12 @@ up to `maxRetries` times (2 unless the client says), waiting longer each time an
 `Retry-After` asks. A router that has not started answering within `timeoutMs` (60 seconds unless
 the client says, 0 for no limit) is given up on the same way, as a request that never got an
 answer; once the answer has begun it is not timed, so an event stream runs on. To ask again yourself after a failure that may have reached the router,
-pass the same `requestId` to `responses.create`. When the router took the question and only its
-answer was lost, it answers the retry with no id, and `responses.create` looks up the turn by
-what was asked, so the response it returns still names that turn. A turn left with no id (an
-incognito session, a speech-to-speech session, or a retry whose turn was not found) has no
-items of its own: its `items` reject with `UnnamedTurnError`, so follow it on
+pass the same `requestId` to `responses.create`, which the router answers once per request id.
+When the router took the question and only its answer was lost, it answers the retry with no
+id. A retry the SDK made itself looks the turn up by what was asked, so the response it returns
+still names that turn; a retry of your own comes back without one, and the turn is found in
+`session.responses.items`. A turn left with no id (an incognito session, a speech-to-speech
+session, or a retry like that) has no items of its own: its `items` reject with `UnnamedTurnError`, so follow it on
 `session.events()`, or read the whole session with `session.responses.items`.
 
 A connection lost while reading a response body follows the same retry policy. Invalid JSON
@@ -705,7 +711,9 @@ put. A session with no camera on leaves that request to whoever else on the call
 What the agent is doing is on every session, voice or not, as `session.state`: `idle`,
 `listening`, `responding`, `working` (with the `skills` thinking) and `ended`. It is fed from
 the socket beside `events()`, so it takes nothing from a loop reading them, and has the same
-`get` and `subscribe`. It is not the session's lifecycle, which is `session.created.state`.
+`get` and `subscribe`. It is not the session's lifecycle: `session.created` is the session as it
+was opened and never changes, while `session.live`, `session.wait()` and a state of `ended`
+say whether it is still going.
 
 `session.conversation` is the rest of what a page shows, fed the same way: `turns`, what this
 device typed, what was transcribed on the call and the agent's replies as they were written,
@@ -878,7 +886,7 @@ session socket. While the agent is on the call, a turn is `{ chars: 0, done: fal
 `response_delta`, or a `responded` with words), or `heard` was asked about a message of the
 agent's (`source: "agent"` or `ai_generated`) that is still `generating`. It is let go of, and
 `undefined` from then on, once it turns out to say nothing (an empty `responded`, or a `turn`
-that published no audio) or when `SPEECH_GRACE_MS` (5 s) pass without a `speaking`; speech that
+that published no audio) or when 5 seconds pass without a `speaking`; speech that
 comes later does not take it back, since the page has shown it in full. The agent leaving the
 call (`left`), `voice.stop()` and the session ending stop anything being held, so a reply in
 writing afterwards shows at once. A turn let go of, a message with no turn and a router too
@@ -900,11 +908,12 @@ const branch = await session.fork({ response_id: items[2].response_id, title: "a
 ```
 
 `rewind` takes a response, a response's id, or any item of one. The model forgets the later
-turns, and they drop out of what `responses` reads back. A text conversation is kept in
-Stream Chat unless it is incognito, and so cannot be rewound, since the channel would still
-hold the later turns: regenerate or edit it instead (below), or fork it at the response, which
-starts a new session carrying the history only that far. All of these work from a browser as
-well as a server.
+turns, and they drop out of what `responses` reads back. A conversation kept in Stream Chat
+is rewound there too: the later turns are hidden in its channel, kept as a branch that can be
+brought back, and a session watching it drops them from what it shows. To keep the later turns
+in view, regenerate or edit instead (below), or fork at the response, which starts a new
+session carrying the history only that far. All of these work from a browser as well as a
+server.
 
 ## Regenerate and edit
 
@@ -1101,16 +1110,9 @@ counts only those scoped `sdk-js`: `feat(sdk-js):` moves the minor, `fix(sdk-js)
 A commit with any other scope, or none, ships nothing, whatever it touches. The workflow runs
 as a dry run unless that box is unticked, printing the version and notes it would publish.
 
-It publishes with npm trusted publishing, so there is no token, and npm only lets a package
-trust a workflow once the package exists. The first version is therefore published by hand:
-
-```bash
-npm publish                               # 0.2.0, as package.json says
-git tag sdk-js-v0.2.0 && git push origin sdk-js-v0.2.0
-```
-
-then on npmjs.com, under the package's settings, add GitHub Actions as a trusted publisher:
-`GetStream/Agents`, workflow `release-sdk-js.yml`. From then on the version in
+It publishes with npm trusted publishing, so there is no token: npmjs.com trusts GitHub Actions
+for `GetStream/Agents`, workflow `release-sdk-js.yml`, which was set up once the first version
+had been published by hand. The version in
 `package.json` is not maintained: semantic-release writes the next one into the package it
 publishes and nothing is committed back, so the committed one is the placeholder
 `0.0.0-development`. The release is the newest `sdk-js-v*` tag, and npm.
