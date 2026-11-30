@@ -163,10 +163,11 @@ final class Backend {
 
   bool get _byCustomer => customerId.isNotEmpty;
 
-  /// Whether this holds the app's key and nobody to act for yet, or acts for a guest it has a
-  /// store for, which is how a guest is asked for: `Stream-Auth-Type: anonymous` and no token.
-  /// A guest's own token is not sent, since renewing it is what the request is for once it has
-  /// expired, and the refresh secret is the proof.
+  /// Whether a guest is asked for anonymously: `Stream-Auth-Type: anonymous` and no token.
+  ///
+  /// It is, while this holds the app's key and nobody to act for yet, or acts for a guest it
+  /// has a store for. A guest's own token is not sent, since renewing it is what the request is
+  /// for once it has expired, and the refresh secret is the proof.
   @internal
   bool get anonymous {
     if (_byCustomer) {
@@ -295,6 +296,7 @@ final class Backend {
   }
 
   /// Uses [client], the app's own Stream client of this [kind], rather than building one.
+  ///
   /// It is never disconnected here, and it stays across [setUser].
   ///
   /// For chat and rtc, whose `useChat` and `useVideo` are what an app calls.
@@ -303,9 +305,11 @@ final class Backend {
     _given[kind] = client;
   }
 
-  /// The Stream client of this [kind]: the one the app gave, or the one for this key and the
-  /// current user, already built or built now by [open]. Sessions asking at once share one
-  /// opening, and one that fails to open is opened again by the next to ask.
+  /// The Stream client of this [kind]: the one the app gave, or the current user's.
+  ///
+  /// The current user's is the one for this key, already built or built now by [open].
+  /// Sessions asking at once share one opening, and one that fails to open is opened again by
+  /// the next to ask.
   ///
   /// For chat and rtc.
   @internal

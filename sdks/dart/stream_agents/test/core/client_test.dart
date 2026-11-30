@@ -141,17 +141,23 @@ void main() {
       expect(socket.queryParameters['user_id'], 'bob');
     });
 
-    test('closing ends the HTTP client it made, and leaves one the app passed alone', () async {
+    test('closing ends the HTTP client it made', () async {
       router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
       final own = StreamAgents(url: router.url, customerId: 'acme');
+
+      own.close();
+
+      await expectLater(own.sessions.get('s1'), throwsA(isA<TransportException>()));
+    });
+
+    test('closing leaves an HTTP client the app passed open', () async {
+      router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
       final appsClient = http.Client();
       addTearDown(appsClient.close);
       final shared = StreamAgents(url: router.url, customerId: 'acme', httpClient: appsClient);
 
-      own.close();
       shared.close();
 
-      await expectLater(own.sessions.get('s1'), throwsA(isA<TransportException>()));
       expect((await shared.sessions.get('s1')).id, 's1');
     });
 

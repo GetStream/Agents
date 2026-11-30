@@ -33,7 +33,9 @@ import 'tools.dart';
 ///
 /// The constructor does no I/O.
 final class StreamAgents {
-  /// An injected [httpClient] is the caller's and is never closed here. See [Backend].
+  /// An injected [httpClient] is the caller's and is never closed here.
+  ///
+  /// See [Backend].
   StreamAgents({Uri? url, String customerId = '', String apiKey = '', http.Client? httpClient})
     : this.withBackend(
         Backend(url: url, customerId: customerId, apiKey: apiKey, httpClient: httpClient),
@@ -58,13 +60,16 @@ final class StreamAgents {
   /// One agent, by the name its config was stored under.
   Agent agent(String name) => Agent._(this, name);
 
-  /// Says who this device is acting for, and how to prove it. See [Backend.setUser].
+  /// Says who this device is acting for, and how to prove it.
+  ///
+  /// See [Backend.setUser].
   void setUser(StreamUser user, {required TokenProvider token}) =>
       backend.setUser(user, token: token);
 
-  /// Acts as [guest] from here on. On a router verifying tokens, the guest's own token is the
-  /// credential, renewed through the store it came from once the router refuses it. See
-  /// [Backend.setGuest].
+  /// Acts as [guest] from here on.
+  ///
+  /// On a router verifying tokens, the guest's own token is the credential, renewed through the
+  /// store it came from once the router refuses it. See [Backend.setGuest].
   void setGuest(Guest guest) => backend.setGuest(guest);
 
   /// Forgets the user, which is what signing out is.

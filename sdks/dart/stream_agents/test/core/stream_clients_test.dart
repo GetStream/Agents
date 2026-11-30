@@ -258,14 +258,18 @@ void main() {
       );
     });
 
-    test('credentials and a guest, printed, never show the token', () async {
+    test('credentials, printed, never show the token', () async {
       final backend = Backend(apiKey: 'key')
         ..setUser(const StreamUser(id: 'ada'), token: () async => 'secret-token');
 
       final printed = '${await backend.streamCredentials()}';
-      final guest = '${const Guest(id: 'guest-1', token: 'secret-token', name: 'Ada')}';
 
       expect(printed, allOf(contains('ada'), contains('key'), isNot(contains('secret-token'))));
+    });
+
+    test('a guest, printed, never shows the token', () {
+      final guest = '${const Guest(id: 'guest-1', token: 'secret-token', name: 'Ada')}';
+
       expect(
         guest,
         allOf(contains('guest-1'), contains('[redacted]'), isNot(contains('secret-token'))),
@@ -282,21 +286,29 @@ void main() {
       expect(backend.user, const StreamUser(id: 'john'));
     });
 
-    test('a guest is acted as under its name, and one with no name under none', () async {
-      final backend = Backend(apiKey: 'key');
-      const named = Guest(id: 'guest-1', token: 'guest-token', name: 'Ada');
-      const nameless = Guest(id: 'guest-2', token: 'other-token');
+    test('a guest is acted as under its name', () async {
+      final backend = Backend(apiKey: 'key')
+        ..setGuest(const Guest(id: 'guest-1', token: 'guest-token', name: 'Ada'));
 
-      backend.setGuest(named);
-      final asNamed = await backend.streamCredentials();
-      backend.setGuest(nameless);
-      final asNameless = await backend.streamCredentials();
+      final credentials = await backend.streamCredentials();
 
       expect(
-        (asNamed.user, asNamed.token),
+        (credentials.user, credentials.token),
         (const StreamUser(id: 'guest-1', name: 'Ada'), 'guest-token'),
       );
-      expect((asNameless.user, asNameless.token), (const StreamUser(id: 'guest-2'), 'other-token'));
+    });
+
+    test('a guest with no name is acted as under none, not the last guest\'s', () async {
+      final backend = Backend(apiKey: 'key')
+        ..setGuest(const Guest(id: 'guest-1', token: 'guest-token', name: 'Ada'))
+        ..setGuest(const Guest(id: 'guest-2', token: 'other-token'));
+
+      final credentials = await backend.streamCredentials();
+
+      expect(
+        (credentials.user, credentials.token),
+        (const StreamUser(id: 'guest-2'), 'other-token'),
+      );
     });
 
     test('after clearUser Stream clients are refused for want of a user', () async {

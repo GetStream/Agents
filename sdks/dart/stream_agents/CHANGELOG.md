@@ -37,6 +37,8 @@
 
 - `StreamUser` - the user's id, name and image. Stream Chat and Stream Video show the name and
   picture.
+- `setUser`, `setGuest` and `clearUser` - change who one `StreamAgents` acts for while the app
+  runs, such as on sign-in and sign-out.
 
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go
   through `responses.create`, and `say`, `interrupt`, `events` and `addTools` throw a
