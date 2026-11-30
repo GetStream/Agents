@@ -554,6 +554,30 @@ func (s *OAuth2CodeSuite) TestARefreshWithAnotherClientInTheRecordSaysTheClientC
 	s.ErrorContains(err, "the customer client changed during the consent")
 	var gone *oauth2code.ClientRemovedError
 	s.False(errors.As(err, &gone))
+	var unusable *oauth2code.ClientError
+	s.True(errors.As(err, &unusable), "the router's answer keeps this text")
+}
+
+// A record that lost its secret while the client authenticates with one is an operator's
+// setting to fix; it is not a removed client.
+func (s *OAuth2CodeSuite) TestARefreshWithAClientRecordWithoutASecretSaysSo() {
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	resolved.Client.Registration = []core.ClientRegistrationMethod{core.ClientCustomer}
+	secret := srv.ClientSecret
+	lookup := func(context.Context, core.ConnectionRef, core.ResolvedManifest, core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
+		return oauth2code.Client{ID: srv.ClientID, Secret: secret}, true, nil
+	}
+	scheme := s.scheme(srv.Client(), oauth2code.Config{Clients: lookup, Now: s.clock})
+	stored, _, err := s.connect(srv, scheme, resolved)
+	s.Require().NoError(err)
+
+	secret = ""
+	s.now = s.now.Add(fakeprovider.AccessTTL)
+	_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+	var unusable *oauth2code.ClientError
+	s.Require().ErrorAs(err, &unusable)
+	s.Contains(err.Error(), "the customer client has no secret for ")
 }
 
 func (s *OAuth2CodeSuite) TestARefreshTokenDyingBeforeTheNextRefreshIsWarnedAboutWithoutATokenInTheLog() {
@@ -566,7 +590,7 @@ func (s *OAuth2CodeSuite) TestARefreshTokenDyingBeforeTheNextRefreshIsWarnedAbou
 	renewed := s.accessCredentialDue(scheme, stored, resolved)
 	s.Contains(log.String(), "the refresh token expires before the next refresh")
 	s.Contains(log.String(), `"connection":"conn-1"`)
-	s.Contains(log.String(), `"customer":"`+s.ref.CustomerID+`"`, "the warning names the app that has to reconnect")
+	s.Contains(log.String(), `"app_id":"`+s.ref.CustomerID+`"`, "the warning names the app that has to reconnect")
 	for _, secret := range []string{s.accessToken(renewed), s.refreshToken(renewed), s.refreshToken(stored), srv.ClientSecret} {
 		s.NotContains(log.String(), secret)
 	}
@@ -591,7 +615,7 @@ func (s *OAuth2CodeSuite) TestARefreshEndpointThatIsNotPublicIsRefusedBeforeTheT
 
 	s.now = s.now.Add(fakeprovider.AccessTTL)
 	_, _, err := scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
-	s.Require().ErrorContains(err, "egress:")
+	s.Require().ErrorContains(err, "is not an https URL of a public host that resolves")
 	s.Equal(0, srv.Refreshes())
 }
 

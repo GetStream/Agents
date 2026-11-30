@@ -124,10 +124,6 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	if request.Body != nil {
 		body = *request.Body
 	}
-	if failure, refused := refuseDeviceModels(ctx, body.ModelOverwrites != nil); refused {
-		return nil, failure
-	}
-
 	// A named agent on the fork replaces the parent's config wholesale, which is the point:
 	// asking the same question of a different agent is the reason to fork.
 	config, failure := s.configFor(ctx, customerID, body.ConfigId, body.Agent)
@@ -199,6 +195,9 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	if recalled != nil {
 		spec.Recall = &session.Recall{Messages: recalled}
 	}
+	if spec.ForkPoint, err = s.forkPoint(ctx, parent, body); err != nil {
+		return nil, err
+	}
 	spec.CustomerID = customerID
 	spec.NameProject(body.ProjectId, KindFrom(ctx))
 	// A voice fork is keyed under the call it joins, which the request names.
@@ -223,8 +222,8 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 		return nil, err
 	}
 	if err != nil {
-		s.logUnkept(customerID, err)
-		return nil, refusedRequest(err)
+		s.logNotConfigured(ctx, customerID, err)
+		return nil, refusedRequest(refusalFor(ctx, err))
 	}
 	return &forkSessionResponse{Body: sessionOf(ctx, created)}, nil
 }
@@ -334,9 +333,6 @@ func (s *Server) saySession(ctx context.Context, request *saySessionRequest) (*s
 	if failure != nil {
 		return nil, failure
 	}
-	if request.Body == nil || request.Body.Text == "" {
-		return nil, invalidRequest("there is nothing to say")
-	}
 	if found.Spec().Native() {
 		return nil, errSayNative
 	}
@@ -357,26 +353,18 @@ func (s *Server) respondSession(ctx context.Context, request *respondSessionRequ
 	// It answers once the turn starts, as createResponse does; a voice note's transcription is
 	// the turn's cost.
 	leaveUncosted(ctx)
-	if request.Body != nil {
-		if err := refuseOversizeWithoutAudio(request.Body.Audio, sizeOfRespond(request.Body)); err != nil {
-			return nil, err
-		}
-	}
 	found, sent, failure := s.sessionToAnswer(ctx, request.Id)
 	if failure != nil {
 		return nil, failure
 	}
 	defer sent()
-	if request.Body == nil || (request.Body.Text == "" && request.Body.Audio == nil && len(value(request.Body.Images)) == 0) {
-		return nil, invalidRequest("there is nothing to answer")
-	}
 	wires := make([]wireImage, 0, len(value(request.Body.Images)))
 	for _, sent := range value(request.Body.Images) {
 		wires = append(wires, wireImage{URL: sent.Url, Detail: string(value(sent.Detail))})
 	}
 	images, err := imagesFromWire(wires)
 	if err != nil {
-		return nil, invalidRequest(err.Error())
+		return nil, invalidContent(err)
 	}
 
 	id := value(request.Body.RequestId)
@@ -400,11 +388,23 @@ func (s *Server) respondSession(ctx context.Context, request *respondSessionRequ
 	return &respondSessionResponse{Status: http.StatusNoContent}, nil
 }
 
-// sizeOfRespond is what a respond body holds besides a voice note, counted as sizeOfResponse
+// Resolve refuses a respond body that asks nothing, or is over the limit a body with no voice
+// note is held to, before the session is looked for.
+func (r *RespondRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if err := refuseOversizeWithoutAudio(r.Audio, r.size()); err != nil {
+		return []error{err}
+	}
+	if r.Text == "" && r.Audio == nil && len(value(r.Images)) == 0 {
+		return problems(invalid(prefix, "text", "there is nothing to answer", nil))
+	}
+	return nil
+}
+
+// size is what a respond body holds besides a voice note, counted as CreateResponseRequest.size
 // counts a createResponse body.
-func sizeOfRespond(body *RespondRequest) int {
-	size := len(body.Text)
-	for _, image := range value(body.Images) {
+func (r RespondRequest) size() int {
+	size := len(r.Text)
+	for _, image := range value(r.Images) {
 		size += len(image.Url)
 	}
 	return size
@@ -430,9 +430,6 @@ func (s *Server) interruptSession(ctx context.Context, request *interruptSession
 
 // rewindSession carries a conversation on from the end of one of its responses.
 func (s *Server) rewindSession(ctx context.Context, request *rewindSessionRequest) (*struct{}, error) {
-	if request.Body == nil || request.Body.ResponseId == "" {
-		return nil, invalidRequest("name the response to carry on from")
-	}
 	if s.store == nil {
 		return nil, errNoStore
 	}
@@ -513,10 +510,6 @@ func (s *Server) setSessionSettings(ctx context.Context, request *setSessionSett
 	if failure != nil {
 		return nil, failure
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
 	body := request.Body
 	settings := session.Settings{
 		LLM: body.Llm, STT: body.Stt, TTS: body.Tts, STS: body.Sts,
@@ -536,13 +529,16 @@ func (s *Server) setSessionSettings(ctx context.Context, request *setSessionSett
 	return &setSessionSettingsResponse{Body: sessionOf(ctx, found)}, nil
 }
 
-// settingsRefused answers a move onto other models or another voice that failed with err.
-// Opening a model reads a customer's own model from the database and asks the vendor for a
-// word, and either failing is the router's; what is left is the move asked for.
+// settingsRefused turns an error from a settings move into the answer sent to the caller.
+// Opening a model reads the customer's model from the database and asks the vendor for a word, so a failure there is the router's and not the caller's.
+// Any other failure means the move itself was refused.
+// A key under the app's data key that cannot be opened gets the same 503 as in refusedRequest.
 func settingsRefused(err error) error {
 	switch {
 	case errors.Is(err, session.ErrCardedToNative):
 		return errCardedSessionToNative
+	case errors.Is(err, routing.ErrCustomerKeyUnavailable):
+		return errProviderKeyUnavailable
 	case dependencyFailed(err), errors.Is(err, llmrouter.ErrCustomModelKey):
 		return err
 	default:
@@ -701,6 +697,21 @@ func (s *Server) carryOn(ctx context.Context, id string, refuse func(error) erro
 		spec = found.Spec().Written()
 		spec.Phone, spec.Edge = nil, nil
 		spec.Reopened = found.CreatedAt()
+		// A fork cut at a response reads its parent's turns again as one carried on from its
+		// row does, so a parent deleted since is not read out of what the fork was opened with.
+		// One that cannot be read keeps what it was opened with, and so does one with no cut,
+		// which was opened with a read of its parent's channel that nothing recorded can stand
+		// in for.
+		if spec.ForkPoint != nil && spec.ForkPoint.ResponseID != "" {
+			recall, err := s.forkRecall(ctx, store.AgentSession{
+				ID: id, CustomerID: spec.CustomerID, ForkedFrom: spec.ForkedFrom, ForkPoint: spec.ForkPoint,
+			})
+			if err != nil {
+				s.unreadForkRecall(ctx, id, err)
+			} else {
+				spec.Recall = recall
+			}
+		}
 		// Its spec has the tools and timeout of whoever carried it on last. Another kind of
 		// caller takes the ones its row keeps for that kind.
 		if spec.CallerKind != KindFrom(ctx) {
@@ -709,6 +720,9 @@ func (s *Server) carryOn(ctx context.Context, id string, refuse func(error) erro
 			}
 		}
 	case errors.Is(failure, errUnknownSession):
+		if failure = s.refuseHomedElsewhere(ctx, id); failure != nil {
+			return nil, nil, failure
+		}
 		if spec, failure = s.reopenedFromRow(ctx, id); failure != nil {
 			return nil, nil, failure
 		}
@@ -738,10 +752,30 @@ func (s *Server) carryOn(ctx context.Context, id string, refuse func(error) erro
 		return nil, nil, err
 	}
 	if err != nil {
-		return nil, nil, refuse(err)
+		return nil, nil, refuse(refusalFor(ctx, err))
 	}
 	events, detach := reopened.Watch()
 	return reopened, func() { go holdUntilAnswered(reopened, events, detach) }, nil
+}
+
+// errSessionElsewhere is a session carried on outside the shard it lives in, which has its
+// rows. onOwningNode sends a request about one there; what reaches here did not come that way.
+var errSessionElsewhere = conflict("this session lives in another region and is carried on there")
+
+// refuseHomedElsewhere refuses to carry on a session that lives in another shard.
+func (s *Server) refuseHomedElsewhere(ctx context.Context, id string) error {
+	if s.store == nil {
+		return nil
+	}
+	customer, _ := CustomerFrom(ctx)
+	home, err := s.store.SessionHomes.Elsewhere(ctx, customer, id)
+	if err != nil {
+		return err
+	}
+	if home != "" {
+		return errSessionElsewhere
+	}
+	return nil
 }
 
 // toolsFromRow gives spec, ended here and last carried on by another kind of caller, the tools
@@ -838,6 +872,7 @@ func (s *Server) reopenedFromRow(ctx context.Context, id string) (session.Spec, 
 			return session.Spec{}, failure
 		}
 		spec = session.FromConfig(*config)
+		actAs(&spec, config.Identity)
 	}
 	spec.ID = row.ID
 	spec.Reopened = row.CreatedAt
@@ -858,7 +893,13 @@ func (s *Server) reopenedFromRow(ctx context.Context, id string) (session.Spec, 
 	if !row.FloorControl.IsZero() {
 		spec.FloorControl = row.FloorControl
 	}
-	spec.ForkedFrom = row.ForkedFrom
+	spec.ForkedFrom, spec.ForkPoint = row.ForkedFrom, row.ForkPoint
+	// One whose parent cannot be read goes on with its own turns alone.
+	recall, err := s.forkRecall(ctx, *row)
+	if err != nil {
+		s.unreadForkRecall(ctx, row.ID, err)
+	}
+	spec.Recall = recall
 	// The caller's tools and how long they are waited for go on with the chat, as they do
 	// for one carried on in the process that held it (Spec.Written).
 	rowTools(ctx, &spec, *row)
@@ -883,6 +924,57 @@ func (s *Server) reopenedFromRow(ctx context.Context, id string) (session.Spec, 
 		return session.Spec{}, err
 	}
 	return spec.Holding(session.Call{Type: call.CallType, ID: call.CallID}), nil
+}
+
+// forkRecall is the history a fork carried on reads out of its parent again: the parent's
+// recorded turns on the path to the response the fork was cut at, as they stood then, whatever
+// the parent said, rewound or regenerated since. A whole fork was cut at its parent's last
+// response when it was made (forkSession), so the parent's later turns are not its. A fork
+// that carried none, one of a parent that had recorded nothing, and one made before its fork
+// point was kept have none.
+//
+// A parent deleted since, or its response at the cut, leaves the fork without its parent's
+// turns: what was deleted is not handed to a model again. A read that fails is the error,
+// which the caller copes with rather than refuse the fork its own turns.
+func (s *Server) forkRecall(ctx context.Context, fork store.AgentSession) (*session.Recall, error) {
+	point := fork.ForkPoint
+	if fork.ForkedFrom == "" || point == nil || !point.Messages || point.ResponseID == "" || s.store == nil {
+		return nil, nil
+	}
+	parent, err := s.store.Sessions.Get(ctx, fork.CustomerID, fork.ForkedFrom)
+	if errors.Is(err, store.ErrNoSession) {
+		if s.forkRecallLogs.Due("deleted:"+fork.CustomerID, time.Minute) {
+			s.logger.InfoContext(ctx, "a reopened fork's parent was deleted; it goes on without its parent's turns",
+				"session", fork.ID, "parent", fork.ForkedFrom)
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	exchanges, err := s.store.Responses.ExchangesAt(ctx, fork.CustomerID, parent.ID, point.ResponseID)
+	if errors.Is(err, store.ErrUnknownResponse) {
+		if s.forkRecallLogs.Due("deleted:"+fork.CustomerID, time.Minute) {
+			s.logger.InfoContext(ctx, "a reopened fork's fork point was deleted; it goes on without its parent's turns",
+				"session", fork.ID, "parent", parent.ID, "response", point.ResponseID)
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(exchanges) == 0 {
+		return nil, nil
+	}
+	return &session.Recall{Messages: session.HistoryOf(exchanges)}, nil
+}
+
+// unreadForkRecall logs a reopened fork whose parent's turns could not be read, at most once a
+// minute per app: every reopen of every fork of that app would say so while the store is down.
+func (s *Server) unreadForkRecall(ctx context.Context, fork string, err error) {
+	if customer, _ := CustomerFrom(ctx); s.forkRecallLogs.Due(customer, time.Minute) {
+		s.logger.WarnContext(ctx, "could not read a reopened fork's parent turns", "session", fork, "error", err)
+	}
 }
 
 // selectionsOf are the connections a stored session's caller chose for its session bindings.
@@ -960,6 +1052,36 @@ func sessionsOf(ctx context.Context, found []session.Found, calls map[string]sto
 	return listed
 }
 
+// identifyAs gives a new session the identity its config sets wherever the request named none.
+//
+// Why: a device may not name who the agent is (refuseDeviceAgentIdentity), so the app's backend
+// names it once on the config. A user_id or user_name at its default counts as naming none:
+// clients generated before the schema dropped its defaults (CHA-7262) still send them. A session carrying on a conversation is given no agent id: opening the conversation
+// refuses any but the one it was kept under, which the conversation supplies. Nor is an
+// incognito session, which keeps no conversation: a message hook hands a message in
+// agent:<agent id> to the newest session under that id that keeps none (routeArrivingMessage),
+// so one shared agent id would hand any Chat user's message to the newest visitor's session.
+// The agent id's Chat user, which a text session writes as, is made with the identity's
+// user_name when a new conversation makes it.
+func identifyAs(spec *session.Spec, identity store.AgentIdentity) {
+	actAs(spec, identity)
+	if identity.AgentID != "" && spec.AgentID == "" && spec.ConversationID == "" && !spec.Incognito {
+		spec.AgentID, spec.AgentIDName = identity.AgentID, identity.UserName
+	}
+}
+
+// actAs gives a session the user its config's identity sets wherever it named none
+// (identifyAs). A session carried on from its row or forked is rebuilt from the config as it is
+// now, and its row keeps no agent user, so it takes the config's too.
+func actAs(spec *session.Spec, identity store.AgentIdentity) {
+	if identity.UserID != "" && (spec.UserID == "" || spec.UserID == session.DefaultUserID) {
+		spec.UserID = identity.UserID
+	}
+	if identity.UserName != "" && (spec.UserName == "" || spec.UserName == session.DefaultUserName) {
+		spec.UserName = identity.UserName
+	}
+}
+
 // specOf turns a request into what the session package needs, over whatever config it
 // named. The customer comes from the trusted header rather than the body: a caller naming
 // its own would be billing somebody else.
@@ -1014,6 +1136,9 @@ func specOf(request CreateSessionRequest, customerID string, config *store.Agent
 	spec.UserID = override(spec.UserID, request.UserId)
 	spec.UserName = override(spec.UserName, request.UserName)
 	spec.AgentID = override(spec.AgentID, request.AgentId)
+	if config != nil {
+		identifyAs(&spec, config.Identity)
+	}
 	if request.Greeting != nil {
 		var mode string
 		spec.Greeting, mode = greetingOf(request.Greeting)
@@ -1117,6 +1242,14 @@ func toolOf(tool SessionTool) harness.Tool {
 	return declared
 }
 
+// sessionStateOf maps internal session lifecycle states onto the two-value API enum.
+func sessionStateOf(state session.State) SessionState {
+	if state == session.Ended {
+		return Ended
+	}
+	return Live
+}
+
 // sessionOf renders a session for the wire. Its instructions go only to a backend: they are
 // the backend's to set, and a brief the person using the agent is not meant to see would be
 // read straight off their own session.
@@ -1132,7 +1265,7 @@ func sessionOf(ctx context.Context, found *session.Session) Session {
 		CallType:  spec.CallType,
 		UserId:    spec.UserID,
 		AgentId:   spec.AgentID,
-		State:     SessionState(found.State()),
+		State:     sessionStateOf(found.State()),
 		Modality:  SessionModality(found.Modality()),
 		CreatedAt: found.CreatedAt(),
 	}
@@ -1223,6 +1356,7 @@ func storedSessionOf(row store.AgentSession, call store.Call) Session {
 	if row.State == store.SessionClosed {
 		rendered.State = Ended
 	}
+	rendered.Region = optional(row.Region)
 	// A session whose latest call had no Stream call was held in writing.
 	if call.CallID == "" {
 		text := true
@@ -1381,6 +1515,12 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 		// The fork's own call is agent:<fork id>, never the call the parent was on.
 		spec = parent.Live.Spec().Written().Holding(session.Call{})
 		spec.Phone, spec.Edge = nil, nil
+		// Nor what the parent was as one conversation: the placed call it was, the hand-out it
+		// answered, and when it first opened if it was carried on.
+		spec.Voicemail, spec.Navigating = nil, false
+		spec.CampaignID, spec.ContactID = "", ""
+		spec.Dispatched, spec.HandedOutBy = false, ""
+		spec.Reopened = time.Time{}
 		parentID = parent.Live.ID()
 		if spec.Incognito {
 			return session.Spec{}, stack.Wrap(errors.New(
@@ -1397,6 +1537,7 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 		spec = session.Spec{AgentName: row.AgentName, ConfigID: row.ConfigID}
 		if current != nil {
 			spec = session.FromConfig(*current)
+			actAs(&spec, current.Identity)
 		}
 		spec.Text = true
 		// The conversation goes on after its history, which a greeting would interrupt:
@@ -1428,6 +1569,7 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 	// fork and a half-replaced agent would be neither one.
 	if config != nil {
 		fresh := session.FromConfig(*config)
+		actAs(&fresh, config.Identity)
 		fresh.Text = true
 		fresh.Title, fresh.Description = spec.Title, spec.Description
 		fresh.Project, fresh.ProjectTag, fresh.Custom = spec.Project, spec.ProjectTag, spec.Custom
@@ -1454,19 +1596,48 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 	// sharing the parent's would have two sessions writing into one transcript.
 	spec.ID = ""
 	spec.ConversationID = ""
-	spec.AgentID = ""
+	spec.AgentID, spec.AgentIDName = "", ""
 
 	// History comes across by default: the usual reason to fork is to carry on from what was
 	// already said. It needs a channel at both ends -- the parent's to read and the fork's to
-	// write -- and a parent that kept none has none to hand over. Recall is cleared rather than inherited, because a fork of a fork
-	// reads its own parent and not its grandparent: the parent's channel already holds both.
+	// write -- and a parent that kept none has none to hand over. Recall is cleared rather than
+	// inherited, so a fork of a fork reads its own parent and not its grandparent. The parent's
+	// channel holds only the parent's own turns, not the ones it was forked with, so the
+	// grandparent's turns do not come across.
 	spec.PersistConversation = true
 	spec.Recall = nil
 	if recall != nil && (request.Messages == nil || *request.Messages) {
 		spec.PersistConversation = true
 		spec.Recall = recall
 	}
+	// Nothing said before the parent opened comes across either.
+	if request.Messages != nil && !*request.Messages {
+		spec.History = nil
+	}
 	return spec, nil
+}
+
+// forkPoint is where a fork's history out of its parent stops, kept on its row so the fork reads
+// the same history when it is carried on (forkRecall): the response the request named, or for
+// a fork of all of it the parent's last response now, so the parent's later turns are never
+// the fork's. A parent that has recorded no response yet has no cut.
+func (s *Server) forkPoint(ctx context.Context, parent session.Found, request ForkSessionRequest) (*store.ForkPoint, error) {
+	point := &store.ForkPoint{Messages: request.Messages == nil || *request.Messages, ResponseID: value(request.ResponseId)}
+	if !point.Messages || point.ResponseID != "" || s.store == nil {
+		return point, nil
+	}
+	// A running parent may have answered something the writer has not caught up with yet.
+	if parent.Live != nil {
+		if err := parent.Live.FlushRecords(ctx); err != nil {
+			return nil, err
+		}
+	}
+	leaf, err := s.store.Responses.ActiveLeaf(ctx, OwnerFrom(ctx).CustomerID, parent.ID())
+	if err != nil {
+		return nil, err
+	}
+	point.ResponseID = leaf
+	return point, nil
 }
 
 var errForkNeedsHistory = errors.New(
@@ -1555,7 +1726,7 @@ func canReadSession(ctx context.Context, spec session.Spec) bool {
 
 // registerSessions declares the operations served in sessions.go.
 func (s *Server) registerSessions(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getSession",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}",
@@ -1573,7 +1744,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getSessionTokens",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}/tokens",
@@ -1588,7 +1759,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getSessionTokens)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "forkSession",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/fork",
@@ -1610,7 +1781,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.forkSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "resumeSession",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/resume",
@@ -1625,7 +1796,7 @@ func (s *Server) registerSessions(api huma.API) {
 		Extensions: map[string]any{clientAccessibleExtension: true},
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.resumeSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "rewindSession",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/rewind",
@@ -1654,7 +1825,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, s.rewindSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "saySession",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/say",
@@ -1667,7 +1838,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.saySession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:     "respondSession",
 		Method:          http.MethodPost,
 		Path:            "/v1/agents/sessions/{id}/respond",
@@ -1686,7 +1857,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.respondSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "interruptSession",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/interrupt",
@@ -1699,7 +1870,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.interruptSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getSessionCommand",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}/commands/{request_id}",
@@ -1712,7 +1883,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 	}, s.getSessionCommand)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "interruptSessionCommand",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/commands/{request_id}/interrupt",
@@ -1732,7 +1903,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 	}, s.interruptSessionCommand)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "setSessionSettings",
 		Method:      http.MethodPatch,
 		Path:        "/v1/agents/sessions/{id}/settings",
@@ -1786,18 +1957,18 @@ type resumeSessionRequest struct {
 }
 
 type rewindSessionRequest struct {
-	Id   string                `path:"id" doc:"The session, as returned when it was created."`
-	Body *RewindSessionRequest `required:"true"`
+	Id   string `path:"id" doc:"The session, as returned when it was created."`
+	Body RewindSessionRequest
 }
 
 type saySessionRequest struct {
-	Id   string      `path:"id" doc:"The session, as returned when it was created."`
-	Body *SayRequest `required:"true"`
+	Id   string `path:"id" doc:"The session, as returned when it was created."`
+	Body SayRequest
 }
 
 type respondSessionRequest struct {
-	Id   string          `path:"id" doc:"The session, as returned when it was created."`
-	Body *RespondRequest `required:"true"`
+	Id   string `path:"id" doc:"The session, as returned when it was created."`
+	Body RespondRequest
 }
 
 type interruptSessionRequest struct {
@@ -1823,8 +1994,8 @@ type interruptSessionCommandResponse struct {
 }
 
 type setSessionSettingsRequest struct {
-	Id   string                  `path:"id" doc:"The session, as returned when it was created."`
-	Body *SessionSettingsRequest `required:"true"`
+	Id   string `path:"id" doc:"The session, as returned when it was created."`
+	Body SessionSettingsRequest
 }
 
 type setSessionSettingsResponse struct {
@@ -1840,7 +2011,7 @@ type ForkSessionRequest struct {
 	Incognito       *bool                   `json:"incognito,omitempty" doc:"Hold the fork off the record. The parent still exists; this conversation onwards is simply not kept."`
 	ToolTimeoutMs   *int                    `json:"tool_timeout_ms,omitempty" doc:"How long the fork's model waits for the result of a tool the caller or a worker runs, in milliseconds, as on createSession. Omitted keeps a running parent's; a fork of a conversation that ended has 30 seconds. Zero is 30 seconds, as on createSession."`
 	Messages        *bool                   `json:"messages,omitempty" doc:"Carry the parent's history into the fork, so the new conversation continues from what was already said. False starts the same configuration over from nothing, which is what comparing two answers to the same opening question wants." default:"true"`
-	ModelOverwrites *ModelOverwrites        `json:"model_overwrites,omitempty" doc:"Server-side only: a device sending it is refused with a 403."`
+	ModelOverwrites *ModelOverwrites        `json:"model_overwrites,omitempty" doc:"Server-side only: a device sending it is refused with a 403." serverside:"true"`
 	ProjectId       *string                 `json:"project_id,omitempty" doc:"What the fork belongs to. Omitted, the parent's is kept. Sent server-side it is also the \"project\" cost tag, as on createSession; a device's groups the fork, whose cost tag stays the project a backend named for its parent. A tag spelled out in a running parent's tags, or the agent config's, wins."`
 	ResponseId      *string                 `json:"response_id,omitempty" doc:"Carry the parent's history only up to the end of this response, so the fork continues from that point rather than from where the parent is now. The history is read from what the parent recorded, which also lets a parent that kept no Chat transcript be forked with its history. Cannot be combined with messages false."`
 	Title           *string                 `json:"title,omitempty"`
@@ -1952,9 +2123,26 @@ type RewindSessionRequest struct {
 	ResponseId string `json:"response_id" doc:"The response to carry on from. It is kept; everything after it is not."`
 }
 
+// Resolve refuses a rewind that names no response.
+func (r *RewindSessionRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if r.ResponseId == "" {
+		return problems(invalid(prefix, "response_id", "name the response to carry on from", nil))
+	}
+	return nil
+}
+
 // SayRequest is the SayRequest schema.
 type SayRequest struct {
 	Text string `json:"text"`
+}
+
+// Resolve refuses words that are none. A minLength would put the rule in the spec, and the
+// SDKs generated from it, for what is one rule among those Resolve holds the request to.
+func (r *SayRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if r.Text == "" {
+		return problems(invalid(prefix, "text", "there is nothing to say", nil))
+	}
+	return nil
 }
 
 // SessionSettingsRequest What to change about one running session's models. A field left out is left as it is. The same safe knobs as ModelOverwrites, plus the voice.

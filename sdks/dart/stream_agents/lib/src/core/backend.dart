@@ -4,6 +4,14 @@ const sdkVersion = '0.7.0';
 /// This SDK and its release, as the router reads it: any client named stream-agents- is an SDK.
 const streamClient = 'stream-agents-dart-v$sdkVersion';
 
+/// This SDK and its release again, for the router's request log, in place of the HTTP client's own.
+///
+/// Null in a browser, which names its own: neither the router's nor the proxy's CORS list
+/// allows `User-Agent`, so a page that set it would be refused at the preflight.
+const String? userAgent = bool.fromEnvironment('dart.library.js_interop')
+    ? null
+    : 'stream-agents-dart/$sdkVersion';
+
 /// Hands over a token for the user, and a fresh one when asked again.
 ///
 /// A function rather than a string, because a token expires and a long conversation should
@@ -91,7 +99,10 @@ final class Backend {
   final _StreamClients _clients;
 
   Future<String>? _pendingToken;
-  bool _tokenFetched = false;
+
+  /// What [_pendingToken] was fetched as, once it has finished: what a 401 is checked against,
+  /// and what makes it one a refresh may drop.
+  String? _fetchedToken;
 
   bool get _byCustomer => customerId.isNotEmpty;
 
@@ -106,7 +117,7 @@ final class Backend {
     if (token == null && userId == this.userId) {
       next
         .._pendingToken = _pendingToken
-        .._tokenFetched = _tokenFetched;
+        .._fetchedToken = _fetchedToken;
     }
     return next;
   }
@@ -118,13 +129,15 @@ final class Backend {
   /// in the query instead, where both Stream's proxy and the router read it.
   ///
   /// `X-Stream-Client` names this SDK and its release, which the router counts its requests
-  /// under. A socket carries none: it has only its query.
+  /// under, and [userAgent] names them again for its request log. A socket carries neither: it
+  /// has only its query.
   Future<Map<String, String>> headers() async {
     if (_byCustomer) {
       return {
         'X-Customer-Id': customerId,
         'Stream-Auth-Type': 'jwt',
         'X-Stream-Client': streamClient,
+        'User-Agent': ?userAgent,
         if (userId.isNotEmpty) 'X-Stream-User-Id': userId,
       };
     }
@@ -132,6 +145,7 @@ final class Backend {
       'Authorization': 'Bearer ${await _token()}',
       'Stream-Auth-Type': 'jwt',
       'X-Stream-Client': streamClient,
+      'User-Agent': ?userAgent,
     };
   }
 
@@ -189,9 +203,9 @@ final class Backend {
   /// refreshing at once fetch one token.
   Future<StreamCredentials> streamCredentials({bool refresh = false}) async {
     _requireStreamIdentity();
-    if (refresh && _tokenFetched) {
+    if (refresh && _fetchedToken != null) {
       _pendingToken = null;
-      _tokenFetched = false;
+      _fetchedToken = null;
     }
     return StreamCredentials(apiKey: apiKey, userId: userId, token: await _token());
   }
@@ -275,11 +289,11 @@ final class Backend {
     }
     final pending = Future<String>(provider);
     _pendingToken = pending;
-    _tokenFetched = false;
+    _fetchedToken = null;
     try {
       final minted = await pending;
       if (identical(_pendingToken, pending)) {
-        _tokenFetched = true;
+        _fetchedToken = minted;
       }
       return minted;
     } catch (_) {
@@ -291,13 +305,16 @@ final class Backend {
     }
   }
 
-  bool _expireToken() {
-    if (_byCustomer || token == null) {
+  bool _expireToken(Map<String, String> refused) {
+    final authorization = refused['Authorization'];
+    if (_byCustomer || token == null || authorization == null) {
       return false;
     }
-    if (_tokenFetched) {
+    // One fetched since, or still being fetched, is kept: it is what the refused request is
+    // tried again with.
+    if (_fetchedToken != null && authorization == 'Bearer $_fetchedToken') {
       _pendingToken = null;
-      _tokenFetched = false;
+      _fetchedToken = null;
     }
     return true;
   }
@@ -331,9 +348,12 @@ final class _Built {
   bool disconnected = false;
 }
 
-/// Drops the token [backend] holds, so the next request asks the provider again, and says
-/// whether there is a provider to ask.
-bool expireBackendToken(Backend backend) => backend._expireToken();
+/// Drops the held token if it is the one a request sent with [refused] headers was refused
+/// for, so the next request asks the provider again. A token fetched since, or still being
+/// fetched, is kept. Returns false, so the 401 is final, when requests go by customer id, when
+/// there is no token provider, or when the refused request carried no `Authorization`.
+bool expireBackendToken(Backend backend, Map<String, String> refused) =>
+    backend._expireToken(refused);
 
 String _join(String base, String path) =>
     base.endsWith('/') ? '${base.substring(0, base.length - 1)}$path' : '$base$path';

@@ -238,32 +238,6 @@ func (s *StoreSuite) TestMovingToAResponseTheSessionDoesNotHaveFails() {
 	s.ErrorIs(err, ErrUnknownResponse)
 }
 
-func (s *ShardedStoreSuite) TestMovingThePathMovesItInEveryShard() {
-	// first and second were answered here; the session was carried on in the other shard,
-	// where second was regenerated and answered on.
-	s.opened("one", "app", s.base, nil)
-	s.branchAnswered(s.store, "first", "", "", s.base)
-	s.branchAnswered(s.store, "second", "first", "", s.base.Add(time.Minute))
-	s.Require().NoError(s.other.Sessions.Upsert(s.ctx, &AgentSession{ID: "one", CustomerID: "app", AgentName: "docs", UserID: "jlahey", CallerKind: "user", CreatedAt: s.base}))
-	s.Require().NoError(s.other.Responses.Rewind(s.ctx, "app", "one", "first", s.base.Add(2*time.Minute)))
-	s.branchAnswered(s.other, "second-again", "first", "second", s.base.Add(3*time.Minute))
-	s.branchAnswered(s.other, "third-again", "second-again", "", s.base.Add(4*time.Minute))
-	s.Require().Equal([]string{"first", "second-again", "third-again"}, s.conversation())
-
-	s.Require().NoError(s.store.Responses.MoveActivePathUntil(s.ctx, "app", "one", "second", s.base.Add(5*time.Minute), time.Time{}))
-	s.Equal([]string{"first", "second"}, s.conversation())
-
-	tail, err := s.other.Responses.BranchTail(s.ctx, "app", "one", "second-again")
-	s.Require().NoError(err)
-	s.Equal([]string{"second-again", "third-again"}, responseIDs(tail))
-	s.Require().NoError(s.other.Responses.MoveActivePathUntil(s.ctx, "app", "one", "third-again", s.base.Add(6*time.Minute), time.Time{}))
-	s.Equal([]string{"first", "second-again", "third-again"}, s.conversation())
-
-	questions, err := s.store.Responses.Siblings(s.ctx, "app", "one", "second-again", SiblingsOfReply)
-	s.Require().NoError(err)
-	s.Equal([]string{"second", "second-again"}, responseIDs(questions))
-}
-
 func (s *StoreSuite) TestResponseQueryBudgets() {
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	s.opened("conversed", "app", at, func(row *AgentSession) { row.ConversationID = "conversation" })
@@ -288,43 +262,47 @@ func (s *StoreSuite) TestResponseQueryBudgets() {
 		{"Finish", 2, 0, func() error {
 			return s.store.Responses.Finish(s.ctx, retry.CustomerID, retry.ID, ResponseCompleted, "", at.Add(time.Hour))
 		}},
-		{"Select", 0, 1, func() error {
+		{"Select", 1, 0, func() error {
 			listed, err := s.store.Responses.Select(s.ctx, "app", "conversed", ResponseFilter{Limit: 10})
 			s.Len(listed, 11)
 			return err
 		}},
 		{"Get", 1, 0, func() error { _, err := s.store.Responses.Get(s.ctx, "app", "conversed", retry.ID); return err }},
-		{"Exchanges", 0, 2, func() error { _, err := s.store.Responses.Exchanges(s.ctx, "app", "conversed", ""); return err }},
-		{"Replies", 0, 1, func() error {
-			_, err := s.store.Responses.Replies(s.ctx, "app", "conversation", []string{"turn-1"})
+		{"Exchanges", 2, 0, func() error { _, err := s.store.Responses.Exchanges(s.ctx, "app", "conversed", ""); return err }},
+		{"ExchangesAt", 2, 0, func() error {
+			_, err := s.store.Responses.ExchangesAt(s.ctx, "app", "conversed", "response-28")
 			return err
 		}},
-		{"Opening", 0, 1, func() error { _, err := s.store.Responses.Opening(s.ctx, "app", "conversation"); return err }},
-		{"Siblings", 1, 1, func() error {
+		{"Replies", 1, 0, func() error {
+			_, err := s.store.Responses.Replies(s.ctx, "app", "conversation", []string{"turn-1"}, nil)
+			return err
+		}},
+		{"Opening", 1, 0, func() error { _, err := s.store.Responses.Opening(s.ctx, "app", "conversation"); return err }},
+		{"Siblings", 2, 0, func() error {
 			_, err := s.store.Responses.Siblings(s.ctx, "app", "conversed", retry.ID, SiblingsOfReply)
 			return err
 		}},
-		{"QuestionsAt", 0, 1, func() error {
+		{"QuestionsAt", 1, 0, func() error {
 			_, err := s.store.Responses.QuestionsAt(s.ctx, "app", "conversed", "response-28")
 			return err
 		}},
-		{"BranchTail", 0, 1, func() error {
+		{"BranchTail", 1, 0, func() error {
 			_, err := s.store.Responses.BranchTail(s.ctx, "app", "conversed", "response-10")
 			return err
 		}},
-		{"ActiveChild", 0, 1, func() error {
+		{"ActiveChild", 1, 0, func() error {
 			_, _, err := s.store.Responses.ActiveChild(s.ctx, "app", "conversed", "response-28")
 			return err
 		}},
-		{"ActiveLeaf", 0, 1, func() error { _, err := s.store.Responses.ActiveLeaf(s.ctx, "app", "conversed"); return err }},
-		{"MoveActivePathUntil with no until", 0, 2, func() error {
+		{"ActiveLeaf", 1, 0, func() error { _, err := s.store.Responses.ActiveLeaf(s.ctx, "app", "conversed"); return err }},
+		{"MoveActivePathUntil with no until", 2, 0, func() error {
 			return s.store.Responses.MoveActivePathUntil(s.ctx, "app", "conversed", retry.ID, at.Add(2*time.Hour), time.Time{})
 		}},
-		{"MoveActivePathUntil", 0, 2, func() error {
+		{"MoveActivePathUntil", 2, 0, func() error {
 			return s.store.Responses.MoveActivePathUntil(s.ctx, "app", "conversed", "response-29",
 				at.Add(3*time.Hour), at.Add(4*time.Hour))
 		}},
-		{"Rewind", 1, 1, func() error {
+		{"Rewind", 2, 0, func() error {
 			return s.store.Responses.Rewind(s.ctx, "app", "conversed", "response-20", at.Add(5*time.Hour))
 		}},
 	})
@@ -463,4 +441,36 @@ func (s *StoreSuite) TestAnOwnerScopedWriteWithoutACustomerIsRefused() {
 			s.Error(write(), "a write naming no customer would match only rows with none")
 		})
 	}
+}
+
+// An edit of r2 takes back every answer to r2's question, its regeneration included, and every
+// response after any of them, on the conversation or hidden: their turns, a blocked reply's and
+// both answers of a turn whose tools came back included. r1, before it, stays.
+func (s *StoreSuite) TestTheTurnsAnEditTakesBackAreEveryAnswerToItsQuestionAndAllAfterThem() {
+	s.opened("one", "app", s.base, nil)
+	s.branchAnswered(s.store, "r1", "", "r1", s.base)
+	s.branchAnswered(s.store, "r2-regenerated", "r1", "r2", s.base.Add(30*time.Second))
+	s.branchAnswered(s.store, "r2", "r1", "r2", s.base.Add(time.Minute))
+	s.branchAnswered(s.store, "r3-hidden", "r2", "r3-hidden", s.base.Add(2*time.Minute))
+	// r3-hidden is taken off the conversation, as a regenerate of it does, and r3 answered after.
+	s.Require().NoError(s.store.Responses.MoveActivePathUntil(s.ctx, "app", "one", "r2", s.base.Add(150*time.Second), time.Time{}))
+	s.branchAnswered(s.store, "r3", "r2", "r3", s.base.Add(3*time.Minute))
+	at := s.base.Add(5 * time.Minute)
+	answer := func(response, kind, turn string, ordinal int) AgentResponseItem {
+		return AgentResponseItem{ResponseID: response, SessionID: "one", Ordinal: ordinal, Kind: kind, Text: "said",
+			Payload: map[string]any{"turn_id": turn}, At: at}
+	}
+	s.Require().NoError(s.store.ResponseItems.InsertMany(s.ctx, []AgentResponseItem{
+		answer("r1", ItemAnswer, "t1", 0),
+		answer("r2-regenerated", ItemAnswer, "t2-regenerated", 0),
+		answer("r2", ItemBlocked, "t2", 0),
+		answer("r3-hidden", ItemAnswer, "t-hidden", 0),
+		answer("r3", ItemAnswer, "t3", 0),
+		answer("r3", ItemAnswer, "t3-continued", 1),
+	}))
+
+	turns, err := s.store.Responses.TakenBackTurnIDs(s.ctx, "app", "one", "r2")
+	s.Require().NoError(err)
+
+	s.ElementsMatch([]string{"t2-regenerated", "t2", "t-hidden", "t3", "t3-continued"}, turns)
 }

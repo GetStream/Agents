@@ -3,6 +3,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -217,6 +218,26 @@ func (s *RunsSuite) TestARunWhoseInputTheScreenRefusedIsARefusalNotAModelFailure
 	s.Equal(codePromptInjection, failure.Code)
 }
 
+func (s *RunsSuite) TestARunWithAnImageTheScreenCannotReadIsRefusedAndSaysWhy() {
+	status, failure := s.runFails(CreateRunRequest{ConfigId: s.config("unreadable/unreadable-model"), Input: "hello"})
+
+	s.Equal(http.StatusBadRequest, status, "the same image is refused again, so a retry does not help")
+	s.Equal(ErrorTypeInvalidRequest, failure.Type)
+	s.Equal(codePromptInjection, failure.Code)
+	s.Equal("The agent did not answer: the run's input or a tool result has an image, and the prompt_injection screen can't read images. "+
+		"Send the run without images, or turn off prompt_injection in your policy.", failure.Message)
+}
+
+func (s *RunsSuite) TestARunTheScreenCouldNotCheckIsARetryableUnavailableNotARefusal() {
+	status, failure := s.runFails(CreateRunRequest{ConfigId: s.config("unchecked/unchecked-model"), Input: "hello"})
+
+	s.Equal(http.StatusServiceUnavailable, status, "nothing is known against the input, so a retry may pass")
+	s.Equal(ErrorTypeUnavailable, failure.Type)
+	s.Equal(codePromptInjectionUnchecked, failure.Code)
+	s.Contains(failure.Message, "try the request again")
+	s.NotContains(failure.Message, "reads as a prompt injection")
+}
+
 func (s *RunsSuite) TestASpentLimitIsAPaymentRequired() {
 	s.useApp(s.data.createApp())
 	s.limitApp(usage.Daily, 1_000)
@@ -354,8 +375,8 @@ func (s *RunsSuite) TestARunLogsHowManyImagesItCarried() {
 	without := s.run(CreateRunRequest{ConfigId: config, Input: "hello"})
 
 	logged := s.logged.String()
-	s.Contains(logged, `msg="a run started" customer=`+s.customerID()+" session="+withImages.SessionId+" config="+config+" images=2")
-	s.Contains(logged, `msg="a run started" customer=`+s.customerID()+" session="+without.SessionId+" config="+config+" images=0")
+	s.Contains(logged, `msg="a run started" app_id=`+s.customerID()+" session="+withImages.SessionId+" config="+config+" images=2")
+	s.Contains(logged, `msg="a run started" app_id=`+s.customerID()+" session="+without.SessionId+" config="+config+" images=0")
 }
 
 func (s *RunsSuite) TestAnImageThatCannotBeFetchedIsUnavailable() {
@@ -393,6 +414,16 @@ func (s *RunsSuite) TestAnImageThatIsNoImageIsRefused() {
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal("invalid_request", failure.Code)
+}
+
+func (s *RunsSuite) TestImageBytesThatAreNotAnImageAreRefusedAsAnInvalidImage() {
+	page := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString([]byte("<!doctype html><html><body>Not found</body></html>"))
+
+	status, failure := s.runFails(CreateRunRequest{ConfigId: s.config("vision/vision-model"), Input: "hello",
+		Images: &[]ImageSource{{Url: page}}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeInvalidImage, failure.Code)
 }
 
 func (s *RunsSuite) TestARunWithTooManyImagesIsRefused() {

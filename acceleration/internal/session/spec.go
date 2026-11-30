@@ -36,6 +36,11 @@ import (
 //
 // Messages is the history itself, for a fork read out of what its parent recorded rather
 // than out of a channel. When it is set the channel is not read.
+//
+// A fork carried on is handed its parent's recorded turns up to its cut (Messages). Its parent's
+// channel is read again only as a fallback, by a fork that ended here with no cut or whose
+// parent could not be re-read, and a channel that can no longer be read then leaves it without
+// its parent's turns instead of refusing it (Spec.Reopened).
 type Recall struct {
 	AgentID        string
 	ConversationID string
@@ -50,13 +55,20 @@ type Recall struct {
 type Spec struct {
 	// ID is the id the session is held by. Empty is generated as a UUIDv7; one the caller
 	// chose has to be a UUID.
-	ID                  string
+	ID string
+	// MintedID is an ID the router made, or Stream for a caller of a number, which names no
+	// other customer's call.
+	MintedID            bool
 	PersistConversation bool
 	ConversationID      string
 	// Thread holds ConversationID on a thread channel (internal/channelbridge), which only
 	// the Router sets once it found the channel's channel_threads row (api.threadSession,
 	// api.threadConversation). No request sets it.
 	Thread bool
+	// MembersShared holds ConversationID on a conversation that is open to every member of its
+	// channel (persistent.Shared). Manager.Create finds this out while it reads the
+	// conversation. No request sets it.
+	MembersShared bool
 	// Dispatched holds ConversationID on the channel a message the router handed to a worker
 	// was written in, which the worker's session answers (Manager.handedOut). The person writes
 	// there themselves, so the session writes only its replies. No request sets it.
@@ -144,6 +156,10 @@ type Spec struct {
 	AgentName string
 	// AgentID keys transcripts and statistics. Empty means the call id.
 	AgentID string
+	// AgentIDName is the name the Chat user AgentID is made with when the router makes it for a
+	// new conversation: the user_name of the agent config identity that named AgentID. Empty
+	// makes it with none.
+	AgentIDName string
 	// Region is where everything the session does is done: every model it routes to, its
 	// knowledge and its sandbox. It is its config's, and a session that spelled itself out
 	// names none, which is pricing.DefaultRegion.
@@ -198,6 +214,9 @@ type Spec struct {
 	ModelOverwrites store.ModelOverwrites
 	// ForkedFrom is the session this one continued from, empty for one opened fresh.
 	ForkedFrom string
+	// ForkPoint is how much of its parent's history a fork carried, kept on its row so a fork
+	// carried on from there reads the same history again (Recall). Nil for one opened fresh.
+	ForkPoint *store.ForkPoint
 	// Reopened is when a persistent text session that ended first opened, set to carry it
 	// on under the same id rather than refuse an id already used. A chat is never over for
 	// the person writing in it, so its session ending is not the conversation ending.
@@ -339,6 +358,9 @@ type Spec struct {
 	// KnowledgeNamespace is what the agent may look things up in. Empty means it knows
 	// only what it was told.
 	KnowledgeNamespace string
+	// PromptCacheTTL is how long the model's cached prefix stays warm, as the config names
+	// it (options.PromptCacheTTLs). Empty leaves the provider's default.
+	PromptCacheTTL string
 	// Sandbox names where the subagent may run code it writes, "daytona" being the one
 	// provider there is. Empty means it runs none, and works everything out in its head.
 	Sandbox string
@@ -453,6 +475,7 @@ func FromConfig(config store.AgentConfig) Spec {
 		Keyterms:           config.Keyterms,
 		VisibleTools:       config.VisibleTools,
 		KnowledgeNamespace: config.KnowledgeNamespace,
+		PromptCacheTTL:     config.PromptCacheTTL,
 		Sandbox:            config.Sandbox.Provider,
 		SandboxOptions:     config.Sandbox.Options,
 		Harness:            config.Harness,
@@ -888,7 +911,8 @@ func (s *Spec) applyOverwrites() {
 // Separate from the routing half because they travel differently: a target is chosen once
 // when the session opens, while these ride along on every request the session makes. The
 // field names are the provider's own, which is why thinking arrives here as the reasoning
-// effort the providers that support one already speak.
+// effort the providers that support one already speak. The config's cache lifetime rides
+// along with them, since it too is sent on every request.
 func (s Spec) LLMOverwrites() options.LLM {
 	over := s.ModelOverwrites
 	return options.LLM{
@@ -896,6 +920,7 @@ func (s Spec) LLMOverwrites() options.LLM {
 		Temperature:     over.Temperature,
 		MaxOutputTokens: over.MaxOutputTokens,
 		Verbosity:       over.Verbosity,
+		PromptCacheTTL:  s.PromptCacheTTL,
 	}
 }
 

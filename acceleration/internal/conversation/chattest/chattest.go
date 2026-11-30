@@ -47,6 +47,8 @@ type store struct {
 	// oneTrunkPerNumber refuses a trunk naming a number another trunk already has; see
 	// OneTrunkPerNumber.
 	oneTrunkPerNumber bool
+	// failRuleDelete answers the next delete of a routing rule with a 500; see FailNextRuleDelete.
+	failRuleDelete bool
 	// trunkCap is the most trunks the app holds, 0 for no limit; see CapTrunks.
 	trunkCap int
 	// keyed are apps answered for one api key, standing in for several apps at one URL.
@@ -95,9 +97,13 @@ type held struct {
 	once           sync.Once
 }
 
-// Request is one request the server was sent, and the api key it was made with.
+// Request is one request the server was sent, and the api key it was made with. Text is the
+// text a message write carries, and SkipEnrich whether it asked Chat not to build a URL preview
+// (skip_enrich_url).
 type Request struct {
 	Method, Path, APIKey string
+	Text                 string
+	SkipEnrich           bool
 }
 
 // Writes reports whether a request changes anything in Stream, rather than reading it: a
@@ -403,6 +409,31 @@ func (s *Server) CapTrunks(n int) {
 	s.db.trunkCap = n
 }
 
+// PutOnTrunk has the trunk list the numbers, in that order, whatever its other trunks list, as an
+// app changed past the rule of one trunk per number would.
+func (s *Server) PutOnTrunk(id string, numbers ...string) error {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	trunk, ok := s.db.trunks[id]
+	if !ok {
+		return fmt.Errorf("chattest: no trunk %s", id)
+	}
+	listed := make([]any, 0, len(numbers))
+	for _, number := range numbers {
+		listed = append(listed, number)
+	}
+	trunk["numbers"] = listed
+	return nil
+}
+
+// TrunkName is the name the trunk was last written with.
+func (s *Server) TrunkName(id string) string {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	name, _ := s.db.trunks[id]["name"].(string)
+	return name
+}
+
 // TrunkNumbers are the numbers the trunk has now.
 func (s *Server) TrunkNumbers(id string) []string {
 	s.db.mu.Lock()
@@ -493,6 +524,14 @@ func (s *Server) FailWith(method, suffix string, status int) {
 		s.db.failing[method] = map[string]int{}
 	}
 	s.db.failing[method][suffix] = status
+}
+
+// FailNextRuleDelete answers the next delete of a SIP routing rule, whichever it is, with a 500,
+// and serves those after it.
+func (s *Server) FailNextRuleDelete() {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	s.db.failRuleDelete = true
 }
 
 // KnownAuthors refuses a partial update of a message by a user the server does not hold, as
@@ -789,6 +828,9 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	var body map[string]any
 	_ = json.Unmarshal(raw, &body)
+	asked := &db.asked[len(db.asked)-1]
+	asked.SkipEnrich, _ = body["skip_enrich_url"].(bool)
+	asked.Text = writtenText(body)
 	parts := strings.Split(r.URL.Path, "/")
 	result := map[string]any{}
 	switch {
@@ -992,8 +1034,19 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 			gone(w, "sip trunk")
 			return
 		}
+		for _, rule := range db.rules {
+			if on, _ := rule["trunk_ids"].([]any); slices.Contains(on, any(parts[len(parts)-1])) {
+				refuse(w, "the trunk is named by a routing rule")
+				return
+			}
+		}
 		delete(db.trunks, parts[len(parts)-1])
 	case strings.Contains(r.URL.Path, "/sip/inbound_routing_rules/") && r.Method == http.MethodDelete:
+		if db.failRuleDelete {
+			db.failRuleDelete = false
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		if _, ok := db.rules[parts[len(parts)-1]]; !ok {
 			gone(w, "sip inbound routing rule")
 			return
@@ -1229,4 +1282,16 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		result["message"] = db.messages[id]
 	}
 	_ = json.NewEncoder(w).Encode(result)
+}
+
+// writtenText is the text a message write carries: that of a new message, or the one a partial
+// update sets.
+func writtenText(body map[string]any) string {
+	if message, ok := body["message"].(map[string]any); ok {
+		text, _ := message["text"].(string)
+		return text
+	}
+	set, _ := body["set"].(map[string]any)
+	text, _ := set["text"].(string)
+	return text
 }

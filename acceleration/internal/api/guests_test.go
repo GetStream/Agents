@@ -17,9 +17,11 @@ import (
 
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -38,6 +40,13 @@ func TestGuestsSuite(t *testing.T) {
 
 func (s *GuestsSuite) SetupTest() {
 	s.useApp(s.data.createApp())
+	// The moves earlier tests' claims queued are run out, so a test's sweep runs its own.
+	for range 20 {
+		if ran, err := s.manager.MoveGuestMemories(context.Background()); err != nil || ran == 0 {
+			s.Require().NoError(err)
+			break
+		}
+	}
 }
 
 func (s *GuestsSuite) TestAnAppThatDoesNotAdmitGuestsRefusesToMintOne() {
@@ -245,13 +254,90 @@ func (s *GuestsSuite) TestTwoRequestsRedeemingOneSecretBringTheGuestBackOnce() {
 		}()
 	}
 	same := 0
+	var winner GuestUser
 	for range 2 {
-		if (<-answers).Id == first.Id {
+		if answer := <-answers; answer.Id == first.Id {
 			same++
+			winner = answer
 		}
 	}
 
 	s.Equal(1, same, "a secret is spent once")
+	s.Require().NotNil(winner.RefreshSecret)
+	s.Equal(store.GuestSecretHash(*winner.RefreshSecret), s.storedGuest(first.Id).RefreshSecretHash,
+		"the request that lost the race is no sign the secret leaked")
+}
+
+func (s *GuestsSuite) TestAnExpiredRefreshSecretMintsANewGuest() {
+	first := s.mint(s.data.createAnonymous(), GuestUserRequest{Name: pointerTo("Alice")})
+	s.ageGuestSecret(first.Id, store.GuestSecretTTL+time.Second)
+
+	minted := s.mint(s.data.createAnonymous(), GuestUserRequest{Id: pointerTo(first.Id), RefreshSecret: first.RefreshSecret})
+
+	s.NotEqual(first.Id, minted.Id)
+	s.Equal(store.GuestSecretHash(*first.RefreshSecret), s.storedGuest(first.Id).RefreshSecretHash)
+}
+
+func (s *GuestsSuite) TestASpentRefreshSecretPresentedAgainClearsTheGuestsSecrets() {
+	// Whoever redeemed it first may be the thief, so neither secret brings the guest back.
+	first := s.mint(s.data.createAnonymous(), GuestUserRequest{Name: pointerTo("Alice")})
+	again := s.mint(s.data.createAnonymous(), GuestUserRequest{Id: pointerTo(first.Id), RefreshSecret: first.RefreshSecret})
+	s.Require().Equal(first.Id, again.Id)
+	s.ageGuestSecret(first.Id, store.GuestSecretReplayGrace+time.Second)
+
+	replayed := s.mint(s.data.createAnonymous(), GuestUserRequest{Id: pointerTo(first.Id), RefreshSecret: first.RefreshSecret})
+
+	s.NotEqual(first.Id, replayed.Id, "answered as any refused secret")
+	s.Nil(s.storedGuest(first.Id).RefreshSecretHash)
+	latest := s.mint(s.data.createAnonymous(), GuestUserRequest{Id: pointerTo(first.Id), RefreshSecret: again.RefreshSecret})
+	s.NotEqual(first.Id, latest.Id, "the secret the rotation handed out no longer works either")
+	back := s.mint(s.serverClient, GuestUserRequest{Id: pointerTo(first.Id)})
+	s.Equal(first.Id, back.Id, "the app's backend can still bring them back")
+	s.Require().NotNil(back.RefreshSecret)
+	s.Equal(first.Id, s.mint(s.data.createAnonymous(), GuestUserRequest{Id: pointerTo(first.Id), RefreshSecret: back.RefreshSecret}).Id)
+}
+
+func (s *GuestsSuite) TestAfterAReplayTheTokenTheLeakedSecretWasRedeemedForGetsNoNewSecret() {
+	// The thief redeemed the victim's secret first, then the victim came back with it. The
+	// thief's token must not re-arm the guest with a secret of its own.
+	victims := s.mint(s.data.createAnonymous(), GuestUserRequest{Name: pointerTo("Alice")})
+	thiefs := s.mint(s.data.createAnonymous(), GuestUserRequest{Id: pointerTo(victims.Id), RefreshSecret: victims.RefreshSecret})
+	s.Require().Equal(victims.Id, thiefs.Id)
+	s.ageGuestSecret(victims.Id, store.GuestSecretReplayGrace+time.Second)
+	s.mint(s.data.createAnonymous(), GuestUserRequest{Id: pointerTo(victims.Id), RefreshSecret: victims.RefreshSecret})
+
+	refreshed := s.mint(s.asGuest(victims.Id), GuestUserRequest{Id: pointerTo(victims.Id)})
+
+	s.Equal(victims.Id, refreshed.Id, "the token itself still works until it expires")
+	s.Nil(refreshed.RefreshSecret)
+	s.Nil(s.storedGuest(victims.Id).RefreshSecretHash)
+}
+
+func (s *GuestsSuite) TestASecretSpentRotationsAgoIsSeenAsLeaked() {
+	// The thief rotated twice before the victim came back with the secret the thief stole.
+	victims := s.mint(s.data.createAnonymous(), GuestUserRequest{Name: pointerTo("Alice")})
+	thiefs := victims
+	for range 2 {
+		thiefs = s.mint(s.data.createAnonymous(), GuestUserRequest{Id: pointerTo(victims.Id), RefreshSecret: thiefs.RefreshSecret})
+		s.Require().Equal(victims.Id, thiefs.Id)
+	}
+	s.ageGuestSecret(victims.Id, store.GuestSecretReplayGrace+time.Second)
+
+	s.mint(s.data.createAnonymous(), GuestUserRequest{Id: pointerTo(victims.Id), RefreshSecret: victims.RefreshSecret})
+
+	s.Nil(s.storedGuest(victims.Id).RefreshSecretHash)
+	again := s.mint(s.data.createAnonymous(), GuestUserRequest{Id: pointerTo(victims.Id), RefreshSecret: thiefs.RefreshSecret})
+	s.NotEqual(victims.Id, again.Id, "the thief's secret no longer works")
+}
+
+func (s *GuestsSuite) TestAGuestWhoseSecretExpiredIsHandedANewOneByTheirOwnToken() {
+	first := s.mint(s.data.createAnonymous(), GuestUserRequest{Name: pointerTo("Alice")})
+	s.ageGuestSecret(first.Id, store.GuestSecretTTL+time.Second)
+
+	refreshed := s.mint(s.asGuest(first.Id), GuestUserRequest{Id: pointerTo(first.Id)})
+
+	s.Require().NotNil(refreshed.RefreshSecret)
+	s.Equal(first.Id, s.mint(s.data.createAnonymous(), GuestUserRequest{Id: pointerTo(first.Id), RefreshSecret: refreshed.RefreshSecret}).Id)
 }
 
 func (s *GuestsSuite) TestTheBackendMintingAGuestAgainReplacesTheirSecret() {
@@ -522,6 +608,184 @@ func (s *GuestsSuite) TestAFinishedClaimSentAgainLeavesTheChannelsAsTheyAre() {
 	s.claim(guest, account.userID)
 
 	s.NotContains(s.chat.Members(channel), account.userID, "the claim had nothing left to do")
+}
+
+// The claim moves nothing itself: what the store extracts of the guest's last words lands after
+// it, so the move runs off the claim's path, pass by pass, and ends once a pass after the last
+// scheduled one leaves nothing under the guest.
+func (s *GuestsSuite) TestAClaimQueuesAMoveThatFilesTheGuestsMemoriesUnderTheAccount() {
+	guest, account := s.recordGuest(), s.data.createUser()
+	s.keepMemory(memory.Scope{AppID: s.customerID(), UserID: guest, RunID: s.utils.uuid()})
+
+	s.claim(guest, account.userID)
+
+	s.Equal(1, s.memories.heldBy(s.customerID(), guest), "the claim does not wait on the memory store")
+	s.moveMemories(guest)
+	s.Zero(s.memories.heldBy(s.customerID(), guest), "nothing is recalled under the guest any more")
+	s.Equal(1, s.memories.heldBy(s.customerID(), account.userID))
+	s.moveMemories(guest)
+	s.moveMemories(guest)
+	s.False(s.movePending(guest), "the move ends once its passes leave nothing behind")
+}
+
+func (s *GuestsSuite) TestAMemoryLandingUnderTheGuestAfterTheFirstPassIsMovedByALaterOne() {
+	guest, account := s.recordGuest(), s.data.createUser()
+	s.keepMemory(memory.Scope{AppID: s.customerID(), UserID: guest, RunID: s.utils.uuid()})
+	s.claim(guest, account.userID)
+	s.moveMemories(guest)
+
+	s.keepMemory(memory.Scope{AppID: s.customerID(), UserID: guest, RunID: s.utils.uuid()})
+	s.moveMemories(guest)
+
+	s.Zero(s.memories.heldBy(s.customerID(), guest), "what the store extracted after the claim is moved too")
+	s.Equal(2, s.memories.heldBy(s.customerID(), account.userID))
+}
+
+func (s *GuestsSuite) TestAMoveWhosePassFailsIsRetriedAndCompletes() {
+	guest, account := s.recordGuest(), s.data.createUser()
+	talked := s.talked(guest)
+	s.keepMemory(memory.Scope{AppID: s.customerID(), UserID: guest, RunID: s.utils.uuid()})
+	s.failMoves(true)
+
+	claimed := s.claim(guest, account.userID)
+	s.moveMemories(guest)
+
+	s.Equal(1, claimed.SessionsMoved, "the conversations moved whatever the memory store does")
+	s.Contains(s.chat.Members(s.transcriptOf(talked)), account.userID)
+	s.Equal(1, s.memories.heldBy(s.customerID(), guest), "a store that refused moved nothing")
+	s.True(s.movePending(guest), "the move is kept to try again")
+
+	s.failMoves(false)
+	s.moveMemories(guest)
+
+	s.Zero(s.memories.heldBy(s.customerID(), guest))
+	s.Equal(1, s.memories.heldBy(s.customerID(), account.userID))
+}
+
+// A memory store that is down is tried again for a week after the claim, then the move is
+// given up.
+func (s *GuestsSuite) TestAMoveThatKeepsFailingIsGivenUpAWeekAfterTheClaim() {
+	guest, account := s.recordGuest(), s.data.createUser()
+	s.keepMemory(memory.Scope{AppID: s.customerID(), UserID: guest, RunID: s.utils.uuid()})
+	s.failMoves(true)
+	s.claim(guest, account.userID)
+	s.moveMemories(guest)
+	s.True(s.movePending(guest), "a failed pass is tried again")
+
+	s.ageMove(guest, 2*time.Hour)
+	s.moveMemories(guest)
+
+	s.False(s.movePending(guest), "a move failing past its time is given up")
+	s.Equal(1, s.memories.heldBy(s.customerID(), guest), "what is left stays under the guest")
+}
+
+// A router stopping mid-pass leaves the move due again with no failure counted.
+func (s *GuestsSuite) TestAPassStoppedByTheRouterStoppingCountsNoFailure() {
+	guest, account := s.recordGuest(), s.data.createUser()
+	s.keepMemory(memory.Scope{AppID: s.customerID(), UserID: guest, RunID: s.utils.uuid()})
+	s.claim(guest, account.userID)
+	var stop context.CancelFunc
+	s.duringMoves(func() { stop() })
+
+	s.sweepUntilPass(guest, func() context.Context {
+		var ctx context.Context
+		ctx, stop = context.WithCancel(context.Background())
+		return ctx
+	})
+
+	move, pending, err := s.store.GuestMemoryMoves.Pending(context.Background(), s.customerID(), guest)
+	s.Require().NoError(err)
+	s.Require().True(pending)
+	s.Zero(move.Failures, "a deploy is not a failure of the memory store")
+	s.Zero(move.Passes)
+}
+
+func (s *GuestsSuite) TestTruncatingTheAccountWhileItsMoveIsPendingErasesTheGuestsMemoriesToo() {
+	guest, account := s.recordGuest(), s.data.createUser()
+	s.keepMemory(memory.Scope{AppID: s.customerID(), UserID: guest, RunID: s.utils.uuid()})
+	s.claim(guest, account.userID)
+
+	s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+account.userID+"/memories", nil, nil))
+	s.moveMemories(guest)
+
+	s.False(s.movePending(guest))
+	s.Zero(s.memories.heldBy(s.customerID(), guest), "the guest's memories were the account's")
+	s.Zero(s.memories.heldBy(s.customerID(), account.userID), "nothing is moved back after the truncate")
+}
+
+// A truncate the memory store failed is sent again, and still finds the guests to truncate.
+func (s *GuestsSuite) TestATruncateThatFailedTruncatesTheGuestWhenSentAgain() {
+	guest, account := s.recordGuest(), s.data.createUser()
+	s.keepMemory(memory.Scope{AppID: s.customerID(), UserID: guest, RunID: s.utils.uuid()})
+	s.claim(guest, account.userID)
+	s.memories.mu.Lock()
+	s.memories.truncateFails = true
+	s.memories.mu.Unlock()
+	status, _ := s.serverClient.call(http.MethodDelete, "/v1/agents/users/"+account.userID+"/memories", nil)
+	s.Require().NotEqual(http.StatusNoContent, status)
+	s.memories.mu.Lock()
+	s.memories.truncateFails = false
+	s.memories.mu.Unlock()
+
+	s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+account.userID+"/memories", nil, nil))
+
+	s.Zero(s.memories.heldBy(s.customerID(), guest), "the guest's memories were the account's")
+	s.False(s.movePending(guest))
+}
+
+func (s *GuestsSuite) TestTruncatingTheAccountDuringAPassTakesBackItsCopies() {
+	guest, account := s.recordGuest(), s.data.createUser()
+	s.keepMemory(memory.Scope{AppID: s.customerID(), UserID: guest, RunID: s.utils.uuid()})
+	s.claim(guest, account.userID)
+	s.duringMoves(func() {
+		s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+account.userID+"/memories", nil, nil))
+	})
+
+	s.moveMemories(guest)
+
+	s.False(s.movePending(guest))
+	s.Zero(s.memories.heldBy(s.customerID(), account.userID), "the copies the pass made after the truncate are taken back")
+	s.Zero(s.memories.heldBy(s.customerID(), guest))
+}
+
+// A session the guest still had open at the claim goes on remembering under the guest: its end
+// queues the move again.
+func (s *GuestsSuite) TestAGuestSessionEndingAfterTheMoveQueuesItAgain() {
+	guest, account := s.recordGuest(), s.data.createUser()
+	request := textSession(nil)
+	request.Memory = &SessionMemory{UserId: &guest}
+	opened := s.serverClient.createSession(request)
+	s.claim(guest, account.userID)
+	for range 10 {
+		if !s.movePending(guest) {
+			break
+		}
+		s.moveMemories(guest)
+	}
+	s.Require().False(s.movePending(guest), "the move ended while the session was still open")
+
+	s.serverClient.stopSession(opened.Id)
+
+	s.Eventually(func() bool { return s.movePending(guest) }, settleFor, 20*time.Millisecond)
+}
+
+func (s *GuestsSuite) TestTwoClaimsOfOneGuestAtOnceMoveItsMemoriesOnce() {
+	guest, account := s.recordGuest(), s.data.createUser()
+	s.keepMemory(memory.Scope{AppID: s.customerID(), UserID: guest, RunID: s.utils.uuid()})
+
+	var claims sync.WaitGroup
+	for range 2 {
+		claims.Go(func() {
+			_, _ = s.serverClient.call(http.MethodPost, "/v1/agents/guests/claim",
+				ClaimGuestRequest{GuestId: guest, UserId: account.userID})
+		})
+	}
+	claims.Wait()
+	s.Zero(s.memories.passes(guest), "neither claim moved anything itself")
+	s.moveMemories(guest)
+
+	s.Equal(1, s.memories.passes(guest), "one move, run by one sweep")
+	s.Equal(1, s.memories.heldBy(s.customerID(), account.userID))
 }
 
 func (s *GuestsSuite) TestAGuestSomebodyElseClaimedIsAConflict() {
@@ -966,6 +1230,16 @@ func (s *GuestsSuite) mint(as *testClient, request GuestUserRequest) GuestUser {
 	return minted
 }
 
+// ageGuestSecret moves a guest's secret expiry back by age, as if it had been handed out or
+// rotated that much earlier.
+func (s *GuestsSuite) ageGuestSecret(id string, age time.Duration) {
+	_, err := s.store.GlobalDB().NewUpdate().Model((*store.User)(nil)).
+		Set("refresh_secret_expires_at = refresh_secret_expires_at - make_interval(secs => ?)", age.Seconds()).
+		Where("customer_id = ? AND id = ?", s.customerID(), id).
+		Exec(context.Background())
+	s.Require().NoError(err)
+}
+
 // storedGuest is the guest's row as the store holds it.
 func (s *GuestsSuite) storedGuest(id string) store.User {
 	held, err := s.store.Users.GetGuest(context.Background(), s.customerID(), id)
@@ -1074,6 +1348,100 @@ func (s *GuestsSuite) conversationOfAGuestSeenInAToken() (string, CreateSessionR
 	return seen, resume
 }
 
+// exportedUsers is the lines of the suite's app's own export that carry the users named.
+func (s *RouterSuite) exportedUsers(named ...string) string {
+	status, exported := s.serverClient.call(http.MethodGet, "/v1/data/export", nil)
+	s.Require().Equal(http.StatusOK, status)
+	var users []string
+	for line := range strings.Lines(string(exported)) {
+		if strings.Contains(line, `"table":"users"`) &&
+			slices.ContainsFunc(named, func(id string) bool { return strings.Contains(line, `"`+id+`"`) }) {
+			users = append(users, line)
+		}
+	}
+	s.Require().Len(users, len(named))
+	return strings.Join(users, "")
+}
+
+// importedUsersAgain is the suite's app as the deployment a move ends at holds it: the users named
+// are the ones its own export carries, imported.
+func (s *RouterSuite) importedUsersAgain(named ...string) {
+	users := s.exportedUsers(named...)
+	_, err := s.store.GlobalDB().NewDelete().Model((*store.User)(nil)).
+		Where("customer_id = ?", s.customerID()).Where("id IN (?)", bun.In(named)).Exec(s.T().Context())
+	s.Require().NoError(err)
+	status, body := s.serverClient.call(http.MethodPost, "/v1/data/import?full=true", users)
+	s.Require().Equal(http.StatusOK, status, "%s", body)
+}
+
+// conversationOfAMintedGuest is a guest the router minted, in a Stream app of its customer's own,
+// a session it holds and one carrying on the conversation it had.
+func (s *GuestsSuite) conversationOfAMintedGuest() (GuestUser, string, CreateSessionRequest) {
+	id := streamAppID()
+	s.useApp(s.numberedApp(id))
+	s.giveApp(s.customerID(), id, "key-"+s.customerID())
+	first := s.mint(s.data.createAnonymous(), GuestUserRequest{Name: pointerTo("Alice")})
+	opened := s.holding(first).createSession(textSession(nil))
+	s.holding(first).stopSession(opened.Id)
+	s.Require().NotNil(opened.ConversationId)
+	resume := textSession(nil)
+	resume.LegacyConversationId = opened.ConversationId
+	return first, s.talkedAs(s.holding(first)), resume
+}
+
+func (s *GuestsSuite) TestAMintedGuestAnImportBroughtKeepsWhatItHadThroughEveryRefresh() {
+	first, held, resume := s.conversationOfAMintedGuest()
+	s.importedUsersAgain(first.Id)
+	s.Require().False(s.storedGuest(first.Id).Minted, "the import is not this deployment's word")
+	// The token it came with is still valid, and is the first this deployment sees of it.
+	s.carriesOn(first, resume)
+
+	byBackend := s.mint(s.serverClient, GuestUserRequest{Id: &first.Id})
+	bySecret := s.mint(s.data.createAnonymous(), GuestUserRequest{Id: &first.Id, RefreshSecret: byBackend.RefreshSecret})
+	bySecretAgain := s.mint(s.data.createAnonymous(), GuestUserRequest{Id: &first.Id, RefreshSecret: bySecret.RefreshSecret})
+	byItsToken := s.mint(s.holding(bySecretAgain), GuestUserRequest{Id: &first.Id})
+
+	for _, again := range []GuestUser{byBackend, bySecret, bySecretAgain, byItsToken} {
+		s.Equal(first.Id, again.Id)
+		s.NotContains(s.claimsOf(again), "role")
+		s.Contains(ids(s.holding(again).querySessions(SessionQuery{}).Items), held)
+		s.carriesOn(again, resume)
+	}
+	status, body := s.asGuest(first.Id).call(http.MethodPost, "/v1/agents/sessions", resume)
+	s.assertUnknownSession(status, body)
+}
+
+func (s *GuestsSuite) TestAGuestOfTheAppsOwnTokenAnImportBroughtIsStillRefreshedToTheRole() {
+	seen, resume := s.conversationOfAGuestSeenInAToken()
+	s.importedUsersAgain(seen)
+
+	byBackend := s.mint(s.serverClient, GuestUserRequest{Id: &seen})
+	bySecret := s.mint(s.data.createAnonymous(), GuestUserRequest{Id: &seen, RefreshSecret: byBackend.RefreshSecret})
+
+	for _, again := range []GuestUser{byBackend, bySecret} {
+		s.Equal("guest", s.claimsOf(again)["role"])
+		s.carriesOn(again, resume)
+	}
+	s.refusedToASignedInUser(seen, resume)
+}
+
+// What an import says of a guest is the app's word, and an app shared with other customers does
+// not take it: a guest the app moved away from its own Stream app with is refreshed as before.
+func (s *GuestsSuite) TestAMintedGuestAnImportBroughtIsRefreshedToTheRoleOutsideItsCustomersOwnApp() {
+	first, _, _ := s.conversationOfAMintedGuest()
+	s.importedUsersAgain(first.Id)
+	byBackend := s.mint(s.serverClient, GuestUserRequest{Id: &first.Id})
+	s.giveApp(s.customerID(), streamAppID(), "shared-"+s.customerID())
+
+	bySecret := s.mint(s.data.createAnonymous(), GuestUserRequest{Id: &first.Id, RefreshSecret: byBackend.RefreshSecret})
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/guests", GuestUserRequest{Id: &first.Id})
+
+	s.Equal(first.Id, bySecret.Id)
+	s.Equal("guest", s.claimsOf(bySecret)["role"])
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "not a guest of this app")
+}
+
 func (s *GuestsSuite) carriesOn(guest GuestUser, resume CreateSessionRequest) {
 	var resumed Session
 	status, body := s.holding(guest).call(http.MethodPost, "/v1/agents/sessions", resume)
@@ -1084,9 +1452,8 @@ func (s *GuestsSuite) carriesOn(guest GuestUser, resume CreateSessionRequest) {
 }
 
 func (s *GuestsSuite) refusedToASignedInUser(name string, resume CreateSessionRequest) {
-	status, body := s.data.signedInAs(name).failure(http.MethodPost, "/v1/agents/sessions", resume)
-	s.Equal(http.StatusBadRequest, status)
-	s.Contains(body, "another user")
+	status, body := s.data.signedInAs(name).call(http.MethodPost, "/v1/agents/sessions", resume)
+	s.assertUnknownSession(status, body)
 }
 
 // scheduledFor is a task for the user, written as a caller of that kind would have.
@@ -1132,4 +1499,75 @@ func (s *GuestsSuite) TestAReservedIDIsTakenAsNamingNoGuest() {
 
 		s.Contains(minted.Id, guestPrefix, string(caller.kind))
 	}
+}
+
+// moveMemories runs a pass of every guest memory move due, as a router's sweep does.
+// moveMemories runs sweeps, as the routers' do, until one ran a pass of the guest's move: the
+// other suites of the package queue moves of their own, which a sweep may take first.
+func (s *GuestsSuite) moveMemories(guest string) {
+	s.sweepUntilPass(guest, context.Background)
+}
+
+// sweepUntilPass runs sweeps under the context each makes, until one claimed the guest's move.
+func (s *GuestsSuite) sweepUntilPass(guest string, sweeping func() context.Context) {
+	before, pending, err := s.store.GuestMemoryMoves.Pending(context.Background(), s.customerID(), guest)
+	s.Require().NoError(err)
+	if !pending {
+		return
+	}
+	for range 50 {
+		_, err := s.manager.MoveGuestMemories(sweeping())
+		s.Require().NoError(err)
+		after, still, err := s.store.GuestMemoryMoves.Pending(context.Background(), s.customerID(), guest)
+		s.Require().NoError(err)
+		if !still || after.Attempts != before.Attempts {
+			return
+		}
+	}
+	s.FailNow("no sweep ran a pass of the guest's move")
+}
+
+// movePending is whether a move of the guest's memories is still queued.
+func (s *GuestsSuite) movePending(guest string) bool {
+	_, pending, err := s.store.GuestMemoryMoves.Pending(context.Background(), s.customerID(), guest)
+	s.Require().NoError(err)
+	return pending
+}
+
+// ageMove makes the guest's move as old as age.
+func (s *GuestsSuite) ageMove(guest string, age time.Duration) {
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE guest_memory_moves SET created_at = now() - make_interval(secs => ?) WHERE customer_id = ? AND guest_id = ?",
+		age.Seconds(), s.customerID(), guest)
+	s.Require().NoError(err)
+}
+
+// duringMoves runs do in every pass once it found the move held, before it copies, until the
+// test ends.
+func (s *GuestsSuite) duringMoves(do func()) {
+	s.memories.mu.Lock()
+	defer s.memories.mu.Unlock()
+	s.memories.copying = do
+	s.T().Cleanup(func() {
+		s.memories.mu.Lock()
+		defer s.memories.mu.Unlock()
+		s.memories.copying = nil
+	})
+}
+
+// failMoves has the memory store fail every move, as one out of quota does, until set back.
+func (s *GuestsSuite) failMoves(fail bool) {
+	s.memories.mu.Lock()
+	defer s.memories.mu.Unlock()
+	s.memories.moveFails = fail
+	if fail {
+		s.T().Cleanup(func() { s.failMoves(false) })
+	}
+}
+
+// keepMemory is a memory a session of the suite's app left behind.
+func (s *GuestsSuite) keepMemory(scope memory.Scope) {
+	s.memories.mu.Lock()
+	defer s.memories.mu.Unlock()
+	s.memories.kept = append(s.memories.kept, scope)
 }

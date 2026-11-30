@@ -93,6 +93,10 @@ type ConnectorConnection struct {
 	UpdatedAt             time.Time       `bun:"updated_at,notnull"`
 	DeletedAt             *time.Time      `bun:"deleted_at"`
 
+	// CredentialsDataKeyVersion is set when CredentialsSealed is sealed under that version of
+	// the app's data key (AppDataKey) instead of the router's key. It is nil for the router's key.
+	CredentialsDataKeyVersion *int `bun:"credentials_data_key_version"`
+
 	// ConnectedAt is when a consent last stored credentials (core.CredentialState.ConnectedAt).
 	// Nil until one did, and for a connection connected before the column existed.
 	ConnectedAt *time.Time `bun:"connected_at"`
@@ -203,6 +207,7 @@ func (r *ConnectorConnections) Insert(ctx context.Context, registry core.Registr
 		connection.ID = newID()
 		connection.CredentialsSealed = []byte{}
 		connection.CredentialsKEKVersion = 0
+		connection.CredentialsDataKeyVersion = nil
 		connection.CreatedAt = now
 		connection.UpdatedAt = now
 		connection.DeletedAt = nil
@@ -399,6 +404,7 @@ func softDeleteConnections(ctx context.Context, tx bun.Tx, customerID string, un
 		Set("status = ?", ConnectionDisconnected).
 		Set("credentials_sealed = ?", []byte{}).
 		Set("credentials_kek_version = 0").
+		Set("credentials_data_key_version = NULL").
 		Set("expires_at = NULL").
 		Set("deleted_at = ?", now).
 		Set("updated_at = ?", now).
@@ -450,6 +456,30 @@ type DeletedConnection struct {
 	OwnerType   string
 	// HadGrant says it still held stored credentials, which the delete revoked.
 	HadGrant bool
+}
+
+// connectionsArgs are a ShardJobDeleteInvocations job's: the connections deleted.
+type connectionsArgs struct {
+	Connections []string `json:"connections"`
+}
+
+// deleteInvocationsHere deletes this shard's invocations of a customer's connections. A shard
+// that has not migrated the table yet holds none.
+func (r *ConnectorConnections) deleteInvocationsHere(ctx context.Context, customerID string, connections []string) (int64, error) {
+	result, err := r.store.shard.NewDelete().Model((*ConnectorInvocation)(nil)).
+		Where("ci.customer_id = ?", customerID).
+		Where("ci.connection_id IN (?)", bun.In(connections)).Exec(ctx)
+	if absentTable(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, stack.Wrap(fmt.Errorf("store: delete connector invocations: %w", err))
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return 0, stack.Wrap(fmt.Errorf("store: delete connector invocations: %w", err))
+	}
+	return deleted, nil
 }
 
 // SelectGrantedOfUser is every live connection of one user of the customer's
@@ -510,8 +540,15 @@ func (r *ConnectorConnections) DeleteUser(ctx context.Context, customerID, userI
 			ids = append(ids, row.ID)
 			deleted = append(deleted, DeletedConnection{ID: row.ID, ConnectorID: row.ConnectorID, OwnerType: row.OwnerType, HadGrant: row.HadGrant})
 		}
-		// Attempts reference their connection with no cascade, so they go first. Invocations
-		// cascade.
+		// Invocations in the shards' databases name their connection with no foreign key, so
+		// each shard deletes its own in a job queued with the delete (ShardJobDeleteInvocations).
+		// Those in the shared database go by its cascade.
+		if r.store.HasShards() {
+			if _, err := r.store.ShardJobs.queue(ctx, tx, ShardJobDeleteInvocations, customerID, connectionsArgs{Connections: ids}); err != nil {
+				return fmt.Errorf("store: delete a user's connector invocations: %w", err)
+			}
+		}
+		// Attempts reference their connection with no cascade, so they go first.
 		if _, err := tx.NewDelete().Model((*ConnectorAuthorizationAttempt)(nil)).
 			Where("caa.connection_id IN (?)", bun.In(ids)).Exec(ctx); err != nil {
 			return fmt.Errorf("store: delete a user's authorization attempts: %w", err)
@@ -695,8 +732,8 @@ var ErrConnectorConnectionChanged = errors.New("store: connector connection chan
 // credential columns renamed to credentials ones and metadata added, less cached_tools and
 // tools_*: those have a writer of their own, and a credentials write would put back a stale copy.
 var credentialColumns = []string{
-	"status", "revision", "credentials_sealed", "credentials_kek_version", "expires_at", "last_error",
-	"account_id", "granted_scopes", "metadata", "connected_at", "definition_revision", "updated_at",
+	"status", "revision", "credentials_sealed", "credentials_kek_version", "credentials_data_key_version",
+	"expires_at", "last_error", "account_id", "granted_scopes", "metadata", "connected_at", "definition_revision", "updated_at",
 }
 
 // SaveAtRevision saves new stored credentials, already sealed for

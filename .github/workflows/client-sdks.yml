@@ -78,12 +78,22 @@ jobs:
   kotlin:
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.kotlin == 'true'
-    runs-on: { group: github-public-amd64 }
+    runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: sdks/kotlin
     steps:
-      - uses: actions/checkout@v4
+      # Anonymous checkout: the org IP allow list refuses only signed-in requests, and this job
+      # makes no other GitHub call, so it runs on a free standard runner.
+      - name: Check out the commit anonymously
+        working-directory: ${{ github.workspace }}
+        run: |
+          git init -q .
+          git fetch -q --depth=1 --no-tags "https://github.com/$REPOSITORY" "$SHA"
+          git checkout -q FETCH_HEAD
+        env:
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
 
       - uses: actions/setup-java@v4
         with:
@@ -125,9 +135,16 @@ jobs:
   dart:
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.dart == 'true'
-    runs-on: { group: github-public-amd64 }
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out the commit anonymously
+        run: |
+          git init -q .
+          git fetch -q --depth=1 --no-tags "https://github.com/$REPOSITORY" "$SHA"
+          git checkout -q FETCH_HEAD
+        env:
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
@@ -222,8 +239,11 @@ jobs:
       # Parallel testing clones the simulator, and a clone left behind keeps xcodebuild
       # waiting after the tests have finished. A failure's diagnostics take the simulator
       # ten minutes to give up on and add nothing the test log lacks.
+      # The tests run once, in 2 to 25 s (the XCTest pass runs 0 tests; all of them use swift-testing).
+      # The rest is xcodebuild starting and the simulator launching the test host, which took
+      # 125 to 439 s in 53 of 55 runs on main, and 2 runs hit the 10-minute limit.
       - name: Test core
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
           xcodebuild test-without-building -scheme stream-agents -destination "platform=iOS Simulator,id=$SIMULATOR" \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" -derivedDataPath "$RUNNER_TEMP/DerivedData" \

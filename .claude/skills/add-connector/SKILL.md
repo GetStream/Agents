@@ -16,13 +16,19 @@ First decide which kind you need. Connecting an existing connector to an agent i
 ## A custom connector
 
 Dashboard: **Library › Connectors › New connector**. API: `POST /v1/agents/connectors`
-(`CustomConnectorRequest`: `id`, `name`, `endpoint`, `schemes`, optional `scopes`,
-`client`, `category`, `description`, `sync_hash`).
+(`CustomConnectorRequest`: `id`, `name`, `endpoint` or `http`, `schemes`, optional `scopes`,
+`client`, `category`, `description`, `sync_hash`, `check_changes`).
 
 - The id starts with `custom_`, for example `custom_crm`. Built-ins never use that prefix.
 - `endpoint` is the MCP server's https URL.
+- `http` is an HTTP API in place of an MCP server: `base_url` and `tools`, each tool with
+  `name`, `description`, `method`, `path`, `parameters` and `read_only` (only on a GET or a
+  HEAD). Send `endpoint` or `http`, not both. `base_url` must be a public https URL, and it is
+  never shown again. `oauth2_code` is not available for one.
 - `sync_hash` is the fingerprint of the file the CLI synced the connector from. The connector
   returns it until a create without one, from the dashboard or the API, clears it.
+- `check_changes: true` refuses the create (409 `unsynced_changes`) when the newest revision has no
+  `sync_hash` and says something else: a sync would write over a dashboard or API edit.
 - `schemes` is how a connection signs in: `oauth2_code`, `bearer`, `api_key`, or `none`.
 - A public server that needs no credential takes `schemes: ["none"]`. Create the connection,
   then connect it with `PUT /v1/agents/connections/{id}/credentials` and the body
@@ -95,6 +101,8 @@ Start from the closest existing file:
   only then. The API shows them `outdated` only when the new revision changes what they read
   (`core.Manifest.ReadsAsConnection`): a revision that changes only `sensitive`, `outbound` or
   `read_only_tools` leaves them `current`, since the config check reads those from the latest.
+  `channel.reply.flags` reaches every connection at once: a reply reads it from the latest
+  revision, and a revision that changes only it leaves them `current`.
 - **To retire a broken revision**, the new revision lists it in `broken_revisions` with a
   reason. Connections on it are asked to sign in again.
 - **Never delete a file to remove a connector.** Its revisions stay for the connections that

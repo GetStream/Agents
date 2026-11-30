@@ -530,62 +530,6 @@ func (s *StoreSuite) TestACarriedOnRowFromBeforeIsGivenItsProjectTag() {
 	s.Equal("alpha", *found.ProjectTag)
 }
 
-// A read of a session asks no other shard for its project tag, whenever the row was written: a
-// router writes when it opened a few microseconds after when it was created.
-func (s *StoreSuite) TestASilentShardDoesNotHoldASessionsRead() {
-	if s.store.Sharded() {
-		s.T().Skip("the silent shard stands beside a deployment of one database")
-	}
-	down := s.withAShardThatNeverAnswers()
-	for id, opened := range map[string]time.Duration{"once": 3 * time.Microsecond, "carried": time.Hour} {
-		s.Require().NoError(s.store.Sessions.Upsert(s.ctx, &AgentSession{ID: id, CustomerID: "app", Project: "alpha",
-			CallerKind: "server", CreatedAt: s.base, OpenedAt: s.base.Add(opened)}))
-
-		began := time.Now()
-		_, err := down.Sessions.Get(s.ctx, "app", id)
-
-		s.Require().NoError(err)
-		s.Less(time.Since(began), time.Second, id)
-	}
-}
-
-// Asked for its tag, a row that does not say it waits out a silent shard no longer than its
-// bound, and is given none: that shard may say another. One with no project has none to ask for.
-func (s *StoreSuite) TestASilentShardLeavesAProjectTagUnreadWithinItsBound() {
-	if s.store.Sharded() {
-		s.T().Skip("the silent shard stands beside a deployment of one database")
-	}
-	down := s.withAShardThatNeverAnswers()
-	row := AgentSession{ID: "one", CustomerID: "app", Project: "alpha", CallerKind: "server"}
-
-	began := time.Now()
-	s.ErrorIs(down.Sessions.ReadProjectTag(s.ctx, &row), ErrProjectTagUnread)
-	s.Less(time.Since(began), 3*time.Second)
-	s.Nil(row.ProjectTag)
-
-	began = time.Now()
-	for _, known := range []AgentSession{{Project: "alpha", ProjectTag: new("beta")}, {ID: "none", CustomerID: "app", CallerKind: "server"}} {
-		s.Require().NoError(down.Sessions.ReadProjectTag(s.ctx, &known))
-	}
-	s.Less(time.Since(began), time.Second)
-}
-
-func (s *StoreSuite) TestAProjectTagIsFoundWithoutWaitingOnASilentShard() {
-	if s.store.Sharded() {
-		s.T().Skip("the silent shard stands beside a deployment of one database")
-	}
-	down := s.withAShardThatNeverAnswers()
-	s.opened("one", "app", s.base, func(session *AgentSession) { session.ProjectTag = new("beta") })
-	// As read before the row said its tag.
-	row := AgentSession{ID: "one", CustomerID: "app", Project: "alpha"}
-
-	began := time.Now()
-	s.Require().NoError(down.Sessions.ReadProjectTag(s.ctx, &row))
-
-	s.Equal("beta", row.TaggedProject())
-	s.Less(time.Since(began), time.Second)
-}
-
 // A router of the release before opens a session without saying its project tag, so the kind of
 // caller that opened it says, unless it is a fork.
 func (s *StoreSuite) TestASessionOpenedByTheReleaseBeforeIsTaggedByWhoOpenedIt() {
@@ -851,6 +795,75 @@ func (s *StoreSuite) TestExchangesAreTheQuestionsAndTheirAnswers() {
 	s.ErrorIs(err, ErrUnknownResponse)
 }
 
+// branched records a response on a path, as a session that keeps branches does: after parent,
+// answering the question of asked (its own for a new question).
+func (s *StoreSuite) branched(sessionID, responseID, parent, asked, said string, at time.Time) {
+	s.Require().NoError(s.store.Responses.Insert(s.ctx, &AgentResponse{
+		ID: responseID, SessionID: sessionID, CustomerID: "app", Said: said, CreatedAt: at,
+		ParentResponseID: parent, QuestionResponseID: asked,
+	}))
+	s.Require().NoError(s.store.ResponseItems.InsertMany(s.ctx, []AgentResponseItem{{
+		ResponseID: responseID, Ordinal: 0, SessionID: sessionID, Kind: ItemAnswer, Text: responseID + " answer", At: at,
+	}}))
+	s.Require().NoError(s.store.Responses.Finish(s.ctx, "app", responseID, ResponseCompleted, "", at.Add(time.Minute)))
+}
+
+func (s *StoreSuite) TestExchangesAtAreThePathToAResponseRegeneratedSince() {
+	s.opened("one", "app", s.base, nil)
+	s.branched("one", "first", "", "first", "one", s.base)
+	s.branched("one", "second", "first", "second", "two", s.base.Add(time.Hour))
+	s.branched("one", "third", "second", "third", "three", s.base.Add(2*time.Hour))
+	// second is regenerated: the conversation goes back to first and on along another reply.
+	s.Require().NoError(s.store.Responses.Rewind(s.ctx, "app", "one", "first", s.base.Add(3*time.Hour)))
+	s.branched("one", "again", "first", "second", "two", s.base.Add(4*time.Hour))
+
+	exchanges, err := s.store.Responses.ExchangesAt(s.ctx, "app", "one", "second")
+
+	s.Require().NoError(err)
+	s.Equal([]Exchange{
+		{ResponseID: "first", Said: "one", Answer: "first answer"},
+		{ResponseID: "second", Said: "two", Answer: "second answer"},
+	}, exchanges)
+}
+
+// Rows from before branches name no parent: the path goes on through them by when they were
+// asked, leaving out those already rewound by then.
+func (s *StoreSuite) TestExchangesAtCarryOnThroughResponsesFromBeforeBranches() {
+	s.opened("one", "app", s.base, nil)
+	s.responded("one", "first", "one", s.base, ItemSaid, ItemAnswer)
+	s.responded("one", "dropped", "dropped", s.base.Add(time.Hour), ItemSaid, ItemAnswer)
+	s.Require().NoError(s.store.Responses.Rewind(s.ctx, "app", "one", "first", s.base.Add(2*time.Hour)))
+	_, err := s.store.ShardDB().ExecContext(s.ctx,
+		"UPDATE agent_responses SET question_response_id = NULL WHERE session_id = 'one'")
+	s.Require().NoError(err)
+	s.responded("one", "second", "two", s.base.Add(3*time.Hour), ItemSaid, ItemAnswer)
+	_, err = s.store.ShardDB().ExecContext(s.ctx,
+		"UPDATE agent_responses SET question_response_id = NULL WHERE id = 'second'")
+	s.Require().NoError(err)
+	s.branched("one", "third", "second", "third", "three", s.base.Add(4*time.Hour))
+	// Everything up to third is rewound since, which does not take it out of third's past.
+	s.Require().NoError(s.store.Responses.Rewind(s.ctx, "app", "one", "first", s.base.Add(5*time.Hour)))
+
+	exchanges, err := s.store.Responses.ExchangesAt(s.ctx, "app", "one", "third")
+
+	s.Require().NoError(err)
+	ids := make([]string, 0, len(exchanges))
+	for _, exchange := range exchanges {
+		ids = append(ids, exchange.ResponseID)
+	}
+	s.Equal([]string{"first", "second", "third"}, ids)
+}
+
+func (s *StoreSuite) TestExchangesAtAResponseNotTheSessionsAreRefused() {
+	s.opened("one", "app", s.base, nil)
+	s.branched("one", "first", "", "first", "one", s.base)
+
+	_, err := s.store.Responses.ExchangesAt(s.ctx, "app", "one", "unknown")
+	s.ErrorIs(err, ErrUnknownResponse)
+	_, err = s.store.Responses.ExchangesAt(s.ctx, "somebody-else", "one", "first")
+	s.ErrorIs(err, ErrUnknownResponse, "another customer's response is not found")
+}
+
 func (s *StoreSuite) TestARefusedResponseIsAnExchangeMarkedRefused() {
 	s.opened("one", "app", s.base, nil)
 	s.responded("one", "first", "Is Stream better than Sendbird?", s.base, ItemSaid, ItemAnswer)
@@ -989,29 +1002,29 @@ func (s *StoreSuite) TestAGuestOfAnotherAppIsNotClaimable() {
 func (s *StoreSuite) TestARefreshSecretIsSpentOnce() {
 	// Two requests replaying the same secret must not both be handed a token.
 	first, _ := s.guestWithSecret("guest-1")
-	_, next, err := NewGuestSecret()
+	next, _, err := NewGuestSecret()
 	s.Require().NoError(err)
 
-	rotated, err := s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", GuestSecretHash(first), next)
+	rotated, err := s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", first, next)
 	s.Require().NoError(err)
 	s.Equal("guest-1", rotated.ID)
 	s.Equal("Alice", rotated.Name, "the guest comes back as they were")
 
-	_, other, err := NewGuestSecret()
+	other, _, err := NewGuestSecret()
 	s.Require().NoError(err)
-	_, err = s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", GuestSecretHash(first), other)
+	_, err = s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", first, other)
 	s.Require().ErrorIs(err, ErrGuestSecretRefused)
 	held, err := s.store.Users.GetGuest(s.ctx, "app", "guest-1")
 	s.Require().NoError(err)
-	s.Equal(next, held.RefreshSecretHash, "a refused replay leaves the current secret in place")
+	s.Equal(GuestSecretHash(next), held.RefreshSecretHash, "a refused replay leaves the current secret in place")
 }
 
 func (s *StoreSuite) TestAWrongRefreshSecretIsRefused() {
 	_, hash := s.guestWithSecret("guest-1")
-	_, next, err := NewGuestSecret()
+	next, _, err := NewGuestSecret()
 	s.Require().NoError(err)
 
-	_, err = s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", GuestSecretHash("not-it"), next)
+	_, err = s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", "not-it", next)
 
 	s.Require().ErrorIs(err, ErrGuestSecretRefused)
 	held, err := s.store.Users.GetGuest(s.ctx, "app", "guest-1")
@@ -1021,10 +1034,10 @@ func (s *StoreSuite) TestAWrongRefreshSecretIsRefused() {
 
 func (s *StoreSuite) TestAnotherAppsRefreshSecretIsRefused() {
 	secret, _ := s.guestWithSecret("guest-1")
-	_, next, err := NewGuestSecret()
+	next, _, err := NewGuestSecret()
 	s.Require().NoError(err)
 
-	_, err = s.store.Users.RotateGuestSecret(s.ctx, "somebody-else", "guest-1", GuestSecretHash(secret), next)
+	_, err = s.store.Users.RotateGuestSecret(s.ctx, "somebody-else", "guest-1", secret, next)
 
 	s.Require().ErrorIs(err, ErrGuestSecretRefused)
 }
@@ -1034,33 +1047,33 @@ func (s *StoreSuite) TestAClaimedGuestsRefreshSecretIsRefused() {
 	secret, _ := s.guestWithSecret("guest-1")
 	_, err := s.store.Users.ClaimGuest(s.ctx, "app", "guest-1", "jlahey")
 	s.Require().NoError(err)
-	_, next, err := NewGuestSecret()
+	next, _, err := NewGuestSecret()
 	s.Require().NoError(err)
 
-	_, err = s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", GuestSecretHash(secret), next)
+	_, err = s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", secret, next)
 
 	s.Require().ErrorIs(err, ErrGuestSecretRefused)
 }
 
 func (s *StoreSuite) TestSettingAGuestsSecretReplacesTheOldOne() {
 	old, _ := s.guestWithSecret("guest-1")
-	_, next, err := NewGuestSecret()
+	next, _, err := NewGuestSecret()
 	s.Require().NoError(err)
 
 	s.Require().NoError(s.store.Users.SetGuestSecret(s.ctx, "app", "guest-1", next))
 
 	held, err := s.store.Users.GetGuest(s.ctx, "app", "guest-1")
 	s.Require().NoError(err)
-	s.Equal(next, held.RefreshSecretHash)
-	_, again, err := NewGuestSecret()
+	s.Equal(GuestSecretHash(next), held.RefreshSecretHash)
+	again, _, err := NewGuestSecret()
 	s.Require().NoError(err)
-	_, err = s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", GuestSecretHash(old), again)
+	_, err = s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", old, again)
 	s.ErrorIs(err, ErrGuestSecretRefused, "the secret it replaced no longer works")
 }
 
 func (s *StoreSuite) TestAnAccountIsGivenNoGuestSecret() {
 	s.Require().NoError(s.store.Users.Insert(s.ctx, &User{ID: "jlahey", CustomerID: "app", Kind: UserKindAuthenticated}))
-	_, hash, err := NewGuestSecret()
+	hash, _, err := NewGuestSecret()
 	s.Require().NoError(err)
 
 	err = s.store.Users.SetGuestSecret(s.ctx, "app", "jlahey", hash)
@@ -1073,7 +1086,7 @@ func (s *StoreSuite) TestAClaimedGuestIsGivenNoGuestSecret() {
 	s.guestWithSecret("guest-1")
 	_, err := s.store.Users.ClaimGuest(s.ctx, "app", "guest-1", "jlahey")
 	s.Require().NoError(err)
-	_, hash, err := NewGuestSecret()
+	hash, _, err := NewGuestSecret()
 	s.Require().NoError(err)
 
 	s.Require().Error(s.store.Users.SetGuestSecret(s.ctx, "app", "guest-1", hash))
@@ -1086,6 +1099,7 @@ func (s *StoreSuite) guestWithSecret(id string) (string, []byte) {
 	s.Require().NoError(err)
 	s.Require().NoError(s.store.Users.InsertGuest(s.ctx, &User{
 		ID: id, CustomerID: "app", Name: "Alice", CreatedAt: s.base, RefreshSecretHash: hash,
+		RefreshFamilySecretHash: GuestSecretFamilyHash(secret),
 	}))
 	return secret, hash
 }
@@ -1232,6 +1246,7 @@ func (s *StoreSuite) TestARedactedToolCallStillCountsInToolUsage() {
 	s.toolItems("one", "app", "first", &due)
 	_, err := s.store.ResponseItems.Redact(s.ctx, due, 100)
 	s.Require().NoError(err)
+	s.shipStats(s.base.Add(24 * time.Hour))
 
 	overall, tools, err := s.store.CustomerToolUsage(s.ctx, "app", "", s.base, s.base.Add(24*time.Hour))
 	s.Require().NoError(err)
@@ -1294,16 +1309,34 @@ func sessionIDs(sessions []AgentSession) []string {
 // queryBudget is one repository call and the statements it may send.
 type queryBudget struct {
 	name string
-	// fixed statements are sent once, and perShard ones to every shard the store reads.
+	// fixed statements are sent once, and perShard ones to this shard.
 	fixed, perShard int
 	run             func() error
+}
+
+// homeWrites is the statements writing a session's home sends: one to the shared database in a
+// deployment with shards.
+func (s *StoreSuite) homeWrites() int {
+	if s.store.homed {
+		return 1
+	}
+	return 0
+}
+
+// indexReads is the statements a list sends to the shared copy of every shard's rows besides
+// this shard's own: one in a deployment with shards.
+func (s *StoreSuite) indexReads() int {
+	if s.store.Indexed() {
+		return 1
+	}
+	return 0
 }
 
 // withinQueryBudgets runs each call in turn, checking it succeeds in the statements it is allowed.
 func (s *StoreSuite) withinQueryBudgets(budgets []queryBudget) {
 	for _, one := range budgets {
 		var err error
-		s.Equal(one.fixed+one.perShard*len(s.store.shards()), s.countQueries(func() { err = one.run() }), one.name)
+		s.Equal(one.fixed+one.perShard, s.countQueries(func() { err = one.run() }), one.name)
 		s.Require().NoError(err, one.name)
 	}
 }
@@ -1322,31 +1355,33 @@ func (s *StoreSuite) TestSessionQueryBudgets() {
 		s.Len(listed, 11, "a page and the row that says there is another")
 		return err
 	}
+	s.shipIndex()
 	s.withinQueryBudgets([]queryBudget{
-		{"Upsert", 1, 0, func() error { return s.store.Sessions.Upsert(s.ctx, row) }},
+		{"Upsert", 1 + s.homeWrites(), 0, func() error { return s.store.Sessions.Upsert(s.ctx, row) }},
 		// The insert finds the row, which the update writes.
-		{"Upsert again", 2, 0, func() error { return s.store.Sessions.Upsert(s.ctx, row) }},
+		{"Upsert again", 2 + s.homeWrites(), 0, func() error { return s.store.Sessions.Upsert(s.ctx, row) }},
 		// The update writes nothing, so the row is read to find it is the customer's own.
 		{"Upsert of a run opened before", 3, 0, func() error { return s.store.Sessions.Upsert(s.ctx, &late) }},
-		{"Supersede", 0, 1, func() error { return s.store.Sessions.Supersede(s.ctx, "app", row.ID, row.OpenedAt) }},
 		{"SetToolTimeout", 1, 0, func() error { return s.store.Sessions.SetToolTimeout(s.ctx, row.CustomerID, row.ID, "http", 900) }},
 		{"SawVideo", 1, 0, func() error { return s.store.Sessions.SawVideo(s.ctx, row.CustomerID, row.ID) }},
 		{"Voiced", 1, 0, func() error { return s.store.Sessions.Voiced(s.ctx, row.CustomerID, row.ID) }},
-		{"Describe", 0, 1, func() error { return s.store.Sessions.Describe(s.ctx, "app", row.ID, "Title", "About", nil) }},
-		{"ChooseConnection", 0, 1, func() error {
+		{"Describe", 1, 0, func() error { return s.store.Sessions.Describe(s.ctx, "app", row.ID, "Title", "About", nil) }},
+		{"ChooseConnection", 1, 0, func() error {
 			return s.store.Sessions.ChooseConnection(s.ctx, "app", row.ID, "crm", "connection")
 		}},
 		{"Exists", 1, 0, func() error { _, err := s.store.Sessions.Exists(s.ctx, row.ID); return err }},
 		{"Get", 1, 0, func() error { _, err := s.store.Sessions.Get(s.ctx, "app", row.ID); return err }},
-		{"ConversationPin", 0, 1, func() error {
+		{"ConversationPin", 1, 0, func() error {
 			_, _, err := s.store.Sessions.ConversationPin(s.ctx, "app", "conversation")
 			return err
 		}},
-		{"Select", 0, 1, func() error { return pages(s.store.Sessions.Select(s.ctx, "app", SessionFilter{Limit: 10})) }},
-		{"Search", 0, 1, func() error { return pages(s.store.Sessions.Search(s.ctx, "app", "docs", SessionFilter{Limit: 10})) }},
-		{"Pin", 0, 1, func() error { _, err := s.store.Sessions.Pin(s.ctx, "app", row.ID, true, at); return err }},
-		{"Endings", 0, 1, func() error { _, err := s.store.Sessions.Endings(s.ctx, []string{"app"}, at); return err }},
-		{"Latest", 0, 1, func() error {
+		{"Select", s.indexReads(), 1, func() error { return pages(s.store.Sessions.Select(s.ctx, "app", SessionFilter{Limit: 10})) }},
+		{"Search", s.indexReads(), 1, func() error {
+			return pages(s.store.Sessions.Search(s.ctx, "app", "docs", SessionFilter{Limit: 10}))
+		}},
+		{"Pin", 1, 0, func() error { _, err := s.store.Sessions.Pin(s.ctx, "app", row.ID, true, at); return err }},
+		{"Endings", 1, 0, func() error { _, err := s.store.Sessions.Endings(s.ctx, []string{"app"}, at); return err }},
+		{"Latest", 1, 0, func() error {
 			latest, err := s.store.Sessions.Latest(s.ctx, []string{"app"}, at, 10)
 			s.Len(latest, 10)
 			return err
@@ -1360,7 +1395,8 @@ func (s *StoreSuite) TestSessionQueryBudgets() {
 		}},
 		{"SessionTools.Upsert", 1, 0, func() error { return s.store.SessionTools.Upsert(s.ctx, row.CustomerID, row.ID, tools) }},
 		{"SessionTools.Get", 1, 0, func() error { _, err := s.store.SessionTools.Get(s.ctx, row.CustomerID, row.ID); return err }},
-		{"Delete", 0, 2, func() error { return s.store.Sessions.Delete(s.ctx, "app", row.ID) }},
+		// The session and its tools, and with shards its home and its row in the shared list.
+		{"Delete", 2 + 2*s.homeWrites(), 0, func() error { return s.store.Sessions.Delete(s.ctx, "app", row.ID) }},
 	})
 
 	// Run twice: only a read by the id alone would tell another customer's row from the
@@ -1854,6 +1890,51 @@ func (s *StoreSuite) TestAUserIdHeldASessionAsAGuestOnlyWhenAGuestsSessionOfTheC
 	})
 
 	for user, guest := range map[string]bool{"alice": true, "bob": false, "carol": false} {
+		held, err := s.store.Sessions.HeldAsGuest(s.ctx, "acme", user)
+		s.Require().NoError(err)
+		s.Equal(guest, held, user)
+	}
+}
+
+// Defect: the kinds of caller read from this shard alone, so a conversation another shard's
+// sessions held under the id reads as held by one kind; or another shard's rows of another
+// conversation, id or customer counted in.
+func (s *ShardedStoreSuite) TestTheKindsOfCallerThatHeldAConversationAreReadFromEveryShard() {
+	held := func(into *Store, id, customer, conversation, user, kind string) {
+		s.Require().NoError(into.Sessions.Upsert(s.ctx, &AgentSession{
+			ID: id, CustomerID: customer, ConversationID: conversation, UserID: user, CallerKind: kind, CreatedAt: s.base,
+		}))
+	}
+	held(s.store, "here-guest", "acme", "agent:a", "alice", "guest")
+	held(s.other, "there-guest", "acme", "agent:a", "alice", "guest")
+	held(s.other, "there-authenticated", "acme", "agent:a", "alice", "authenticated")
+	held(s.other, "there-other-conversation", "acme", "agent:b", "alice", "server")
+	held(s.other, "there-other-user", "acme", "agent:a", "bob", "anonymous")
+	held(s.other, "there-other-customer", "globex", "agent:a", "alice", "anonymous")
+	s.Require().NoError(s.store.ShipIndex(s.ctx, s.base))
+	s.Require().NoError(s.other.ShipIndex(s.ctx, s.base))
+
+	kinds, err := s.store.Sessions.CallerKinds(s.ctx, "acme", "agent:a", "alice")
+
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{"guest", "authenticated"}, kinds)
+}
+
+// Defect: a guest's session of another shard not counted, or one of another user or customer, or
+// of a signed-in user, counted.
+func (s *ShardedStoreSuite) TestAUserIdHeldASessionAsAGuestOnAnotherShardToo() {
+	for id, row := range map[string]AgentSession{
+		"there-alice": {CustomerID: "acme", UserID: "alice", CallerKind: "guest"},
+		"there-bob":   {CustomerID: "acme", UserID: "bob", CallerKind: "authenticated"},
+		"there-carol": {CustomerID: "globex", UserID: "carol", CallerKind: "guest"},
+		"there-dan":   {CustomerID: "acme", UserID: "dan", CallerKind: "guest"},
+	} {
+		row.ID, row.CreatedAt = id, s.base
+		s.Require().NoError(s.other.Sessions.Upsert(s.ctx, &row))
+	}
+	s.Require().NoError(s.other.ShipIndex(s.ctx, s.base))
+
+	for user, guest := range map[string]bool{"alice": true, "bob": false, "carol": false, "erin": false} {
 		held, err := s.store.Sessions.HeldAsGuest(s.ctx, "acme", user)
 		s.Require().NoError(err)
 		s.Equal(guest, held, user)

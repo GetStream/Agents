@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona/daytonatest"
@@ -104,6 +105,22 @@ func (s *ChannelsSuite) TestTheCredentialsAreSealedInTheDatabase() {
 	s.Require().NoError(err)
 	s.NotContains(string(stored.SecretsSealed), "meta-token")
 	s.Positive(stored.SecretsKEKVersion)
+}
+
+// Catches connect sealing a line in a form the previous release cannot open, which breaks a
+// rollback and the old pods of a rolling deploy: what it stored opens the way that release
+// opens a line, bound to the customer only.
+func (s *ChannelsSuite) TestTheCredentialsOpenAsThePreviousReleaseOpensThem() {
+	number := s.number()
+	s.connect(number)
+
+	stored, err := s.store.ChannelAccounts.GetByNumber(context.Background(), s.customerID(), "whatsapp", number)
+	s.Require().NoError(err)
+	raw, err := s.sealer.OpenWithAADVersion(stored.SecretsSealed, []byte(s.customerID()), stored.SecretsKEKVersion)
+	s.Require().NoError(err)
+	var line channels.Secrets
+	s.Require().NoError(json.Unmarshal([]byte(raw), &line))
+	s.Equal("meta-token", line.Token)
 }
 
 // Rotating a token must not mean setting the webhook up with Meta all over again.
@@ -579,7 +596,7 @@ func (s *ChannelsSuite) TestAMessageTheStoreCouldNotClaimIsA500WithoutTheStoresW
 		s.NotContains(string(answered), "claim channel message", text)
 		s.Empty(s.meta.to(writer), "%q not claimed is not answered", text)
 	}
-	s.Contains(s.logged.String(), `level=ERROR msg="could not claim a channel delivery" customer=`+s.customerID())
+	s.Contains(s.logged.String(), `level=ERROR msg="could not claim a channel delivery" app_id=`+s.customerID())
 	s.Contains(s.logged.String(), "refused by the test", "what the store said is kept in the log")
 }
 
@@ -671,6 +688,24 @@ func (s *ChannelsSuite) TestADeliveryToALineNobodyConnectedIsGone() {
 	status, _ := s.post(channels.HookPath+"never-connected", http.Header{}, []byte(`{}`))
 
 	s.Equal(http.StatusGone, status)
+}
+
+// This router has no data keys, so a line under one does not open, and appkeys' error names a
+// setting. A 410 would stop Meta's deliveries for good, so the answer is a 500 Meta retries, and
+// it says nothing of the setting.
+func (s *ChannelsSuite) TestADeliveryToALineUnderADataKeyThisRouterCannotOpenIsA500WithoutSayingWhy() {
+	version := 1
+	account := store.ChannelAccount{CustomerID: s.customerID(), Kind: "whatsapp", E164: s.number(),
+		Token: "line-" + s.utils.uuid(), SecretsSealed: []byte("sealed under a data key"), SecretsDataKeyVersion: &version}
+	s.Require().NoError(s.store.ChannelAccounts.Upsert(context.Background(), &account))
+
+	status, body := s.post(channels.HookPath+account.Token, http.Header{}, []byte(`{}`))
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.NotContains(string(body), "app_keys_kms_key")
+	s.NotContains(string(body), "appkeys")
+	_, err := s.store.ChannelAccounts.GetByToken(context.Background(), account.Token)
+	s.NoError(err, "the line is still connected")
 }
 
 func (s *ChannelsSuite) TestADisconnectedLineIsNotDeliveredToAgain() {
@@ -1128,7 +1163,7 @@ func (s *ChannelsSuite) TestAMessageToASuspendedOrganizationIsNotAnsweredAndWarn
 	s.Require().Equal(http.StatusAccepted, s.deliver(line, writer, "msg-"+s.utils.uuid(), "and tomorrow?"))
 
 	s.Require().Eventually(func() bool {
-		return strings.Contains(s.logged.String(), `level=WARN msg="not answering a channel message" channel=whatsapp customer=`+s.customerID())
+		return strings.Contains(s.logged.String(), `level=WARN msg="not answering a channel message" channel=whatsapp app_id=`+s.customerID())
 	}, settleFor, 10*time.Millisecond, "the router never warned")
 	s.NotContains(s.logged.String(), writer, "the log names no number")
 	s.Len(s.meta.to(writer), 1, "only the answer to the first message")
@@ -1154,7 +1189,7 @@ func (s *ChannelsSuite) TestAReplyOfASuspendedOrganizationIsNotWrittenBackAndWar
 	model.answers()
 
 	s.Require().Eventually(func() bool {
-		return strings.Contains(s.logged.String(), `level=WARN msg="not writing back on a channel" channel=whatsapp customer=`+s.customerID())
+		return strings.Contains(s.logged.String(), `level=WARN msg="not writing back on a channel" channel=whatsapp app_id=`+s.customerID())
 	}, settleFor, 10*time.Millisecond, "the router never warned")
 	s.NotContains(s.logged.String(), writer, "the log names no number")
 	s.Len(s.meta.to(writer), 1, "only the answer to the first message")
@@ -1373,6 +1408,8 @@ type metaAPI struct {
 	mu        sync.Mutex
 	sent      map[string][]string
 	documents map[string][]string
+	// chats is the text of every message posted to a Linq chat, by the chat's id.
+	chats map[string][]string
 }
 
 func (m *metaAPI) serve(w http.ResponseWriter, r *http.Request) {
@@ -1384,6 +1421,11 @@ func (m *metaAPI) serve(w http.ResponseWriter, r *http.Request) {
 		Document struct {
 			Link string `json:"link"`
 		} `json:"document"`
+		Message struct {
+			Parts []struct {
+				Value string `json:"value"`
+			} `json:"parts"`
+		} `json:"message"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 
@@ -1391,8 +1433,13 @@ func (m *metaAPI) serve(w http.ResponseWriter, r *http.Request) {
 	if m.sent == nil {
 		m.sent = map[string][]string{}
 		m.documents = map[string][]string{}
+		m.chats = map[string][]string{}
 	}
-	if body.Document.Link != "" {
+	// Linq's POST /api/partner/v3/chats/{chat}/messages.
+	if chat, ok := strings.CutPrefix(r.URL.Path, "/api/partner/v3/chats/"); ok && len(body.Message.Parts) > 0 {
+		chat = strings.TrimSuffix(chat, "/messages")
+		m.chats[chat] = append(m.chats[chat], body.Message.Parts[0].Value)
+	} else if body.Document.Link != "" {
 		m.documents[body.To] = append(m.documents[body.To], body.Document.Link)
 	} else {
 		m.sent[body.To] = append(m.sent[body.To], body.Text.Body)
@@ -1409,9 +1456,55 @@ func (m *metaAPI) to(number string) []string {
 	return append([]string(nil), m.sent[number]...)
 }
 
+// postedIn is the text of every message posted to a Linq chat, in order.
+func (m *metaAPI) postedIn(chat string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.chats[chat]...)
+}
+
 // documentsTo is the link of every document sent to one number, in order.
 func (m *metaAPI) documentsTo(number string) []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]string(nil), m.documents[number]...)
+}
+
+// ChannelDataKeysSuite connects lines with auth.app_keys_seal on, the apps' data keys wrapped by an
+// in-process KMS.
+type ChannelDataKeysSuite struct {
+	RouterSuite
+}
+
+func TestChannelDataKeysSuite(t *testing.T) {
+	runSuite(t, new(ChannelDataKeysSuite))
+}
+
+func (s *ChannelDataKeysSuite) SetupSuite() {
+	s.dataKeys, s.sealDataKeys = appkeystest.NewKMS(), true
+	s.RouterSuite.SetupSuite()
+}
+
+func (s *ChannelDataKeysSuite) SetupTest() {
+	s.useApp(s.data.createApp())
+}
+
+// Catches connect sealing without the app's data keys, and the deliveries' side not opening
+// what it sealed: the row is under the data key, and Meta's webhook check is answered.
+func (s *ChannelDataKeysSuite) TestAConnectedLineIsSealedUnderTheAppsDataKeyAndItsWebhookCheckIsAnswered() {
+	number := "+1555" + digits(s.utils.uuid())
+	var line ChannelAccount
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/channels", ConnectChannelRequest{
+		Kind: string(channels.WhatsApp), Number: number, AccountId: pointerTo("phone-number-id"),
+		Token: pointerTo("meta-token"), Signing: pointerTo(appSecret), Challenge: pointerTo("verify-data-keys"),
+	}, &line))
+
+	stored, err := s.store.ChannelAccounts.GetByNumber(context.Background(), s.customerID(), "whatsapp", number)
+	s.Require().NoError(err)
+	s.Equal(new(1), stored.SecretsDataKeyVersion)
+	s.Zero(stored.SecretsKEKVersion)
+	response, err := http.Get(s.server.URL + line.WebhookUrl + "?hub.mode=subscribe&hub.verify_token=verify-data-keys&hub.challenge=42")
+	s.Require().NoError(err)
+	defer response.Body.Close() //nolint:errcheck // the test is done with it
+	s.Equal(http.StatusOK, response.StatusCode)
 }

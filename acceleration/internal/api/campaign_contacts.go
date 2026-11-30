@@ -86,9 +86,6 @@ func (s *Server) addCampaignContacts(ctx context.Context, request *addCampaignCo
 	if err != nil {
 		return nil, err
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	country := strings.ToUpper(cmp.Or(value(request.Body.DefaultCountry), current.DefaultCountry, "US"))
 	if phonenumbers.GetCountryCodeForRegion(country) == 0 {
 		return nil, invalidRequest(country + " is not a region a number can be read in: send an ISO 3166-1 alpha-2 code such as US")
@@ -173,9 +170,6 @@ func (s *Server) updateCampaignContact(ctx context.Context, request *updateCampa
 	}
 	if current.State != store.Draft {
 		return nil, errContactsFixed
-	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
 	}
 	body := request.Body
 	country := strings.ToUpper(cmp.Or(current.DefaultCountry, "US"))
@@ -375,7 +369,7 @@ func (s *Server) contactsOf(ctx context.Context, current store.Campaign, contact
 // registerCampaignContacts declares the operations served in campaign_contacts.go.
 func (s *Server) registerCampaignContacts(api huma.API) {
 	failures := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listCampaignContacts",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/campaigns/{id}/contacts",
@@ -386,7 +380,7 @@ func (s *Server) registerCampaignContacts(api huma.API) {
 		},
 		Errors: failures,
 	}, s.listCampaignContacts)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "addCampaignContacts",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/campaigns/{id}/contacts",
@@ -404,7 +398,7 @@ func (s *Server) registerCampaignContacts(api huma.API) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.addCampaignContacts)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteCampaignContacts",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/campaigns/{id}/contacts",
@@ -416,7 +410,7 @@ func (s *Server) registerCampaignContacts(api huma.API) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.deleteCampaignContacts)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCampaignContact",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/campaigns/{id}/contacts/{contact_id}",
@@ -427,7 +421,7 @@ func (s *Server) registerCampaignContacts(api huma.API) {
 		},
 		Errors: failures,
 	}, s.getCampaignContact)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateCampaignContact",
 		Method:      http.MethodPatch,
 		Path:        "/v1/agents/campaigns/{id}/contacts/{contact_id}",
@@ -442,7 +436,7 @@ func (s *Server) registerCampaignContacts(api huma.API) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.updateCampaignContact)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteCampaignContact",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/campaigns/{id}/contacts/{contact_id}",
@@ -454,7 +448,7 @@ func (s *Server) registerCampaignContacts(api huma.API) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.deleteCampaignContact)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "stopCampaignContact",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/campaigns/{id}/contacts/{contact_id}/stop",
@@ -481,8 +475,8 @@ type listCampaignContactsResponse struct {
 }
 
 type addCampaignContactsRequest struct {
-	Id   string              `path:"id" doc:"The resource, as returned when it was created."`
-	Body *AddContactsRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body AddContactsRequest
 }
 
 type addCampaignContactsResponse struct {
@@ -495,9 +489,9 @@ type campaignContactRequest struct {
 }
 
 type updateCampaignContactRequest struct {
-	Id        string                `path:"id" doc:"The campaign."`
-	ContactId string                `path:"contact_id" doc:"The contact, as the campaign's contacts list it."`
-	Body      *ContactUpdateRequest `required:"true"`
+	Id        string `path:"id" doc:"The campaign."`
+	ContactId string `path:"contact_id" doc:"The contact, as the campaign's contacts list it."`
+	Body      ContactUpdateRequest
 }
 
 // ContactUpdateRequest is what changes about one contact. A field left out keeps its value.

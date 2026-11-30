@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -29,6 +28,10 @@ import (
 // defaultRunTimeout is how long a run that names no timeout may take: long enough for a few
 // tool calls, short enough that a stuck model frees the caller's worker.
 const defaultRunTimeout = 2 * time.Minute
+
+// screenUncheckedMessage is what a caller is told when a policy that fails closed held a
+// response because the prompt injection screen could not check its input.
+const screenUncheckedMessage = "what the agent read could not be checked for prompt injection in time, so its answer was held: try the request again"
 
 // runSlotsPrefix starts the key each app's runs in flight are counted under.
 const runSlotsPrefix = "runs:in_flight:"
@@ -64,6 +67,14 @@ var (
 	// refused. The input decides it, so it is no 503 a caller retries: the same input is refused again.
 	errRunRefused = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection,
 		Message: "what the run read, its input or a tool result, reads as a prompt injection, so the agent did not answer it"}
+	// errRunUnchecked is a run whose input the screen could not check, under a policy that fails
+	// closed. Nothing is known against the input, so a caller may retry it.
+	errRunUnchecked = APIError{Type: ErrorTypeUnavailable, Code: codePromptInjectionUnchecked, Message: screenUncheckedMessage}
+	// errRunImageUnscreened is a run with an image in its input or a tool result while the prompt injection
+	// screen is on. The screen can't read images, so sending the same run again fails the same way.
+	errRunImageUnscreened = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection,
+		Message: "The agent did not answer: the run's input or a tool result has an image, and the prompt_injection screen can't read images. " +
+			"Send the run without images, or turn off prompt_injection in your policy."}
 )
 
 // createRun runs an agent config on one input as a headless text session and answers with what
@@ -79,10 +90,7 @@ func (s *Server) createRun(ctx context.Context, request *createRunRequest) (*cre
 	if s.sessions == nil {
 		return nil, errNoSessions
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	body := *request.Body
+	body := request.Body
 	if text, ok := body.Input.(string); body.Input == nil || ok && strings.TrimSpace(text) == "" {
 		return nil, invalidRequest("there is no input to run on")
 	}
@@ -99,7 +107,7 @@ func (s *Server) createRun(ctx context.Context, request *createRunRequest) (*cre
 	}
 	images, err := imagesFromWire(wires)
 	if err != nil {
-		return nil, invalidRequest(err.Error())
+		return nil, invalidContent(err)
 	}
 	tags := tagsSent(body.Tags)
 	if err := tags.Validate(); err != nil {
@@ -155,7 +163,7 @@ func (s *Server) createRun(ctx context.Context, request *createRunRequest) (*cre
 	if notStarted := (session.NotStarted{}); errors.As(err, &notStarted) {
 		// Only a refusal of the config is told: the rest, such as a database that did not
 		// answer, is the router's.
-		if errors.Is(err, routing.ErrRequest) || errors.Is(err, session.ErrToolNotConfigured) ||
+		if errors.Is(err, routing.ErrRequest) || errors.Is(err, session.ErrToolNotConfigured) || errors.Is(err, session.ErrInvalid) ||
 			errors.Is(err, session.ErrNoMemory) || errors.Is(err, session.ErrMemoryRegion) {
 			return nil, runFailed(ctx, err, APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidConfig, Message: err.Error()})
 		}
@@ -197,6 +205,12 @@ func (s *Server) createRun(ctx context.Context, request *createRunRequest) (*cre
 func runFailed(ctx context.Context, err error, otherwise error) error {
 	if answer, ok := moneyError(err); ok {
 		return answer
+	}
+	if errors.Is(err, policy.ErrScreenUnchecked) {
+		return errRunUnchecked
+	}
+	if errors.Is(err, policy.ErrScreenImages) {
+		return errRunImageUnscreened
 	}
 	if errors.Is(err, policy.ErrPromptInjection) {
 		return errRunRefused
@@ -255,12 +269,11 @@ func fetchImage(ctx context.Context, client *http.Client, source string) ([]byte
 		return nil, "", err
 	}
 	// The bytes, not the Content-Type, since a CDN may label an error page or anything else.
-	switch mime := http.DetectContentType(data); mime {
-	case "image/jpeg", "image/png", "image/webp", "image/gif":
-		return data, mime, nil
-	default:
+	mime := http.DetectContentType(data)
+	if !llm.ImageFormat(mime) {
 		return nil, "", fmt.Errorf("it is %s, not a JPEG, PNG, WebP or GIF", mime)
 	}
+	return data, mime, nil
 }
 
 // fetchAtMost is the body at source and the type it was labelled with, refused past limit
@@ -270,37 +283,26 @@ type fetchTooLargeError struct{ limit int }
 
 func (e fetchTooLargeError) Error() string { return fmt.Sprintf("it is over %d MB", e.limit>>20) }
 
-// fetchFailedError is a file whose host could not be resolved or reached. It says no more
-// than that, for a caller to read: err names the DNS server and the addresses it was dialled
-// with.
+// fetchFailedError is a file that could not be fetched. It says the same whatever failed, for a
+// caller to read: err names the DNS server and the addresses it was dialled with, and which of
+// the lookup, the address check and the connection failed is the router's to know.
 type fetchFailedError struct{ err error }
 
 func (fetchFailedError) Error() string   { return "it could not be fetched" }
 func (e fetchFailedError) Unwrap() error { return e.err }
 
-// fetchFailed is why a fetch failed, as its caller may read it: without the URL, which is
-// the caller's own, and without any lookup or connection, which is the router's.
-func fetchFailed(err error) error {
-	_, resolving := errors.AsType[*net.DNSError](err)
-	_, dialling := errors.AsType[*net.OpError](err)
-	if resolving || dialling {
-		return fetchFailedError{err: err}
-	}
-	if fetching, ok := errors.AsType[*url.Error](err); ok {
-		return fetching.Err
-	}
-	return err
-}
-
 func fetchAtMost(ctx context.Context, client *http.Client, source string, limit int) ([]byte, string, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
 	if err != nil {
-		return nil, "", fetchFailed(err)
+		return nil, "", withoutURL(err)
+	}
+	if (request.URL.Scheme != "http" && request.URL.Scheme != "https") || request.URL.Hostname() == "" {
+		return nil, "", errors.New("it is not an absolute HTTP(S) URL")
 	}
 	request.Header.Set("User-Agent", egress.UserAgent)
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, "", fetchFailed(err)
+		return nil, "", fetchFailedError{err: err}
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -308,7 +310,7 @@ func fetchAtMost(ctx context.Context, client *http.Client, source string, limit 
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, int64(limit)+1))
 	if err != nil {
-		return nil, "", fetchFailed(err)
+		return nil, "", fetchFailedError{err: err}
 	}
 	if len(data) > limit {
 		return nil, "", fetchTooLargeError{limit: limit}
@@ -328,7 +330,7 @@ func runInput(input any) string {
 
 // registerRuns declares the operations served in runs.go.
 func (s *Server) registerRuns(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createRun",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/runs",
@@ -372,7 +374,7 @@ func (s *Server) registerRuns(api huma.API) {
 }
 
 type createRunRequest struct {
-	Body *CreateRunRequest `required:"true"`
+	Body CreateRunRequest
 }
 
 type createRunResponse struct {

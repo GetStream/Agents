@@ -131,7 +131,7 @@ func (s *Server) answerToolApproval(ctx context.Context, req *answerToolApproval
 
 // registerConversations declares the operations served in conversations.go.
 func (s *Server) registerConversations(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getConversationMessages",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/conversations/{cid}/messages",
@@ -141,7 +141,7 @@ func (s *Server) registerConversations(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getConversationMessages)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getConversationCommand",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/conversations/{cid}/commands/{request_id}",
@@ -156,7 +156,7 @@ func (s *Server) registerConversations(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 	}, s.getConversationCommand)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "answerConversationToolApproval",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/conversations/{cid}/tool_approvals",

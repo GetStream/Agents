@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -69,12 +70,12 @@ type Anomalies struct {
 	now    func() time.Time
 	digest bool
 
-	// baselines is each organization's median day before baselineDay, read once per day. Only
-	// the checking goroutine uses them.
+	// mu serializes check passes so baselines and prunedDay are safe across async worker calls.
+	mu sync.Mutex
+	// baselines is each organization's median day before baselineDay, read once per day.
 	baselines   map[string]int64
 	baselineDay time.Time
-	// prunedDay is the UTC day this router last deleted the activity past its keep. Only the
-	// checking goroutine uses it.
+	// prunedDay is the UTC day this router last deleted the activity past its keep.
 	prunedDay time.Time
 
 	stop context.CancelFunc
@@ -111,11 +112,14 @@ func (a *Anomalies) Start() {
 // Close stops the check, waits for one under way to end, and gives the lock back. What it had
 // noted and not posted is posted by a Sender's next sweep.
 func (a *Anomalies) Close() {
-	if a.stop == nil {
+	if a.stop != nil {
+		a.stop()
+		<-a.done
 		return
 	}
-	a.stop()
-	<-a.done
+	a.mu.Lock()
+	a.lock.Release()
+	a.mu.Unlock()
 }
 
 func (a *Anomalies) run(ctx context.Context) {
@@ -133,10 +137,18 @@ func (a *Anomalies) run(ctx context.Context) {
 	}
 }
 
+// CheckOnce runs one cost-anomaly check pass (invoked by the shared async worker).
+func (a *Anomalies) CheckOnce(ctx context.Context) error {
+	a.check(ctx)
+	return nil
+}
+
 // check notes and posts today's anomalies when this router holds the lock. A holder whose note
 // of the spend fails lets the lock go, so that a router that can check takes it at its next
 // tick. A check that Close ends is not logged as failed.
 func (a *Anomalies) check(ctx context.Context) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	now := a.now().UTC()
 	checking, cancel := context.WithTimeout(ctx, anomalyTimeout)
 	defer cancel()

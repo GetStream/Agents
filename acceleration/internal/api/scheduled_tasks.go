@@ -195,9 +195,6 @@ func (s *Server) createScheduledTask(ctx context.Context, request *createSchedul
 	if failure, refused := refuseReservedActingFor(ctx, "CreateScheduledTask"); refused {
 		return nil, failure
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	body := request.Body
 	// A task is made for one named user: without one there is nobody for it to
 	// belong to, which is also what a router without authentication answers,
@@ -207,13 +204,6 @@ func (s *Server) createScheduledTask(ctx context.Context, request *createSchedul
 		return nil, invalidRequest("name the user the task is for with X-Stream-User-Id")
 	}
 
-	// Huma's minLength counts spaces, which the stored task would not.
-	if strings.TrimSpace(body.Title) == "" {
-		return nil, invalidRequest("title cannot be empty")
-	}
-	if strings.TrimSpace(body.Instructions) == "" {
-		return nil, invalidRequest("instructions cannot be empty")
-	}
 	// Every occurrence is owned by the key and the categories that scheduled it.
 	scheduler := routing.AttributionFrom(ctx)
 	task := store.ScheduledTask{
@@ -378,22 +368,10 @@ func (s *Server) updateScheduledTask(ctx context.Context, request *updateSchedul
 		return nil, err
 	}
 	body := request.Body
-	// What the agent is told at each occurrence is the backend's to write: a
-	// device may retitle and reschedule its own reminders, not re-aim them.
-	if body.Instructions != nil && !ServerSideFrom(ctx) {
-		return nil, errServerSideOnly
-	}
 	if body.Title != nil {
-		title := strings.TrimSpace(*body.Title)
-		if title == "" {
-			return nil, invalidRequest("title cannot be empty")
-		}
-		task.Title = title
+		task.Title = strings.TrimSpace(*body.Title)
 	}
 	if body.Instructions != nil {
-		if strings.TrimSpace(*body.Instructions) == "" {
-			return nil, invalidRequest("instructions cannot be empty")
-		}
 		task.Instructions = *body.Instructions
 	}
 	if body.DeliverTo != nil {
@@ -418,7 +396,7 @@ func (s *Server) updateScheduledTask(ctx context.Context, request *updateSchedul
 	now := time.Now()
 	current := task.NextRunAt
 	if body.Schedule != nil {
-		if err := s.rescheduleTask(&task, *body.Schedule, current, now); err != nil {
+		if err := s.rescheduleTask(ctx, &task, *body.Schedule, current, now); err != nil {
 			return nil, err
 		}
 	}
@@ -437,7 +415,7 @@ func (s *Server) updateScheduledTask(ctx context.Context, request *updateSchedul
 			return nil, scheduleFailure(&scheduling.Error{Code: scheduling.CodeScheduleInPast,
 				Message: "that time has passed; give a time in the future"})
 		}
-		if err := scheduling.CheckMove(next, current, now); err != nil {
+		if err := checkNextMove(ctx, next, current, now); err != nil {
 			return nil, scheduleFailure(err)
 		}
 		task.NextRunAt = &next
@@ -501,9 +479,68 @@ func quietHoursOf(written *ScheduledTaskQuietHours) (*store.ScheduledTaskQuietHo
 	return &store.ScheduledTaskQuietHours{Start: written.Start, End: written.End}, nil
 }
 
+// checkNextMove holds the move of a task's next run to what its caller may do: a backend may
+// re-arm it from now down to scheduling.MinMove, a device only to or past the run pending.
+func checkNextMove(ctx context.Context, next time.Time, current *time.Time, now time.Time) error {
+	if ServerSideFrom(ctx) {
+		return scheduling.CheckMove(next, current, now)
+	}
+	if err := scheduling.CheckPending(current, now); err != nil {
+		return err
+	}
+	return scheduling.CheckLater(next, current)
+}
+
+// checkScheduleMove holds the first run of a written schedule to the same. A device with no
+// pending run is left to the floor: giving a failed or paused task a new schedule, then
+// resuming it, is how it is brought back.
+func (s *Server) checkScheduleMove(ctx context.Context, task store.ScheduledTask, next time.Time, current *time.Time, now time.Time) error {
+	if !ServerSideFrom(ctx) {
+		owed, err := s.owedRun(ctx, task, current, now)
+		if err != nil {
+			return err
+		}
+		if err := scheduling.CheckLater(next, owed); err != nil {
+			return err
+		}
+	}
+	return scheduling.CheckMove(next, current, now)
+}
+
+// owedRun is the run a device's new schedule may not start before. A run ahead is that run. A
+// run due (in flight, held for quiet hours, or left due by a pause) is owed the stored schedule's
+// next occurrence after it: the save fences the worker's finish, so the new time is the one that
+// stays. An active task with no occurrence after its due run has none left to move, nor has a
+// paused one whose due run already ran.
+func (s *Server) owedRun(ctx context.Context, task store.ScheduledTask, current *time.Time, now time.Time) (*time.Time, error) {
+	if current == nil || current.After(now) {
+		return current, nil
+	}
+	stored, err := scheduling.FromStored(task)
+	if err != nil {
+		return nil, err
+	}
+	if after, ok := stored.Next(*current); ok {
+		return &after, nil
+	}
+	if task.State == store.ScheduledTaskActive {
+		return nil, scheduling.CheckPending(current, now)
+	}
+	// A paused task's due run that already ran (a pause over a run in flight settles it) is no
+	// run to move either; only one that slept through its time is brought back at the floor.
+	ran, err := s.store.ScheduledTaskRuns.LastFinishedAt(ctx, task.CustomerID, []string{task.ID})
+	if err != nil {
+		return nil, err
+	}
+	if last, ok := ran[task.ID]; ok && !last.Before(*current) {
+		return nil, scheduling.CheckPending(current, now)
+	}
+	return current, nil
+}
+
 // rescheduleTask replaces a task's schedule with the one written, keeping the
 // task's zone when the new one names none.
-func (s *Server) rescheduleTask(task *store.ScheduledTask, written ScheduledTaskSchedule, current *time.Time, now time.Time) error {
+func (s *Server) rescheduleTask(ctx context.Context, task *store.ScheduledTask, written ScheduledTaskSchedule, current *time.Time, now time.Time) error {
 	zone := value(written.Timezone)
 	if zone == "" {
 		zone = task.Timezone
@@ -533,7 +570,7 @@ func (s *Server) rescheduleTask(task *store.ScheduledTask, written ScheduledTask
 			return scheduleFailure(&scheduling.Error{Code: scheduling.CodeScheduleInPast,
 				Message: "that schedule has no occurrence left; its last one has passed"})
 		}
-		if err := scheduling.CheckMove(next, current, now); err != nil {
+		if err := s.checkScheduleMove(ctx, *task, next, current, now); err != nil {
 			return scheduleFailure(err)
 		}
 		task.NextRunAt = &next
@@ -750,7 +787,7 @@ func (s *Server) scheduledTaskOf(ctx context.Context, task store.ScheduledTask) 
 	last, err := s.store.ScheduledTaskRuns.LastFinishedAt(ctx, task.CustomerID, []string{task.ID})
 	if err != nil {
 		s.logger.Error("could not read when a scheduled task last ran", "task", task.ID,
-			"customer", task.CustomerID, "error", err)
+			"app_id", task.CustomerID, "error", err)
 	}
 	return scheduledTaskRendered(task, last[task.ID])
 }
@@ -829,6 +866,12 @@ func scheduledTaskRunOf(task store.ScheduledTask, run store.ScheduledTaskRun) Sc
 	if err != nil {
 		loc = time.UTC
 	}
+	// A running run's error is the reason its last attempt failed under, kept for a worker that
+	// takes the run over (ScheduledTaskRuns.SetAttemptReason): not listed, as nothing has failed
+	// the run yet. A placed call's reason is (SetCallReason).
+	if run.State == store.ScheduledTaskRunRunning && run.SessionID == "" {
+		run.Error = nil
+	}
 	return ScheduledTaskRun{
 		Id: run.ID, TaskId: run.TaskID,
 		ScheduledFor: run.ScheduledFor.In(loc).Format(time.RFC3339),
@@ -840,7 +883,7 @@ func scheduledTaskRunOf(task store.ScheduledTask, run store.ScheduledTaskRun) Sc
 
 // registerScheduledTasks declares the operations served in scheduled_tasks.go.
 func (s *Server) registerScheduledTasks(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listScheduledTasks",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/scheduled-tasks",
@@ -854,7 +897,7 @@ func (s *Server) registerScheduledTasks(api huma.API) {
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotImplemented},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.listScheduledTasks)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createScheduledTask",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/scheduled-tasks",
@@ -875,7 +918,7 @@ func (s *Server) registerScheduledTasks(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusNotImplemented},
 	}, s.createScheduledTask)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getScheduledTask",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/scheduled-tasks/{id}",
@@ -885,7 +928,7 @@ func (s *Server) registerScheduledTasks(api huma.API) {
 		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions:  map[string]any{clientAccessibleExtension: true},
 	}, s.getScheduledTask)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateScheduledTask",
 		Method:      http.MethodPatch,
 		Path:        "/v1/agents/scheduled-tasks/{id}",
@@ -902,7 +945,7 @@ func (s *Server) registerScheduledTasks(api huma.API) {
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.updateScheduledTask)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "pauseScheduledTask",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/scheduled-tasks/{id}/pause",
@@ -915,7 +958,7 @@ func (s *Server) registerScheduledTasks(api huma.API) {
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.pauseScheduledTask)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "resumeScheduledTask",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/scheduled-tasks/{id}/resume",
@@ -934,7 +977,7 @@ func (s *Server) registerScheduledTasks(api huma.API) {
 		Errors:     []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.resumeScheduledTask)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "runScheduledTask",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/scheduled-tasks/{id}/run",
@@ -947,7 +990,7 @@ func (s *Server) registerScheduledTasks(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusNotImplemented},
 	}, s.runScheduledTask)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteScheduledTask",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/scheduled-tasks/{id}",
@@ -958,7 +1001,7 @@ func (s *Server) registerScheduledTasks(api huma.API) {
 		Errors:        []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions:    map[string]any{clientAccessibleExtension: true},
 	}, s.deleteScheduledTask)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listScheduledTaskRuns",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/scheduled-tasks/{id}/runs",
@@ -1010,14 +1053,48 @@ type CreateScheduledTaskRequest struct {
 	Custom       *map[string]any          `json:"custom,omitempty" doc:"The caller's own labels, handed back untouched."`
 }
 
+// Resolve refuses blank title/instructions (Huma's minLength counts spaces), unknown
+// delivery channels and malformed quiet hours.
+func (r *CreateScheduledTaskRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	_, deliverErr := deliverToOf(r.DeliverTo)
+	_, quietErr := quietHoursOf(r.QuietHours)
+	return problems(
+		blankProblem(prefix, "title", r.Title, "title cannot be empty"),
+		blankProblem(prefix, "instructions", r.Instructions, "instructions cannot be empty"),
+		problemOf(prefix, "deliver_to", deliverErr),
+		problemOf(prefix, "quiet_hours", quietErr),
+	)
+}
+
 // UpdateScheduledTaskRequest is the body of updateScheduledTask. A field left out is kept.
 type UpdateScheduledTaskRequest struct {
 	Title        *string                  `json:"title,omitempty" doc:"A short name the user will recognise." maxLength:"80"`
-	Instructions *string                  `json:"instructions,omitempty" doc:"What the agent is told when the task comes due. Server-side only: a device sending it is refused." maxLength:"2000"`
-	Schedule     *ScheduledTaskSchedule   `json:"schedule,omitempty" doc:"Replaces the whole schedule, except a timezone left out of it keeps the task's. Its first occurrence follows the rule of next: 15 minutes from now at the soonest, unless it lands no earlier than the current next occurrence."`
-	Next         *ScheduledTaskNext       `json:"next,omitempty" doc:"Moves the next occurrence only: a snooze, or a skip when it lands past the following one. It lands 15 minutes from now at the soonest, unless it lands no earlier than the current next occurrence; sooner is refused with interval_too_short."`
+	Instructions *string                  `json:"instructions,omitempty" doc:"What the agent is told when the task comes due. Server-side only: a device sending it is refused." maxLength:"2000" serverside:"true"`
+	Schedule     *ScheduledTaskSchedule   `json:"schedule,omitempty" doc:"Replaces the whole schedule, except a timezone left out of it keeps the task's. Its first occurrence follows the rule of next: 15 minutes from now at the soonest, unless it lands no earlier than the current next occurrence. A device is refused a first occurrence earlier than a next occurrence still to come; while the next occurrence is due or in flight, one earlier than the stored schedule's next occurrence after it. With none after it, an active task, or a paused one whose due run already ran, is refused with interval_too_short."`
+	Next         *ScheduledTaskNext       `json:"next,omitempty" doc:"Moves the next occurrence only: a snooze, or a skip when it lands past the following one. A backend lands it 15 minutes from now at the soonest, unless it lands no earlier than the current next occurrence; sooner is refused with interval_too_short. A device moves it only to or past the next occurrence still to come, and is refused with interval_too_short when none is pending."`
 	DeliverTo    *[]string                `json:"deliver_to,omitempty" doc:"Replaces where an occurrence is delivered, in order. An empty list is the conversation alone."`
 	QuietHours   *ScheduledTaskQuietHours `json:"quiet_hours,omitempty" doc:"Replaces the part of the day an occurrence is held through. Both boundaries empty clears the hold."`
+}
+
+// Resolve refuses blank title/instructions when sent, unknown delivery channels and
+// malformed quiet hours.
+func (r *UpdateScheduledTaskRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	var title, instructions, deliverTo, quietHours *huma.ErrorDetail
+	if r.Title != nil {
+		title = blankProblem(prefix, "title", *r.Title, "title cannot be empty")
+	}
+	if r.Instructions != nil {
+		instructions = blankProblem(prefix, "instructions", *r.Instructions, "instructions cannot be empty")
+	}
+	if r.DeliverTo != nil {
+		_, err := deliverToOf(*r.DeliverTo)
+		deliverTo = problemOf(prefix, "deliver_to", err)
+	}
+	if r.QuietHours != nil {
+		_, err := quietHoursOf(r.QuietHours)
+		quietHours = problemOf(prefix, "quiet_hours", err)
+	}
+	return problems(title, instructions, deliverTo, quietHours)
 }
 
 // ScheduledTask is a scheduled task as the API renders it.
@@ -1094,8 +1171,8 @@ type listScheduledTasksResponse struct {
 }
 
 type createScheduledTaskRequest struct {
-	UserID string                      `header:"X-Stream-User-Id" doc:"The user the task is for, named by the backend acting for them. Required: without a named user the create is refused." required:"false"`
-	Body   *CreateScheduledTaskRequest `required:"true"`
+	UserID string `header:"X-Stream-User-Id" doc:"The user the task is for, named by the backend acting for them. Required: without a named user the create is refused." required:"false"`
+	Body   CreateScheduledTaskRequest
 }
 
 type createScheduledTaskResponse struct {
@@ -1111,8 +1188,8 @@ type getScheduledTaskResponse struct {
 }
 
 type updateScheduledTaskRequest struct {
-	Id   string                      `path:"id" doc:"The task, as returned when it was created."`
-	Body *UpdateScheduledTaskRequest `required:"true"`
+	Id   string `path:"id" doc:"The task, as returned when it was created."`
+	Body UpdateScheduledTaskRequest
 }
 
 type updateScheduledTaskResponse struct {

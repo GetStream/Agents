@@ -786,6 +786,27 @@ func documentHandWritten(api huma.API) {
 		},
 	})
 	document.AddOperation(&huma.Operation{
+		OperationID: "receiveTwilioCall",
+		Method:      http.MethodPost,
+		Path:        twilioCallHookPath,
+		Summary:     "Receive a Twilio call",
+		Description: "Where Twilio asks what to do with a call to one of this router's Twilio numbers. " +
+			"Unauthenticated because Twilio is not a customer: each call is checked against " +
+			"X-Twilio-Signature, made with the account's Auth Token over ROUTER_PUBLIC_URL and this " +
+			"path, and must name TWILIO_ACCOUNT_SID. The call then passes the checks a Telnyx call " +
+			"passes, and the answer dials that number's own trunk and no other, or rejects or hangs " +
+			"up the call. A deployment with no Twilio webhook token or no public URL answers 404, so " +
+			"the path never hands out trunk credentials unsigned.",
+		Security: []map[string][]string{},
+		Responses: map[string]*huma.Response{
+			"200": {Description: "TwiML dialling the number's trunk, rejecting the call, or hanging up", Content: map[string]*huma.MediaType{"application/xml": {Schema: &huma.Schema{Type: huma.TypeString}}}},
+			"400": {Description: "The body is not a form"},
+			"401": {Description: "The call is not signed by Twilio"},
+			"404": {Description: "Twilio calls are not configured"},
+			"413": {Description: "The call is over 64 KiB"},
+		},
+	})
+	document.AddOperation(&huma.Operation{
 		OperationID: "receiveTwilioEvent",
 		Method:      http.MethodPost,
 		Path:        twilioEventsHookPath,
@@ -816,19 +837,21 @@ func documentHandWritten(api huma.API) {
 			"queues the message and answers 200 once the queue holds it; a worker answers it after " +
 			"that, as the message webhook would, and a message the webhook or an earlier delivery " +
 			"already brought is not queued again. The body is the message.new event with " +
-			"the app_id it was written in. Unauthenticated because Stream is not a customer: each " +
+			"the app_id it was written in. A message.deleted event is not queued: the router " +
+			"deletes the copies it keeps of the message, hidden branches' included, and answers " +
+			"200, or 503 when it could not, for Stream to deliver it again. Unauthenticated because Stream is not a customer: each " +
 			"delivery is signed as Standard Webhooks signs with a public key (webhook-id, " +
 			"webhook-timestamp within 5 minutes, webhook-signature v1a, ed25519 over " +
 			"id.timestamp.body) with a key only Stream holds, so no app's API secret, token or key " +
 			"is enough. A deployment with no delivery key answers 404.",
 		Security: []map[string][]string{},
 		Responses: map[string]*huma.Response{
-			"200": {Description: "The message is queued, or was already delivered, or is not one to act on"},
+			"200": {Description: "The message is queued, or was already delivered, or its copies are deleted, or is not one to act on"},
 			"400": {Description: "The signed body is not a message event naming its app, or is a new message without an id"},
 			"401": {Description: "The delivery is not signed by Stream"},
 			"404": {Description: "Deliveries are not configured, or the app is not served here"},
 			"413": {Description: "The delivery is too large"},
-			"503": {Description: "The router does not know its own Stream app yet, or could not queue the message; Stream retries"},
+			"503": {Description: "The router does not know its own Stream app yet, or could not queue the message or delete its copies; Stream retries"},
 		},
 	})
 	document.AddOperation(&huma.Operation{
@@ -883,15 +906,16 @@ func documentHandWritten(api huma.API) {
 			{Name: "q", In: "query", Schema: &huma.Schema{Type: huma.TypeString, MaxLength: itemLimit(256)}},
 			{Name: "from", In: "query", Schema: &huma.Schema{Type: huma.TypeString, Format: "date-time"}},
 			{Name: "to", In: "query", Schema: &huma.Schema{Type: huma.TypeString, Format: "date-time"}},
+			{Name: "region", In: "query", Description: "The region whose logs to read, as X-Shard or a session's region names it. Each region keeps the logs of what ran there. Omitted is the region answering; session_id reads the session's region instead.", Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "cursor", In: "query", Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "limit", In: "query", Schema: &huma.Schema{Type: huma.TypeInteger, Minimum: bound(1), Maximum: bound(250), Default: 250}},
 		},
 		Responses: map[string]*huma.Response{
-			"200": {Description: "Newest first; resume cursor marks the history/live handoff.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[AgentLogPage](), true, "")}}},
+			"200": {Headers: map[string]*huma.Param{shardHeader: {Description: "The region that answered. Absent on a deployment of one region.", Schema: &huma.Schema{Type: huma.TypeString}}}, Description: "Newest first; resume cursor marks the history/live handoff.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[AgentLogPage](), true, "")}}},
 			"400": {Ref: "#/components/responses/BadRequest"},
 			"401": {Ref: "#/components/responses/Unauthorized"},
 			"403": {Ref: "#/components/responses/Forbidden"},
-			"503": {Description: "Log storage is unavailable.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
+			"503": {Description: "Log storage is unavailable, or the region asked for, or the session's, could not be reached (shard_unavailable).", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
 		},
 	})
 	document.AddOperation(&huma.Operation{
@@ -901,12 +925,14 @@ func documentHandWritten(api huma.API) {
 		Summary:     "Redacted structured log details scoped to the customer",
 		Parameters: []*huma.Param{
 			{Name: "id", In: "path", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
+			{Name: "region", In: "query", Description: "The region whose logs to read, as X-Shard or a session's region names it. Each region keeps the logs of what ran there. Omitted is the region answering.", Schema: &huma.Schema{Type: huma.TypeString}},
 		},
 		Responses: map[string]*huma.Response{
-			"200": {Description: "One log with full safe metadata.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[AgentLog](), true, "")}}},
+			"200": {Headers: map[string]*huma.Param{shardHeader: {Description: "The region that answered. Absent on a deployment of one region.", Schema: &huma.Schema{Type: huma.TypeString}}}, Description: "One log with full safe metadata.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[AgentLog](), true, "")}}},
+			"400": {Ref: "#/components/responses/BadRequest"},
 			"401": {Ref: "#/components/responses/Unauthorized"},
 			"403": {Ref: "#/components/responses/Forbidden"},
-			"503": {Description: "Log storage is unavailable.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
+			"503": {Description: "Log storage is unavailable, or the region asked for could not be reached (shard_unavailable).", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
 			"404": {Ref: "#/components/responses/NotFound"},
 		},
 	})
@@ -927,15 +953,16 @@ func documentHandWritten(api huma.API) {
 			{Name: "q", In: "query", Schema: &huma.Schema{Type: huma.TypeString, MaxLength: itemLimit(256)}},
 			{Name: "from", In: "query", Schema: &huma.Schema{Type: huma.TypeString, Format: "date-time"}},
 			{Name: "to", In: "query", Schema: &huma.Schema{Type: huma.TypeString, Format: "date-time"}},
+			{Name: "region", In: "query", Description: "The region whose logs to read, as X-Shard or a session's region names it. Each region keeps the logs of what ran there. Omitted is the region answering; session_id reads the session's region instead.", Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "cursor", In: "query", Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "Last-Event-ID", In: "header", Schema: &huma.Schema{Type: huma.TypeString}},
 		},
 		Responses: map[string]*huma.Response{
-			"200": {Description: "SSE events logs, checkpoint and reset.", Content: map[string]*huma.MediaType{"text/event-stream": {Schema: &huma.Schema{Type: huma.TypeString}}}},
+			"200": {Headers: map[string]*huma.Param{shardHeader: {Description: "The region that answered. Absent on a deployment of one region.", Schema: &huma.Schema{Type: huma.TypeString}}}, Description: "SSE events logs, checkpoint and reset.", Content: map[string]*huma.MediaType{"text/event-stream": {Schema: &huma.Schema{Type: huma.TypeString}}}},
 			"400": {Ref: "#/components/responses/BadRequest"},
 			"401": {Ref: "#/components/responses/Unauthorized"},
 			"403": {Ref: "#/components/responses/Forbidden"},
-			"503": {Description: "Log storage is unavailable.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
+			"503": {Description: "Log storage is unavailable, or the region asked for, or the session's, could not be reached (shard_unavailable).", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
 		},
 	})
 	document.AddOperation(&huma.Operation{
@@ -1105,7 +1132,9 @@ type DataChangePage struct {
 
 // DataImport is the DataImport schema.
 type DataImport struct {
-	Cursor *int64            `json:"cursor,omitempty" doc:"The cursor the export named, to ask the other deployment for changes from."`
-	Rows   int64             `json:"rows" doc:"How many rows were written."`
-	Tables *map[string]int64 `json:"tables,omitempty" doc:"How many of them went into each table."`
+	Cursor      *int64            `json:"cursor,omitempty" doc:"The cursor the export named, to ask the other deployment for changes from."`
+	Rows        int64             `json:"rows" doc:"How many rows were written."`
+	Skipped     []string          `json:"skipped,omitempty" nullable:"false" doc:"The rows left out rather than written, by table and primary key, as connector_definitions:{\"id\":\"custom_crm\",\"revision\":1}. Such a row is a custom connector definition with oauth2_client_credentials, which no connection can use: the scheme needs a token endpoint a custom connector cannot set."`
+	SkippedMore int64             `json:"skipped_more,omitempty" doc:"How many more rows were left out than skipped names, which holds the first 100."`
+	Tables      *map[string]int64 `json:"tables,omitempty" doc:"How many of them went into each table."`
 }

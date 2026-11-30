@@ -149,6 +149,14 @@ type CustomerKeys interface {
 	CustomerKey(ctx context.Context, customerID, provider, region string) (string, bool, error)
 }
 
+// ErrCustomerKeyUnavailable means the customer keeps a key for the provider under the app's data
+// key, but it could not be opened, for example because KMS does not answer or the data key is
+// gone. The work fails rather than running on the deployment's key, since the customer asked to
+// be billed on their own account. Callers answer with text of their own, since the wrapped cause
+// can name a KMS key.
+var ErrCustomerKeyUnavailable = errors.New("routing: the customer's own key for this provider cannot be opened " +
+	"just now, since the key that protects it is unavailable")
+
 // ErrModelNotAllowed says the customer's policies allow none of the models a request could
 // be routed to.
 var ErrModelNotAllowed = errors.New("routing: your policy does not allow this model")
@@ -304,7 +312,11 @@ type Options[P Provider] struct {
 	// Writer is the process's writer, shared by every recorder. Nil gives the router one of
 	// its own over Store and Live.
 	Writer *Writer
-	Logger *slog.Logger
+	// SafetyKey is the secret the end user's safety identifier is hashed with. When it is nil the
+	// router sends no identifier, because anyone who guesses the user ids could recompute an
+	// unkeyed hash.
+	SafetyKey []byte
+	Logger    *slog.Logger
 }
 
 // Router selects providers and records per-request statistics.
@@ -323,6 +335,7 @@ type Router[P Provider] struct {
 	keys map[instance]string
 	// customerKeys are the keys customers keep for their own accounts. Nil is none.
 	customerKeys CustomerKeys
+	safetyKey    []byte
 	logger       *slog.Logger
 }
 
@@ -344,6 +357,10 @@ type Caller struct {
 	// or a delivery the app's channel or plugin signed. An anonymous caller's name is not,
 	// so it is never held to that user's own quota nor spends their day.
 	Verified bool
+	// Guest is a user with a temporary account: one whose token says the role guest, or one this
+	// router minted (store.Users.Minted), whose token may say no role and so read as an account's.
+	// It decides what a session offers them, never what is theirs: that is the caller's kind.
+	Guest bool
 }
 
 // CountedAddress is what a count by address is keyed by: an IPv4 address itself, an IPv4-mapped
@@ -472,6 +489,11 @@ type Request struct {
 	TTS    options.TTS
 	STS    options.STS
 	Search options.Search
+	// Failovers carries a caller's own walk over candidates, each asked with a Select of its
+	// own, from one Select to the next: the candidate the last one moved past on a failure,
+	// or the caller marked failed in its use, counts as a failover once the next Select
+	// starts a candidate. Nil is a walk Select makes alone.
+	Failovers *Failovers
 }
 
 // Owner returns who the request is billed to and how it is labelled, and the region its work
@@ -552,6 +574,7 @@ func New[P Provider](options Options[P]) (*Router[P], error) {
 		logger:   logger,
 
 		customerKeys: options.Keys,
+		safetyKey:    options.SafetyKey,
 	}
 	if router.live != nil {
 		var buildable []ProviderConfig
@@ -589,7 +612,7 @@ func instanceKeys[P Provider](modality Modality, config ModalityConfig, registry
 			return nil, fmt.Errorf("routing: %s: %s sets api_key_env, which the %s factory does not take", modality, named, provider.Provider)
 		}
 		// Read as every key variable is, so the keys are known as the router's own: their
-		// refusals raise key_refused and their rate limits are kept (keypool.Env).
+		// refusals are counted as owner "ours" and their rate limits are kept (keypool.Env).
 		key := keypool.Getenv(provider.APIKeyEnv)
 		if key == "" {
 			return nil, fmt.Errorf("routing: %s: %s names its key in %s, which is not set", modality, named, provider.APIKeyEnv)
@@ -733,8 +756,9 @@ func (r *Router[P]) Select(ctx context.Context, request Request) (P, ProviderCon
 // use has failed, a context that has ended asks no further candidate. When use's error is
 // the only one the walk met, it is returned as is, with that candidate's config, as a
 // caller of Select that used the provider itself would have reported it. Otherwise every
-// candidate's error is joined in the order met; a refusal among them keeps ErrRequest, as
-// in Select. A candidate the walk moves past on a failure counts in router_failovers_total.
+// candidate's error is joined in the order met (Join). The join is ErrRequest only when each
+// of them is a refusal: when a candidate failed on its own account, the caller cannot correct
+// it. A candidate the walk moves past on a failure counts in router_failovers_total.
 func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, ProviderConfig) error) (ProviderConfig, error) {
 	if request.CustomerID == "" {
 		return ProviderConfig{}, stack.Wrap(errors.New("routing: customer id is required"))
@@ -810,9 +834,13 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 	// its own block, so serving there would drop the overwrite in silence. From then on
 	// only that vendor's candidates are tried, and if none reads it the request is refused.
 	overwritten := ""
-	// moved is the candidate the walk last moved past on a failure, a failover once another
-	// candidate is started in its place.
-	var moved *failover
+	// moves holds the candidate the walk last moved past on a failure, a failover once
+	// another candidate is started in its place: the caller's, when its own walk goes on
+	// past this one.
+	moves := request.Failovers
+	if moves == nil {
+		moves = &Failovers{}
+	}
 	// vendorFailed is whether a candidate on the deployment's own key failed at its vendor.
 	vendorFailed := false
 	for _, candidate := range candidates {
@@ -838,8 +866,9 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 			}
 		}
 
-		if moved != nil {
-			countFailover(r.modality, *moved)
+		if moves.moved != nil {
+			countFailover(r.modality, *moves.moved)
+			moves.moved = nil
 		}
 		provider, err := r.startCandidate(ctx, request, candidate)
 		started := err == nil
@@ -851,7 +880,7 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 			used, usedErr = candidate.Config, err
 			stage = failoverUse
 		}
-		moved = &failover{config: candidate.Config, stage: stage, reason: failoverReason(candidate.Config, err, ctx.Err() != nil)}
+		moves.moved = &failover{config: candidate.Config, stage: stage, reason: failoverReason(candidate.Config, err, ctx.Err() != nil)}
 		met = append(met, fmt.Errorf("%s: %w", candidate.Config.Name(), err))
 		if errors.Is(err, ErrRequest) {
 			// One vendor's models refuse the same voice in the same words, and saying it
@@ -871,7 +900,7 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 			r.logger.Warn("provider failed to start, trying the next candidate",
 				"modality", r.modality, "target", request.Target, "provider", candidate.Config.Name(), "error", err)
 		}
-		vendorFailed = vendorFailed || moved.reason == failoverVendor
+		vendorFailed = vendorFailed || moves.moved.reason == failoverVendor
 		failures = append(failures, fmt.Errorf("%s: %w", candidate.Config.Name(), err))
 	}
 
@@ -879,7 +908,7 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 		if len(met) == 1 {
 			return used, usedErr
 		}
-		return ProviderConfig{}, stack.Wrap(errors.Join(met...))
+		return ProviderConfig{}, stack.Wrap(Join(met...))
 	}
 	// What the caller asked for is what they can fix, so a refusal is the answer even when
 	// another candidate also failed on its own account.
@@ -921,16 +950,17 @@ func (r *Router[P]) Candidates(ctx context.Context, request Request) ([]Candidat
 	return r.owned(ctx, request, candidates)
 }
 
-// owned puts the customer's own instance of each candidate in the work's region whose vendor
-// they keep a key for there immediately before it: a copy of its config, at the deployment's
-// endpoint, built with their key and priced at its BYOK entry. The order between models stays
-// the caller's or the ranking's, and each model is asked on the customer's key first; when that
-// fails the walk moves on to the deployment's instance as it would to any next candidate.
+// owned puts the customer's own instance of a candidate right before it, when the customer keeps
+// a key for that vendor in the work's region. The instance is a copy of the candidate's config
+// at the deployment's endpoint, built with the customer's key and priced at its BYOK entry. The
+// order of models does not change: each model is asked on the customer's key first, then on the
+// deployment's.
 //
-// Only a vendor whose factory honors OverrideAPIKey is asked on a customer's key. A key is
-// looked up once per vendor, for the work's region alone, since an instance in another never
-// serves the request; one that cannot be read or opened leaves the deployment's instance to
-// serve, logged. request.BYOK keeps one kind of instance.
+// Only a vendor whose factory honors OverrideAPIKey gets one. The key is looked up once per
+// vendor, for the work's region only. A key that cannot be read, or a key under the router's key
+// that does not open, is logged, and the deployment's instance serves. A key under the app's
+// data key that does not open (ErrCustomerKeyUnavailable) fails the work. request.BYOK keeps one
+// kind of instance.
 func (r *Router[P]) owned(ctx context.Context, request Request, candidates []Candidate) ([]Candidate, error) {
 	if r.customerKeys != nil {
 		region := cmp.Or(request.Owner().Region, pricing.DefaultRegion)
@@ -941,7 +971,11 @@ func (r *Router[P]) owned(ctx context.Context, request Request, candidates []Can
 			if !config.BYOK && regionOf(config) == region && r.TakesCustomerKey(config.Provider) {
 				key, looked := keys[config.Provider]
 				if !looked {
-					key = r.customerKey(ctx, request.CustomerID, config.Provider, region)
+					var err error
+					key, err = r.customerKey(ctx, request.CustomerID, config.Provider, region)
+					if err != nil {
+						return nil, err
+					}
 					keys[config.Provider] = key
 				}
 				if key != "" {
@@ -982,18 +1016,22 @@ func (r *Router[P]) ownInstance(ctx context.Context, candidate Candidate, key st
 }
 
 // customerKey is the customer's key for provider in region, and empty when they keep none there
-// or it cannot be read, which is logged without the key.
-func (r *Router[P]) customerKey(ctx context.Context, customerID, provider, region string) string {
+// or it cannot be read, which is logged without the key. A key under the app's data key that
+// does not open is an error, so the work is never routed on the deployment's key in its place.
+func (r *Router[P]) customerKey(ctx context.Context, customerID, provider, region string) (string, error) {
 	key, ok, err := r.customerKeys.CustomerKey(ctx, customerID, provider, region)
+	if errors.Is(err, ErrCustomerKeyUnavailable) {
+		return "", err
+	}
 	if err != nil {
 		r.logger.Error("could not read a customer's own key, so the deployment's serves",
 			"modality", r.modality, "customer_id", customerID, "provider", provider, "region", region, "error", err)
-		return ""
+		return "", nil
 	}
 	if !ok {
-		return ""
+		return "", nil
 	}
-	return key
+	return key, nil
 }
 
 // resolveFor is Resolve, plus the customer's own models, which only a request can name
@@ -1059,7 +1097,7 @@ func (r *Router[P]) resolveChain(ctx context.Context, request Request) ([]Candid
 		if len(refusals) == 0 {
 			return nil, stack.Wrap(errors.New(message))
 		}
-		return nil, stack.Wrap(fmt.Errorf("%s: %w", message, errors.Join(refusals...)))
+		return nil, stack.Wrap(fmt.Errorf("%s: %w", message, Join(refusals...)))
 	}
 
 	demote(chain)
@@ -1084,6 +1122,11 @@ func (r *Router[P]) resolveEntry(ctx context.Context, customerID, target string,
 		named = append(named, provider)
 	}
 	if len(named) == 0 {
+		// An empty entry, or a model of the customer's own on a router that has none, is the
+		// caller's to correct, as a name nothing answers to is.
+		if _, own := CustomName(target); target == "" || (own && r.models == nil) {
+			return nil, Refused(err)
+		}
 		return nil, err
 	}
 	return r.candidates(ctx, named), nil
@@ -1091,6 +1134,9 @@ func (r *Router[P]) resolveEntry(ctx context.Context, customerID, target string,
 
 func (r *Router[P]) startCandidate(ctx context.Context, request Request, candidate Candidate) (P, error) {
 	var zero P
+	// A provider keeps the context it starts with for its sockets and requests, so a refusal of
+	// its key names the modality and the model (keypool.WithCaller).
+	ctx = keypool.WithCaller(ctx, string(r.modality), candidate.Config.Model)
 
 	voiceCtx := ctx
 	overwritten := r.overwriteVoice(request, candidate.Config.Provider)
@@ -1125,6 +1171,7 @@ func (r *Router[P]) startCandidate(ctx context.Context, request Request, candida
 	spec.DataPolicy = request.DataPolicy
 	spec.Overwrites = r.overwrites(request, candidate.Config.Provider)
 	spec.Endpoint = candidate.endpoint
+	spec.SafetyIdentifier = r.safetyIdentifier(request, candidate.Config)
 
 	provider, err := r.registry.Build(candidate.Config.Provider, spec)
 	// A setting the model cannot take says nothing about the model, and its health is
@@ -1638,4 +1685,10 @@ func latencyRank(health live.Health) float64 {
 // MsSince returns the elapsed milliseconds, which is how every latency is measured.
 func MsSince(started time.Time) float64 {
 	return float64(time.Since(started).Microseconds()) / 1000
+}
+
+// RoundMs rounds a latency to the microsecond MsSince measures in, so a sum of two latencies
+// is logged and stored as 1921.726 and not as the float 1921.7259999999999.
+func RoundMs(ms float64) float64 {
+	return math.Round(ms*1000) / 1000
 }

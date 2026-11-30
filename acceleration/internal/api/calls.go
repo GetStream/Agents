@@ -337,10 +337,6 @@ func (s *Server) createChatToken(ctx context.Context, request *createChatTokenRe
 	if s.stream == nil {
 		return nil, errNoStreamKeys
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
 	agentID := strings.TrimSpace(request.Body.AgentId)
 	if agentID == "" {
 		return nil, invalidRequest("an agent id is required, since it names the channel")
@@ -988,6 +984,7 @@ func callOf(call store.Call) Call {
 		EndedAt:   call.EndedAt,
 	}
 	rendered.SessionId = optional(call.SessionID)
+	rendered.Region = optional(call.Region)
 	rendered.CampaignId = optional(call.CampaignID)
 	rendered.ContactId = optional(call.ContactID)
 	rendered.FromNumber = optional(call.FromNumber)
@@ -1145,7 +1142,7 @@ func (s *Server) candidateNames(ctx context.Context, modality routing.Modality, 
 
 // registerCalls declares the operations served in calls.go.
 func (s *Server) registerCalls(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listCalls",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls",
@@ -1164,7 +1161,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listCalls)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCall",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls/{id}",
@@ -1174,7 +1171,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCall)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCallTokens",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls/{id}/tokens",
@@ -1188,7 +1185,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallTokens)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCallTranscript",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls/{id}/transcript",
@@ -1200,7 +1197,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallTranscript)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCallTimeline",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls/{id}/timeline",
@@ -1213,7 +1210,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallTimeline)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCallEvents",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls/{id}/events",
@@ -1234,7 +1231,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallEvents)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createCallToken",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/calls/{id}/token",
@@ -1247,7 +1244,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.createCallToken)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createChatToken",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/chat-token",
@@ -1331,7 +1328,7 @@ type createCallTokenResponse struct {
 }
 
 type createChatTokenRequest struct {
-	Body *ChatTokenRequest `required:"true"`
+	Body ChatTokenRequest
 }
 
 type createChatTokenResponse struct {

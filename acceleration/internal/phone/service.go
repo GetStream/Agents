@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
@@ -41,7 +42,10 @@ type Service struct {
 	apps     Apps
 	// Calls through a customer's own trunk are off unless both sealer and sipTrunks are
 	// set: they need the key its password is sealed under and the provider that dials it.
-	sealer    *auth.Sealer
+	sealer *auth.Sealer
+	// dataKeys seals Stream trunk and SIP trunk passwords under the app's data key when its
+	// sealing is on, and opens the ones sealed under it. Nil without a KMS key to wrap data keys.
+	dataKeys  *appkeys.Keys
 	sipTrunks Provider
 	recorder  *routing.Recorder
 	gate      *dlc.Gate
@@ -84,6 +88,9 @@ type ServiceOptions struct {
 	// Sealer seals the passwords of customers' own SIP trunks. Without it those trunks
 	// are off, rather than their passwords stored in the clear.
 	Sealer *auth.Sealer
+	// DataKeys seals new Stream trunk passwords under the app's data key when keys.Seals(),
+	// and opens the ones sealed under it. Nil keeps them all under Sealer.
+	DataKeys *appkeys.Keys
 	// SIPTrunks dials numbers on customers' own SIP trunks. It is kept out of the
 	// registry, which is what every customer is offered to buy from.
 	SIPTrunks Provider
@@ -121,6 +128,7 @@ func NewService(options ServiceOptions) (*Service, error) {
 		stream:    options.Stream,
 		apps:      options.Apps,
 		sealer:    options.Sealer,
+		dataKeys:  options.DataKeys,
 		sipTrunks: options.SIPTrunks,
 		recorder:  options.Recorder,
 		gate:      options.Gate,
@@ -176,6 +184,8 @@ type Apps interface {
 	// wherever reading that app does: a line in the deployment's app that the customer may
 	// no longer add to is still the router's own to take down, and one left there is billed.
 	ForAppRemoving(ctx context.Context, customer string, app int64) (*Stream, error)
+	// DeploymentApp is the deployment's own app's id, zero while it is not known.
+	DeploymentApp() int64
 	// Placed is the pin of the app For makes new lines for a customer in, read without acting
 	// for the customer, so one customer's request can ask where another's lines go.
 	Placed(ctx context.Context, customer string) (int64, error)
@@ -282,16 +292,17 @@ func (s *Service) unwire(ctx context.Context, customer string, app int64, routeI
 			"trunk", trunkID, "route", routeID, "error", err)
 		return
 	}
-	s.deleteLines(ctx, stream, routeID, trunkID, why)
+	s.deleteLines(ctx, stream, routeID, trunkID, "", why)
 }
 
-// deleteLines deletes a routing rule and the trunk beside it from a Stream app. It is
+// deleteLines deletes a routing rule and the trunk beside it from a Stream app, with what other
+// rules hold the trunk: the number's, or any number's without one (deleteTrunkWithRules). It is
 // best-effort: a failure is logged, never returned, so it cannot mask what is being undone.
-func (s *Service) deleteLines(ctx context.Context, stream *Stream, routeID, trunkID, why string) {
+func (s *Service) deleteLines(ctx context.Context, stream *Stream, routeID, trunkID, e164, why string) {
 	if err := stream.DeleteRoute(ctx, routeID); err != nil {
 		s.logger.Error("could not delete a routing rule", "why", why, "route", routeID, "error", err)
 	}
-	if err := stream.DeleteTrunk(ctx, trunkID); err != nil {
+	if err := stream.deleteTrunkWithRules(ctx, trunkID, e164); err != nil {
 		s.logger.Error("could not delete a trunk", "why", why, "trunk", trunkID, "error", err)
 	}
 }
@@ -682,7 +693,7 @@ func (s *Service) SweepOrders(ctx context.Context) (int, error) {
 	for _, order := range orders {
 		if err := s.settleOrder(ctx, order); err != nil {
 			s.logger.Error("could not settle a number's purchase or release", "order", order.ID, "action", order.Action,
-				"vendor", order.Vendor, "customer", order.CustomerID, "error", err)
+				"vendor", order.Vendor, "app_id", order.CustomerID, "error", err)
 			continue
 		}
 		settled++
@@ -719,7 +730,7 @@ func (s *Service) settleOrder(ctx context.Context, order store.PhoneNumberOrder)
 				return err
 			}
 			s.logger.Warn("released a number given back whose release was not recorded", "order", order.ID,
-				"vendor", order.Vendor, "customer", order.CustomerID)
+				"vendor", order.Vendor, "app_id", order.CustomerID)
 		}
 	}
 	return s.store.PhoneNumberOrders.Delete(ctx, order.ID)
@@ -734,7 +745,7 @@ func (s *Service) recordBought(ctx context.Context, order store.PhoneNumberOrder
 		CustomerID: order.CustomerID, Tags: order.Tags, VendorID: vendorID, PurchasedAt: order.CreatedAt,
 	}
 	month := numberMonth(number, number.PurchasedAt).UsageID
-	billed, err := s.store.RecordedUsage(ctx, []uuid.UUID{month})
+	unbilled, err := s.store.UsageToBill(ctx, []uuid.UUID{month})
 	if err != nil {
 		return err
 	}
@@ -746,8 +757,8 @@ func (s *Service) recordBought(ctx context.Context, order store.PhoneNumberOrder
 		return err
 	}
 	s.logger.Warn("recorded a number bought whose row was not written", "order", order.ID, "vendor", order.Vendor,
-		"vendor_id", vendorID, "customer", order.CustomerID)
-	if !billed[month] {
+		"vendor_id", vendorID, "app_id", order.CustomerID)
+	if unbilled[month] {
 		s.billMonth(number, routing.Owner{
 			CustomerID: number.CustomerID, Attribution: routing.Attribution{APIKey: OriginNumberRental}, Tags: number.Tags,
 		}, number.PurchasedAt)
@@ -873,11 +884,12 @@ func (s *Service) offTrunk(ctx context.Context, tx *store.TrunkGroupTx, stream *
 			if err := stream.DeleteRoute(ctx, number.StreamRouteID); err != nil {
 				return err
 			}
-			if err := stream.DeleteTrunk(ctx, number.StreamTrunkID); err != nil {
+			// Without a row other numbers may be on the trunk yet, and keep their rules.
+			if err := stream.deleteTrunkWithRules(ctx, number.StreamTrunkID, number.E164); err != nil {
 				return err
 			}
 		case stream != nil:
-			s.deleteLines(ctx, stream, number.StreamRouteID, number.StreamTrunkID, why)
+			s.deleteLines(ctx, stream, number.StreamRouteID, number.StreamTrunkID, number.E164, why)
 		}
 		if i >= 0 {
 			if err := tx.DeleteTrunk(number.StreamTrunkID); err != nil {
@@ -898,7 +910,7 @@ func (s *Service) offTrunk(ctx context.Context, tx *store.TrunkGroupTx, stream *
 	trunk.Numbers = slices.DeleteFunc(slices.Clone(trunk.Numbers), func(n string) bool { return n == number.E164 })
 	if len(trunk.Numbers) == 0 {
 		if stream != nil {
-			if err := stream.DeleteTrunk(ctx, trunk.ID); err != nil {
+			if err := stream.deleteTrunkWithRules(ctx, trunk.ID, ""); err != nil {
 				return err
 			}
 		}
@@ -907,18 +919,17 @@ func (s *Service) offTrunk(ctx context.Context, tx *store.TrunkGroupTx, stream *
 		}
 		return tx.ClearLine(number.E164)
 	}
-	allowedIPs, err := s.allowlistFor(number.Vendor)
-	if err != nil {
-		return err
-	}
 	// Stored as it should be either way: the trunk's next update resends its numbers,
 	// which mends one Stream failed to take off.
 	if stream != nil {
-		err := stream.UpdateTrunk(ctx, trunk.ID, Trunk{
-			Name: sharedTrunkName(number.Vendor, number.CustomerID), Numbers: trunk.Numbers, AllowedIPs: allowedIPs,
-		})
+		kept, err := s.keptAddresses(ctx, stream, number.Vendor, trunk.ID)
+		if err == nil {
+			err = stream.UpdateTrunk(ctx, trunk.ID, Trunk{
+				Name: sharedTrunkName(number.Vendor, number.CustomerID), Numbers: trunk.Numbers, AllowedIPs: kept,
+			})
+		}
 		// A trunk Stream no longer has lists the number nowhere.
-		if err != nil && must && !notFound(err) {
+		if err != nil && must && !notFound(err) && !errors.Is(err, errNoSIPTrunk) {
 			return err
 		}
 		if err != nil {
@@ -959,11 +970,18 @@ var ErrNoSealer = errors.New("phone: no key to seal a number's trunk password: s
 // fetches on answer, so a call on that vendor cannot be placed.
 var ErrNoSealerToCall = errors.New("phone: no key to seal the trunk password the vendor fetches on answer, so the call cannot be placed: set ROUTER_DEV_KEK (local), or ROUTER_AUTH_KEK_V1_WRAPPED with ROUTER_AUTH_KMS_KEY (hosted)")
 
+// reattachMoveTimeout bounds the move of an attached number's voice URL that an attach of it
+// makes. Programs send that attach on every start, and the move is up to three vendor
+// requests. A vendor answers each in well under a second, so five seconds is a vendor that is
+// down or hung, not a slow one; the move is tried again at the next attach.
+const reattachMoveTimeout = 5 * time.Second
+
 // Attach puts a number on the trunk it shares with the customer's other numbers of its
 // vendor, with a rule of its own, and tells the vendor to send calls there. This is what
 // turns a bought number into one that reaches an agent. Without a key to seal the trunk's
 // password, the number gets a trunk of its own. Attaching a number already attached in this
-// app changes nothing and answers what it has.
+// app creates nothing and answers what it has; a Twilio number still on its old voice URL is
+// pointed at the router's call webhook.
 func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, error) {
 	if s.store == nil {
 		return Attached{}, stack.Wrap(errors.New("phone: attaching a number needs a database to know who holds it"))
@@ -994,13 +1012,21 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 			held.Vendor, ErrNoSealer))
 	}
 	attachedHere := held.AttachedAt != nil && held.StreamTrunkID != "" && held.StreamAppPK == pin
+	// Refused before anything is made, the app's call hook included, as a number pointed at a
+	// webhook that refuses its calls would look fine and never answer. A number attached
+	// already is not pointed anywhere again, so it is not refused.
+	if hooked, ok := provider.(CallHooked); ok && !attachedHere {
+		if err := hooked.CallHookReady(s.publicURL); err != nil {
+			return Attached{}, err
+		}
+	}
 	if err := s.pointCallHook(ctx, stream, pin); err != nil {
 		if !attachedHere {
 			return Attached{}, err
 		}
 		// A running line is not taken down over a repair that failed: its program is asking
 		// again on every start.
-		s.logger.Error("could not point the call hook of a Stream app", "customer", attachment.CustomerID, "stream_app", pin, "error", err)
+		s.logger.Error("could not point the call hook of a Stream app", "app_id", attachment.CustomerID, "stream_app", pin, "error", err)
 	}
 
 	// The same request is sent on every run of a program waiting for calls, so a number
@@ -1017,6 +1043,17 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 		attached.Bridge, err = Bridge{URI: trunk.BridgeURI}.WithNumber(held.E164)
 		if err != nil {
 			return Attached{}, err
+		}
+		// A number attached before its vendor asked the router's webhook is pointed there now,
+		// when the router can answer it. A running line is not refused over a move that failed.
+		if hooked, ok := provider.(CallHooked); ok && hooked.CallHookReady(s.publicURL) == nil {
+			moveCtx, cancel := context.WithTimeout(ctx, reattachMoveTimeout)
+			_, err := s.moveToCallHook(moveCtx, provider, hooked, held, true)
+			cancel()
+			if err != nil {
+				s.logger.Error("could not point an attached number at the router's call webhook",
+					"app_id", held.CustomerID, "vendor", held.Vendor, "error", err)
+			}
 		}
 		return attached, nil
 	}
@@ -1063,10 +1100,11 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 		return Attached{}, stack.Wrap(err)
 	}
 
-	trunkID, bridge, err := stream.CreateTrunk(ctx, Trunk{
-		Name:       "phone-" + attachment.E164,
-		Numbers:    []string{attachment.E164},
-		AllowedIPs: allowedIPs,
+	trunkID, bridge, err := s.createTrunk(ctx, stream, pin, Trunk{
+		Name:        "phone-" + attachment.E164,
+		Numbers:     []string{attachment.E164},
+		AllowedIPs:  allowedIPs,
+		AddressOnly: declared.Authenticates() == TrunkAllowlist,
 	})
 	if err != nil {
 		return Attached{}, stack.Wrap(err)
@@ -1081,7 +1119,7 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 		// Roll back what this attach created but did not finish wiring up, so a failed
 		// attach does not leave a billable Stream trunk behind. Best-effort: a cleanup
 		// error is logged, never returned, so it cannot mask the real failure.
-		s.deleteLines(ctx, stream, routeID, trunkID, "rolling back a failed attach")
+		s.deleteLines(ctx, stream, routeID, trunkID, attachment.E164, "rolling back a failed attach")
 	}()
 
 	// Every caller is a conversation of their own, so each lands in a call named for the
@@ -1108,11 +1146,13 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 	// key it is not kept, rather than kept in the clear.
 	own := store.StreamTrunk{ID: trunkID, BridgeURI: bridge.URI, BridgeUsername: bridge.Username, Own: true}
 	if s.sealer != nil {
-		own.BridgePasswordSealed, err = s.sealer.SealWithAAD(bridge.Password, bridgeAAD(attachment.CustomerID, attachment.E164))
+		sealed, err := s.sealTrunkPassword(ctx, attachment.CustomerID, trunkID, bridge.Password,
+			bridgeAAD(attachment.CustomerID, attachment.E164))
 		if err != nil {
 			return Attached{}, stack.Wrap(err)
 		}
-		own.BridgePasswordKEKVersion = s.sealer.CurrentVersion()
+		own.BridgePasswordSealed, own.BridgePasswordKEKVersion = sealed.Blob, sealed.KEKVersion
+		own.BridgePasswordDataKeyVersion = sealed.DataKeyVersion
 	}
 	if err := s.finishAttach(ctx, provider, attachment, pin, held, attached, &own); err != nil {
 		return Attached{}, err
@@ -1131,7 +1171,7 @@ func (s *Service) finishAttach(ctx context.Context, provider Provider, attachmen
 		ConfigID: held.ConfigID,
 	}
 
-	err := provider.ConfigureInbound(ctx, Inbound{E164: attachment.E164, Bridge: attached.Bridge})
+	err := provider.ConfigureInbound(ctx, Inbound{E164: attachment.E164, Bridge: attached.Bridge, PublicURL: s.publicURL})
 	if err != nil {
 		return stack.Wrap(err)
 	}
@@ -1173,13 +1213,24 @@ func (s *Service) InboundBridge(ctx context.Context, vendor, e164 string) (Bridg
 	if err := s.gate.Admit(ctx, stored.CustomerID); err != nil {
 		return Bridge{}, err
 	}
+	return s.openBridge(ctx, stored, e164, true)
+}
+
+// openBridge is the stored trunk of the number e164 with its password opened. With reseal and
+// sealing on, a password under the router's key moves to the app's data key here.
+func (s *Service) openBridge(ctx context.Context, stored store.AttachedBridge, e164 string, reseal bool) (Bridge, error) {
 	aad := trunkAAD(stored.CustomerID, stored.TrunkID)
 	if stored.Own {
 		aad = bridgeAAD(stored.CustomerID, e164)
 	}
-	password, err := s.sealer.OpenWithAADVersion(stored.PasswordSealed, aad, stored.KEKVersion)
+	password, err := s.openTrunkPassword(ctx, stored.CustomerID, stored.TrunkID, stored.PasswordSealed, stored.KEKVersion,
+		stored.DataKeyVersion, aad)
 	if err != nil {
 		return Bridge{}, stack.Wrap(fmt.Errorf("phone: open the trunk password of %s: %w", e164, err))
+	}
+	if reseal {
+		s.resealStoredTrunkPassword(ctx, stored.CustomerID, stored.TrunkID, password, stored.PasswordSealed,
+			stored.KEKVersion, stored.DataKeyVersion, aad)
 	}
 	return Bridge{URI: stored.URI, Username: stored.Username, Password: password}.WithNumber(e164)
 }
@@ -1195,6 +1246,11 @@ type CallRequest struct {
 	// call, agent:<session id>. Empty chooses one, because two calls from the same number
 	// are two conversations and must not land in the same place.
 	SessionID string
+	// MintedID is a SessionID the router made, which names no other customer's call.
+	MintedID bool
+	// Holder, when set, is the customer whose running session is on the call agent:<id> in a
+	// Stream app, 0 for the deployment's own, or empty. A SessionID not minted is checked with it.
+	Holder func(ctx context.Context, app int64, id string) (string, error)
 	// RingTimeout is how long to ring before giving up. Zero leaves the vendor's default.
 	RingTimeout time.Duration
 	// InitialDigits are pressed once the person answers, for reaching an extension behind
@@ -1248,23 +1304,36 @@ func (s *Service) Call(ctx context.Context, request CallRequest) (Placed, error)
 	if err != nil && !sent && ctx.Err() != nil {
 		return Placed{}, fmt.Errorf("%w: %w", ErrNotPlaced, err)
 	}
-	if err != nil && !sent && !lasting(err) {
-		return Placed{}, notDialed{err}
+	if err != nil && !sent {
+		return Placed{}, unsent(err)
 	}
 	return placed, err
+}
+
+// unsent marks a call that failed before it was sent: ErrCannotDial for a failure every later
+// try meets, ErrNotDialed for one that may pass.
+func unsent(err error) error {
+	// Why: acting in app mode, streamapp also answers ErrNoIdentity when the gateway could not
+	// mint a token to replace an expired forwarded one, and when a database blip hid whether the
+	// customer may fall back to the deployment's app. Marked lasting, one such blip would end
+	// every contact a campaign dialed while Clients kept the refusal.
+	if lasting(err) && !errors.Is(err, streamapp.ErrNoIdentity) {
+		return cannotDial{err}
+	}
+	return notDialed{err}
 }
 
 // lasting reports whether a call failed before it was sent for a reason that placing it again
 // would meet again: the request itself, a number or SIP trunk the app does not hold, or one
 // another app holds, its Stream app, or the deployment's own setup (credentials, keys, a public
-// URL, SIP trunks). Such a failure is not marked ErrNotDialed, so a campaign does not try it for
-// ever.
+// URL, SIP trunks). Such a failure is marked ErrCannotDial rather than ErrNotDialed, so a
+// campaign ends the contact instead of trying it for ever.
 func lasting(err error) bool {
 	return errors.Is(err, ErrInvalid) || errors.Is(err, store.ErrNoNumber) || errors.Is(err, store.ErrNoSIPTrunk) ||
 		errors.Is(err, store.ErrNumberHeldElsewhere) ||
 		errors.Is(err, ErrNoStream) || errors.Is(err, ErrNoSealerToCall) ||
 		errors.Is(err, ErrNotConfigured) || errors.Is(err, ErrSIPTrunksDisabled) ||
-		errors.Is(err, errLasting) || (err != nil && streamapp.Settled(err))
+		errors.Is(err, errLasting) || errors.Is(err, store.ErrCallTaken) || (err != nil && streamapp.Settled(err))
 }
 
 // errLasting marks a failure that has no kind of its own and that a second try meets again: a
@@ -1360,6 +1429,23 @@ func (s *Service) call(ctx context.Context, request CallRequest, sent *bool) (Pl
 	// a customer's own trunk is told by the router's own bridge.
 	_, reader := provider.(StatusReader)
 	reports := reader && s.publicURL != ""
+	// The answered leg is routed into the call, so a session id somebody chose has to be a call of
+	// the customer's.
+	var on *store.NamedCall
+	if request.SessionID != "" && !request.MintedID {
+		var deployment int64
+		if s.apps != nil {
+			deployment = s.apps.DeploymentApp()
+		}
+		on = &store.NamedCall{Scope: store.AppOf(pin, deployment)}
+		if request.Holder != nil {
+			app := pin
+			if on.Scope.Unpinned {
+				app = 0
+			}
+			on.Holder = func(ctx context.Context) (string, error) { return request.Holder(ctx, app, callID) }
+		}
+	}
 	token, err := s.outcomes.PlacedWithin(ctx, outcome.Call{
 		Key: outcome.Key{
 			CustomerID: request.Owner.CustomerID, StreamAppPK: pin, CallType: callType, CallID: callID,
@@ -1367,9 +1453,15 @@ func (s *Service) call(ctx context.Context, request CallRequest, sent *bool) (Pl
 		},
 		Vendor:  held.Vendor,
 		Reports: reports || trunk != nil,
-	}, room.OrganizationID, room.AtOnce)
+	}, room.OrganizationID, room.AtOnce, on)
 	if errors.Is(err, store.ErrCallsAtOnce) {
 		return Placed{}, room.Refusal(err)
+	}
+	if errors.Is(err, store.ErrCallUnchecked) {
+		s.logger.Warn("refused a phone call: could not tell whose its call is", "session", sessionID, "app_id", request.Owner.CustomerID, "error", err)
+	}
+	if errors.Is(err, store.ErrCallTaken) || errors.Is(err, store.ErrCallUnchecked) {
+		return Placed{}, err
 	}
 	if err != nil {
 		return Placed{}, notPlaced(ctx, err)
@@ -1425,10 +1517,11 @@ func (s *Service) call(ctx context.Context, request CallRequest, sent *bool) (Pl
 		outbound.Bridge, outbound.CallID = line.Bridge, callID
 	} else {
 		var bridge Bridge
-		trunkID, bridge, err = stream.CreateTrunk(ctx, Trunk{
-			Name:       "call-" + callID,
-			Numbers:    []string{request.From},
-			AllowedIPs: allowedIPs,
+		trunkID, bridge, err = s.createTrunk(ctx, stream, pin, Trunk{
+			Name:        "call-" + callID,
+			Numbers:     []string{request.From},
+			AllowedIPs:  allowedIPs,
+			AddressOnly: !sendsPassword(s.registry, held.Vendor),
 		})
 		if err != nil {
 			return Placed{}, stack.Wrap(err)
@@ -1441,7 +1534,7 @@ func (s *Service) call(ctx context.Context, request CallRequest, sent *bool) (Pl
 			// Roll back what this call created but never placed, so a call that did not
 			// start does not leave a billable Stream trunk behind. Best-effort: a cleanup
 			// error is logged, never returned, so it cannot mask the real failure.
-			s.deleteLines(ctx, stream, routeID, trunkID, "rolling back a call that did not place")
+			s.deleteLines(ctx, stream, routeID, trunkID, request.From, "rolling back a call that did not place")
 		}()
 
 		routeID, err = stream.CreateRoute(ctx, Route{
@@ -1524,10 +1617,10 @@ func (s *Service) call(ctx context.Context, request CallRequest, sent *bool) (Pl
 		if shared {
 			s.forgetCallResource(ctx, resource)
 		}
-		// The vendor was asked: dialMeter reserves nothing, so routing.Call fails only in the dial.
-		// A request that went away mid-dial is no refusal, though: the phone may be ringing.
+		// dialMeter reserves nothing, so routing.Call fails only in the dial. A request that went
+		// away mid-dial is not counted: the phone may be ringing.
 		if ctx.Err() == nil {
-			s.forgetRefused(ctx, token, held.Vendor, callID)
+			s.forgetDial(ctx, token, held.Vendor, callID, err)
 		} else {
 			s.forgetOutcome(ctx, token, callID)
 		}
@@ -1580,12 +1673,28 @@ func (s *Service) forgetOutcome(ctx context.Context, token, callID string) {
 	}
 }
 
-// forgetRefused is forgetOutcome for a call the vendor was asked to dial and refused, which is
-// counted as refused.
-func (s *Service) forgetRefused(ctx context.Context, token, vendor, callID string) {
-	if err := s.outcomes.Refused(context.WithoutCancel(ctx), token, vendor); err != nil {
+// forgetDial is forgetOutcome for a call whose dial failed with err, which is counted: refused
+// when the vendor's API answered the dial with an error (vendorRefused), else failed, a failure
+// the vendor never answered: a check of the router's own before the request (a SIP trunk node
+// shutting down, a ring timeout the vendor does not allow), a request that got no answer (a
+// timeout, a dropped connection), or an answer that could not be read.
+func (s *Service) forgetDial(ctx context.Context, token, vendor, callID string, err error) {
+	forget := s.outcomes.DialFailed
+	if vendorRefused(err) {
+		forget = s.outcomes.Refused
+	}
+	if err := forget(context.WithoutCancel(ctx), token, vendor); err != nil {
 		s.logger.Error("could not forget a call that did not place", "call", callID, "error", err)
 	}
+}
+
+// vendorRefused reports whether err is a vendor's API answering with an error status. Each
+// vendor's client takes any status outside 2xx as a refusal (twilio.Provider.do, for one); a
+// VendorError with no status got no answer, and one with a 2xx status is an answer that could
+// not be read.
+func vendorRefused(err error) bool {
+	refused, ok := errors.AsType[*VendorError](err)
+	return ok && refused.Status >= 300
 }
 
 // placedSites is where a placed call was sent: the Stream SIP host, and the host of the
@@ -1708,7 +1817,7 @@ func (s *Service) park(
 				"public url to fetch it from, and none is configured", vendor)))
 	}
 
-	token := uuid.NewString()
+	token := s.store.MintToken()
 	bridge := &store.CallBridge{
 		Token:         token,
 		CustomerID:    customerID,
@@ -1724,11 +1833,12 @@ func (s *Service) park(
 		if s.sealer == nil {
 			return "", stack.Wrap(ErrNoSealerToCall)
 		}
-		sealed, err := s.sealer.SealWithAAD(outbound.Bridge.Password, callBridgeAAD(customerID, token))
+		sealed, err := s.sealParkedPassword(ctx, customerID, callID, token, outbound.Bridge.Password)
 		if err != nil {
-			return "", stack.Wrap(lastingError{fmt.Errorf("phone: seal a parked bridge's trunk password: %w", err)})
+			return "", stack.Wrap(fmt.Errorf("phone: seal a parked bridge's trunk password: %w", err))
 		}
-		bridge.TrunkPasswordSealed, bridge.TrunkKEKVersion = sealed, s.sealer.CurrentVersion()
+		bridge.TrunkPasswordSealed, bridge.TrunkKEKVersion = sealed.Blob, sealed.KEKVersion
+		bridge.TrunkDataKeyVersion = sealed.DataKeyVersion
 	}
 	if err := s.store.CallBridges.Insert(ctx, bridge); err != nil {
 		return "", err
@@ -1766,7 +1876,7 @@ func (s *Service) Answer(ctx context.Context, token string) (Plan, error) {
 		if s.sealer == nil {
 			return Plan{}, stack.Wrap(ErrNoSealer)
 		}
-		password, err = s.sealer.OpenWithAADVersion(bridge.TrunkPasswordSealed, callBridgeAAD(bridge.CustomerID, token), bridge.TrunkKEKVersion)
+		password, err = s.openParkedPassword(ctx, bridge, token)
 		if err != nil {
 			return Plan{}, stack.Wrap(fmt.Errorf("phone: open a parked bridge's trunk password: %w", err))
 		}
@@ -1821,6 +1931,17 @@ func (e notDialed) Error() string        { return e.err.Error() }
 func (e notDialed) Unwrap() error        { return e.err }
 func (e notDialed) Is(target error) bool { return target == ErrNotDialed }
 
+// ErrCannotDial is a call that failed before the vendor was asked to dial it, for a reason any
+// later try meets again, such as a number the app no longer holds: nobody was rung. It marks
+// the failure, whose own text and kind are kept.
+var ErrCannotDial = errors.New("phone: the call cannot be dialed")
+
+type cannotDial struct{ err error }
+
+func (e cannotDial) Error() string        { return e.err.Error() }
+func (e cannotDial) Unwrap() error        { return e.err }
+func (e cannotDial) Is(target error) bool { return target == ErrCannotDial }
+
 // ErrUnknownStatus is a status post for no call waiting for one: its token is unknown or swept,
 // or its vendor reports no status.
 var ErrUnknownStatus = errors.New("phone: that call is not waiting for its status")
@@ -1857,7 +1978,8 @@ func (s *Service) callOfToken(ctx context.Context, token string) (outcome.Call, 
 	}
 	// The endpoint is public: a token not shaped like the ones made in Place never reaches the
 	// database.
-	if id, err := uuid.Parse(token); err != nil || id.String() != token {
+	_, random := store.SplitToken(token)
+	if id, err := uuid.Parse(random); err != nil || id.String() != random {
 		return outcome.Call{}, stack.Wrap(ErrUnknownStatus)
 	}
 	call, err := s.outcomes.ByToken(ctx, token)
@@ -1890,7 +2012,7 @@ func (s *Service) Machine(ctx context.Context, token, contentType string, body [
 		return stack.Wrap(fmt.Errorf("%w: %w", ErrUnreadableStatus, err))
 	}
 	s.logger.Info("a vendor reported who answered", "vendor", call.Vendor, "answered_by", report.Word,
-		"machine", report.Machine, "customer", call.CustomerID, "session", call.CallID)
+		"machine", report.Machine, "app_id", call.CustomerID, "session", call.CallID)
 	if s.machine != nil {
 		s.machine(ctx, call.CustomerID, call.CallID, report.Machine)
 	}
@@ -2002,7 +2124,7 @@ func (s *Service) SweepCallResources(ctx context.Context, before time.Time) (int
 				if err := stream.DeleteRoute(ctx, resource.RouteID); err != nil {
 					s.logger.Error("could not delete a routing rule", "why", "a call never ended", "route", resource.RouteID, "error", err)
 				}
-				err = stream.DeleteTrunk(ctx, resource.TrunkID)
+				err = stream.deleteTrunkWithRules(ctx, resource.TrunkID, "")
 			}
 			if err != nil {
 				s.logger.Error("could not delete the trunk of a call that never ended",
@@ -2020,13 +2142,14 @@ func (s *Service) SweepCallResources(ctx context.Context, before time.Time) (int
 
 // trunkAllowlist is the addresses a vendor's trunk should accept calls from.
 //
-// A vendor that can present the trunk's password needs no allowlist. One that cannot needs
-// one, and refusing to place the call without it is the point: Stream reads an empty
-// allowlist as "accept everything" rather than "password only", so a trunk with neither is
-// a way into a customer's calls for anyone who learns its uri.
+// A vendor that can present the trunk's password gets the addresses it declares, none when it
+// declares none, and keeps the password. One that cannot needs them, and refusing to place
+// the call without them is the point: Stream reads an empty allowlist as "accept everything"
+// rather than "password only", so a trunk with neither is a way into a customer's calls for
+// anyone who learns its uri.
 func trunkAllowlist(vendor Vendor) ([]string, error) {
 	if vendor.Authenticates() == TrunkPassword {
-		return nil, nil
+		return vendor.Signalling, nil
 	}
 	if len(vendor.Signalling) == 0 {
 		return nil, stack.Wrap(NotConfigured(fmt.Errorf(
@@ -2129,6 +2252,110 @@ func (s *Service) clearLinesFor(ctx context.Context, held store.PhoneNumber, pin
 		}
 	}
 	return nil
+}
+
+// createTrunk makes a trunk for one number at Stream, past a forgotten line of the number's.
+func (s *Service) createTrunk(ctx context.Context, stream *Stream, pin int64, trunk Trunk) (string, Bridge, error) {
+	var id string
+	var bridge Bridge
+	err := s.pastForgottenLines(ctx, stream, pin, trunk.Numbers[0], func() (err error) {
+		id, bridge, err = stream.CreateTrunk(ctx, trunk)
+		return err
+	})
+	return id, bridge, err
+}
+
+// pastForgottenLines runs put, which puts a number on a trunk, and runs it once more when Stream
+// refused it and a forgotten line of the number's was taken down. Stream is asked what it lists only
+// then: a number it takes has no such line in its way, so asking first would let a list that
+// fails or hangs stop a call there is nothing to clear for. A list that fails leaves the refusal
+// the answer; a line Stream will not take down is an error of its own.
+func (s *Service) pastForgottenLines(ctx context.Context, stream *Stream, pin int64, e164 string, put func() error) error {
+	refusal := put()
+	if !refused(refusal) {
+		return refusal
+	}
+	listing, err := s.sipTrunksListing(ctx, stream, pin, e164)
+	if err != nil {
+		s.logger.Error("could not look for a number's forgotten line", "stream_app", pin, "error", err)
+		return refusal
+	}
+	var cleared bool
+	for _, trunk := range listing {
+		taken, err := s.clearForgotten(ctx, stream, trunk, e164)
+		if err != nil {
+			return err
+		}
+		cleared = cleared || taken
+	}
+	if !cleared {
+		return refusal
+	}
+	return put()
+}
+
+// sipTrunksListing are the trunks made in the app for numbers on customers' own trunks that Stream
+// lists the number on. A data move deletes a number's row, gives it back or makes it another
+// number's without reaching Stream, so only Stream still knows a line it left.
+func (s *Service) sipTrunksListing(ctx context.Context, stream *Stream, pin int64, e164 string) ([]store.StreamTrunk, error) {
+	trunks, err := s.store.StreamTrunks.OfSIPTrunks(ctx, pin)
+	if err != nil || len(trunks) == 0 {
+		return nil, err
+	}
+	listing, err := stream.listing(ctx, e164)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(trunks, func(t store.StreamTrunk) bool { return !slices.Contains(listing, t.ID) }), nil
+}
+
+// clearForgotten deletes a number's rules on a trunk and leaves the trunk with the numbers its
+// rows say, or deletes it, with the rules of any number on it alone, when they are none. It answers
+// false for a number still held on the trunk, which it leaves as it is. A failure leaves the trunk's
+// row, to be found again by the next attach or call Stream refuses the number.
+func (s *Service) clearForgotten(ctx context.Context, stream *Stream, trunk store.StreamTrunk, e164 string) (bool, error) {
+	var cleared bool
+	group := store.TrunkGroup{CustomerID: trunk.CustomerID, StreamAppPK: trunk.StreamAppPK, Vendor: trunk.Vendor}
+	err := s.inTrunkGroup(ctx, group, func(ctx context.Context, tx *store.TrunkGroupTx) error {
+		trunks, err := tx.Trunks()
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(trunks, func(t store.StreamTrunk) bool { return t.ID == trunk.ID })
+		if i < 0 || slices.Contains(trunks[i].Numbers, e164) {
+			return nil
+		}
+		held := trunks[i].Numbers
+		rules, err := stream.rulesOn(ctx, trunk.ID)
+		if err != nil {
+			return err
+		}
+		for id, number := range rules {
+			if number != e164 && len(held) > 0 {
+				continue
+			}
+			if err := stream.DeleteRoute(ctx, id); err != nil {
+				return err
+			}
+		}
+		cleared = true
+		if len(held) == 0 {
+			if err := stream.DeleteTrunk(ctx, trunk.ID); err != nil {
+				return err
+			}
+			return tx.DeleteTrunk(trunk.ID)
+		}
+		kept, err := s.keptAddresses(ctx, stream, trunk.Vendor, trunk.ID)
+		// A trunk Stream no longer has lists the number nowhere.
+		if errors.Is(err, errNoSIPTrunk) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return stream.UpdateTrunk(ctx, trunk.ID, Trunk{Name: sharedTrunkName(trunk.Vendor, trunk.CustomerID), Numbers: held, AllowedIPs: kept})
+	})
+	return cleared, err
 }
 
 // evict takes another customer's line for a number down at Stream, and only then forgets it. A
@@ -2296,10 +2523,11 @@ func (s *Service) Transfer(ctx context.Context, request TransferRequest) (Dialed
 	if shared {
 		trunkID, routeID, bridge = line.TrunkID, line.RouteID, line.Bridge
 	} else {
-		trunkID, bridge, err = stream.CreateTrunk(ctx, Trunk{
-			Name:       "transfer-" + request.CallID,
-			Numbers:    []string{request.From},
-			AllowedIPs: allowedIPs,
+		trunkID, bridge, err = s.createTrunk(ctx, stream, request.StreamApp, Trunk{
+			Name:        "transfer-" + request.CallID,
+			Numbers:     []string{request.From},
+			AllowedIPs:  allowedIPs,
+			AddressOnly: !sendsPassword(s.registry, held.Vendor),
 		})
 		if err != nil {
 			return Dialed{}, stack.Wrap(err)
@@ -2312,7 +2540,7 @@ func (s *Service) Transfer(ctx context.Context, request TransferRequest) (Dialed
 			// Roll back what this transfer created but never placed, so a transfer that did
 			// not start does not leave a billable Stream trunk behind. Best-effort: a cleanup
 			// error is logged, never returned, so it cannot mask the real failure.
-			s.deleteLines(ctx, stream, routeID, trunkID, "rolling back a transfer that did not place")
+			s.deleteLines(ctx, stream, routeID, trunkID, request.From, "rolling back a transfer that did not place")
 		}()
 
 		routeID, err = stream.CreateRoute(ctx, Route{

@@ -65,7 +65,7 @@ func (s *ConnectorProviderAppsSuite) SetupSuite() {
 	scheme, err := oauth2code.New(oauth2code.Config{
 		HTTP: s.slack.Client(),
 		Clients: func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
-			return ConnectorClients(s.store, s.sealer, getenv)(ctx, ref, m, registration)
+			return ConnectorClients(s.store, s.sealer, nil, getenv)(ctx, ref, m, registration)
 		},
 		PublicEndpoint: func(context.Context, string) error { return nil },
 	})
@@ -98,6 +98,18 @@ func (s *ConnectorProviderAppsSuite) TestOnlyTheAppsBackendMayCreateTheProviderA
 	})
 }
 
+func (s *ConnectorProviderAppsSuite) TestAPublicURLThatIsNotHTTPSIsRefusedInFixedWords() {
+	public := s.router.publicURL
+	s.T().Cleanup(func() { s.router.publicURL = public })
+	s.router.publicURL = "http://router.example"
+
+	status, failure := s.serverClient.failure(http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("this deployment is not set up to create provider apps", failure,
+		"nothing of the public URL, which only the operator sets")
+}
+
 func (s *ConnectorProviderAppsSuite) TestOnlyTheAppsBackendMayDeleteTheProviderApp() {
 	s.assertPosture(serverOnly, func(as *testClient) int {
 		// Created by the first call, kept by the ones a caller was refused.
@@ -128,7 +140,7 @@ func (s *ConnectorProviderAppsSuite) TestConnectingSlackCreatesOneAppNamedForThe
 		"slack_bot.yaml's channel.subscriptions")
 	s.Equal(1, app.Updates, "created without the URL, then updated with it")
 
-	record, signing, err := ProviderApp(context.Background(), s.store, s.sealer, "slack_bot", app.AppID)
+	record, signing, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", app.AppID)
 	s.Require().NoError(err)
 	s.Equal(s.customerID(), record.CustomerID, "the app's events reach this customer")
 	s.Equal(app.SigningSecret, signing)
@@ -229,7 +241,7 @@ func (s *ConnectorProviderAppsSuite) TestARotatedConfigTokenWhoseEverySaveFailsI
 	s.Contains(line, s.customerID())
 	s.Contains(line, "slack_bot")
 	s.Contains(line, "attempts=3")
-	s.Equal([]string{"time", "level", "msg", "customer", "connector", "attempts", "error"}, logAttributes(line),
+	s.Equal([]string{"time", "level", "msg", "app_id", "connector", "attempts", "error"}, logAttributes(line),
 		"no field beside these, so none can hold the sealed pair or a token")
 	// The router's logger masks a Slack token as [redacted], so a token the line held would show as that.
 	s.NotContains(line, "[redacted]", "neither the configuration token nor its refresh token is logged")
@@ -442,7 +454,7 @@ func (s *ConnectorProviderAppsSuite) TestStaffMakeStreamsOwnAppOneCustomersProvi
 
 	s.Equal(ConnectorClientRegistrationMethod(core.ClientOperator), set.Registration)
 	s.Equal(s.environment["SLACK_BOT_MCP_APP_ID"], set.ProviderAppID)
-	record, signing, err := ProviderApp(context.Background(), s.store, s.sealer, "slack_bot", set.ProviderAppID)
+	record, signing, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", set.ProviderAppID)
 	s.Require().NoError(err)
 	s.Equal(s.customerID(), record.CustomerID)
 	s.Equal(s.environment["SLACK_BOT_MCP_SIGNING_SECRET"], signing)
@@ -605,7 +617,7 @@ func (s *ConnectorProviderAppsSuite) authorizeURL(connection string) *url.URL {
 
 // lookup is the client oauth2_code finds for the test's app's slack connection.
 func (s *ConnectorProviderAppsSuite) lookup(registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
-	return ConnectorClients(s.store, s.sealer, func(string) string { return "" })(context.Background(),
+	return ConnectorClients(s.store, s.sealer, nil, func(string) string { return "" })(context.Background(),
 		core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: s.utils.uuid()},
 		core.ResolvedManifest{ConnectorID: "slack_bot", Builtin: true}, registration)
 }

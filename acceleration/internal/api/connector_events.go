@@ -186,7 +186,7 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	connectorID, appID := r.PathValue("connector_id"), r.PathValue("provider_app_id")
-	app, secret, err := ProviderApp(r.Context(), s.store, s.connectorSecrets, connectorID, appID)
+	app, secret, err := ProviderApp(r.Context(), s.store, s.connectorSecrets, s.connectorDataKeys, connectorID, appID)
 	if errors.Is(err, store.ErrNoConnectorOAuthClient) {
 		s.logger.Info("dropped a provider app's event: no customer holds the provider app with a signing secret",
 			"connector", connectorID, "provider_app", appID)
@@ -209,7 +209,7 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 	manifest := definition.Manifest
 	if !readsProviderAppEvents(manifest) {
 		s.logger.Info("dropped a provider app's event: the connector has no channel verified with the app's own secret",
-			"connector", connectorID, "provider_app", appID, "customer", app.CustomerID)
+			"connector", connectorID, "provider_app", appID, "app_id", app.CustomerID)
 		countEvent(manifest.ID, eventRefused)
 		writeError(w, errNoConnectorEvents)
 		return
@@ -241,7 +241,7 @@ func (s *Server) answerProviderAppHandshake(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	connectorID, appID := r.PathValue("connector_id"), r.PathValue("provider_app_id")
-	app, _, err := ProviderApp(r.Context(), s.store, s.connectorSecrets, connectorID, appID)
+	app, _, err := ProviderApp(r.Context(), s.store, s.connectorSecrets, s.connectorDataKeys, connectorID, appID)
 	if errors.Is(err, store.ErrNoConnectorOAuthClient) {
 		methodNotAllowed(w, r)
 		return
@@ -336,6 +336,9 @@ func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byt
 		writeError(w, errUnsigned)
 		return
 	}
+	if app.ProviderAppID != "" {
+		resealSigningSecret(r.Context(), s.store, s.connectorSecrets, s.connectorDataKeys, app, string(secret))
+	}
 	// A connector's own route is the operator's app's, whose events are no one customer's.
 	activity.NoteCustomer(r.Context(), app.CustomerID, activity.AreaHooksIn)
 	if event.Challenge != "" {
@@ -369,7 +372,7 @@ func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byt
 	// delivery report, is one the manifest reads nothing from. Answered 200 like any other.
 	if len(event.Messages) == 0 && len(event.Skipped) == 0 && len(event.Signals) == 0 {
 		s.logger.Info("a connector event carried no message", "connector", manifest.ID,
-			"provider_app", app.ProviderAppID, "customer", app.CustomerID)
+			"provider_app", app.ProviderAppID, "app_id", app.CustomerID)
 	}
 	if len(event.Messages) > 0 {
 		var unanswered *eventforward.Event

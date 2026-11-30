@@ -25,6 +25,9 @@ TABLE agent_configs
     guardrail text NOT NULL DEFAULT ''::text
     harness text NOT NULL DEFAULT 'default'::text
     id text NOT NULL
+    identity_agent_id text NOT NULL DEFAULT ''::text
+    identity_user_id text NOT NULL DEFAULT ''::text
+    identity_user_name text NOT NULL DEFAULT ''::text
     image text NOT NULL DEFAULT ''::text
     instructions text NOT NULL DEFAULT ''::text
     keyterms jsonb NOT NULL DEFAULT '[]'::jsonb
@@ -34,10 +37,12 @@ TABLE agent_configs
     llm_fallbacks jsonb
     mode text NOT NULL DEFAULT 'voice'::text
     name text NOT NULL
+    prompt_cache_ttl text NOT NULL DEFAULT ''::text
     region text NOT NULL DEFAULT 'us'::text
     resume_history jsonb NOT NULL DEFAULT '{}'::jsonb
     review_instructions text NOT NULL DEFAULT ''::text
     role text NOT NULL DEFAULT ''::text
+    routing_policy text NOT NULL DEFAULT ''::text
     sandbox_options jsonb NOT NULL DEFAULT '{}'::jsonb
     sandbox_provider text NOT NULL DEFAULT ''::text
     scheduling jsonb NOT NULL DEFAULT '{}'::jsonb
@@ -101,6 +106,14 @@ TABLE api_keys
     CONSTRAINT api_keys_app_id_fkey FOREIGN KEY (app_id) REFERENCES apps(id) ON DELETE CASCADE
     CONSTRAINT api_keys_pkey PRIMARY KEY (id)
     CREATE INDEX api_keys_app_idx ON public.api_keys USING btree (app_id, created_at DESC)
+
+TABLE app_data_keys
+    created_at timestamp with time zone NOT NULL DEFAULT now()
+    customer_id text NOT NULL
+    version integer NOT NULL
+    wrapped_key bytea NOT NULL
+    CONSTRAINT app_data_keys_pkey PRIMARY KEY (customer_id, version)
+    CONSTRAINT app_data_keys_version_check CHECK ((version >= 1))
 
 TABLE app_organizations
     app_id text NOT NULL
@@ -169,6 +182,53 @@ TABLE business_profiles
     vendor_brand_id text NOT NULL DEFAULT ''::text
     website_url text NOT NULL DEFAULT ''::text
     CONSTRAINT business_profiles_pkey PRIMARY KEY (customer_id)
+
+TABLE call_homes
+    call_id text NOT NULL
+    call_type text NOT NULL
+    customer_id text NOT NULL
+    opened_at timestamp with time zone NOT NULL DEFAULT now()
+    shard text NOT NULL
+    stream_app_pk bigint NOT NULL
+    CONSTRAINT call_homes_pkey PRIMARY KEY (call_id, call_type, stream_app_pk, customer_id)
+    CREATE INDEX call_homes_shard_opened_idx ON public.call_homes USING btree (shard, opened_at)
+
+TABLE call_index
+    agent_id text NOT NULL
+    agent_user_id text
+    call_id text NOT NULL
+    call_type text NOT NULL DEFAULT ''::text
+    campaign_id text
+    changed_at timestamp with time zone NOT NULL
+    contact_id text
+    conversation_id text
+    customer_id text NOT NULL
+    direction text NOT NULL DEFAULT 'inbound'::text
+    ended_at timestamp with time zone
+    from_number text
+    id text NOT NULL
+    instructions text NOT NULL DEFAULT ''::text
+    llm text NOT NULL DEFAULT ''::text
+    review_notes text
+    review_score integer
+    session_id text
+    shard text NOT NULL
+    skills jsonb
+    started_at timestamp with time zone NOT NULL
+    stream_app_pk bigint
+    sts text NOT NULL DEFAULT ''::text
+    stt text NOT NULL DEFAULT ''::text
+    subagent text NOT NULL DEFAULT ''::text
+    summary text
+    tags jsonb NOT NULL DEFAULT '{}'::jsonb
+    to_number text
+    tts text NOT NULL DEFAULT ''::text
+    voice text NOT NULL DEFAULT ''::text
+    CONSTRAINT call_index_pkey PRIMARY KEY (customer_id, id)
+    CREATE INDEX call_index_agent_idx ON public.call_index USING btree (customer_id, agent_id, started_at DESC)
+    CREATE INDEX call_index_campaign_idx ON public.call_index USING btree (customer_id, campaign_id, started_at DESC) WHERE (campaign_id IS NOT NULL)
+    CREATE INDEX call_index_customer_idx ON public.call_index USING btree (customer_id, started_at DESC)
+    CREATE INDEX call_index_session_idx ON public.call_index USING btree (customer_id, session_id, started_at DESC) WHERE (session_id IS NOT NULL)
 
 TABLE campaign_attempts
     attempt integer NOT NULL
@@ -260,6 +320,7 @@ TABLE channel_accounts
     id text NOT NULL
     kek_version integer NOT NULL DEFAULT 0
     kind text NOT NULL
+    secrets_data_key_version integer
     secrets_sealed bytea
     token text NOT NULL
     updated_at timestamp with time zone NOT NULL
@@ -409,6 +470,7 @@ TABLE connection_event_subscriptions
     next_attempt_at timestamp with time zone
     refresh_before timestamp with time zone
     remote_id text NOT NULL DEFAULT ''::text
+    secret_data_key_version integer
     secret_sealed bytea NOT NULL
     status text NOT NULL
     token text NOT NULL
@@ -446,6 +508,7 @@ TABLE connector_audit
     CREATE INDEX connector_audit_customer_idx ON public.connector_audit USING btree (customer_id, created_at DESC, id DESC)
 
 TABLE connector_authorization_attempts
+    attempt_data_key_version integer
     attempt_sealed bytea NOT NULL
     connection_id text NOT NULL
     consumed_at timestamp with time zone
@@ -480,6 +543,7 @@ TABLE connector_config_tokens
     customer_id text NOT NULL
     expires_at timestamp with time zone NOT NULL
     kek_version integer NOT NULL
+    tokens_data_key_version integer
     tokens_sealed bytea NOT NULL
     updated_at timestamp with time zone NOT NULL DEFAULT now()
     CONSTRAINT connector_config_tokens_kek_version_check CHECK ((kek_version >= 1))
@@ -496,6 +560,7 @@ TABLE connector_connections
     connected_at timestamp with time zone
     connector_id text NOT NULL
     created_at timestamp with time zone NOT NULL DEFAULT now()
+    credentials_data_key_version integer
     credentials_kek_version integer NOT NULL DEFAULT 0
     credentials_sealed bytea NOT NULL DEFAULT '\x'::bytea
     customer_id text NOT NULL
@@ -564,8 +629,10 @@ TABLE connector_event_destinations
     id text NOT NULL
     kek_version integer NOT NULL
     previous_kek_version integer NOT NULL DEFAULT 0
+    previous_secret_data_key_version integer
     previous_secret_sealed bytea
     previous_until timestamp with time zone
+    secret_data_key_version integer
     secret_sealed bytea NOT NULL
     updated_at timestamp with time zone NOT NULL
     url text NOT NULL
@@ -605,8 +672,10 @@ TABLE connector_oauth_clients
     kek_version integer NOT NULL DEFAULT 0
     provider_app_id text NOT NULL DEFAULT ''::text
     registration text NOT NULL
+    secret_data_key_version integer
     secret_sealed bytea NOT NULL DEFAULT '\x'::bytea
     signing_kek_version integer NOT NULL DEFAULT 0
+    signing_secret_data_key_version integer
     signing_secret_sealed bytea NOT NULL DEFAULT '\x'::bytea
     stream_app_pk bigint
     updated_at timestamp with time zone NOT NULL DEFAULT now()
@@ -646,6 +715,7 @@ TABLE contact_map
     CREATE INDEX contact_map_retired ON public.contact_map USING btree (customer_id, regexp_replace(address, '^retired:[^:]*:'::text, ''::text)) WHERE (address ~~ 'retired:%'::text)
 
 TABLE custom_models
+    api_key_data_key_version integer
     api_key_sealed bytea
     base_url text NOT NULL
     context_window bigint NOT NULL DEFAULT 0
@@ -707,6 +777,7 @@ TABLE data_changes
     CREATE INDEX data_changes_at_idx ON public.data_changes USING btree (at)
     CREATE INDEX data_changes_customer_idx ON public.data_changes USING btree (customer_id, seq)
     CREATE INDEX data_changes_tasks_idx ON public.data_changes USING btree (customer_id, COALESCE((payload ->> 'task_id'::text), (payload ->> 'id'::text)), ((payload ->> 'id'::text))) WHERE ((table_name = ANY (ARRAY['scheduled_tasks'::text, 'scheduled_task_runs'::text])) AND (op <> 'delete'::text))
+    CREATE INDEX data_changes_user_idx ON public.data_changes USING btree (customer_id, ((payload ->> 'user_id'::text)), ((payload ->> 'id'::text))) WHERE ((table_name = 'requests'::text) AND ((payload ->> 'user_id'::text) IS NOT NULL))
 
 TABLE data_move_cursors
     cursor bigint
@@ -801,6 +872,22 @@ TABLE episodes
     CREATE INDEX episodes_open_call ON public.episodes USING btree (call_id) WHERE ((status = 'in_progress'::text) AND (session_id IS NOT NULL))
     CREATE UNIQUE INDEX episodes_open_thread ON public.episodes USING btree (customer_id, thread_channel) WHERE ((status = 'in_progress'::text) AND (session_id IS NULL))
     CREATE INDEX episodes_thread ON public.episodes USING btree (customer_id, thread_channel, started_at)
+
+TABLE guest_memory_moves
+    api_key text NOT NULL DEFAULT ''::text
+    attempts integer NOT NULL DEFAULT 0
+    created_at timestamp with time zone NOT NULL
+    customer_id text NOT NULL
+    failures integer NOT NULL DEFAULT 0
+    guest_id text NOT NULL
+    id bigint NOT NULL DEFAULT nextval('guest_memory_moves_id_seq'::regclass)
+    next_attempt_at timestamp with time zone NOT NULL
+    organization_id text NOT NULL DEFAULT ''::text
+    passes integer NOT NULL DEFAULT 0
+    user_id text NOT NULL
+    CONSTRAINT guest_memory_moves_customer_id_guest_id_key UNIQUE (customer_id, guest_id)
+    CONSTRAINT guest_memory_moves_pkey PRIMARY KEY (id)
+    CREATE INDEX guest_memory_moves_due_idx ON public.guest_memory_moves USING btree (next_attempt_at, id)
 
 TABLE image_jobs
     agent_id text NOT NULL DEFAULT ''::text
@@ -1096,6 +1183,7 @@ TABLE price_list_entries
     CREATE TRIGGER price_entries_guard BEFORE INSERT OR DELETE OR UPDATE ON public.price_list_entries FOR EACH ROW EXECUTE FUNCTION price_entries_guard()
 
 TABLE provider_keys
+    api_key_data_key_version integer
     api_key_sealed bytea NOT NULL
     created_at timestamp with time zone NOT NULL DEFAULT now()
     customer_id text NOT NULL
@@ -1192,6 +1280,315 @@ TABLE scheduled_tasks
     CREATE INDEX scheduled_tasks_user_idx ON public.scheduled_tasks USING btree (customer_id, user_id, created_at DESC, id DESC)
     CREATE INDEX scheduled_tasks_wake_idx ON public.scheduled_tasks USING btree (GREATEST(next_run_at, lease_until)) WHERE ((state = 'active'::text) AND (next_run_at IS NOT NULL))
 
+TABLE session_homes
+    customer_id text NOT NULL
+    opened_at timestamp with time zone NOT NULL DEFAULT now()
+    session_id text NOT NULL
+    shard text NOT NULL
+    CONSTRAINT session_homes_pkey PRIMARY KEY (session_id, customer_id)
+
+TABLE session_index
+    agent_id text NOT NULL DEFAULT ''::text
+    agent_name text NOT NULL DEFAULT ''::text
+    api_key text NOT NULL DEFAULT ''::text
+    caller_kind text NOT NULL DEFAULT ''::text
+    caller_tools jsonb
+    changed_at timestamp with time zone NOT NULL
+    closed_at timestamp with time zone
+    config_id text
+    connector_selections jsonb NOT NULL DEFAULT '[]'::jsonb
+    conversation_id text NOT NULL DEFAULT ''::text
+    created_at timestamp with time zone NOT NULL
+    custom jsonb NOT NULL DEFAULT '{}'::jsonb
+    customer_id text NOT NULL
+    description text NOT NULL DEFAULT ''::text
+    end_reason text NOT NULL DEFAULT ''::text
+    floor_control jsonb
+    fork_point jsonb
+    forked_from text
+    id text NOT NULL
+    last_response_at timestamp with time zone
+    modality text NOT NULL DEFAULT 'voice'::text
+    model_overwrites jsonb NOT NULL DEFAULT '{}'::jsonb
+    no_ui boolean
+    opened_at timestamp with time zone
+    pinned_at timestamp with time zone
+    project text NOT NULL DEFAULT ''::text
+    project_tag text
+    remembers boolean
+    resume_history jsonb NOT NULL DEFAULT '{}'::jsonb
+    return_url text
+    review_score integer
+    searchable tsvector DEFAULT (((setweight(to_tsvector('english'::regconfig, COALESCE(title, ''::text)), 'A'::"char") || setweight(to_tsvector('english'::regconfig, COALESCE(description, ''::text)), 'B'::"char")) || setweight(to_tsvector('english'::regconfig, COALESCE(project, ''::text)), 'C'::"char")) || setweight(to_tsvector('english'::regconfig, COALESCE(agent_name, ''::text)), 'D'::"char"))
+    shard text NOT NULL
+    state text NOT NULL
+    stream_app_pk bigint
+    team text NOT NULL DEFAULT ''::text
+    title text NOT NULL DEFAULT ''::text
+    tool_timeout_ms integer
+    updated_at timestamp with time zone NOT NULL
+    usage_categories text[] NOT NULL DEFAULT '{}'::text[]
+    user_id text NOT NULL DEFAULT ''::text
+    CONSTRAINT session_index_pkey PRIMARY KEY (customer_id, id)
+    CREATE INDEX session_index_agent_id_idx ON public.session_index USING btree (customer_id, agent_id, updated_at DESC, id DESC)
+    CREATE INDEX session_index_custom_idx ON public.session_index USING gin (custom jsonb_path_ops)
+    CREATE INDEX session_index_customer_idx ON public.session_index USING btree (customer_id, created_at DESC, id DESC)
+    CREATE INDEX session_index_last_message_idx ON public.session_index USING btree (customer_id, COALESCE(last_response_at, created_at) DESC, id DESC)
+    CREATE INDEX session_index_pinned_idx ON public.session_index USING btree (customer_id, ((pinned_at IS NOT NULL)) DESC, COALESCE(last_response_at, created_at) DESC, id DESC)
+    CREATE INDEX session_index_project_last_message_idx ON public.session_index USING btree (customer_id, project, COALESCE(last_response_at, created_at) DESC, id DESC)
+    CREATE INDEX session_index_review_score_idx ON public.session_index USING btree (customer_id, review_score, COALESCE(last_response_at, created_at) DESC, id DESC) WHERE (review_score IS NOT NULL)
+    CREATE INDEX session_index_search_idx ON public.session_index USING gin (searchable)
+    CREATE INDEX session_index_updated_idx ON public.session_index USING btree (customer_id, updated_at DESC, id DESC)
+    CREATE INDEX session_index_user_idx ON public.session_index USING btree (customer_id, user_id, updated_at DESC, id DESC)
+    CREATE INDEX session_index_user_last_message_idx ON public.session_index USING btree (customer_id, user_id, COALESCE(last_response_at, created_at) DESC, id DESC)
+
+TABLE shard_activity_hourly
+    bucket timestamp with time zone NOT NULL
+    calls bigint NOT NULL
+    customer_id text NOT NULL
+    messages bigint NOT NULL
+    phone_minutes double precision NOT NULL
+    sessions bigint NOT NULL
+    shard text NOT NULL
+    voice_minutes double precision NOT NULL
+    CONSTRAINT shard_activity_hourly_pkey PRIMARY KEY (customer_id, bucket, shard)
+    CREATE INDEX shard_activity_hourly_shard_idx ON public.shard_activity_hourly USING btree (shard, bucket)
+
+TABLE shard_concurrency_minute
+    customer_id text NOT NULL
+    minute timestamp with time zone NOT NULL
+    sessions bigint NOT NULL
+    shard text NOT NULL
+    CONSTRAINT shard_concurrency_minute_pkey PRIMARY KEY (customer_id, minute, shard)
+    CREATE INDEX shard_concurrency_minute_shard_idx ON public.shard_concurrency_minute USING btree (shard, minute)
+
+TABLE shard_index_shipped
+    kind text NOT NULL
+    shard text NOT NULL
+    shipped_at timestamp with time zone NOT NULL DEFAULT now()
+    shipped_through timestamp with time zone NOT NULL
+    CONSTRAINT shard_index_shipped_pkey PRIMARY KEY (shard, kind)
+
+TABLE shard_job_runs
+    attempts integer NOT NULL DEFAULT 0
+    counts jsonb
+    finished_at timestamp with time zone
+    id bigint NOT NULL
+    job_id text NOT NULL
+    next_attempt_at timestamp with time zone NOT NULL DEFAULT now()
+    shard text NOT NULL
+    state text NOT NULL DEFAULT 'queued'::text
+    CONSTRAINT shard_job_runs_job_id_fkey FOREIGN KEY (job_id) REFERENCES shard_jobs(id) ON DELETE CASCADE
+    CONSTRAINT shard_job_runs_job_id_shard_key UNIQUE (job_id, shard)
+    CONSTRAINT shard_job_runs_pkey PRIMARY KEY (id)
+    CONSTRAINT shard_job_runs_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'done'::text])))
+    CREATE INDEX shard_job_runs_due_idx ON public.shard_job_runs USING btree (shard, next_attempt_at) WHERE (state = 'queued'::text)
+
+TABLE shard_jobs
+    args jsonb NOT NULL DEFAULT '{}'::jsonb
+    created_at timestamp with time zone NOT NULL DEFAULT now()
+    customer_id text NOT NULL DEFAULT ''::text
+    id text NOT NULL
+    kind text NOT NULL
+    CONSTRAINT shard_jobs_pkey PRIMARY KEY (id)
+    CREATE INDEX shard_jobs_created_idx ON public.shard_jobs USING btree (created_at)
+
+TABLE shard_numbers
+    name text NOT NULL
+    number integer NOT NULL
+    CONSTRAINT shard_numbers_number_key UNIQUE (number)
+    CONSTRAINT shard_numbers_pkey PRIMARY KEY (name)
+
+TABLE shard_people_hourly
+    bucket timestamp with time zone NOT NULL
+    customer_id text NOT NULL
+    shard text NOT NULL
+    user_id text NOT NULL
+    CONSTRAINT shard_people_hourly_pkey PRIMARY KEY (customer_id, bucket, user_id, shard)
+    CREATE INDEX shard_people_hourly_shard_idx ON public.shard_people_hourly USING btree (shard, bucket)
+
+TABLE shard_session_turns_hourly
+    bucket timestamp with time zone NOT NULL
+    config_id text NOT NULL
+    customer_id text NOT NULL
+    session_id text NOT NULL
+    shard text NOT NULL
+    turns bigint NOT NULL
+    CONSTRAINT shard_session_turns_hourly_pkey PRIMARY KEY (customer_id, bucket, config_id, session_id, shard)
+    CREATE INDEX shard_session_turns_hourly_shard_idx ON public.shard_session_turns_hourly USING btree (shard, bucket)
+
+TABLE shard_spend_hourly
+    api_key text NOT NULL
+    audio_ms bigint NOT NULL
+    billable boolean NOT NULL
+    cached_input_tokens bigint NOT NULL
+    characters bigint NOT NULL
+    cost_micros bigint NOT NULL
+    customer_id text NOT NULL
+    dims text NOT NULL
+    duration_ms double precision NOT NULL
+    images bigint NOT NULL
+    input_tokens bigint NOT NULL
+    measured boolean NOT NULL
+    modality text NOT NULL
+    model text NOT NULL
+    organization_id text NOT NULL
+    output_tokens bigint NOT NULL
+    provider text NOT NULL
+    rows bigint NOT NULL
+    shard text NOT NULL
+    started_at timestamp with time zone NOT NULL
+    success boolean NOT NULL
+    tags jsonb NOT NULL
+    usage_categories text[] NOT NULL
+    user_id text NOT NULL
+    CONSTRAINT shard_spend_hourly_pkey PRIMARY KEY (shard, started_at, dims)
+    CREATE INDEX shard_spend_hourly_customer_idx ON public.shard_spend_hourly USING btree (customer_id, started_at)
+    CREATE INDEX shard_spend_hourly_modality_idx ON public.shard_spend_hourly USING btree (modality, started_at)
+    CREATE INDEX shard_spend_hourly_started_idx ON public.shard_spend_hourly USING btree (started_at)
+
+TABLE shard_stats_daily
+    audio_ms_total bigint NOT NULL
+    bucket timestamp with time zone NOT NULL
+    cached_input_tokens_total bigint NOT NULL
+    characters_total bigint NOT NULL
+    cost_micros_total bigint NOT NULL
+    customer_id text NOT NULL
+    error_count bigint NOT NULL
+    images_total bigint NOT NULL
+    input_tokens_total bigint NOT NULL
+    latency_p50_ms double precision
+    latency_p95_ms double precision
+    modality text NOT NULL
+    model text NOT NULL
+    output_tokens_total bigint NOT NULL
+    provider text NOT NULL
+    request_count bigint NOT NULL
+    shard text NOT NULL
+    uptime double precision DEFAULT (((request_count - error_count))::double precision / (NULLIF(request_count, 0))::double precision)
+    CONSTRAINT shard_stats_daily_pkey PRIMARY KEY (modality, customer_id, bucket, provider, model, shard)
+
+TABLE shard_stats_hourly
+    audio_ms_total bigint NOT NULL
+    bucket timestamp with time zone NOT NULL
+    cached_input_tokens_total bigint NOT NULL
+    characters_total bigint NOT NULL
+    cost_micros_total bigint NOT NULL
+    customer_id text NOT NULL
+    error_count bigint NOT NULL
+    images_total bigint NOT NULL
+    input_tokens_total bigint NOT NULL
+    latency_p50_ms double precision
+    latency_p95_ms double precision
+    modality text NOT NULL
+    model text NOT NULL
+    output_tokens_total bigint NOT NULL
+    provider text NOT NULL
+    request_count bigint NOT NULL
+    shard text NOT NULL
+    uptime double precision DEFAULT (((request_count - error_count))::double precision / (NULLIF(request_count, 0))::double precision)
+    CONSTRAINT shard_stats_hourly_pkey PRIMARY KEY (modality, customer_id, bucket, provider, model, shard)
+
+TABLE shard_stats_shipped
+    shard text NOT NULL
+    shipped_at timestamp with time zone NOT NULL DEFAULT now()
+    shipped_through timestamp with time zone NOT NULL
+    CONSTRAINT shard_stats_shipped_pkey PRIMARY KEY (shard)
+
+TABLE shard_stats_tags_daily
+    audio_ms_total bigint NOT NULL
+    bucket timestamp with time zone NOT NULL
+    cached_input_tokens_total bigint NOT NULL
+    characters_total bigint NOT NULL
+    cost_micros_total bigint NOT NULL
+    customer_id text NOT NULL
+    error_count bigint NOT NULL
+    images_total bigint NOT NULL
+    input_tokens_total bigint NOT NULL
+    latency_p50_ms double precision
+    latency_p95_ms double precision
+    modality text NOT NULL
+    output_tokens_total bigint NOT NULL
+    request_count bigint NOT NULL
+    shard text NOT NULL
+    tag_key text NOT NULL
+    tag_value text NOT NULL
+    uptime double precision DEFAULT (((request_count - error_count))::double precision / (NULLIF(request_count, 0))::double precision)
+    CONSTRAINT shard_stats_tags_daily_pkey PRIMARY KEY (modality, customer_id, tag_key, bucket, tag_value, shard)
+
+TABLE shard_stats_tags_hourly
+    audio_ms_total bigint NOT NULL
+    bucket timestamp with time zone NOT NULL
+    cached_input_tokens_total bigint NOT NULL
+    characters_total bigint NOT NULL
+    cost_micros_total bigint NOT NULL
+    customer_id text NOT NULL
+    error_count bigint NOT NULL
+    images_total bigint NOT NULL
+    input_tokens_total bigint NOT NULL
+    latency_p50_ms double precision
+    latency_p95_ms double precision
+    modality text NOT NULL
+    output_tokens_total bigint NOT NULL
+    request_count bigint NOT NULL
+    shard text NOT NULL
+    tag_key text NOT NULL
+    tag_value text NOT NULL
+    uptime double precision DEFAULT (((request_count - error_count))::double precision / (NULLIF(request_count, 0))::double precision)
+    CONSTRAINT shard_stats_tags_hourly_pkey PRIMARY KEY (modality, customer_id, tag_key, bucket, tag_value, shard)
+
+TABLE shard_tool_hourly
+    bucket timestamp with time zone NOT NULL
+    calls bigint NOT NULL
+    config_id text NOT NULL
+    customer_id text NOT NULL
+    definition_tokens bigint
+    failed bigint NOT NULL
+    loading text NOT NULL
+    ms_count bigint NOT NULL
+    ms_total double precision NOT NULL
+    offered_at timestamp with time zone
+    p99_ms double precision
+    shard text NOT NULL
+    summary_tokens bigint
+    tokens_total double precision NOT NULL
+    tool text NOT NULL
+    CONSTRAINT shard_tool_hourly_pkey PRIMARY KEY (customer_id, bucket, config_id, tool, shard)
+    CREATE INDEX shard_tool_hourly_shard_idx ON public.shard_tool_hourly USING btree (shard, bucket)
+
+TABLE shard_tool_sessions_hourly
+    bucket timestamp with time zone NOT NULL
+    config_id text NOT NULL
+    customer_id text NOT NULL
+    first_at timestamp with time zone
+    first_before bigint
+    first_turn text
+    session_id text NOT NULL
+    shard text NOT NULL
+    tool text NOT NULL
+    CONSTRAINT shard_tool_sessions_hourly_pkey PRIMARY KEY (customer_id, bucket, config_id, tool, session_id, shard)
+    CREATE INDEX shard_tool_sessions_hourly_shard_idx ON public.shard_tool_sessions_hourly USING btree (shard, bucket)
+
+TABLE shard_turn_latency_hourly
+    agent_id text NOT NULL
+    bin smallint NOT NULL
+    bucket timestamp with time zone NOT NULL
+    count bigint NOT NULL
+    customer_id text NOT NULL
+    leg text NOT NULL
+    shard text NOT NULL
+    CONSTRAINT shard_turn_latency_hourly_pkey PRIMARY KEY (customer_id, bucket, agent_id, leg, bin, shard)
+
+TABLE shard_turn_stats_hourly
+    agent_id text NOT NULL
+    audio_out_ms_total double precision NOT NULL
+    bucket timestamp with time zone NOT NULL
+    customer_id text NOT NULL
+    interrupted_count bigint NOT NULL
+    shard text NOT NULL
+    turn_count bigint NOT NULL
+    CONSTRAINT shard_turn_stats_hourly_pkey PRIMARY KEY (customer_id, bucket, agent_id, shard)
+
 TABLE simulation_cases
     call_id text
     ended text NOT NULL DEFAULT ''::text
@@ -1266,6 +1663,7 @@ TABLE sip_trunks
     id text NOT NULL
     late_offer boolean NOT NULL DEFAULT false
     name text NOT NULL
+    password_data_key_version integer
     password_kek_version integer NOT NULL DEFAULT 0
     password_sealed bytea NOT NULL DEFAULT '\x'::bytea
     port integer NOT NULL
@@ -1299,6 +1697,7 @@ TABLE stream_app_tokens
     expires_at timestamp with time zone NOT NULL
     kek_version integer NOT NULL
     stream_app_pk bigint NOT NULL
+    token_data_key_version integer
     token_sealed bytea NOT NULL
     updated_at timestamp with time zone NOT NULL DEFAULT now()
     CONSTRAINT stream_app_tokens_pkey PRIMARY KEY (stream_app_pk)
@@ -1311,6 +1710,7 @@ TABLE stream_fallback_uses
     CONSTRAINT stream_fallback_uses_pkey PRIMARY KEY (customer_id)
 
 TABLE stream_trunks
+    bridge_password_data_key_version integer
     bridge_password_kek_version integer NOT NULL
     bridge_password_sealed bytea NOT NULL
     bridge_uri text NOT NULL
@@ -1330,6 +1730,12 @@ TABLE telephony_suspensions
     suspended_at timestamp with time zone NOT NULL
     suspended_by text NOT NULL
     CONSTRAINT telephony_suspensions_pkey PRIMARY KEY (customer_id)
+
+TABLE usage_claims
+    claimed_at timestamp with time zone NOT NULL DEFAULT now()
+    shard text NOT NULL
+    usage_id uuid NOT NULL
+    CONSTRAINT usage_claims_pkey PRIMARY KEY (usage_id)
 
 TABLE usage_resets
     actor text NOT NULL
@@ -1382,8 +1788,13 @@ TABLE users
     id text NOT NULL
     kind text NOT NULL
     minted boolean NOT NULL DEFAULT false
+    minted_elsewhere boolean
     name text NOT NULL DEFAULT ''::text
+    previous_refresh_secret_hash bytea
+    refresh_family_secret_hash bytea
+    refresh_secret_expires_at timestamp with time zone DEFAULT (now() + '30 days'::interval)
     refresh_secret_hash bytea
+    shard text
     timezone text
     CONSTRAINT users_pkey PRIMARY KEY (customer_id, id)
     CREATE INDEX users_claimed_idx ON public.users USING btree (customer_id, claimed_by) WHERE (claimed_by IS NOT NULL)

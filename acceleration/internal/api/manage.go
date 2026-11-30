@@ -211,7 +211,7 @@ func (s *Server) getManageStatus(ctx context.Context, _ *struct{}) (*manageStatu
 
 // registerManage declares the management API's own operations, which take the manage key.
 func (s *Server) registerManage(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getManageStatus",
 		Method:      http.MethodGet,
 		Path:        "/v1/manage/status",

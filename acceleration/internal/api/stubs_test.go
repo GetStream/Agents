@@ -89,8 +89,22 @@ func searchConfig() routing.ModalityConfig {
 		config.Providers = append(config.Providers, routing.ProviderConfig{
 			Provider: provider, Model: failingSearchModels[provider], Languages: []string{"la"}})
 	}
+	// A vendor that is down and takes a category, which down's other model does not.
+	config.Providers = append(config.Providers, routing.ProviderConfig{
+		Provider: "down", Model: failingSearchModels["down-news"], Languages: []string{"la"}, Terms: []options.Term{options.Category}})
 	return config
 }
+
+// fallingModel and unfitModel are the two models of the fallsToARefusal shortcut, new each run
+// for the reason refusingModel is.
+var (
+	fallingModel = "failing-" + rand.Text()
+	unfitModel   = "unfit-" + rand.Text()
+)
+
+// fallsToARefusal is the shortcut whose first model fails at its vendor and whose only other
+// model refuses the request.
+const fallsToARefusal = "falls-to-a-refusal"
 
 // failingSearchModels are the models searchConfig adds, by provider. They are new each run, for the
 // reason refusingModel is: a failure marks a model unavailable in a Redis other runs share.
@@ -100,6 +114,7 @@ var failingSearchModels = map[string]string{
 	"broke":       "broke-" + rand.Text(),
 	"slow":        "slow-" + rand.Text(),
 	"hang":        "hang-" + rand.Text(),
+	"down-news":   "down-news-" + rand.Text(),
 }
 
 // recordingConfig adds the batch half a whole recording is served by, so a job sent to the
@@ -158,13 +173,20 @@ func reasoningConfig() routing.ModalityConfig {
 			Price: routing.Price{PerMillionInputTokens: 1, PerMillionCachedInputTokens: 0.5, PerMillionOutputTokens: 10}},
 		routing.ProviderConfig{Provider: "failing", Model: "failing-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "screened", Model: "screened-model", Languages: []string{"la"}},
+		routing.ProviderConfig{Provider: "unchecked", Model: "unchecked-model", Languages: []string{"la"}},
+		routing.ProviderConfig{Provider: "unreadable", Model: "unreadable-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "guarded", Model: "guarded-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "checking", Model: "checking-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "summarising", Model: "summarising-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "analysing", Model: "analysing-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "judging", Model: "judging-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "pondering", Model: "pondering-model", Languages: []string{"la"}},
+		routing.ProviderConfig{Provider: "failing", Model: fallingModel, Languages: []string{"la"}},
+		routing.ProviderConfig{Provider: "unfit", Model: unfitModel, Languages: []string{"la"}},
 	)
+	// A model that fails at its vendor, whose only fallback refuses the request.
+	config.Aliases[fallsToARefusal] = routing.Alias{Languages: []string{"la"}, Prefer: "failing/" + fallingModel,
+		Only: []string{"failing/" + fallingModel, "unfit/" + unfitModel}}
 	// Where a socket that names no target goes. It pins the stub as router.yaml pins its
 	// model: the vision model speaks English too, and left to the ranking the default would
 	// be whichever of the two ranks first on the health every suite records in Redis. The pin
@@ -388,6 +410,13 @@ type quietSTT struct {
 	emitter *stt.Emitter
 	// started is told when the router starts it, which a readiness probe never does.
 	started func(*quietSTT)
+	// fails has every write of audio fail, and lastWords is how many turns it settles as it
+	// closes, when a test sets them.
+	fails     atomic.Bool
+	lastWords atomic.Int64
+	// heard is how many frames of audio it took.
+	heard   atomic.Int64
+	closing sync.Once
 }
 
 func (s *quietSTT) Start(context.Context) error {
@@ -395,12 +424,24 @@ func (s *quietSTT) Start(context.Context) error {
 	return nil
 }
 
-func (s *quietSTT) ProcessAudio(stt.PcmData, stt.Participant) error { return nil }
-func (s *quietSTT) Events() <-chan stt.Event                        { return s.emitter.Events() }
-func (s *quietSTT) Provider() string                                { return "stub" }
-func (s *quietSTT) Model() string                                   { return "stub-stt" }
+func (s *quietSTT) ProcessAudio(stt.PcmData, stt.Participant) error {
+	if s.fails.Load() {
+		return errors.New("stub: the write failed")
+	}
+	s.heard.Add(1)
+	return nil
+}
+
+func (s *quietSTT) Events() <-chan stt.Event { return s.emitter.Events() }
+func (s *quietSTT) Provider() string         { return "stub" }
+func (s *quietSTT) Model() string            { return "stub-stt" }
 
 func (s *quietSTT) Close() error {
+	s.closing.Do(func() {
+		for range s.lastWords.Load() {
+			s.emitter.Send(stt.Transcript{Text: "the last words", Mode: stt.ModeFinal, Provider: "stub", Model: "stub-stt"})
+		}
+	})
 	s.emitter.Close()
 	return nil
 }
@@ -617,6 +658,9 @@ func recorderRegistry() *ttsrouter.Recorders {
 	registry.Register("down", func(spec routing.Spec) (tts.Recorder, error) {
 		return &downVoice{recordedVoice{model: spec.Model}}, nil
 	})
+	registry.Register("brief", func(spec routing.Spec) (tts.Recorder, error) {
+		return &briefVoice{recordedVoice{model: spec.Model}}, nil
+	})
 	return registry
 }
 
@@ -628,6 +672,15 @@ func (*downVoice) Record(context.Context, tts.Recording) (tts.Recorded, error) {
 }
 
 func (*downVoice) Provider() string { return "down" }
+
+// briefVoice refuses every text as longer than one recording takes, as Inworld does.
+type briefVoice struct{ recordedVoice }
+
+func (*briefVoice) Record(context.Context, tts.Recording) (tts.Recorded, error) {
+	return tts.Recorded{}, routing.Refused(errors.New("brief: text is longer than one recording takes"))
+}
+
+func (*briefVoice) Provider() string { return "brief" }
 
 func (v *recordedVoice) Record(_ context.Context, recording tts.Recording) (tts.Recorded, error) {
 	format := recording.Format
@@ -1027,6 +1080,7 @@ type knowledgeBase struct {
 	wrote        []knowledge.Document
 	beforeDelete func() error
 	afterDelete  func()
+	afterDrop    func()
 }
 
 // onceBeforeWrite runs hook before the next write.
@@ -1069,6 +1123,13 @@ func (b *knowledgeBase) onceAfterDelete(hook func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.afterDelete = hook
+}
+
+// onceAfterDrop runs hook after the next drop, before its caller hears of it.
+func (b *knowledgeBase) onceAfterDrop(hook func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.afterDrop = hook
 }
 
 func newKnowledgeBase() *knowledgeBase {
@@ -1166,6 +1227,13 @@ func (b *knowledgeBase) Delete(_ context.Context, namespace string, ids []string
 
 func (b *knowledgeBase) Drop(_ context.Context, namespace string) (knowledge.Dropped, error) {
 	b.mu.Lock()
+	after := b.afterDrop
+	b.afterDrop = nil
+	b.mu.Unlock()
+	if after != nil {
+		defer after()
+	}
+	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	if b.down {
@@ -1244,6 +1312,15 @@ func (pageReader) Read(_ context.Context, address string) (search.Page, error) {
 type keptMemories struct {
 	mu   sync.Mutex
 	kept []memory.Scope
+	// moveFails and truncateFails are a store that fails every move or every truncate, as one
+	// out of quota does.
+	moveFails, truncateFails bool
+	// moves is how many passes of a move ran, by the user they moved from, and copies how many
+	// copies they made.
+	moves  map[string]int
+	copies int
+	// copying, when set, runs in a pass once it found the move held, before it copies.
+	copying func()
 }
 
 func (m *keptMemories) Recall(context.Context, memory.Query) (memory.Recalled, error) {
@@ -1258,6 +1335,12 @@ func (m *keptMemories) Remember(_ context.Context, scope memory.Scope, _ []llm.M
 }
 
 func (m *keptMemories) Truncate(_ context.Context, appID, userID string) (memory.Billed, error) {
+	m.mu.Lock()
+	fails := m.truncateFails
+	m.mu.Unlock()
+	if fails {
+		return memory.Billed{}, errors.New("kept: usage quota exceeded")
+	}
 	m.forget(func(kept memory.Scope) bool { return kept.AppID == appID && kept.UserID == userID })
 	return memory.Billed{Requests: 1}, nil
 }
@@ -1265,6 +1348,94 @@ func (m *keptMemories) Truncate(_ context.Context, appID, userID string) (memory
 func (m *keptMemories) ForgetRun(_ context.Context, appID, runID string) (memory.Billed, error) {
 	m.forget(func(kept memory.Scope) bool { return kept.AppID == appID && kept.RunID == runID })
 	return memory.Billed{Requests: 1}, nil
+}
+
+// MoveUser copies what is kept under fromUserID to toUserID, then deletes the originals, as
+// mem0 is moved: each copy is labelled with an id of its own, and held is asked before the
+// copies are made and before the originals are deleted.
+func (m *keptMemories) MoveUser(ctx context.Context, appID, fromUserID, toUserID string, held func(context.Context) error) (memory.Moved, error) {
+	m.mu.Lock()
+	if m.moves == nil {
+		m.moves = map[string]int{}
+	}
+	m.moves[fromUserID]++
+	fails, copying := m.moveFails, m.copying
+	var originals []memory.Scope
+	for i, kept := range m.kept {
+		if kept.AppID == appID && kept.UserID == fromUserID {
+			if kept.Extra["id"] == "" {
+				m.copies++
+				m.kept[i].Extra = map[string]string{"id": fmt.Sprintf("memory-%d", m.copies)}
+			}
+			originals = append(originals, m.kept[i])
+		}
+	}
+	m.mu.Unlock()
+	if fails {
+		return memory.Moved{}, errors.New("kept: usage quota exceeded")
+	}
+	moved := memory.Moved{Found: len(originals), Left: len(originals)}
+	if len(originals) == 0 {
+		return moved, nil
+	}
+	if err := held(ctx); err != nil {
+		return moved, err
+	}
+	if copying != nil {
+		copying()
+	}
+	m.mu.Lock()
+	taken := make([]string, 0, len(originals))
+	for _, kept := range originals {
+		taken = append(taken, kept.Extra["id"])
+		copy := kept
+		copy.UserID = toUserID
+		m.copies++
+		id := fmt.Sprintf("copy-%d", m.copies)
+		copy.Extra = map[string]string{"id": id}
+		m.kept = append(m.kept, copy)
+		moved.Copies = append(moved.Copies, id)
+		moved.Requests++
+	}
+	m.mu.Unlock()
+	if err := held(ctx); err != nil {
+		return moved, err
+	}
+	m.forget(func(kept memory.Scope) bool { return slices.Contains(taken, kept.Extra["id"]) })
+	moved.Left = 0
+	return moved, nil
+}
+
+func (m *keptMemories) DeleteMemories(_ context.Context, _ string, ids []string) (memory.Billed, error) {
+	m.forget(func(kept memory.Scope) bool { return slices.Contains(ids, kept.Extra["id"]) })
+	return memory.Billed{Requests: 1}, nil
+}
+
+// passes is how many passes moved memories away from userID.
+func (m *keptMemories) passes(userID string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.moves[userID]
+}
+
+// heldBy is how many memories are kept about one user of one app.
+func (m *keptMemories) heldBy(appID, userID string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	held := 0
+	for _, kept := range m.kept {
+		if kept.AppID == appID && kept.UserID == userID {
+			held++
+		}
+	}
+	return held
+}
+
+func (m *keptMemories) ForgetTurns(_ context.Context, appID, runID string, turnIDs []string) (memory.Billed, error) {
+	m.forget(func(kept memory.Scope) bool {
+		return kept.AppID == appID && kept.RunID == runID && slices.Contains(turnIDs, kept.TurnID)
+	})
+	return memory.Billed{Requests: int64(len(turnIDs))}, nil
 }
 
 func (m *keptMemories) Provider() string { return "kept" }

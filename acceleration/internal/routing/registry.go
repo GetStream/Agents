@@ -63,6 +63,11 @@ type Spec struct {
 	// BYOK says APIKey is a key the customer keeps for their own account at the vendor. A factory
 	// sends nothing of the deployment's account with it, such as Anthropic's workspace.
 	BYOK bool
+	// SafetyIdentifier is a stable hash of the app and the end user the work is for. A vendor that
+	// takes one is sent it, so it can block that user alone rather than the deployment's whole
+	// account. It is empty on a customer's own key or model, since that account is the customer's,
+	// and on a router with no key to hash under.
+	SafetyIdentifier string
 	// Region is where the instance runs its work, never empty. A factory registered as
 	// honoring OverrideRegion picks its vendor's host for it.
 	Region string
@@ -102,6 +107,27 @@ func (r refused) Unwrap() []error { return []error{r.err, ErrRequest} }
 
 // Refused marks a factory's error as the caller's mistake, see ErrRequest.
 func Refused(err error) error { return refused{err: err} }
+
+// Join joins the errors of the candidates a request was tried on. Once one of them failed
+// on its own account, the request is not the caller's mistake for another one refusing it,
+// or for the customer's policies not allowing another one: the join says every error but is
+// only the ones that are neither.
+func Join(errs ...error) error {
+	joined := errors.Join(errs...)
+	failures := slices.DeleteFunc(slices.Clone(errs), func(err error) bool {
+		return errors.Is(err, ErrRequest) || errors.Is(err, ErrModelNotAllowed)
+	})
+	if len(failures) == 0 || len(failures) == len(errs) {
+		return joined
+	}
+	return failedBeside{said: joined, failed: errors.Join(failures...)}
+}
+
+// failedBeside is a join of failures and refusals, see Join.
+type failedBeside struct{ said, failed error }
+
+func (f failedBeside) Error() string { return f.said.Error() }
+func (f failedBeside) Unwrap() error { return f.failed }
 
 // ErrVendorsFailed marks a walk in which every candidate failed and at least one of them
 // failed at its vendor, on the deployment's own key, rather than being passed over.

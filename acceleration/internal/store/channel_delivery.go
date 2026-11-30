@@ -42,6 +42,18 @@ func (r *ChannelDeliveries) Claim(ctx context.Context, accountID, messageID, fro
 	return claimDelivery(ctx, r.store.global, accountID, messageID, from)
 }
 
+// Forget removes a claimed delivery whose downstream dispatch failed, so the provider's
+// retry can claim and process it.
+func (r *ChannelDeliveries) Forget(ctx context.Context, accountID, messageID string) error {
+	_, err := r.store.global.NewDelete().Model((*channelDelivery)(nil)).
+		Where("account_id = ? AND message_id = ?", accountID, messageID).
+		Exec(ctx)
+	if err != nil {
+		return stack.Wrap(fmt.Errorf("store: forget channel message: %w", err))
+	}
+	return nil
+}
+
 // ClaimStop is Claim of a STOP, recording its opt-out (OptOuts.Insert) in the same
 // transaction: the message is taken only once the opt-out is stored, so a write that failed
 // leaves it to be delivered again, and a delivery of it racing this one waits for the outcome.

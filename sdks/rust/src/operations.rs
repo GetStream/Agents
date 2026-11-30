@@ -470,13 +470,13 @@ impl Client {
     /// `POST /v1/agents/channels` (`connectChannel`).
     pub async fn connect_channel(
         &self,
-        body: Option<&types::ConnectChannelRequest>,
+        body: &types::ConnectChannelRequest,
     ) -> Result<types::ChannelAccount> {
         self.send(
             Method::POST,
             "/v1/agents/channels",
             None::<&()>,
-            body,
+            Some(body),
             "connectChannel",
         )
         .await
@@ -499,13 +499,13 @@ impl Client {
     /// `POST /v1/agents/channels/links` (`linkChannelNumber`).
     pub async fn link_channel_number(
         &self,
-        body: Option<&types::LinkChannelRequest>,
+        body: &types::LinkChannelRequest,
     ) -> Result<types::ChannelLink> {
         self.send(
             Method::POST,
             "/v1/agents/channels/links",
             None::<&()>,
-            body,
+            Some(body),
             "linkChannelNumber",
         )
         .await
@@ -951,7 +951,7 @@ impl Client {
         )
         .await
     }
-    /// Add a custom MCP connector
+    /// Add a custom connector
     ///
     /// `POST /v1/agents/connectors` (`createConnector`).
     pub async fn create_connector(
@@ -1487,11 +1487,15 @@ impl Client {
     /// Redacted structured log details scoped to the customer
     ///
     /// `GET /v1/agents/logs/{id}` (`getAgentLog`).
-    pub async fn get_agent_log(&self, id: &str) -> Result<types::AgentLog> {
+    pub async fn get_agent_log(
+        &self,
+        id: &str,
+        query: &GetAgentLogQuery,
+    ) -> Result<types::AgentLog> {
         self.send(
             Method::GET,
             &format!("/v1/agents/logs/{id}", id = segment(id)),
-            None::<&()>,
+            Some(query),
             None::<&()>,
             "getAgentLog",
         )
@@ -3221,7 +3225,7 @@ impl Client {
     pub async fn suspend_telephony(
         &self,
         customer_id: &str,
-        body: Option<&types::SuspendTelephonyRequest>,
+        body: &types::SuspendTelephonyRequest,
     ) -> Result<types::TelephonySuspension> {
         self.send(
             Method::PUT,
@@ -3230,7 +3234,7 @@ impl Client {
                 customer_id = segment(customer_id)
             ),
             None::<&()>,
-            body,
+            Some(body),
             "suspendTelephony",
         )
         .await
@@ -3316,13 +3320,13 @@ impl Client {
     pub async fn review_use_case(
         &self,
         id: &str,
-        body: Option<&types::ReviewUseCaseRequest>,
+        body: &types::ReviewUseCaseRequest,
     ) -> Result<types::UseCaseForReview> {
         self.send(
             Method::POST,
             &format!("/v1/ops/use-cases/{id}/review", id = segment(id)),
             None::<&()>,
-            body,
+            Some(body),
             "reviewUseCase",
         )
         .await
@@ -3345,13 +3349,13 @@ impl Client {
     /// `PUT /v1/phone/business-profile` (`saveBusinessProfile`).
     pub async fn save_business_profile(
         &self,
-        body: Option<&types::BusinessProfileRequest>,
+        body: &types::BusinessProfileRequest,
     ) -> Result<types::BusinessProfile> {
         self.send(
             Method::PUT,
             "/v1/phone/business-profile",
             None::<&()>,
-            body,
+            Some(body),
             "saveBusinessProfile",
         )
         .await
@@ -3597,15 +3601,12 @@ impl Client {
     /// Record an opt-out
     ///
     /// `POST /v1/phone/opt-outs` (`createOptOut`).
-    pub async fn create_opt_out(
-        &self,
-        body: Option<&types::CreateOptOutRequest>,
-    ) -> Result<types::OptOut> {
+    pub async fn create_opt_out(&self, body: &types::CreateOptOutRequest) -> Result<types::OptOut> {
         self.send(
             Method::POST,
             "/v1/phone/opt-outs",
             None::<&()>,
-            body,
+            Some(body),
             "createOptOut",
         )
         .await
@@ -3641,13 +3642,13 @@ impl Client {
     /// `PUT /v1/phone/sandbox/recipients` (`setSandboxRecipients`).
     pub async fn set_sandbox_recipients(
         &self,
-        body: Option<&types::SetSandboxRecipientsRequest>,
+        body: &types::SetSandboxRecipientsRequest,
     ) -> Result<types::PhoneSandbox> {
         self.send(
             Method::PUT,
             "/v1/phone/sandbox/recipients",
             None::<&()>,
-            body,
+            Some(body),
             "setSandboxRecipients",
         )
         .await
@@ -3770,15 +3771,12 @@ impl Client {
     /// Create a 10DLC use case
     ///
     /// `POST /v1/phone/use-cases` (`createUseCase`).
-    pub async fn create_use_case(
-        &self,
-        body: Option<&types::UseCaseRequest>,
-    ) -> Result<types::UseCase> {
+    pub async fn create_use_case(&self, body: &types::UseCaseRequest) -> Result<types::UseCase> {
         self.send(
             Method::POST,
             "/v1/phone/use-cases",
             None::<&()>,
-            body,
+            Some(body),
             "createUseCase",
         )
         .await
@@ -3802,13 +3800,13 @@ impl Client {
     pub async fn update_use_case(
         &self,
         id: &str,
-        body: Option<&types::UseCaseRequest>,
+        body: &types::UseCaseRequest,
     ) -> Result<types::UseCase> {
         self.send(
             Method::PUT,
             &format!("/v1/phone/use-cases/{id}", id = segment(id)),
             None::<&()>,
-            body,
+            Some(body),
             "updateUseCase",
         )
         .await
@@ -4088,6 +4086,22 @@ impl Client {
             None::<&()>,
             None::<&()>,
             "getAppSettings",
+        )
+        .await
+    }
+    /// Change the calling app's settings
+    ///
+    /// `PATCH /v1/settings/app` (`updateAppSettings`).
+    pub async fn update_app_settings(
+        &self,
+        body: &types::UpdateAppSettings,
+    ) -> Result<types::AppSettings> {
+        self.send(
+            Method::PATCH,
+            "/v1/settings/app",
+            None::<&()>,
+            Some(body),
+            "updateAppSettings",
         )
         .await
     }
@@ -4617,6 +4631,9 @@ pub struct ListConnectionInvocationsQuery {
     /// The next_cursor of the previous page. Omitted is the first page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// The region whose calls to list, as X-Shard or a session's region names it. Each region keeps the calls it ran. Omitted is the region answering.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
 }
 /// The query string `listConnectorAudit` takes. A field left `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -4739,10 +4756,20 @@ pub struct ListAgentLogsQuery {
     pub from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// The region whose logs to read, as X-Shard or a session's region names it. Each region keeps the logs of what ran there. Omitted is the region answering; session_id reads the session's region instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
+}
+/// The query string `getAgentLog` takes. A field left `None` is left out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct GetAgentLogQuery {
+    /// The region whose logs to read, as X-Shard or a session's region names it. Each region keeps the logs of what ran there. Omitted is the region answering.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
 }
 /// The query string `listCustomModels` takes. A field left `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -5244,7 +5271,7 @@ pub struct GetSpendQuery {
     /// Start of the window, inclusive.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// End of the window, exclusive.
+    /// End of the window, exclusive. The window is at most 31 days with granularity hourly, and at most 400 days with daily, counted up to now: an end in the future adds nothing to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
     /// Only count requests carrying every one of these cost labels, each written "key:value". Repeat for several.
@@ -5294,7 +5321,7 @@ pub struct GetTurnStatsQuery {
     /// Start of the window, inclusive.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// End of the window, exclusive.
+    /// End of the window, exclusive. The window is at most 31 days with granularity hourly, and at most 400 days with daily, counted up to now: an end in the future adds nothing to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
 }
@@ -5350,7 +5377,7 @@ pub struct GetStatsQuery {
     /// Start of the window, inclusive.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// End of the window, exclusive.
+    /// End of the window, exclusive. The window is at most 31 days with granularity hourly, and at most 400 days with daily, counted up to now: an end in the future adds nothing to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
     /// Only count requests carrying every one of these cost labels, each written "key:value". Repeat for several. Filtering reads the request rows rather than the rollups, since a rollup bucket no longer knows which labels its requests carried.
@@ -5368,7 +5395,7 @@ pub struct GetTagStatsQuery {
     /// Start of the window, inclusive.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// End of the window, exclusive.
+    /// End of the window, exclusive. The window is at most 31 days with granularity hourly, and at most 400 days with daily, counted up to now: an end in the future adds nothing to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 )
 
@@ -80,6 +81,21 @@ func (s *SourceSuite) TestDiscoverReadsEveryPage() {
 	}
 	s.ElementsMatch([]string{contracttest.ToolEcho, contracttest.ToolLarge, contracttest.ToolBroken}, names)
 	s.Equal(3, s.provider.pages(), "the server answers one tool per page")
+}
+
+// TestAToolNamedAsTheInstructionsPinIsNotListed: its pin would be the one the server's
+// instructions are kept in.
+func (s *SourceSuite) TestAToolNamedAsTheInstructionsPinIsNotListed() {
+	s.provider.addTool(&mcp.Tool{Name: core.InstructionsPin, InputSchema: map[string]any{"type": "object"}})
+
+	specs, err := s.source.Discover(s.ctx, s.binding())
+
+	s.Require().NoError(err)
+	var names []string
+	for _, spec := range specs {
+		names = append(names, spec.Name)
+	}
+	s.ElementsMatch([]string{contracttest.ToolEcho, contracttest.ToolLarge, contracttest.ToolBroken}, names)
 }
 
 func (s *SourceSuite) TestTheScopesAToolNeedsComeFromTheManifest() {
@@ -288,6 +304,15 @@ func (s *SourceSuite) TestAStructuredResultWithNoTextIsReadAsJSON() {
 
 	s.Require().NoError(err)
 	s.JSONEq(`{"count":3}`, llm.TextOf(result.Parts))
+}
+
+func (s *SourceSuite) TestArgumentsThatAreNotJSONAreToldToTheModelInTheirWords() {
+	set := s.open(contracttest.ToolEcho)
+
+	_, err := set.Call(s.ctx, llm.ToolCall{Name: "crm__echo", Arguments: `{"text":`})
+
+	s.Contains(harness.ToolFailure(err), "mcp: crm__echo: the arguments are not JSON")
+	s.Zero(s.provider.calls(contracttest.ToolEcho))
 }
 
 func (s *SourceSuite) TestAToolErrorCarriesTheToolsText() {

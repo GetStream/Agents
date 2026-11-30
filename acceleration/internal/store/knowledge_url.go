@@ -163,6 +163,25 @@ func (r *KnowledgeURLs) Update(ctx context.Context, page *KnowledgeURL) error {
 	return nil
 }
 
+// DeleteBase marks every page of a knowledge base as gone, and returns how many there were. Their
+// passages are the caller's to remove first.
+func (r *KnowledgeURLs) DeleteBase(ctx context.Context, customerID, namespace string) (int64, error) {
+	if customerID == "" || namespace == "" {
+		return 0, stack.Wrap(errors.New("store: a customer and a namespace are required"))
+	}
+
+	marked, err := r.store.global.NewUpdate().Model((*KnowledgeURL)(nil)).
+		Set("deleted_at = ?", time.Now().UTC()).
+		Where("customer_id = ?", customerID).
+		Where("namespace = ?", namespace).
+		Where("deleted_at IS NULL").
+		Exec(ctx)
+	if err != nil {
+		return 0, stack.Wrap(fmt.Errorf("store: delete knowledge base's urls: %w", err))
+	}
+	return marked.RowsAffected()
+}
+
 // Delete marks a page as gone. Its passages are the caller's to remove, since they are not in
 // this database.
 func (r *KnowledgeURLs) Delete(ctx context.Context, customerID, id string) error {
@@ -229,6 +248,22 @@ func (r *KnowledgeURLs) SelectDue(ctx context.Context, now time.Time, limit int)
 		return nil, stack.Wrap(fmt.Errorf("store: due knowledge urls: %w", err))
 	}
 	return pages, nil
+}
+
+// Any reports whether a customer's knowledge base is kept filled from at least one page.
+func (r *KnowledgeURLs) Any(ctx context.Context, customerID, namespace string) (bool, error) {
+	if customerID == "" {
+		return false, stack.Wrap(errCustomerRequired)
+	}
+	found, err := r.store.global.NewSelect().Model((*KnowledgeURL)(nil)).
+		Where("customer_id = ?", customerID).
+		Where("namespace = ?", namespace).
+		Where("deleted_at IS NULL").
+		Exists(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: knowledge urls of %s: %w", namespace, err))
+	}
+	return found, nil
 }
 
 // Select returns the pages a customer subscribes to, newest first.

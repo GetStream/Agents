@@ -139,6 +139,9 @@ type AttachedBridge struct {
 	Username       string
 	PasswordSealed []byte
 	KEKVersion     int
+	// DataKeyVersion is the version of the app's data key that sealed the password, and nil
+	// when the router's key sealed it.
+	DataKeyVersion *int
 }
 
 // PhoneNumberFilter picks a customer's numbers. Released numbers are left out unless asked
@@ -297,11 +300,13 @@ func (r *PhoneNumbers) AttachedBridge(ctx context.Context, vendor, e164 string) 
 		Username       string `bun:"bridge_username"`
 		PasswordSealed []byte `bun:"bridge_password_sealed"`
 		KEKVersion     int    `bun:"bridge_password_kek_version"`
+		DataKeyVersion *int   `bun:"bridge_password_data_key_version"`
 	}
 	err := r.store.global.NewSelect().TableExpr("phone_numbers AS pn").
 		ColumnExpr("pn.customer_id, COALESCE(st.id, '') AS trunk_id, COALESCE(st.own, false) AS own").
 		ColumnExpr("COALESCE(st.bridge_uri, '') AS bridge_uri, COALESCE(st.bridge_username, '') AS bridge_username").
 		ColumnExpr("st.bridge_password_sealed, COALESCE(st.bridge_password_kek_version, 0) AS bridge_password_kek_version").
+		ColumnExpr("st.bridge_password_data_key_version").
 		Join("LEFT JOIN stream_trunks AS st ON st.id = pn.stream_trunk_id AND st.customer_id = pn.customer_id").
 		Where("pn.vendor = ?", vendor).
 		Where("pn.e164 = ?", e164).
@@ -320,6 +325,43 @@ func (r *PhoneNumbers) AttachedBridge(ctx context.Context, vendor, e164 string) 
 		return AttachedBridge{}, stack.Wrap(fmt.Errorf("%w: %s", ErrNoStoredBridge, e164))
 	}
 	return AttachedBridge(bridge), nil
+}
+
+// AttachedFilter picks the attached numbers of one vendor, every customer's, a page at a time.
+type AttachedFilter struct {
+	Vendor string
+	// App, when set, keeps the numbers made in that Stream app. Zero is the deployment's own.
+	App *int64
+	// E164, when set, keeps that one number.
+	E164 string
+	// After is the id of the last number of the page before. Zero starts at the first.
+	After int64
+	Limit int
+}
+
+// Attached returns the attached numbers of a vendor that are held now, every customer's, by id.
+func (r *PhoneNumbers) Attached(ctx context.Context, filter AttachedFilter) ([]PhoneNumber, error) {
+	if filter.Vendor == "" || filter.Limit <= 0 {
+		return nil, stack.Wrap(errors.New("store: a vendor and a page size are required"))
+	}
+	query := r.store.global.NewSelect().Model((*PhoneNumber)(nil)).
+		Where("vendor = ?", filter.Vendor).
+		Where("released_at IS NULL").
+		Where("attached_at IS NOT NULL").
+		Where("id > ?", filter.After).
+		Order("id").
+		Limit(filter.Limit)
+	if filter.App != nil {
+		query = query.ApplyQueryBuilder(r.store.pinnedTo(*filter.App).where)
+	}
+	if filter.E164 != "" {
+		query = query.Where("e164 = ?", filter.E164)
+	}
+	var numbers []PhoneNumber
+	if err := query.Scan(ctx, &numbers); err != nil {
+		return nil, stack.Wrap(fmt.Errorf("store: attached numbers: %w", err))
+	}
+	return numbers, nil
 }
 
 // Select returns the numbers a customer holds, newest first.
@@ -539,6 +581,21 @@ func answeredBy(ctx context.Context, db bun.IDB, customerID, configID string) ([
 		return nil, stack.Wrap(fmt.Errorf("store: numbers answered by: %w", err))
 	}
 	return numbers, nil
+}
+
+// clearUnattachedAgent removes a config from every number that names it. A delete calls it after
+// answeredBy found no attached number. An import, or a detach by an older router, leaves a number
+// unattached with its config still set, and no call reaches such a number.
+func clearUnattachedAgent(ctx context.Context, db bun.IDB, customerID, configID string) error {
+	_, err := db.NewUpdate().Model((*PhoneNumber)(nil)).
+		Set("config_id = NULL").
+		Where("customer_id = ?", customerID).
+		Where("config_id = ?", configID).
+		Exec(ctx)
+	if err != nil {
+		return stack.Wrap(fmt.Errorf("store: clear unattached number agents: %w", err))
+	}
+	return nil
 }
 
 // HeldSince is every number held at some time after since: still held, or released after

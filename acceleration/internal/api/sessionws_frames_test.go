@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -465,14 +467,45 @@ func TestAnErrorFrameForATurnTheScreenRefusedNamesTheRefusal(t *testing.T) {
 		raw := marshalled(t, sent, ok)
 		require.JSONEq(t, `"prompt_injection"`, string(mustField(t, raw, "code")), name)
 		require.JSONEq(t, `"llm"`, string(mustField(t, raw, "context")), name)
+		require.JSONEq(t, `"policy: the input reads as a prompt injection"`, string(mustField(t, raw, "error")), name)
 	}
 }
 
-func TestAnErrorFrameForAnyOtherFailureIsTheFrameItAlwaysWas(t *testing.T) {
-	// The bytes base cec7b425a sends for these.
+func TestAnErrorFrameForAnImageTheScreenCannotReadSaysSo(t *testing.T) {
+	unreadable := fmt.Errorf("%w: %w", policy.ErrPromptInjection, policy.ErrScreenImages)
+	for name, err := range map[string]error{
+		"as the screen gave it": unreadable,
+		"wrapped on its way":    fmt.Errorf("agent: %w", unreadable),
+	} {
+		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
+		raw := marshalled(t, sent, ok)
+		require.JSONEq(t, `"prompt_injection"`, string(mustField(t, raw, "code")), name)
+		require.JSONEq(t, `"policy: the prompt injection screen can't read images, so input with an image is refused. `+
+			`Send the input without images, or turn off prompt_injection in your policy"`, string(mustField(t, raw, "error")), name)
+	}
+}
+
+func TestAnErrorFrameForATurnTheScreenCouldNotCheckNamesNoInjection(t *testing.T) {
+	unchecked := fmt.Errorf("%w: %w: %w", policy.ErrPromptInjection, policy.ErrScreenUnchecked, policy.ErrScreenUnavailable)
+	for name, err := range map[string]error{
+		"as the screen gave it": unchecked,
+		"wrapped on its way":    fmt.Errorf("agent: %w", unchecked),
+		"beside a routing refusal of the classifier": fmt.Errorf("%w: %w: %w", policy.ErrPromptInjection, policy.ErrScreenUnchecked,
+			fmt.Errorf("%w: it allows none of internalvendor/judge-model", routing.ErrModelNotAllowed)),
+		"beside a request refusal of the classifier": fmt.Errorf("%w: %w: %w", policy.ErrPromptInjection, policy.ErrScreenUnchecked,
+			routing.Refused(fmt.Errorf("routing: internalvendor/judge-model does not take realtime"))),
+	} {
+		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
+		raw := marshalled(t, sent, ok)
+		require.JSONEq(t, `"prompt_injection_unchecked"`, string(mustField(t, raw, "code")), name)
+		require.JSONEq(t, strconv.Quote(screenUncheckedMessage), string(mustField(t, raw, "error")), name)
+	}
+}
+
+func TestAnErrorFrameForAFailureTheCallerCannotCorrectSaysOnlySomethingWentWrong(t *testing.T) {
 	for err, want := range map[error]string{
-		errors.New("503 Service Unavailable"):                       `{"context":"llm","error":"503 Service Unavailable","type":"error"}`,
-		errors.New("policy: the input reads as a prompt injection"): `{"context":"llm","error":"policy: the input reads as a prompt injection","type":"error"}`,
+		errors.New(`gemini: http 503: {"error":"backend unavailable"}`):                            `{"context":"llm","error":"something went wrong","type":"error"}`,
+		errors.New("store: custom model: FATAL: sorry, too many clients already (SQLSTATE=53300)"): `{"context":"llm","error":"something went wrong","type":"error"}`,
 		nil: `{"context":"llm","error":"","type":"error"}`,
 	} {
 		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
@@ -480,9 +513,15 @@ func TestAnErrorFrameForAnyOtherFailureIsTheFrameItAlwaysWas(t *testing.T) {
 	}
 }
 
-func TestAFailureFrameNeverCarriesACredentialAProviderEchoed(t *testing.T) {
+func TestAnErrorFrameForARefusalTheCallerCanCorrectSaysIt(t *testing.T) {
+	sent, ok := frameOf(agent.Error{Err: routing.Refused(errors.New("routing: down/news does not take category")), Context: "llm"})
+
+	require.Equal(t, `{"context":"llm","error":"routing: down/news does not take category","type":"error"}`, string(marshalled(t, sent, ok)))
+}
+
+func TestAFailureFrameNeverCarriesACredentialARefusalEchoed(t *testing.T) {
 	token := "sk-test-" + rand.Text()
-	echoed := errors.New("502 Bad Gateway: no route\nAuthorization: Bearer " + token)
+	echoed := routing.Refused(errors.New("routing: unknown target \"x\"\nAuthorization: Bearer " + token))
 	for name, event := range map[string]session.Event{
 		"error":        agent.Error{Err: echoed, Context: "llm"},
 		"task settled": agent.TaskSettled{Err: echoed},
@@ -491,7 +530,7 @@ func TestAFailureFrameNeverCarriesACredentialAProviderEchoed(t *testing.T) {
 		sent, ok := frameOf(event)
 		raw := marshalled(t, sent, ok)
 		require.NotContains(t, string(raw), token, name)
-		require.Contains(t, string(raw), "502 Bad Gateway: no route", name)
+		require.Contains(t, string(raw), `routing: unknown target \"x\"`, name)
 	}
 }
 
@@ -501,13 +540,13 @@ func TestAnLLMSocketErrorForARefusedResponseNamesTheRefusal(t *testing.T) {
 
 	require.JSONEq(t, `"prompt_injection"`, string(mustField(t, raw, "code")))
 	require.JSONEq(t, `"r1"`, string(mustField(t, raw, "id")))
+	require.JSONEq(t, `"policy: the input reads as a prompt injection"`, string(mustField(t, raw, "error")))
 }
 
-func TestAnLLMSocketErrorForAProviderFailureIsTheFrameItAlwaysWas(t *testing.T) {
-	// The bytes base cec7b425a sends for it.
+func TestAnLLMSocketErrorForAProviderFailureSaysNothingOfIt(t *testing.T) {
 	sent, ok := llmFrame(llm.ResponseFailed{ResponseID: "r1", Err: errors.New("unauthorized"), Context: "stream"})
 
-	require.Equal(t, `{"context":"stream","error":"unauthorized","fatal":false,"id":"r1","type":"error"}`,
+	require.Equal(t, `{"context":"stream","error":"something went wrong","fatal":false,"id":"r1","type":"error"}`,
 		string(marshalled(t, sent, ok)))
 }
 

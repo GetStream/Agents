@@ -213,11 +213,12 @@ func (c *credentialed) RoundTrip(request *http.Request) (*http.Response, error) 
 		// What of this request and its credential an error must not keep, for its body
 		// (recordBody) and for Redact. Only for a request whose context carries an Exchange,
 		// as the body below: no other caller reads it.
-		var redact redaction
+		var redact, secret redaction
 		if exchange != nil {
 			redact = redactionOf(request, credential)
+			secret = redactionFrom(secretValues(c.scheme, credential))
 		}
-		exchange.sending(request.URL.Host, redact)
+		exchange.sending(request.URL.Host, redact, secret)
 		response, err := c.scheme.Wrap(c.base, credential).RoundTrip(request)
 		if err != nil {
 			exchange.answered(0, err)
@@ -296,10 +297,16 @@ func unjudged(ctx context.Context) bool {
 	return marked
 }
 
-// resolve asks the Resolver for the request's credential, renewed past refused when it is set.
+// resolve asks the Resolver for the request's credential. When refused is set, the provider rejected
+// that credential, so the Resolver must return a newer one. A key fault is returned without its cause,
+// because the error goes back to whoever sent the request. Any error is a ResolveError.
 func (c *credentialed) resolve(request *http.Request, refused *AccessCredential) (AccessCredential, error) {
 	deadline, _ := request.Context().Deadline()
-	return c.resolver.Resolve(request.Context(), c.ref, CredentialRequest{Deadline: deadline, Refused: refused})
+	credential, err := c.resolver.Resolve(request.Context(), c.ref, CredentialRequest{Deadline: deadline, Refused: refused})
+	if err != nil {
+		return credential, &ResolveError{Err: KeyFault(err)}
+	}
+	return credential, nil
 }
 
 // invalidate tells the Resolver the provider refused credential, and answers with response.

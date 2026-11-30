@@ -230,6 +230,8 @@ func (s *DataMoveSuite) TestEveryColumnNamedLikeASecretIsLeftOutOrVouchedFor() {
 		"credentials_kek_version":     "which key sealed the credentials",
 		"password_kek_version":        "which key sealed the password",
 		"bridge_password_kek_version": "which key sealed the password",
+		"password_data_key_version":   "which data key sealed the password",
+		"refresh_secret_expires_at":   "when the refresh secret stops working: vouched, since the secret is not moved",
 	}
 	for _, data := range dataTables {
 		table := data.name
@@ -246,13 +248,19 @@ func (s *DataMoveSuite) TestEveryColumnNamedLikeASecretIsLeftOutOrVouchedFor() {
 
 func (s *DataMoveSuite) TestAGuestsRefreshSecretDoesNotLeaveWithThem() {
 	// It is what lets a guest come back as themselves; a moved guest is handed a new one.
-	_, hash, err := NewGuestSecret()
+	secret, hash, err := NewGuestSecret()
 	s.Require().NoError(err)
-	s.Require().NoError(s.source.Users.InsertGuest(s.ctx, &User{ID: "guest-1", CustomerID: "acme", Name: "Alice", RefreshSecretHash: hash}))
+	s.Require().NoError(s.source.Users.InsertGuest(s.ctx, &User{
+		ID: "guest-1", CustomerID: "acme", Name: "Alice", RefreshSecretHash: hash, RefreshFamilySecretHash: GuestSecretFamilyHash(secret),
+	}))
+	_, err = s.source.Users.RotateGuestSecret(s.ctx, "acme", "guest-1", secret, "next")
+	s.Require().NoError(err)
 
 	users := s.export("acme").of("users")
 	s.Require().Len(users, 1)
 	s.NotContains(users[0], "refresh_secret_hash", "a credential is not part of a customer's data")
+	s.NotContains(users[0], "previous_refresh_secret_hash")
+	s.NotContains(users[0], "refresh_family_secret_hash")
 }
 
 func (s *DataMoveSuite) TestAChangeToAGuestLeavesTheirRefreshSecretBehind() {
@@ -261,9 +269,11 @@ func (s *DataMoveSuite) TestAChangeToAGuestLeavesTheirRefreshSecretBehind() {
 	_, hash, err := NewGuestSecret()
 	s.Require().NoError(err)
 	s.Require().NoError(s.source.Users.InsertGuest(s.ctx, &User{ID: "guest-1", CustomerID: "acme", Name: "Alice", RefreshSecretHash: hash}))
-	_, next, err := NewGuestSecret()
+	next, _, err := NewGuestSecret()
 	s.Require().NoError(err)
 	s.Require().NoError(s.source.Users.SetGuestSecret(s.ctx, "acme", "guest-1", next))
+	_, err = s.source.Users.RotateGuestSecret(s.ctx, "acme", "guest-1", next, "rotated")
+	s.Require().NoError(err)
 
 	changes, _, err := s.source.Changes(s.ctx, "acme", 0, 100)
 	s.Require().NoError(err)
@@ -273,9 +283,30 @@ func (s *DataMoveSuite) TestAChangeToAGuestLeavesTheirRefreshSecretBehind() {
 			continue
 		}
 		recorded++
+		// Matches previous_refresh_secret_hash too.
 		s.NotContains(string(change.Payload), "refresh_secret_hash")
+		s.NotContains(string(change.Payload), "refresh_family_secret_hash")
 	}
-	s.Equal(2, recorded, "the insert and the new secret")
+	s.Equal(3, recorded, "the insert, the new secret and its rotation")
+}
+
+func (s *DataMoveSuite) TestImportingAGuestAgainLeavesTheExpiryOfTheSecretHandedOutHere() {
+	// The source's expiry dates a secret that never moved: an old one, or one from a release
+	// before the column, would lock the guest out of the secret this deployment handed them.
+	s.Require().NoError(s.source.Users.InsertGuest(s.ctx, &User{ID: "guest-1", CustomerID: "acme", Name: "Alice"}))
+	_, err := s.source.GlobalDB().ExecContext(s.ctx,
+		"UPDATE users SET refresh_secret_expires_at = now() - interval '1 day' WHERE customer_id = 'acme'")
+	s.Require().NoError(err)
+	s.move("acme", "moved")
+	given, err := s.destination.Users.GiveGuestSecret(s.ctx, "moved", "guest-1", "handed-out-here")
+	s.Require().NoError(err)
+	s.Require().True(given)
+
+	s.move("acme", "moved")
+	s.moveEdited("acme", "moved", "users", func(row map[string]any) { delete(row, "refresh_secret_expires_at") })
+
+	_, err = s.destination.Users.RotateGuestSecret(s.ctx, "moved", "guest-1", "handed-out-here", "next")
+	s.NoError(err)
 }
 
 func (s *DataMoveSuite) TestAGuestsRefreshSecretInAFileIsNotImported() {
@@ -309,6 +340,100 @@ func (s *DataMoveSuite) TestAMoveKeepsWhoItsUsersAre() {
 	s.Equal("alice", guest.ClaimedBy)
 	_, err = s.destination.Users.ClaimGuest(s.ctx, "moved", "guest-1", "mallory")
 	s.ErrorIs(err, ErrGuestClaimed)
+}
+
+// mintedOn is whether a guest of customerID's was minted by store's own router, and whether an
+// import said another deployment's did.
+func (s *DataMoveSuite) mintedOn(store *Store, customerID, id string) [2]bool {
+	guest, err := store.Users.GetGuest(s.ctx, customerID, id)
+	s.Require().NoError(err)
+	return [2]bool{guest.Minted, guest.MintedElsewhere}
+}
+
+// moveBack is move the other way, from the destination to the source.
+func (s *DataMoveSuite) moveBack(from, to string) {
+	for _, row := range s.exportFrom(s.destination, from).of("users") {
+		encoded, err := json.Marshal(row)
+		s.Require().NoError(err)
+		s.Require().NoError(s.source.ImportRow(s.ctx, to, "users", encoded))
+	}
+}
+
+func (s *DataMoveSuite) TestAMoveKeepsWhichGuestsARouterMintedAsTheSourcesWord() {
+	s.Require().NoError(s.source.Users.InsertGuest(s.ctx, &User{ID: "minted", CustomerID: "acme"}))
+	s.Require().NoError(s.source.Users.Seen(s.ctx, "acme", "signed", UserKindGuest))
+
+	for range 2 {
+		s.move("acme", "moved")
+		s.Equal([2]bool{false, true}, s.mintedOn(s.destination, "moved", "minted"))
+		s.Equal([2]bool{false, false}, s.mintedOn(s.destination, "moved", "signed"))
+	}
+
+	// Their own token, of no role, leaves the minted one a guest; the other is an account's.
+	for _, id := range []string{"minted", "signed"} {
+		s.Require().NoError(s.destination.Users.Seen(s.ctx, "moved", id, UserKindAuthenticated))
+	}
+	s.Equal(UserKindGuest, s.userKind(s.destination, "moved", "minted"))
+	s.Equal(UserKindAuthenticated, s.userKind(s.destination, "moved", "signed"))
+}
+
+func (s *DataMoveSuite) TestAGuestMovedBackIsTheRoutersOwnWhereItWasMinted() {
+	s.Require().NoError(s.source.Users.InsertGuest(s.ctx, &User{ID: "minted", CustomerID: "acme"}))
+	s.move("acme", "moved")
+
+	s.moveBack("moved", "acme")
+	s.Equal([2]bool{true, true}, s.mintedOn(s.source, "acme", "minted"))
+
+	// Where its row is gone, it is back as one minted somewhere, however many moves ago.
+	_, err := s.source.GlobalDB().ExecContext(s.ctx, "DELETE FROM users WHERE customer_id = 'acme'")
+	s.Require().NoError(err)
+	s.moveBack("moved", "acme")
+	s.Equal([2]bool{false, true}, s.mintedOn(s.source, "acme", "minted"))
+}
+
+func (s *DataMoveSuite) TestAReplayedGuestKeepsThatARouterMintedIt() {
+	s.capture("acme")
+	cursor := s.move("acme", "moved")
+	s.Require().NoError(s.source.Users.InsertGuest(s.ctx, &User{ID: "minted", CustomerID: "acme"}))
+	s.Require().NoError(s.source.Users.SetGuestProfile(s.ctx, "acme", "minted", "Alice", nil))
+
+	for range 2 {
+		s.replay(s.destination, "acme", "moved", cursor)
+		s.Equal([2]bool{false, true}, s.mintedOn(s.destination, "moved", "minted"))
+	}
+
+	_, err := s.source.ForgetUserSettings(s.ctx, "acme", "minted", "deleted-user", &AuditEntry{
+		CustomerID: "acme", ResourceType: AuditEndUser, ResourceID: "forgotten", Action: AuditUpdated, Source: AuditSourceCLI, ActorID: "tester"})
+	s.Require().NoError(err)
+	s.replay(s.destination, "acme", "moved", cursor)
+	s.Zero(s.usersHeld(s.destination, "moved", "minted"))
+}
+
+// An export of a release that kept neither column says nothing of either, and the release before has minted alone.
+func (s *DataMoveSuite) TestAGuestWhoseRowDoesNotSayItWasMintedArrivesAsNone() {
+	s.Require().NoError(s.source.Users.InsertGuest(s.ctx, &User{ID: "minted", CustomerID: "acme"}))
+
+	s.moveEdited("acme", "moved", "users", func(row map[string]any) {
+		delete(row, "minted")
+		delete(row, "minted_elsewhere")
+	})
+	s.Equal([2]bool{false, false}, s.mintedOn(s.destination, "moved", "minted"))
+	s.moveEdited("acme", "moved", "users", func(row map[string]any) { row["minted"], row["minted_elsewhere"] = nil, nil })
+	s.Equal([2]bool{false, false}, s.mintedOn(s.destination, "moved", "minted"))
+	s.moveEdited("acme", "moved", "users", func(row map[string]any) { delete(row, "minted_elsewhere") })
+	s.Equal([2]bool{false, true}, s.mintedOn(s.destination, "moved", "minted"))
+}
+
+// What a file says never takes from a guest minted here that it was.
+func (s *DataMoveSuite) TestAGuestMintedHereStaysSoWhateverAFileSays() {
+	s.Require().NoError(s.destination.Users.InsertGuest(s.ctx, &User{ID: "minted", CustomerID: "moved"}))
+	s.Require().NoError(s.source.Users.Seen(s.ctx, "acme", "minted", UserKindGuest))
+
+	s.move("acme", "moved")
+
+	s.Equal([2]bool{true, false}, s.mintedOn(s.destination, "moved", "minted"))
+	s.Require().NoError(s.destination.Users.Seen(s.ctx, "moved", "minted", UserKindAuthenticated))
+	s.Equal(UserKindGuest, s.userKind(s.destination, "moved", "minted"))
 }
 
 func (s *DataMoveSuite) TestAMovedConnectionKeepsItsOwnerAndWhatItsConsentGranted() {
@@ -2438,6 +2563,14 @@ func (s *DataMoveSuite) TestADeleteWhoseKeyItsColumnCannotTakeIsRefused() {
 	}
 }
 
+// A delete of a row whose recorded changes a delete empties is refused the same way.
+func (s *DataMoveSuite) TestADeleteOfAForgottenTableWhoseKeyIsNoObjectIsRefused() {
+	for _, key := range []string{`"anya"`, ``} {
+		err := s.destination.ApplyChanges(s.ctx, "moved", []DataChange{{Seq: 1, Table: "users", Op: ChangeDelete, At: time.Now(), Key: json.RawMessage(key)}})
+		s.ErrorIs(err, ErrInvalidImport, key)
+	}
+}
+
 // A day and a number are keys too.
 func (s *DataMoveSuite) TestARowKeyedByADayAndANumberIsDeletedByTheReplay() {
 	s.capture("acme")
@@ -2576,7 +2709,7 @@ func (s *DataMoveSuite) TestAUserRemovedByAReplayIsRecordedAgainByTheReplicaThat
 // A user recorded here from their own token, then imported as the guest the source still had them
 // as, is recorded again from their next token.
 func (s *DataMoveSuite) TestAUserImportedOverOneSeenHereIsRecordedAgainOnTheirNextRequest() {
-	s.Require().NoError(s.source.Users.InsertGuest(s.ctx, &User{ID: "bob", CustomerID: "acme", Name: "Guest"}))
+	s.Require().NoError(s.source.Users.Seen(s.ctx, "acme", "bob", UserKindGuest))
 	s.Require().NoError(s.destination.Users.Seen(s.ctx, "moved", "bob", UserKindAuthenticated))
 	row, err := json.Marshal(s.export("acme").of("users")[0])
 	s.Require().NoError(err)
@@ -3048,6 +3181,85 @@ func (s *DataMoveSuite) TestAnImportedDefinitionWhoseServerIsNotHTTPSIsRefused()
 	s.Zero(s.definitionsNamed(id))
 }
 
+// customWeather is a manifest the API stores for a custom http connector custom_weather: one
+// read-only GET tool on an API taking a key, at a public IP literal, so checking it resolves nothing.
+const customWeather = `{"id": "custom_acme", "revision": 1, "name": "Weather", "endpoints": {"http": "https://8.8.8.8/v1"},
+	"schemes": ["api_key"], "sources": [{"kind": "http", "endpoint": "http", "http_tools": [{"name": "get_forecast",
+	"description": "The forecast for a city.", "method": "GET", "path": "/forecast/{city}", "read_only": true, "parameters": {"city": {"type": "string", "required": true}}}]}]}`
+
+// TestAnImportedHTTPDefinitionIsStored: a definition the API would store for an http connector
+// is stored as the API stores it (AI-3676 lifts AI-3674's refusal).
+func (s *DataMoveSuite) TestAnImportedHTTPDefinitionIsStored() {
+	id, err := s.importDefinition(customWeather)
+
+	s.Require().NoError(err)
+	s.Equal(1, s.definitionsNamed(id))
+	var stored string
+	s.Require().NoError(s.destination.GlobalDB().QueryRowContext(s.ctx,
+		"SELECT manifest FROM connector_definitions WHERE customer_id = 'moved' AND id = ?", id).Scan(&stored))
+	s.JSONEq(strings.Replace(customWeather, `"id": "custom_acme"`, `"id": "`+id+`"`, 1), stored)
+}
+
+// TestAnImportedHTTPDefinitionWhoseAPIIsPrivateIsRefused: an import checks the base URL as the
+// API does (AI-3674 S1.5), and writes nothing.
+func (s *DataMoveSuite) TestAnImportedHTTPDefinitionWhoseAPIIsPrivateIsRefused() {
+	id, err := s.importDefinition(strings.Replace(customWeather, "https://8.8.8.8/v1", "https://169.254.169.254/v1", 1))
+
+	s.ErrorIs(err, ErrNotACustomConnector)
+	s.ErrorContains(err, "base_url must be a public https URL without userinfo, query or fragment")
+	s.Zero(s.definitionsNamed(id))
+}
+
+// TestAChangesDefinitionsAreCheckedBeforeItsTransactionOpens: AI-3676 S1.3, checking a
+// definition can resolve its base URL's host, so a change set's definitions are checked before
+// its transaction opens, not row by row inside it. The first change names no table and fails
+// only once inside the transaction; the definition after it is refused first.
+func (s *DataMoveSuite) TestAChangesDefinitionsAreCheckedBeforeItsTransactionOpens() {
+	id := "custom_a" + newID()
+	private := strings.Replace(strings.Replace(customWeather, "https://8.8.8.8/v1", "https://169.254.169.254/v1", 1),
+		`"id": "custom_acme"`, `"id": "`+id+`"`, 1)
+
+	err := s.destination.ApplyChanges(s.ctx, "moved", []DataChange{
+		{Table: "no_such_table", Op: ChangeInsert, Payload: json.RawMessage(`{}`)},
+		{Table: "connector_definitions", Op: ChangeInsert, Payload: json.RawMessage(`{"id": "` + id + `", "revision": 1,
+			"name": "Weather", "category": "", "description": "", "created_at": "2026-11-01T00:00:00Z", "manifest": ` + private + `}`)},
+	})
+
+	s.ErrorIs(err, ErrNotACustomConnector)
+	s.ErrorContains(err, "base_url must be a public https URL without userinfo, query or fragment")
+	s.NotErrorIs(err, ErrInvalidImport)
+	s.Zero(s.definitionsNamed(id))
+}
+
+// TestAChangesDefinitionArrivesWithoutAFieldThisReleaseDoesNotRead: a change set's definition is
+// stored as the API would store it, as an import's is: the check before the transaction hands
+// its normalized row on (applyChanges).
+func (s *DataMoveSuite) TestAChangesDefinitionArrivesWithoutAFieldThisReleaseDoesNotRead() {
+	id := "custom_a" + newID()
+	manifest := strings.Replace(customManifestWith(`"later": {"env": "GOOGLE"}`), "custom_acme", id, 1)
+
+	err := s.destination.ApplyChanges(s.ctx, "moved", []DataChange{{Table: "connector_definitions", Op: ChangeInsert,
+		Payload: json.RawMessage(`{"id": "` + id + `", "revision": 1, "name": "Acme", "category": "", "description": "", "created_at": "2026-11-01T00:00:00Z", "manifest": ` + manifest + `}`)}})
+
+	s.Require().NoError(err)
+	var stored string
+	s.Require().NoError(s.destination.GlobalDB().QueryRowContext(s.ctx,
+		"SELECT manifest FROM connector_definitions WHERE customer_id = 'moved' AND id = ?", id).Scan(&stored))
+	var manifestStored map[string]any
+	s.Require().NoError(json.Unmarshal([]byte(stored), &manifestStored))
+	s.NotContains(manifestStored, "later")
+}
+
+// TestAnImportedHTTPDefinitionWhoseReadOnlyToolWritesIsRefused: the http tool rules
+// (core.Manifest.Validate) hold for an import as for the API.
+func (s *DataMoveSuite) TestAnImportedHTTPDefinitionWhoseReadOnlyToolWritesIsRefused() {
+	id, err := s.importDefinition(strings.Replace(customWeather, `"method": "GET"`, `"method": "DELETE"`, 1))
+
+	s.ErrorIs(err, ErrNotACustomConnector)
+	s.ErrorContains(err, "a read-only tool must be GET or HEAD")
+	s.Zero(s.definitionsNamed(id))
+}
+
 // TestALaterRevisionOfADefinitionImports: the store numbers revisions, so a manifest's own
 // revision is not one the API's rules set.
 func (s *DataMoveSuite) TestALaterRevisionOfADefinitionImports() {
@@ -3071,7 +3283,7 @@ func (s *DataMoveSuite) TestAnImportedDefinitionWhoseIDIsNoStringIsRefused() {
 }
 
 func (s *DataMoveSuite) TestAChangeCarryingADefinitionTheAPIWouldRefuseIsRefused() {
-	id := "custom_" + newID()
+	id := "custom_a" + newID()
 	manifest := strings.Replace(customManifestWith(`"client": {"registration": ["operator"], "env": "GOOGLE"}, "schemes": ["oauth2_code"]`),
 		"custom_acme", id, 1)
 
@@ -3084,7 +3296,7 @@ func (s *DataMoveSuite) TestAChangeCarryingADefinitionTheAPIWouldRefuseIsRefused
 
 // A change recorded by a release before sync hashes carries no sync_hash key.
 func (s *DataMoveSuite) TestADefinitionChangeFromAReleaseBeforeSyncHashesApplies() {
-	id := "custom_" + newID()
+	id := "custom_a" + newID()
 	manifest := strings.Replace(customAcme, "custom_acme", id, 1)
 
 	err := s.destination.ApplyChanges(s.ctx, "moved", []DataChange{{Table: "connector_definitions", Op: ChangeInsert,
@@ -3092,6 +3304,63 @@ func (s *DataMoveSuite) TestADefinitionChangeFromAReleaseBeforeSyncHashesApplies
 
 	s.Require().NoError(err)
 	s.Equal(1, s.definitionsNamed(id))
+}
+
+// An export from before custom connectors lost oauth2_client_credentials may hold a definition
+// with it, which no connection could use: the import skips it and writes every other row.
+func (s *DataMoveSuite) TestAnImportSkipsAClientCredentialsDefinitionAndWritesTheRest() {
+	skipped, err := s.importDefinition(customManifestWith(`"schemes": ["oauth2_client_credentials"]`))
+	s.Require().NoError(err)
+	written, err := s.importDefinition(customAcme)
+	s.Require().NoError(err)
+
+	s.Zero(s.definitionsNamed(skipped))
+	s.Equal(1, s.definitionsNamed(written))
+}
+
+// A page of changes holding such a definition applies, all but that row.
+func (s *DataMoveSuite) TestAChangePageWithAClientCredentialsDefinitionAppliesTheRest() {
+	change := func(manifest string) (string, DataChange) {
+		id := "custom_a" + newID()
+		manifest = strings.Replace(manifest, "custom_acme", id, 1)
+		return id, DataChange{Table: "connector_definitions", Op: ChangeInsert, Payload: json.RawMessage(`{"id": "` + id +
+			`", "revision": 1, "name": "Acme", "category": "", "description": "", "created_at": "2026-11-01T00:00:00Z", "manifest": ` + manifest + `}`)}
+	}
+	before, first := change(customAcme)
+	skipped, second := change(customManifestWith(`"schemes": ["oauth2_code", "oauth2_client_credentials"], "client": {"registration": ["customer"]}`))
+	after, third := change(customAcme)
+
+	s.Require().NoError(s.destination.ApplyChanges(s.ctx, "moved", []DataChange{first, second, third}))
+
+	s.Equal(1, s.definitionsNamed(before))
+	s.Zero(s.definitionsNamed(skipped))
+	s.Equal(1, s.definitionsNamed(after))
+}
+
+// The API's limits hold for an imported definition, which is refused naming its id.
+func (s *DataMoveSuite) TestAnImportedDefinitionPastAnAPILimitIsRefused() {
+	id, err := s.importDefinition(customManifestWith(`"name": "` + strings.Repeat("a", 121) + `"`))
+
+	s.ErrorIs(err, ErrNotACustomConnector)
+	s.ErrorContains(err, id)
+	s.Zero(s.definitionsNamed(id))
+}
+
+// A definition at every limit imports: 64 characters of id, 120 of name in two-byte characters,
+// a scope of each edge of RFC 6749's scope-token and a sync hash of 128.
+func (s *DataMoveSuite) TestAnImportedDefinitionAtTheAPIsLimitsImports() {
+	id := "custom_a" + strings.Repeat("b", 56)
+	name := strings.Repeat("é", 120)
+	row := `{"id": "` + id + `", "revision": 1, "name": "` + name + `", "category": "", "description": "", "created_at": "2026-11-01T00:00:00Z",
+		"sync_hash": "` + strings.Repeat("!~", 64) + `", "manifest": ` + strings.Replace(customManifestWith(`"name": "`+name+`", "scopes": {"list": ["!", "#", "[", "]", "~"]}`),
+		"custom_acme", id, 1) + `}`
+
+	s.Require().NoError(s.destination.ImportRow(s.ctx, "moved", "connector_definitions", json.RawMessage(row)))
+
+	definition, err := s.destination.ConnectorDefinitions.Latest(s.ctx, "moved", id)
+	s.Require().NoError(err)
+	s.Equal(name, definition.Name)
+	s.Equal(strings.Repeat("!~", 64), definition.SyncHash)
 }
 
 // customAcme is a manifest the API stores for a custom connector custom_acme: an MCP server
@@ -3118,7 +3387,7 @@ func (s *DataMoveSuite) importDefinitionRow(manifest string) (string, error) {
 }
 
 func (s *DataMoveSuite) importDefinitionWith(manifest func(id string) string) (string, error) {
-	id := "custom_" + newID()
+	id := "custom_a" + newID()
 	row := `{"customer_id": "moved", "id": "` + id + `", "revision": 1, "name": "Acme", "category": "", "description": "", "created_at": "2026-11-01T00:00:00Z", ` + manifest(id) + `}`
 	return id, s.destination.ImportRow(s.ctx, "moved", "connector_definitions", json.RawMessage(row))
 }
@@ -3248,6 +3517,30 @@ func (s *DataMoveSuite) TestCopyingAgainDuringARefreshOnTheDestinationKeepsItsCr
 	s.Require().NoError(err)
 	s.Equal(ConnectionConnected, held.Status)
 	s.Equal([]byte("rotated on moved"), held.CredentialsSealed)
+}
+
+// TestCopyingAgainDuringARefreshKeepsCredentialsSealedUnderADataKey: a row sealed here under
+// the app's data key is at key version 0, as an imported one is. A refresh checkpoints it as
+// needing reauthorization, so only its data key version keeps the import off it.
+func (s *DataMoveSuite) TestCopyingAgainDuringARefreshKeepsCredentialsSealedUnderADataKey() {
+	id := s.seedConnectorConnection(s.source, "acme")
+	s.move("acme", "moved")
+	connection, err := s.destination.ConnectorConnections.Get(s.ctx, "moved", id)
+	s.Require().NoError(err)
+	connection.Status = ConnectionNeedsReauthorization
+	connection.Revision++
+	connection.CredentialsSealed = []byte("sealed under the data key of moved")
+	connection.CredentialsKEKVersion = 0
+	connection.CredentialsDataKeyVersion = new(1)
+	s.Require().NoError(s.destination.ConnectorConnections.SaveAtRevision(s.ctx, &connection, connection.Revision-1))
+
+	s.move("acme", "moved")
+
+	held, err := s.destination.ConnectorConnections.Get(s.ctx, "moved", id)
+	s.Require().NoError(err)
+	s.Equal([]byte("sealed under the data key of moved"), held.CredentialsSealed)
+	s.Equal(new(1), held.CredentialsDataKeyVersion)
+	s.Equal(connection.Revision, held.Revision)
 }
 
 // authorizeAgain saves new credentials onto a connection, as a consent or a refresh does, and
@@ -4351,14 +4644,14 @@ func (s *DataMoveSuite) TestAContactMidCallIsSettledHereFromItsCallOnceTheMoveIs
 	s.Require().NoError(s.destination.GlobalDB().QueryRowContext(s.ctx,
 		"SELECT EXTRACT(EPOCH FROM lease_until - now()) FROM campaign_contacts WHERE campaign_id = ? AND to_number = ?", campaign, "+15550000001").Scan(&left))
 	s.Less(left, -(24 * time.Hour).Seconds(), "ended on Postgres's clock, also when the clock of this router is ahead")
-	taken, err := s.destination.CampaignContacts.TakeOverExpired(s.ctx, "router-b", time.Hour, 10)
+	taken, err := s.destination.CampaignContacts.TakeOverExpired(s.ctx, "router-b", ShardClaim{}, time.Hour, 10)
 	s.Require().NoError(err)
 	s.Empty(taken, "the source is still ringing it until the cut-over")
 	_, campaigns := s.resume("moved")
 	s.Require().Equal([]string{campaign}, campaigns)
 	s.Require().NoError(s.destination.Campaigns.Resume(s.ctx, "moved", campaign))
 
-	taken, err = s.destination.CampaignContacts.TakeOverExpired(s.ctx, "router-b", time.Hour, 10)
+	taken, err = s.destination.CampaignContacts.TakeOverExpired(s.ctx, "router-b", ShardClaim{}, time.Hour, 10)
 	s.Require().NoError(err)
 	s.Require().Len(taken, 1, "settled from its call rather than rung again at once")
 	ada := taken[0].Contact
@@ -4456,7 +4749,9 @@ func (s *DataMoveSuite) dueOnSource() string {
 	campaign := s.seedCampaign("acme", Draft)
 	_, _, err := s.source.CampaignContacts.InsertMany(s.ctx, campaign, []Contact{{ToNumber: "+15550101"}, {ToNumber: "+15550102"}})
 	s.Require().NoError(err)
-	_, err = s.source.GlobalDB().ExecContext(s.ctx, "UPDATE campaign_contacts SET next_attempt_at = now() WHERE campaign_id = ?", campaign)
+	// On this host's clock, which ringOnSource claims with: Postgres's now() can be ahead of it.
+	_, err = s.source.GlobalDB().ExecContext(s.ctx, "UPDATE campaign_contacts SET next_attempt_at = ? WHERE campaign_id = ?",
+		time.Now().Add(-time.Hour), campaign)
 	s.Require().NoError(err)
 	s.setState(s.source, "acme", campaign, Running)
 	return campaign
@@ -4465,7 +4760,7 @@ func (s *DataMoveSuite) dueOnSource() string {
 // ringOnSource rings the source's next due contact, as a runner there does, and returns it in
 // a call.
 func (s *DataMoveSuite) ringOnSource() Contact {
-	claimed, err := s.source.CampaignContacts.Claim(s.ctx, "router-a", time.Now(), time.Hour, 1)
+	claimed, err := s.source.CampaignContacts.Claim(s.ctx, "router-a", ShardClaim{}, time.Now(), time.Hour, 1)
 	s.Require().NoError(err)
 	s.Require().Len(claimed, 1)
 	return claimed[0].Contact
@@ -4480,7 +4775,7 @@ func (s *DataMoveSuite) hangUpOnSource(contact Contact) {
 // there rings first.
 func (s *DataMoveSuite) resumeHere(campaign string) []Contact {
 	s.Require().NoError(s.destination.Campaigns.Resume(s.ctx, "moved", campaign))
-	claimed, err := s.destination.CampaignContacts.Claim(s.ctx, "router-b", time.Now().Add(time.Minute), time.Hour, 10)
+	claimed, err := s.destination.CampaignContacts.Claim(s.ctx, "router-b", ShardClaim{}, time.Now().Add(time.Minute), time.Hour, 10)
 	s.Require().NoError(err)
 	contacts := make([]Contact, 0, len(claimed))
 	for _, claim := range claimed {
@@ -4539,20 +4834,24 @@ func (s *DataMoveSuite) TestACampaignTheCopyPausedIsNamedAndResumesWhereTheCopyL
 func (s *DataMoveSuite) assertArrivedWithoutCredentials(id, owner string) {
 	var sealed []byte
 	var kekVersion int
+	var dataKeyVersion sql.NullInt64
 	var expiresAt sql.NullTime
 	var status, customer string
 	s.Require().NoError(s.destination.GlobalDB().QueryRowContext(s.ctx,
-		"SELECT credentials_sealed, credentials_kek_version, expires_at, status, customer_id FROM connector_connections WHERE id = ?",
-		id).Scan(&sealed, &kekVersion, &expiresAt, &status, &customer))
+		"SELECT credentials_sealed, credentials_kek_version, credentials_data_key_version, expires_at, status, customer_id"+
+			" FROM connector_connections WHERE id = ?",
+		id).Scan(&sealed, &kekVersion, &dataKeyVersion, &expiresAt, &status, &customer))
 	s.Empty(sealed)
 	s.Zero(kekVersion, "the source credentials' key version does not come along")
+	s.False(dataKeyVersion.Valid, "the source credentials' data key version does not come along")
 	s.False(expiresAt.Valid, "the source credentials' expiry does not come along")
 	s.Equal(ConnectionNeedsReauthorization, status)
 	s.Equal(owner, customer)
 }
 
 // seedConnectorConnection stores a custom definition and a connected connection to it with
-// sealed credentials under key version 1 and an expiry, the state a credentials write leaves.
+// sealed credentials and an expiry. It sets both key versions, so a test sees an import clear
+// each of them.
 func (s *DataMoveSuite) seedConnectorConnection(store *Store, customerID string) string {
 	_, err := store.GlobalDB().ExecContext(s.ctx,
 		"INSERT INTO connector_definitions (customer_id, id, revision, name, manifest) VALUES (?, 'custom_acme', 1, 'Acme', ?::jsonb)",
@@ -4561,8 +4860,8 @@ func (s *DataMoveSuite) seedConnectorConnection(store *Store, customerID string)
 	id := newID()
 	_, err = store.GlobalDB().ExecContext(s.ctx,
 		"INSERT INTO connector_connections (id, customer_id, connector_id, definition_revision, owner_type, auth_scheme,"+
-			" status, credentials_sealed, credentials_kek_version, expires_at)"+
-			" VALUES (?, ?, 'custom_acme', 1, 'app', 'test_key', ?, 'sealed credentials', 1, now() + interval '1 hour')",
+			" status, credentials_sealed, credentials_kek_version, credentials_data_key_version, expires_at)"+
+			" VALUES (?, ?, 'custom_acme', 1, 'app', 'test_key', ?, 'sealed credentials', 1, 1, now() + interval '1 hour')",
 		id, customerID, ConnectionConnected)
 	s.Require().NoError(err)
 	return id
@@ -4575,6 +4874,8 @@ func (s *DataMoveSuite) TestAMovedSIPTrunkArrivesWithoutItsPassword() {
 		PasswordKEKVersion: 1, Codecs: []string{"PCMU"},
 	}
 	s.Require().NoError(s.source.SIPTrunks.Insert(s.ctx, trunk))
+	_, err := s.source.GlobalDB().ExecContext(s.ctx, "UPDATE sip_trunks SET password_data_key_version = 1 WHERE id = ?", trunk.ID)
+	s.Require().NoError(err)
 
 	trunks := s.export("acme").of("sip_trunks")
 	s.Require().Len(trunks, 1)
@@ -4587,6 +4888,10 @@ func (s *DataMoveSuite) TestAMovedSIPTrunkArrivesWithoutItsPassword() {
 	s.Empty(moved.PasswordSealed)
 	s.Equal(0, moved.PasswordKEKVersion)
 	s.Equal("trunk.example.com", moved.Host)
+	var dataKeyVersion sql.NullInt64
+	s.Require().NoError(s.destination.GlobalDB().QueryRowContext(s.ctx,
+		"SELECT password_data_key_version FROM sip_trunks WHERE id = ?", trunk.ID).Scan(&dataKeyVersion))
+	s.False(dataKeyVersion.Valid, "the source password's data key version does not come along")
 }
 
 func (s *DataMoveSuite) TestAMovedNumberLeavesItsTrunkBehind() {
@@ -4797,6 +5102,107 @@ func (s *DataMoveSuite) TestAnImportedNumberHasNoUseCase() {
 	held, err := s.destination.PhoneNumbers.GetByE164(s.ctx, "other", "+15550000125")
 	s.Require().NoError(err)
 	s.Empty(held.UseCaseID)
+}
+
+func (s *DataMoveSuite) TestAnImportedNumberWhoseAgentIsDeletedHereArrivesWithNoAgent() {
+	gone := s.seedAgentConfig(s.destination, "other", "gone")
+	s.Require().NoError(s.destination.AgentConfigs.Delete(s.ctx, "other", gone))
+	row := s.importedNumber("+15550000190", sipTrunkVendor, "sip_trunk_id", s.trunkOf(s.destination, "other").ID,
+		"config_id", gone)
+
+	s.Require().NoError(s.destination.ImportRow(s.ctx, "other", "phone_numbers", row))
+
+	held, err := s.destination.PhoneNumbers.GetByE164(s.ctx, "other", "+15550000190")
+	s.Require().NoError(err)
+	s.Empty(held.ConfigID)
+}
+
+func (s *DataMoveSuite) TestDeletingTheAgentOfAnImportedNumberLeavesItWithNoAgent() {
+	config := s.seedAgentConfig(s.destination, "other", "imported")
+	row := s.importedNumber("+15550000194", sipTrunkVendor, "sip_trunk_id", s.trunkOf(s.destination, "other").ID,
+		"config_id", config)
+	s.Require().NoError(s.destination.ImportRow(s.ctx, "other", "phone_numbers", row))
+
+	s.Require().NoError(s.destination.AgentConfigs.Delete(s.ctx, "other", config))
+
+	held, err := s.destination.PhoneNumbers.GetByE164(s.ctx, "other", "+15550000194")
+	s.Require().NoError(err)
+	s.Empty(held.ConfigID)
+}
+
+func (s *DataMoveSuite) TestDeletingAConfigLeavesTheNumbersOfAnotherConfigAlone() {
+	gone := s.seedAgentConfig(s.destination, "other", "gone")
+	kept := s.seedAgentConfig(s.destination, "other", "kept")
+	trunk := s.trunkOf(s.destination, "other").ID
+	s.Require().NoError(s.destination.ImportRow(s.ctx, "other", "phone_numbers",
+		s.importedNumber("+15550000197", sipTrunkVendor, "sip_trunk_id", trunk, "config_id", gone)))
+	s.Require().NoError(s.destination.ImportRow(s.ctx, "other", "phone_numbers",
+		s.importedNumber("+15550000198", sipTrunkVendor, "sip_trunk_id", trunk, "config_id", kept)))
+
+	s.Require().NoError(s.destination.AgentConfigs.Delete(s.ctx, "other", gone))
+
+	held, err := s.destination.PhoneNumbers.GetByE164(s.ctx, "other", "+15550000198")
+	s.Require().NoError(err)
+	s.Equal(kept, held.ConfigID)
+}
+
+func (s *DataMoveSuite) TestDeletingAConfigLeavesAnotherCustomersNumbersAsTheyWere() {
+	theirs := s.seedAgentConfig(s.destination, "other", "shared")
+	ours := s.seedAgentConfig(s.destination, "acme", "shared")
+	trunk := s.trunkOf(s.destination, "acme").ID
+	for e164, config := range map[string]string{"+15550000195": theirs, "+15550000196": ours} {
+		row := s.importedNumber(e164, sipTrunkVendor, "sip_trunk_id", trunk, "config_id", ours)
+		s.Require().NoError(s.destination.ImportRow(s.ctx, "acme", "phone_numbers", row))
+		// The import keeps only a config of acme's own, so the other customer's id is written directly.
+		_, err := s.destination.GlobalDB().NewUpdate().Model((*PhoneNumber)(nil)).
+			Set("config_id = ?", config).Where("e164 = ?", e164).Exec(s.ctx)
+		s.Require().NoError(err)
+	}
+
+	s.Require().NoError(s.destination.AgentConfigs.Delete(s.ctx, "other", theirs))
+
+	for e164, config := range map[string]string{"+15550000195": theirs, "+15550000196": ours} {
+		held, err := s.destination.PhoneNumbers.GetByE164(s.ctx, "acme", e164)
+		s.Require().NoError(err)
+		s.Equal(config, held.ConfigID, e164)
+	}
+}
+
+func (s *DataMoveSuite) TestAnImportedNumberDoesNotTakeAnotherCustomersAgent() {
+	theirs := s.seedAgentConfig(s.destination, "acme", "theirs")
+	row := s.importedNumber("+15550000191", sipTrunkVendor, "sip_trunk_id", s.trunkOf(s.destination, "other").ID,
+		"config_id", theirs)
+
+	s.Require().NoError(s.destination.ImportRow(s.ctx, "other", "phone_numbers", row))
+
+	held, err := s.destination.PhoneNumbers.GetByE164(s.ctx, "other", "+15550000191")
+	s.Require().NoError(err)
+	s.Empty(held.ConfigID)
+}
+
+func (s *DataMoveSuite) TestAnImportedNumberWaitsForAConfigDeleteInFlightAndArrivesWithNoAgent() {
+	config := s.seedAgentConfig(s.destination, "other", "going")
+	row := s.importedNumber("+15550000193", sipTrunkVendor, "sip_trunk_id", s.trunkOf(s.destination, "other").ID,
+		"config_id", config)
+	deleting, err := s.destination.GlobalDB().BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	_, err = deleting.ExecContext(s.ctx, "UPDATE agent_configs SET deleted_at = now() WHERE id = ?", config)
+	s.Require().NoError(err)
+
+	imported := make(chan error, 1)
+	go func() { imported <- s.destination.ImportRow(s.ctx, "other", "phone_numbers", row) }()
+	s.Require().Eventually(func() bool {
+		var waiting int
+		err := s.destination.GlobalDB().QueryRowContext(s.ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting)
+		return err == nil && waiting > 0
+	}, 5*time.Second, 10*time.Millisecond, "the import never waited on the delete's lock")
+	s.Require().NoError(deleting.Commit())
+	s.Require().NoError(<-imported)
+
+	held, err := s.destination.PhoneNumbers.GetByE164(s.ctx, "other", "+15550000193")
+	s.Require().NoError(err)
+	s.Empty(held.ConfigID)
 }
 
 func (s *DataMoveSuite) TestCopyingAgainKeepsANumberAttachedOnTheDestination() {
@@ -5735,6 +6141,139 @@ func (s *DataMoveSuite) TestAReplayedDeleteOfALogRemovesItsCopyAndNotTheLogHoldi
 	s.Require().NoError(s.destination.ApplyChanges(s.ctx, "acme", changes))
 
 	s.Equal(map[int64]string{id: "written here"}, s.logsHere("acme"))
+}
+
+// recordedHere is what the destination recorded of the row of a table whose key column holds
+// value: each change as its op and whether it holds the row.
+func (s *DataMoveSuite) recordedHere(customerID, table, column, value string) []string {
+	changes, _, err := s.destination.Changes(s.ctx, customerID, 0, 1000)
+	s.Require().NoError(err)
+	var found []string
+	for _, change := range changes {
+		var key map[string]json.RawMessage
+		s.Require().NoError(json.Unmarshal(change.Key, &key))
+		if change.Table == table && strings.Trim(string(key[column]), `"`) == value {
+			found = append(found, fmt.Sprintf("%s %t", change.Op, len(change.Payload) > 0))
+		}
+	}
+	return found
+}
+
+func (s *DataMoveSuite) TestAFollowerFollowedOnEmptiesWhatItRecordedOfAForgottenProfile() {
+	s.capture("acme")
+	s.Require().NoError(s.destination.StartDataCapture(s.ctx, "initech", time.Hour, time.Second))
+	s.Require().NoError(s.source.Users.Insert(s.ctx, &User{CustomerID: "acme", ID: "anya", Kind: UserKindAuthenticated, Name: "Anya"}))
+	// Under another app id, which the profile's key names.
+	cursor := s.move("acme", "initech")
+	s.Require().NoError(s.source.Users.Insert(s.ctx, &User{CustomerID: "acme", ID: "grace", Kind: UserKindAuthenticated, Name: "Grace"}))
+	_, err := s.source.ForgetUserSettings(s.ctx, "acme", "anya", "forgotten", &AuditEntry{
+		CustomerID: "acme", ResourceType: AuditEndUser, ResourceID: "forgotten", Action: AuditUpdated, Source: AuditSourceCLI, ActorID: "ops",
+	})
+	s.Require().NoError(err)
+
+	changes, _, err := s.source.Changes(s.ctx, "acme", cursor, 100)
+	s.Require().NoError(err)
+	s.Require().NoError(s.destination.ApplyChanges(s.ctx, "initech", changes))
+
+	s.Equal([]string{"delete false"}, slices.Compact(s.recordedHere("initech", "users", "id", "anya")))
+	s.Contains(s.recordedHere("initech", "users", "id", "grace"), "insert true", "a profile still here keeps what was recorded of it")
+}
+
+func (s *DataMoveSuite) TestAFollowerFollowedOnKeepsWhatItRecordedOfAnotherAppsProfileOfTheSameID() {
+	s.capture("acme")
+	s.Require().NoError(s.destination.StartDataCapture(s.ctx, "initech", time.Hour, time.Second))
+	s.Require().NoError(s.destination.StartDataCapture(s.ctx, "other", time.Hour, time.Second))
+	s.Require().NoError(s.destination.Users.Insert(s.ctx, &User{CustomerID: "other", ID: "anya", Kind: UserKindAuthenticated, Name: "Other"}))
+	s.Require().NoError(s.source.Users.Insert(s.ctx, &User{CustomerID: "acme", ID: "anya", Kind: UserKindAuthenticated, Name: "Anya"}))
+	cursor := s.move("acme", "initech")
+	_, err := s.source.ForgetUserSettings(s.ctx, "acme", "anya", "forgotten", &AuditEntry{
+		CustomerID: "acme", ResourceType: AuditEndUser, ResourceID: "forgotten", Action: AuditUpdated, Source: AuditSourceCLI, ActorID: "ops",
+	})
+	s.Require().NoError(err)
+
+	changes, _, err := s.source.Changes(s.ctx, "acme", cursor, 100)
+	s.Require().NoError(err)
+	s.Require().NoError(s.destination.ApplyChanges(s.ctx, "initech", changes))
+
+	s.Equal([]string{"delete false"}, slices.Compact(s.recordedHere("initech", "users", "id", "anya")))
+	s.Equal([]string{"insert true"}, s.recordedHere("other", "users", "id", "anya"))
+}
+
+func (s *DataMoveSuite) TestARefusedPageKeepsWhatTheFollowerRecordedOfTheRowsItDeletes() {
+	s.capture("acme")
+	s.Require().NoError(s.destination.StartDataCapture(s.ctx, "initech", time.Hour, time.Second))
+	s.Require().NoError(s.source.Users.Insert(s.ctx, &User{CustomerID: "acme", ID: "anya", Kind: UserKindAuthenticated, Name: "Anya"}))
+	cursor := s.move("acme", "initech")
+	_, err := s.source.ForgetUserSettings(s.ctx, "acme", "anya", "forgotten", &AuditEntry{
+		CustomerID: "acme", ResourceType: AuditEndUser, ResourceID: "forgotten", Action: AuditUpdated, Source: AuditSourceCLI, ActorID: "ops",
+	})
+	s.Require().NoError(err)
+
+	changes, _, err := s.source.Changes(s.ctx, "acme", cursor, 100)
+	s.Require().NoError(err)
+	changes = append(changes, DataChange{Table: "no_such_table", Op: ChangeDelete, Key: json.RawMessage(`{}`)})
+	s.Require().ErrorIs(s.destination.ApplyChanges(s.ctx, "initech", changes), ErrInvalidImport)
+
+	s.Equal([]string{"insert true"}, s.recordedHere("initech", "users", "id", "anya"))
+}
+
+func (s *DataMoveSuite) TestAFollowerFollowedOnEmptiesWhatItRecordedOfADeletedLogsCopy() {
+	s.capture("acme")
+	s.Require().NoError(s.destination.StartDataCapture(s.ctx, "acme", time.Hour, time.Second))
+	id := s.seedLog("acme", "copied")
+	own := s.exportedLog()
+	own["message"] = "written here"
+	s.placeHere(own)
+	cursor := s.move("acme", "acme")
+	var copied int64
+	for logID, message := range s.logsHere("acme") {
+		if message == "copied" {
+			copied = logID
+		}
+	}
+	s.Require().NotZero(copied)
+	s.Require().NotEqual(id, copied, "the copy is known here by an id of this deployment's")
+
+	_, err := s.source.GlobalDB().ExecContext(s.ctx, "DELETE FROM agent_logs WHERE id = ?", id)
+	s.Require().NoError(err)
+	changes, _, err := s.source.Changes(s.ctx, "acme", cursor, 100)
+	s.Require().NoError(err)
+	s.Require().NoError(s.destination.ApplyChanges(s.ctx, "acme", changes))
+
+	s.Equal([]string{"delete false"}, slices.Compact(s.recordedHere("acme", "agent_logs", "id", strconv.FormatInt(copied, 10))))
+	s.Equal([]string{"insert true"}, s.recordedHere("acme", "agent_logs", "id", strconv.FormatInt(id, 10)),
+		"the log here holding the source's id keeps what was recorded of it")
+}
+
+func (s *DataMoveSuite) TestAFollowerFollowedOnEmptiesWhatItRecordedOfADeletedTaskAndItsRuns() {
+	s.capture("acme")
+	s.Require().NoError(s.destination.StartDataCapture(s.ctx, "acme", time.Hour, time.Second))
+	s.seedScheduledTask("st-1", "acme", ScheduledTaskActive)
+	cursor := s.move("acme", "acme")
+	s.Require().NoError(s.source.ScheduledTasks.Delete(s.ctx, "acme", "st-1"))
+
+	changes, _, err := s.source.Changes(s.ctx, "acme", cursor, 100)
+	s.Require().NoError(err)
+	s.Require().NoError(s.destination.ApplyChanges(s.ctx, "acme", changes))
+
+	s.Equal([]string{"delete false"}, slices.Compact(s.recordedHere("acme", "scheduled_tasks", "id", "st-1")))
+	s.Equal([]string{"delete false"}, slices.Compact(s.recordedHere("acme", "scheduled_task_runs", "id", "st-1-run")))
+}
+
+func (s *DataMoveSuite) TestAFollowerFollowedOnEmptiesWhatItRecordedOfADeletedSessionsMessages() {
+	s.capture("acme")
+	s.Require().NoError(s.destination.StartDataCapture(s.ctx, "acme", time.Hour, time.Second))
+	id := s.pinnedSession("acme", 0)
+	s.Require().NoError(s.source.BranchMessages.UpsertMany(s.ctx, []AgentBranchMessage{{
+		SessionID: id, OriginalMessageID: "message-1", CustomerID: "acme", SwitchID: "switch-1"}}))
+	cursor := s.move("acme", "acme")
+	s.Require().NoError(s.source.Sessions.Delete(s.ctx, "acme", id))
+
+	changes, _, err := s.source.Changes(s.ctx, "acme", cursor, 100)
+	s.Require().NoError(err)
+	s.Require().NoError(s.destination.ApplyChanges(s.ctx, "acme", changes))
+
+	s.Equal([]string{"delete false"}, slices.Compact(s.recordedHere("acme", "agent_branch_messages", "original_message_id", "message-1")))
 }
 
 func (s *DataMoveSuite) TestACopiedLogIsNumberedUnderTheLockItsAppsLogsAreNumberedUnder() {

@@ -266,6 +266,26 @@ func (r *Notices) Claim(ctx context.Context, stale time.Duration, limit int) ([]
 	return notices, nil
 }
 
+// ClaimOne refreshes claimed_at on a single unposted notice so a concurrent Sweep cannot
+// claim it and a retry after MarkPosted sees claimed=false and posts nothing twice.
+func (r *Notices) ClaimOne(ctx context.Context, notice Notice) (bool, error) {
+	if notice.OrganizationID == "" || notice.Kind == "" {
+		return false, stack.Wrap(errors.New("store: a notice is known by its organization, kind and key"))
+	}
+	res, err := r.store.global.NewUpdate().Model((*Notice)(nil)).
+		Set("claimed_at = now()").
+		Where("organization_id = ?", notice.OrganizationID).
+		Where("kind = ?", notice.Kind).
+		Where("dedupe_key = ?", notice.DedupeKey).
+		Where("posted_at IS NULL").
+		Exec(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: claim notice: %w", err))
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 // MarkPosted records that the notice was sent, so no claim takes it again.
 func (r *Notices) MarkPosted(ctx context.Context, notice Notice) error {
 	if notice.OrganizationID == "" || notice.Kind == "" {

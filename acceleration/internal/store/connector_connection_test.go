@@ -61,6 +61,8 @@ func (s *StoreSuite) TestACreatedConnectionIsPendingAtRevisionOneWithNoCredentia
 	created := s.connection("acme-app", func(connection *ConnectorConnection) {
 		connection.Inputs = map[string]string{"region": "eu"}
 		connection.Label = "Support workspace"
+		// A new connection holds no credentials, so it names no data key either.
+		connection.CredentialsDataKeyVersion = new(1)
 	})
 
 	found, err := s.store.ConnectorConnections.Get(s.ctx, "acme-app", created.ID)
@@ -78,6 +80,7 @@ func (s *StoreSuite) TestACreatedConnectionIsPendingAtRevisionOneWithNoCredentia
 	s.Equal(1, found.Revision)
 	s.Empty(found.CredentialsSealed)
 	s.Zero(found.CredentialsKEKVersion)
+	s.Nil(found.CredentialsDataKeyVersion)
 	s.Equal([]string{}, found.GrantedScopes)
 	s.True(created.CreatedAt.Equal(found.CreatedAt), "the row handed back is the row a read returns")
 	s.Nil(found.DeletedAt)
@@ -467,7 +470,8 @@ func (s *StoreSuite) TestDeletingAConnectionDropsItsCredentials() {
 	connection := s.connection("acme-app", nil)
 	// The revisioned save that writes credentials is T8's; this is the state it leaves.
 	_, err := s.store.GlobalDB().ExecContext(s.ctx,
-		"UPDATE connector_connections SET credentials_sealed = 'sealed credentials', credentials_kek_version = 1, status = ?, expires_at = now() WHERE id = ?",
+		"UPDATE connector_connections SET credentials_sealed = 'sealed credentials', credentials_kek_version = 1,"+
+			" credentials_data_key_version = 1, status = ?, expires_at = now() WHERE id = ?",
 		ConnectionConnected, connection.ID)
 	s.Require().NoError(err)
 
@@ -475,13 +479,15 @@ func (s *StoreSuite) TestDeletingAConnectionDropsItsCredentials() {
 
 	var sealed []byte
 	var version int
+	var dataKeyVersion *int
 	var status string
 	var expires *time.Time
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
-		"SELECT credentials_sealed, credentials_kek_version, status, expires_at FROM connector_connections WHERE id = ?",
-		connection.ID).Scan(&sealed, &version, &status, &expires))
+		"SELECT credentials_sealed, credentials_kek_version, credentials_data_key_version, status, expires_at FROM connector_connections WHERE id = ?",
+		connection.ID).Scan(&sealed, &version, &dataKeyVersion, &status, &expires))
 	s.Empty(sealed)
 	s.Zero(version)
+	s.Nil(dataKeyVersion)
 	s.Equal(ConnectionDisconnected, status)
 	s.Nil(expires)
 }
@@ -675,8 +681,10 @@ func (s *StoreSuite) TestDeletingAUsersConnectionsRemovesEveryOneOfThemAndNothin
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
 		"SELECT count(*) FROM connector_connections WHERE customer_id = 'acme-app' AND owner_id = 'alice'").Scan(&left))
 	s.Zero(left, "the soft deleted row, which still held the owner and account ids, is gone too")
+	_, err = s.store.ShardJobs.RunDue(s.ctx)
+	s.Require().NoError(err)
 	var invocations, attempts int
-	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
+	s.Require().NoError(s.store.ShardDB().QueryRowContext(s.ctx,
 		"SELECT count(*) FROM connector_invocations WHERE connection_id = ?", live.ID).Scan(&invocations))
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
 		"SELECT count(*) FROM connector_authorization_attempts WHERE connection_id = ?", pending.ID).Scan(&attempts))
@@ -685,6 +693,37 @@ func (s *StoreSuite) TestDeletingAUsersConnectionsRemovesEveryOneOfThemAndNothin
 	for _, kept := range []ConnectorConnection{bob, app, elsewhere} {
 		_, err := s.store.ConnectorConnections.Get(s.ctx, kept.CustomerID, kept.ID)
 		s.NoError(err, "another user's, the app's and another customer's stay")
+	}
+}
+
+func (s *ShardedStoreSuite) TestDeletingAUsersConnectionsDeletesTheirInvocationsInEveryDatabaseOnceEachShardRuns() {
+	alices := s.connection("acme-app", userOwned("alice"))
+	bobs := s.connection("acme-app", userOwned("bob"))
+	for _, connection := range []ConnectorConnection{alices, bobs} {
+		s.invocation(connection, time.Second, "")
+		s.Require().NoError(s.other.ConnectorInvocations.Insert(s.ctx, &ConnectorInvocation{CustomerID: "acme-app",
+			ConnectionID: connection.ID, ConnectorID: "acme", Tool: "search", StartedAt: s.base}))
+		s.legacyInvocation(connection, 0)
+	}
+
+	_, err := s.store.ConnectorConnections.DeleteUser(s.ctx, "acme-app", "alice")
+
+	s.Require().NoError(err)
+	left, err := s.other.ShardDB().NewSelect().Model((*ConnectorInvocation)(nil)).Where("connection_id = ?", alices.ID).Count(s.ctx)
+	s.Require().NoError(err)
+	s.Equal(1, left, "the other shard's calls are its own to delete")
+	for _, shard := range []*Store{s.store, s.other} {
+		ran, err := shard.ShardJobs.RunDue(s.ctx)
+		s.Require().NoError(err)
+		s.Equal(1, ran)
+	}
+	for _, db := range s.store.holders() {
+		alice, err := db.NewSelect().Model((*ConnectorInvocation)(nil)).Where("connection_id = ?", alices.ID).Count(s.ctx)
+		s.Require().NoError(err)
+		bob, err := db.NewSelect().Model((*ConnectorInvocation)(nil)).Where("connection_id = ?", bobs.ID).Count(s.ctx)
+		s.Require().NoError(err)
+		s.Zero(alice, "none of the deleted user's calls stays in any database")
+		s.Equal(1, bob, "another user's stay")
 	}
 }
 
@@ -1109,8 +1148,12 @@ func (s *StoreSuite) TestConnectorConnectionQueryBudgets() {
 	s.Equal(5, s.countQueries(func() {
 		s.Require().NoError(s.store.ConnectorConnections.DeleteUnbound(s.ctx, "acme-app", connections[2].ID))
 	}), "DeleteUnbound")
-	s.Equal(7, s.countQueries(func() {
+	job := 0
+	if s.store.HasShards() {
+		job = 1
+	}
+	s.Equal(7+job, s.countQueries(func() {
 		_, err := s.store.ConnectorConnections.DeleteUser(s.ctx, "acme-app", "alice")
 		s.Require().NoError(err)
-	}), "DeleteUser")
+	}), "DeleteUser, with a job for each shard to delete its invocations")
 }

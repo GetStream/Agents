@@ -20,7 +20,7 @@ func TestADeviceMayNotNameASessionsTeam(t *testing.T) {
 	failure, refused := refuseSessionRequest(context.Background(), CreateSessionRequest{Team: new("finance")})
 
 	require.True(t, refused)
-	require.Equal(t, errDeviceTeam, failure)
+	require.Equal(t, deviceRefusal("team"), failure)
 }
 
 func TestABackendNamesATeamOrTheOneItsTokenWasSignedFor(t *testing.T) {
