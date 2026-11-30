@@ -1,12 +1,9 @@
 package io.getstream.agents.androidassistant
 
 import io.getstream.agents.android.core.ShownToolCall
+import io.getstream.chat.android.ai.compose.parts.AIMessagePart
+import io.getstream.chat.android.ai.compose.parts.AIToolCallPart
 import io.getstream.chat.android.models.Message
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Tool call [id] as the newest reply the agent wrote shows it waiting for [userId], or null.
@@ -15,35 +12,28 @@ import kotlinx.serialization.json.JsonPrimitive
  * person or nobody in particular. Anybody in the channel can post a message carrying a tool
  * call step, so the name and arguments that run a tool here are read from the agent's own
  * reply, never from whichever card was tapped.
+ *
+ * The step is read the way the cards are, with Stream's own parser: Stream Chat lifts `name` out
+ * of an attachment's custom data, and reads its numbers as `Double`s, which the parser writes
+ * back as the router sent them, `5` rather than `5.0`.
  */
 internal fun shownWaiting(messages: List<Message>, id: String, agentId: String, userId: String): ShownToolCall? {
     for (message in messages.asReversed()) {
         if (agentId.isEmpty() || message.user.id != agentId) continue
-        val step = message.attachments.firstOrNull {
-            val target = it.extraData["target_user_id"] as? String
-            it.type == "ai_tool_call" && it.extraData["id"] == id &&
-                it.extraData["status"] == "awaiting_approval" &&
-                (target.isNullOrEmpty() || target == userId)
-        } ?: continue
+        val step = AIMessagePart.parts(message.attachments.map { it.type.orEmpty() to it.extraData + ("name" to it.name) })
+            .mapNotNull { it.toolCall }
+            .firstOrNull {
+                it.id == id && it.status == AIToolCallPart.Status.AwaitingApproval &&
+                    (it.targetUserId.isNullOrEmpty() || it.targetUserId == userId)
+            } ?: continue
         val runtime = message.extraData["support_runtime"] as? Map<*, *>
         return ShownToolCall(
             id = id,
-            name = step.extraData["name"] as? String ?: "",
-            arguments = step.extraData["arguments"]?.let { if (it is String) it else json(it).toString() },
+            name = step.name,
+            arguments = step.arguments,
             requestId = runtime?.get("command_id") as? String ?: "",
             turnId = runtime?.get("turn_id") as? String ?: "",
         )
     }
     return null
-}
-
-/** Plain values, as Stream Chat reads custom data, back as JSON. */
-private fun json(value: Any?): JsonElement = when (value) {
-    null -> JsonNull
-    is String -> JsonPrimitive(value)
-    is Number -> JsonPrimitive(value)
-    is Boolean -> JsonPrimitive(value)
-    is Map<*, *> -> JsonObject(value.entries.associate { (key, item) -> key.toString() to json(item) })
-    is Iterable<*> -> JsonArray(value.map(::json))
-    else -> JsonPrimitive(value.toString())
 }
