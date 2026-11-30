@@ -71,9 +71,13 @@ extension Backend {
     /// since a guest id is no proof of anything. Name and custom go along either way: a
     /// returning guest keeps their own, and a new one is given these. Whatever comes back
     /// replaces what was remembered, its next secret included.
-    func guest(_ options: GuestOptions, store: (any GuestStore)?) async throws -> Guest {
+    ///
+    /// `refused` is a token the router refused: a remembered guest holding it is renewed whatever
+    /// its expiry says, and one holding another was renewed since, so it is handed back.
+    func guest(_ options: GuestOptions, store: (any GuestStore)?, refused: String? = nil) async throws -> Guest {
         let held = options.fresh ? nil : store?.read().flatMap(remembered)
-        if let held, held.guest.expiresAt.map({ $0 > Date() }) ?? true {
+        if let held, held.guest.token != refused, held.guest.expiresAt.map({ $0 > Date() }) ?? true {
+            if let store { guests.remember(store, for: held.guest.id) }
             return held.guest
         }
 
@@ -82,9 +86,79 @@ extension Backend {
         let body = GuestUserRequest(
             custom: options.custom, id: secret == nil ? nil : held?.guest.id, name: options.name,
             refreshSecret: secret)
-        let minted = try await call { try await $0.createGuestUser(guestUserRequest: body) }
+        let minted: GuestUser
+        if let secret {
+            // A secret works once, and spending it again would be answered with somebody new, so
+            // the renewal it already went to is waited for, or handed back, instead.
+            minted = try await guests.renewing(with: secret) {
+                try await call { try await $0.createGuestUser(guestUserRequest: body) }
+            }
+        } else {
+            minted = try await call { try await $0.createGuestUser(guestUserRequest: body) }
+        }
         try store?.write(remembering(minted))
+        if let store { guests.remember(store, for: minted.id) }
         return Guest(minted)
+    }
+
+    /// What `setUser` acts as a guest with: the token they came with, and once the router refused
+    /// it, the one the store they came from is renewed to. A guest from no store keeps theirs.
+    func token(for guest: Guest) -> TokenProvider {
+        let store = guests.store(of: guest.id)
+        // The token handed out last, nil until the first is: asked again, it is the one refused.
+        let handed = AllocatedUnfairLock<String?>(nil)
+        return { [self] in
+            guard let store, let refused = handed.withLock({ $0 }) else {
+                handed.withLock { $0 = guest.token }
+                return guest.token
+            }
+            let renewed = try await self.guest(GuestOptions(), store: store, refused: refused)
+            guard renewed.id == guest.id else {
+                throw AgentsError.configuration(
+                    "guest \(guest.id) could not be renewed, so the router made another, \(renewed.id), "
+                        + "which the store now holds: pass it to setUser")
+            }
+            handed.withLock { $0 = renewed.token }
+            return renewed.token
+        }
+    }
+}
+
+/// Which store each guest this backend handed out came from, so their token can be renewed
+/// through it, and what each refresh secret was spent on.
+final class Guests: Sendable {
+    private struct State {
+        var stores: [String: any GuestStore] = [:]
+        /// By the secret spent. Kept once it succeeded: a caller that read the secret before the
+        /// store was written gets what it was spent on rather than spending it again.
+        var renewals: [String: Task<GuestUser, any Error>] = [:]
+    }
+
+    private let state = AllocatedUnfairLock(State())
+
+    func remember(_ store: any GuestStore, for id: String) {
+        state.withLock { $0.stores[id] = store }
+    }
+
+    func store(of id: String) -> (any GuestStore)? {
+        state.withLock { $0.stores[id] }
+    }
+
+    /// Spends `secret` with `renew`, unless it already went to a renewal, which is answered
+    /// instead. One that failed is forgotten, so the secret can be tried again.
+    func renewing(with secret: String, _ renew: @escaping @Sendable () async throws -> GuestUser) async throws -> GuestUser {
+        let renewal = state.withLock {
+            if let renewal = $0.renewals[secret] { return renewal }
+            let renewal = Task { try await renew() }
+            $0.renewals[secret] = renewal
+            return renewal
+        }
+        do {
+            return try await renewal.value
+        } catch {
+            state.withLock { if $0.renewals[secret] == renewal { $0.renewals[secret] = nil } }
+            throw error
+        }
     }
 }
 

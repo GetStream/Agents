@@ -139,7 +139,9 @@ public struct StreamAgents: Sendable {
         backend.setUser(user, token: token)
     }
 
-    /// Acts as this guest from here on.
+    /// Acts as this guest from here on. A guest from `guestUser(store:)` is renewed through that
+    /// store once the router refuses their token, which lasts a day, so an app left running
+    /// carries on as them.
     public func setUser(_ guest: Guest) {
         backend.setUser(guest)
     }

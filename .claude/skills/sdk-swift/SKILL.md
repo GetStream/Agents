@@ -315,7 +315,11 @@ one a `GuestStore` remembers; one whose token has expired is asked for again wit
 the `refresh_secret` the store keeps beside it, which the router answers with the same guest, a
 fresh token and the next secret. A secret works once, so whatever comes back replaces what was
 stored; one lost or spent gets a new guest. The secret stays in the store, never on `Guest`.
-`setUser(_ guest:)` acts as them, and `forgetGuest(store:)` clears the store and the user. `GuestStore` is three methods so an app
+`setUser(_ guest:)` acts as them, and `forgetGuest(store:)` clears the store and the user.
+A guest from a store is renewed through it once the router refuses their token (a day after it
+was minted): `Backend.guests` remembers each guest's store, a renewal goes anonymously, since the
+expired token proves nothing and the secret does, and one secret is spent on one renewal, which
+two at once share. A renewal answered with another guest is an error, never acted on. `GuestStore` is three methods so an app
 keeps the guest wherever it keeps things, the keychain included; `FileGuestStore(url:)` is the
 one provided, and a store holding something unreadable means a new guest, not an error.
 `GuestOptions(fresh: true)` is a "not me" button. Claiming a guest's history for an account is

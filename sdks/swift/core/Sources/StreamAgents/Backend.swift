@@ -65,6 +65,7 @@ public struct Backend: Sendable {
     public let urlSession: URLSession
 
     let identity = Identity()
+    let guests = Guests()
 
     public init(apiKey: String, url: URL = Backend.defaultURL, urlSession: URLSession = .shared) {
         self.url = url
@@ -96,9 +97,11 @@ public struct Backend: Sendable {
         setUser(user, token: { token })
     }
 
-    /// Acts as a guest from here on.
+    /// Acts as a guest from here on. A guest from `guestUser(store:)` is renewed through that
+    /// store once the router refuses their token, which expires a day after it was minted; one
+    /// from anywhere else keeps the token it came with.
     public func setUser(_ guest: Guest) {
-        setUser(User(id: guest.id, name: guest.name.isEmpty ? nil : guest.name), token: guest.token)
+        setUser(User(id: guest.id, name: guest.name.isEmpty ? nil : guest.name), token: token(for: guest))
     }
 
     /// Forgets the user, which is what signing out is.
@@ -183,9 +186,15 @@ public struct Backend: Sendable {
         return headers
     }
 
-    /// Whether this device holds the app's key and nobody to act for yet, which is how a guest
-    /// is asked for before there is one: `Stream-Auth-Type: anonymous` and no token.
-    var anonymous: Bool { customerID.isEmpty && !apiKey.isEmpty && identity.user == nil }
+    /// Whether this device holds the app's key and nobody to act for yet, or acts for a guest it
+    /// has a store for, which is how a guest is asked for: `Stream-Auth-Type: anonymous` and no
+    /// token. A guest's own token is not sent, since renewing it is what the request is for once
+    /// it has expired, and the refresh secret is the proof.
+    var anonymous: Bool {
+        guard customerID.isEmpty, !apiKey.isEmpty else { return false }
+        guard let user = identity.user else { return true }
+        return guests.store(of: user.id) != nil
+    }
 
     /// Drops the token a request carrying `refused` was refused for, so the next request asks
     /// the provider again, unless a fresher one was fetched since or one is being fetched.
