@@ -72,10 +72,11 @@ holds the app's own client, which `StreamAgents.disconnect()` never touches; it 
 `shared` built. Beside a `customerId` the key is Stream's alone and the router is reached by
 customer id.
 
-`shared`, `give`, `headers`, `requestUri`, `disconnectStream`, `anonymous` and `token` are
-`@internal`, as are the constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and
-`SearchRouter`: an app reaches them through `StreamAgents`, `useChat` and `useVideo`. `socketUri`
-stays public beside the exported `SessionSocket`, for a caller following a session itself.
+`shared`, `give`, `headers`, `requestUri`, `disconnectStream` and `anonymous` are `@internal`, as
+are the constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`: an app
+reaches them through `StreamAgents`, `useChat` and `useVideo`. The token provider is private
+(`_tokenProvider`): it is passed in as `token:` and never read back. `socketUri` stays public
+beside the exported `SessionSocket`, for a caller following a session itself.
 
 - `chat`: `agents.useChat(client)` and `session.chat()`, which answers the
   conversation's `Channel`, unwatched. A session with no conversation is a `StateError`.

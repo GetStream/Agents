@@ -57,7 +57,14 @@ final class Backend {
     TokenProvider? token,
   }) : this._(url ?? defaultUrl, customerId, apiKey, userId, token, _StreamClients());
 
-  Backend._(this.url, this.customerId, this.apiKey, this.userId, this.token, this._clients) {
+  Backend._(
+    this.url,
+    this.customerId,
+    this.apiKey,
+    this.userId,
+    this._tokenProvider,
+    this._clients,
+  ) {
     if (customerId.isEmpty && apiKey.isEmpty) {
       throw ArgumentError('a backend needs a customerId or an apiKey');
     }
@@ -96,8 +103,7 @@ final class Backend {
   /// Stream Video need it named.
   final String userId;
 
-  @internal
-  final TokenProvider? token;
+  final TokenProvider? _tokenProvider;
 
   final _StreamClients _clients;
 
@@ -112,12 +118,12 @@ final class Backend {
   /// Whether this holds the app's key and no token yet, which is how a guest is asked for
   /// before there is one: `Stream-Auth-Type: anonymous` and no token.
   @internal
-  bool get anonymous => !_byCustomer && token == null;
+  bool get anonymous => !_byCustomer && _tokenProvider == null;
 
   /// The same router, asked by somebody else. Shares this one's Stream clients, which are
   /// kept per user.
   Backend withUser(String userId, {TokenProvider? token}) {
-    final next = Backend._(url, customerId, apiKey, userId, token ?? this.token, _clients);
+    final next = Backend._(url, customerId, apiKey, userId, token ?? _tokenProvider, _clients);
     if (token == null && userId == this.userId) {
       next
         .._pendingToken = _pendingToken
@@ -290,7 +296,7 @@ final class Backend {
     if (_pendingToken case final pending?) {
       return pending;
     }
-    final provider = token;
+    final provider = _tokenProvider;
     if (provider == null) {
       throw ArgumentError(
         'an apiKey needs a token to go with it: pass token, or use withUser or withGuest',
@@ -316,7 +322,7 @@ final class Backend {
 
   bool _expireToken(Map<String, String> refused) {
     final authorization = refused['Authorization'];
-    if (_byCustomer || token == null || authorization == null) {
+    if (_byCustomer || _tokenProvider == null || authorization == null) {
       return false;
     }
     // One fetched since, or still being fetched, is kept: it is what the refused request is
@@ -335,7 +341,7 @@ final class Backend {
     if (userId.isEmpty) {
       throw ArgumentError('Stream Chat and Video need to know who is connecting: pass userId');
     }
-    if (token == null) {
+    if (_tokenProvider == null) {
       throw ArgumentError('Stream Chat and Video need the user\'s token: pass token');
     }
   }
