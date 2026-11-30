@@ -154,8 +154,8 @@ final class VoiceSession {
       return;
     }
     if (state.isEnded) {
-      // Not a silent no-op: a screen that left when it went away and joins again when it comes
-      // back would otherwise show nothing happening, and never why.
+      // Not a silent no-op: an app that joins a voice session it already left would otherwise
+      // see nothing happen, and never why.
       _state.value = state._with(
         failure: StateError(
           'this voice session has left its call; start or attach a voice session again',
