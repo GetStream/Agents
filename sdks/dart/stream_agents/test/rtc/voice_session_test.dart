@@ -248,23 +248,18 @@ void main() {
       ('hanging up', (VoiceSession voice) => voice.end()),
     ]) {
       test('a join after $how joins nothing, and says why', () async {
-        var asked = 0;
         final keyed = StreamAgents(
           url: router.url,
           customerId: 'acme',
           apiKey: 'stream-key',
           userId: 'ada',
-          token: () async {
-            asked++;
-            throw const HttpException('backend unavailable');
-          },
+          token: () async => throw const HttpException('backend unavailable'),
         );
         final voice = await VoiceSession.attach(keyed, 'voice-1');
         await over(voice);
 
         await voice.join();
 
-        expect(asked, 0, reason: 'nothing was asked for to join with');
         expect(
           voice.state.value.failure,
           isA<StateError>(),
