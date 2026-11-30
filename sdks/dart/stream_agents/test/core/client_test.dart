@@ -242,6 +242,59 @@ void main() {
       expect(router.last('GET /v1/agents/sessions/s1').header('Authorization'), 'Bearer token-2');
     });
 
+    test('a request refused after setUser named another user is not sent again as them', () async {
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => 'token-for-ada');
+      addTearDown(keyed.close);
+      final refused = Completer<void>();
+      router
+        ..hold('POST /v1/agents/sessions', refused.future)
+        ..answerInTurn('POST /v1/agents/sessions', [
+          Answer(401, errorJson('authentication', 'token_expired', 'expired')),
+          Answer(201, sessionJson()),
+        ]);
+
+      // Ada's conversation is on its way when the app signs Bob in.
+      final opening = keyed.sessions.create(
+        const SessionOptions(title: "Ada's notes", watch: false),
+      );
+      await until(() => router.arrived.isNotEmpty);
+      keyed.setUser(const StreamUser(id: 'bob'), token: () async => 'token-for-bob');
+      refused.complete();
+
+      await expectLater(
+        opening,
+        throwsA(isA<RouterException>().having((e) => e.status, 'status', 401)),
+      );
+      expect(router.arrived.map((request) => request.header('Authorization')), [
+        'Bearer token-for-ada',
+      ]);
+    });
+
+    test(
+      'a request refused after setUser named the same user again goes with their new token',
+      () async {
+        final keyed = StreamAgents(url: router.url, apiKey: 'key')
+          ..setUser(const StreamUser(id: 'ada'), token: () async => 'token-1');
+        addTearDown(keyed.close);
+        final refused = Completer<void>();
+        router
+          ..hold('GET /v1/agents/sessions/s1', refused.future)
+          ..answerInTurn('GET /v1/agents/sessions/s1', [
+            Answer(401, errorJson('authentication', 'token_expired', 'expired')),
+            Answer(200, sessionJson()),
+          ]);
+
+        final reading = keyed.sessions.get('s1');
+        await until(() => router.arrived.isNotEmpty);
+        keyed.setUser(const StreamUser(id: 'ada'), token: () async => 'token-2');
+        refused.complete();
+        await reading;
+
+        expect(router.last('GET /v1/agents/sessions/s1').header('Authorization'), 'Bearer token-2');
+      },
+    );
+
     test('requests refused together fetch one new token between them', () async {
       var asked = 0;
       final fetching = Completer<void>();
@@ -257,10 +310,10 @@ void main() {
       final first = await backend.headers();
 
       // The second refusal of token-1 arrives while the first one's new token is on its way.
-      expect(expireBackendToken(backend, first), isTrue);
+      expect(expireBackendToken(backend, first, sentFor: 'ada'), isTrue);
       final retried = backend.headers();
       await until(() => asked == 2);
-      expect(expireBackendToken(backend, first), isTrue);
+      expect(expireBackendToken(backend, first, sentFor: 'ada'), isTrue);
       fetching.complete();
       final retry = await retried;
       final again = await backend.headers();

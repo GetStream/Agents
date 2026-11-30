@@ -388,9 +388,11 @@ final class Backend {
     }
   }
 
-  bool _expireToken(Map<String, String> refused) {
+  bool _expireToken(Map<String, String> refused, {required String? sentFor}) {
     final authorization = refused['Authorization'];
-    if (_byCustomer || _identity == null || authorization == null) {
+    // A request written for somebody signed out or replaced since is not theirs to send again
+    // as whoever is set now. The same user set again is still them, with a new token.
+    if (_byCustomer || _identity?.user.id != sentFor || authorization == null) {
       return false;
     }
     // One fetched since, or still being fetched, is kept: it is what the refused request is
@@ -512,11 +514,13 @@ final class _Built {
 }
 
 /// Drops the held token if it is the one a request sent with [refused] headers was refused
-/// for, so the next request asks the provider again. A token fetched since, or still being
-/// fetched, is kept. Returns false, so the 401 is final, when requests go by customer id, when
-/// there is no token provider, or when the refused request carried no `Authorization`.
-bool expireBackendToken(Backend backend, Map<String, String> refused) =>
-    backend._expireToken(refused);
+/// for, so the next request asks the provider again.
+///
+/// A token fetched since, or still being fetched, is kept. Returns false, so the 401 is final,
+/// when requests go by customer id, when the user is no longer the one the request was
+/// [sentFor], or when the refused request carried no `Authorization`.
+bool expireBackendToken(Backend backend, Map<String, String> refused, {required String? sentFor}) =>
+    backend._expireToken(refused, sentFor: sentFor);
 
 /// A token about to expire is as good as expired by the time it reaches the router.
 const _leeway = Duration(minutes: 1);
