@@ -8,7 +8,7 @@ import {
   type SupportBranch,
 } from "./branches.js";
 import type { Schemas } from "./client.js";
-import { RouterError } from "./errors.js";
+import { RouterError, StreamAgentsError } from "./errors.js";
 import { messageField } from "./message-field.js";
 import type { ImageSource, UIAction } from "./responses.js";
 import type { Session } from "./session.js";
@@ -71,7 +71,7 @@ export interface AgentTransport<Message> {
  * Why a regenerate, an edit, a question or a ‹ i/n › switch couldn't go through, in words to
  * show the person. `cause` is the router's error, when it was one.
  */
-export class AgentBranchError extends Error {
+export class AgentBranchError extends StreamAgentsError {
   /**
    * The router's code, or one of the transport's own: `not_branchable` for a message without a
    * place among alternatives, one from before branches, one typed during a call, or one somebody

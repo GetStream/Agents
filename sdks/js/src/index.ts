@@ -28,6 +28,7 @@ export {
   type StreamUser,
   type TokenSource,
   type UserTokenOptions,
+  type VerifiedToken,
   type HeaderWebSocketConstructor,
   type WebSocketConstructor,
   type WebSocketInit,
@@ -120,10 +121,12 @@ export {
 
 export {
   ConfigurationError,
+  EventsOverrunError,
   HostingRefusedError,
   NoCallError,
   RouterError,
   SocketClosedError,
+  StreamAgentsError,
   UnnamedTurnError,
   type RouterErrorType,
 } from "./errors.js";

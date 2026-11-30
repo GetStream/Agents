@@ -1,3 +1,4 @@
+import { reportListenerError } from "./errors.js";
 import { text, type Frame } from "./socket.js";
 
 /**
@@ -117,9 +118,7 @@ export class ConversationState {
       } catch (cause) {
         // The session's socket is read on this call, and one listener's mistake must not
         // stop it. Reported the way a DOM event listener's is, without the others missing out.
-        queueMicrotask(() => {
-          throw cause;
-        });
+        reportListenerError(cause);
       }
     }
   }

@@ -18,6 +18,7 @@ import {
   Tools,
   UnnamedTurnError,
 } from "../src/index.js";
+import { guestStorageKey } from "../src/guests.js";
 import { inPage, offPage } from "./device.js";
 import { TestRouter, type Connection } from "./router.js";
 
@@ -1456,8 +1457,13 @@ describe("guest users", () => {
     assert.deepEqual(router.last.body, { guest_id: "guest-1", user_id: "jlahey" });
   });
 
-  it("keeps the guest under one key, so two tabs are one visitor", () => {
-    assert.equal(GUEST_STORAGE_KEY, "stream-vision-agents-guest");
+  it("keeps one guest per app, so two tabs are one visitor and two apps on one site are two", () => {
+    const same = new Client({ url: router.url, customerId: "local" });
+    const other = new Client({ url: router.url, customerId: "another" });
+
+    assert.equal(guestStorageKey(api), guestStorageKey(same));
+    assert.notEqual(guestStorageKey(api), guestStorageKey(other));
+    assert.match(guestStorageKey(api), new RegExp(`^${GUEST_STORAGE_KEY}\\.[0-9a-f]{8}$`));
   });
 
   describe("in a browser", () => {
@@ -1535,7 +1541,7 @@ describe("guest users", () => {
 
       await api.guestUser();
 
-      assert.deepEqual(JSON.parse(items.get(GUEST_STORAGE_KEY) ?? "{}"), minted);
+      assert.deepEqual(JSON.parse(items.get(guestStorageKey(api)) ?? "{}"), minted);
       assert.deepEqual(written, []);
     });
 
@@ -1547,8 +1553,58 @@ describe("guest users", () => {
 
       assert.equal(guest.id, "guest-1", "the same guest, with the same history");
       assert.equal(router.received.length, 0);
-      assert.ok(items.get(GUEST_STORAGE_KEY));
+      assert.ok(items.get(guestStorageKey(api)));
+      assert.equal(items.get(GUEST_STORAGE_KEY), undefined);
       assert.equal(jar(), "");
+    });
+
+    it("takes over the guest an earlier version kept for the whole site, as this app's", async () => {
+      const { items } = page({ https: true });
+      items.set(GUEST_STORAGE_KEY, JSON.stringify(minted));
+
+      const guest = await api.guestUser();
+
+      assert.equal(guest.id, "guest-1", "the same guest, with the same history");
+      assert.equal(router.received.length, 0);
+      assert.deepEqual(JSON.parse(items.get(guestStorageKey(api)) ?? "{}"), minted);
+      assert.equal(items.get(GUEST_STORAGE_KEY), undefined, "no longer there for another app to take");
+    });
+
+    it("keeps a guest each for two apps served from one site", async () => {
+      const { items } = page({ https: true });
+      const other = new Client({ url: router.url, customerId: "another" });
+      router.serve("POST", "/v1/agents/guests", { status: 201, body: minted });
+      await api.guestUser();
+      router.serve("POST", "/v1/agents/guests", { status: 201, body: { id: "guest-2", token: "t2" } });
+
+      const theirs = await other.guestUser();
+
+      assert.equal(theirs.id, "guest-2", "not the first app's guest, which its router would not know");
+      assert.equal(JSON.parse(items.get(guestStorageKey(api)) ?? "{}").id, "guest-1");
+      other.forgetGuest();
+      assert.ok(items.get(guestStorageKey(api)), "signing out of one app leaves the other's guest");
+    });
+
+    // Web Locks is what tabs share; a runtime without it has no second tab to share with.
+    const locks = Boolean((globalThis as { navigator?: { locks?: unknown } }).navigator?.locks);
+    it("renews a guest once when two tabs find it expired at once, so neither spends a spent secret", { skip: !locks }, async () => {
+      const { items } = page({ https: true });
+      const expired = { ...minted, expires_at: "2000-01-01T00:00:00Z" };
+      items.set(guestStorageKey(api), JSON.stringify(expired));
+      const renewed = { id: "guest-1", token: "fresh-token", refresh_secret: "renew-twice", expires_at: "2999-01-01T00:00:00Z" };
+      router.serve("POST", "/v1/agents/guests", { status: 201, body: renewed });
+      // Two tabs: one storage, but a store object and a page's memory each.
+      const tab = (): GuestStore => ({
+        read: () => items.get(guestStorageKey(api)),
+        write: (value) => void items.set(guestStorageKey(api), value),
+        clear: () => void items.delete(guestStorageKey(api)),
+      });
+
+      const [first, second] = await Promise.all([api.guestUser({}, tab()), api.guestUser({}, tab())]);
+
+      assert.equal(router.received.length, 1, "the second tab took the guest the first renewed");
+      assert.deepEqual(first, renewed);
+      assert.deepEqual(second, renewed);
     });
 
     it("clears another visitor's guest from an old cookie when minting a fresh one", async () => {
@@ -1598,7 +1654,7 @@ describe("guest users", () => {
       await api.guestUser();
 
       assert.equal(written.length, 1, "the guest was remembered in the cookie");
-      assert.match(written[0] ?? "", new RegExp(`^${GUEST_STORAGE_KEY}=[^;]*guest-token`));
+      assert.match(written[0] ?? "", new RegExp(`^${GUEST_STORAGE_KEY}\\.[0-9a-f]{8}=[^;]*guest-token`));
       assert.doesNotMatch(written[0] ?? "", /Secure/);
     });
 

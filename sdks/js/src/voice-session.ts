@@ -1,6 +1,6 @@
 import type { Call, StreamVideoClient, StreamVideoParticipant } from "@stream-io/video-client";
 
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError, reportListenerError } from "./errors.js";
 import { CameraFrames } from "./frames.js";
 import type { Client } from "./client.js";
 import type { AgentHandle } from "./handle.js";
@@ -139,7 +139,7 @@ export class VoiceSession {
     const created = await client.get("/v1/agents/sessions/{id}", { path: { id: sessionId } });
     const session = await Session.watching(client, created);
     if (!session.voice.started) {
-      await session.stopWatching();
+      await session.detach();
       throw new ConfigurationError(
         "this conversation is held in writing, so there is no call to join: start voice with " +
           "session.voice.start() first",
@@ -439,7 +439,7 @@ export class VoiceSession {
       if (then === "close") {
         await this.session.close();
       } else if (then === "stop-watching") {
-        await this.session.stopWatching();
+        await this.session.detach();
       }
     }
   }
@@ -513,9 +513,7 @@ export class VoiceSession {
         listener();
       } catch (cause) {
         // A call's state is read on this call, and one listener's mistake must not stop it.
-        queueMicrotask(() => {
-          throw cause;
-        });
+        reportListenerError(cause);
       }
     }
   }

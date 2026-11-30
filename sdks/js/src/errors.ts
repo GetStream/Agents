@@ -6,8 +6,23 @@ import type { components } from "./generated/api.js";
  */
 export type RouterErrorType = components["schemas"]["ErrorType"] | (string & {});
 
+/**
+ * What every error this package throws extends, so one `catch` can tell the SDK's failures
+ * from anything else, and ask whether trying again could work.
+ */
+export class StreamAgentsError extends Error {
+  /**
+   * Whether the same call could work if it were made again, as it is: a request that got no
+   * answer or met a failure of the router's own, or a socket that dropped. One the caller has
+   * to change first, such as a refused or invalid request, is not.
+   */
+  get retryable(): boolean {
+    return false;
+  }
+}
+
 /** What the router said went wrong. */
-export class RouterError extends Error {
+export class RouterError extends StreamAgentsError {
   /** The HTTP status, or 0 when the request never got an answer. */
   readonly status: number;
   /** The method and path that was asked for, for a log line that says which call failed. */
@@ -49,13 +64,42 @@ export class RouterError extends Error {
     this.docUrl = detail.docUrl;
     this.requestId = detail.requestId;
   }
+
+  /** A request that got no answer, timed out, was told to slow down, or met a router failure. */
+  override get retryable(): boolean {
+    return this.status === 0 || this.status === 408 || this.status === 429 || this.status >= 500;
+  }
 }
 
 /** A socket that is no longer open was written to. */
-export class SocketClosedError extends Error {
+export class SocketClosedError extends StreamAgentsError {
   constructor(message = "the socket is not open") {
     super(message);
     this.name = "SocketClosedError";
+  }
+
+  /** A socket that dropped can be opened again. */
+  override get retryable(): boolean {
+    return true;
+  }
+}
+
+/**
+ * A reader of `session.events()` fell so far behind that events it had not read were dropped.
+ *
+ * Thrown by the loop rather than ending it, because a loop that simply ended would look like
+ * the conversation ending while it goes on. Turns and tool calls are never among what is lost:
+ * the session answers those itself, and its stores (`session.conversation`, `session.state`)
+ * hold what it said. Read those, or start reading `events()` again from now.
+ */
+export class EventsOverrunError extends StreamAgentsError {
+  /** How many events the reader was behind when its loop was ended. */
+  readonly behind: number;
+
+  constructor(behind: number) {
+    super(`a reader of events() fell ${behind} events behind, so the oldest it had not read were dropped`);
+    this.name = "EventsOverrunError";
+    this.behind = behind;
   }
 }
 
@@ -66,7 +110,7 @@ export class SocketClosedError extends Error {
  * and decisions are its newest call's. A session held only in writing, an incognito one, or
  * one the router does not know has none.
  */
-export class NoCallError extends Error {
+export class NoCallError extends StreamAgentsError {
   /** The session that has no call. */
   readonly sessionId: string;
 
@@ -83,7 +127,7 @@ export class NoCallError extends Error {
  * Kept apart from RouterError because no request failed: the socket is fine, and asking
  * again would only be told the same thing.
  */
-export class HostingRefusedError extends Error {
+export class HostingRefusedError extends StreamAgentsError {
   /** Why the router said no. */
   readonly reason: string;
 
@@ -104,7 +148,7 @@ export class HostingRefusedError extends Error {
  * `session.events()` alone, and the other two record theirs, which `session.responses.items`
  * reads.
  */
-export class UnnamedTurnError extends Error {
+export class UnnamedTurnError extends StreamAgentsError {
   constructor() {
     super(
       "the turn has no id, so it has no items of its own to read: the router names no turn for an " +
@@ -117,12 +161,13 @@ export class UnnamedTurnError extends Error {
 }
 
 /**
- * The SDK was configured in a way that cannot work.
- *
- * Kept apart from RouterError because nothing was sent: there is no status, and the fix is
- * here rather than at the other end.
+ * The SDK was asked for something that cannot work as asked: it was configured in a way that
+ * cannot work, a call was made with something missing or refused before it was sent, or what
+ * the router answered shows the call cannot be made, such as an agent config by a name nothing
+ * is stored under. Kept apart from `RouterError` because the fix is in the call, not at the
+ * other end, and making it again as it is would fail the same way.
  */
-export class ConfigurationError extends Error {
+export class ConfigurationError extends StreamAgentsError {
   constructor(message: string) {
     super(message);
     this.name = "ConfigurationError";
@@ -199,4 +244,20 @@ export function clipped(text: string): string {
   const high = text.charCodeAt(MAX_MESSAGE_CHARS - 1);
   const end = high >= 0xd800 && high <= 0xdbff ? MAX_MESSAGE_CHARS - 1 : MAX_MESSAGE_CHARS;
   return `${text.slice(0, end)}…`;
+}
+
+/**
+ * Reports what a listener or handler threw, without stopping the read it was called from or the
+ * listeners after it: the way a browser reports a DOM event listener's error, through
+ * `reportError`, where there is one. Where there is none, as in Node, it is written to the
+ * console rather than thrown again, since a throw from nowhere would end a worker process over
+ * one page's mistake.
+ */
+export function reportListenerError(cause: unknown): void {
+  const report = (globalThis as { reportError?: (error: unknown) => void }).reportError;
+  if (typeof report === "function") {
+    report(cause);
+    return;
+  }
+  console.error(cause);
 }

@@ -477,7 +477,6 @@ describe("AgentChat fast-lane LiveUI overlay over real WebSocket", () => {
 
     disconnect();
     await chat.close();
-    await opened.close();
   });
 });
 

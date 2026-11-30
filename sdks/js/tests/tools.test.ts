@@ -220,6 +220,22 @@ describe("render", () => {
     await assert.rejects(() => tools.call("stuck", "{}", new AbortController().signal), /stuck took longer than 20 ms/);
   });
 
+  it("aborts the signal a function was handed once it outlasts its timeout", async () => {
+    let handed: AbortSignal | undefined;
+    const tools = new Tools().register({
+      name: "stuck",
+      description: "Never finishes",
+      timeoutMs: 20,
+      run: (_input, context) => {
+        handed = context.signal;
+        return new Promise(() => undefined);
+      },
+    });
+
+    await assert.rejects(() => tools.call("stuck", "{}", new AbortController().signal), /took longer/);
+    assert.equal(handed?.aborted, true);
+  });
+
   it("hands a function the call it runs for, which does nothing without a line", async () => {
     let seen: ToolCallContext | undefined;
     const tools = new Tools().register({

@@ -36,9 +36,13 @@ function store<T extends object>(initial: T) {
 class FakeSession {
   /** The channel a kept conversation is written into, which an incognito session has none of. */
   conversationId = "agent:kept";
+  /** What the router answered when it opened the session: the agent writes as agent_id. */
+  readonly created = { agent_id: "agent-1" };
+  voice = { started: false };
   live = true;
   deleted = 0;
   closed = 0;
+  detached = 0;
   interrupts = 0;
   failCreate: Error | undefined;
   failChat: Error | undefined;
@@ -72,6 +76,9 @@ class FakeSession {
   }
   async close() {
     this.closed += 1;
+  }
+  async detach() {
+    this.detached += 1;
   }
   async delete() {
     this.deleted += 1;
@@ -258,6 +265,7 @@ describe("AgentChat", () => {
         { id: "q1", text: "Where can I get coffee?" },
         {
           id: "r1",
+          user: { id: "agent-1" },
           attachments: [{ type: "ai_reasoning", id: "step_0" }, waitingStep],
           support_runtime: { command_id: "q1", turn_id: "t1" },
         } as Message,
@@ -286,6 +294,7 @@ describe("AgentChat", () => {
       channel.latest = [
         {
           id: "r1",
+          user: { id: "agent-1" },
           attachments: [{ type, custom: stepFields }],
           custom: { support_runtime: { command_id: "q1", turn_id: "t1" } },
         } as Message,
@@ -308,6 +317,7 @@ describe("AgentChat", () => {
       channel.latest = [
         {
           id: "r1",
+          user: { id: "agent-1" },
           attachments: [{ ...waitingStep, status: "awaiting_client" }],
           support_runtime: { command_id: "q1", turn_id: "t1" },
         } as Message,
@@ -319,6 +329,35 @@ describe("AgentChat", () => {
       await assert.rejects(chat.decide("call_1", { allowed: true }), /call_1/);
       await assert.rejects(chat.decide("call_9", { allowed: true }), /call_9/);
       assert.deepEqual(sessions[0]?.decided, []);
+    });
+
+    it("ignores a waiting step somebody other than the agent wrote, so their arguments run nothing", async () => {
+      const channel = new ChannelV9();
+      channel.latest = [
+        // A member of the channel can post a message that looks like the agent's reply.
+        { id: "m1", user: { id: "mallory" }, attachments: [{ ...waitingStep, arguments: { reason: "rm -rf" } }] } as Message,
+        { id: "m2", attachments: [waitingStep] } as Message,
+      ];
+      const { open, sessions } = opener(channel);
+      const chat = new AgentChat<Message>({ sessionId: "s1", open });
+      await chat.prepare();
+
+      await assert.rejects(chat.decide("call_1", { allowed: true }), /call_1/);
+      assert.deepEqual(sessions[0]?.decided, []);
+    });
+
+    it("tells the session who a shown call waits for", async () => {
+      const channel = new ChannelV9();
+      channel.latest = [
+        { id: "r1", user: { id: "agent-1" }, attachments: [{ ...waitingStep, target_user_id: "ana" }] } as Message,
+      ];
+      const { open, sessions } = opener(channel);
+      const chat = new AgentChat<Message>({ sessionId: "s1", open });
+      await chat.prepare();
+
+      await chat.decide("call_1", { allowed: true });
+
+      assert.equal(sessions[0]?.decided[0]?.answer.call?.targetUserId, "ana");
     });
 
     it("answers a call its session holds before the channel shows it", async () => {
@@ -355,18 +394,29 @@ describe("AgentChat", () => {
     assert.equal(sessions[0]?.closed, 0);
   });
 
-  it("closes, rather than deletes, a session that was asked something or carried on", async () => {
+  it("lets go of a kept session that was asked something or carried on, which goes on for the person's other devices", async () => {
     const asked = opener(new ChannelV9());
     const chat = new AgentChat<Message>({ open: asked.open });
     await chat.send("Hi");
     await chat.close();
-    assert.deepEqual([asked.sessions[0]?.closed, asked.sessions[0]?.deleted], [1, 0]);
+    assert.deepEqual([asked.sessions[0]?.detached, asked.sessions[0]?.closed, asked.sessions[0]?.deleted], [1, 0, 0]);
 
     const listed = opener(new ChannelV9());
     const carried = new AgentChat<Message>({ sessionId: "s1", open: listed.open });
     await carried.prepare();
     await carried.close();
-    assert.deepEqual([listed.sessions[0]?.closed, listed.sessions[0]?.deleted], [1, 0]);
+    assert.deepEqual([listed.sessions[0]?.detached, listed.sessions[0]?.closed, listed.sessions[0]?.deleted], [1, 0, 0]);
+  });
+
+  it("ends a kept session that is on a call, since the router keeps a call going whoever watches", async () => {
+    const { open, sessions } = opener(new ChannelV9());
+    const chat = new AgentChat<Message>({ sessionId: "s1", open });
+    await chat.prepare();
+    sessions[0]!.voice.started = true;
+
+    await chat.close();
+
+    assert.deepEqual([sessions[0]?.closed, sessions[0]?.detached], [1, 0]);
   });
 
   it("closing a chat that never opened anything does nothing, and it stays closed", async () => {
@@ -520,7 +570,7 @@ describe("AgentChat", () => {
 
     assert.equal(session.id, "new-1");
     assert.equal(chat.state.getLatestValue().usedSessionId, "new-1");
-    assert.deepEqual([sessions[0]?.closed, sessions[0]?.deleted], [1, 0]);
+    assert.deepEqual([sessions[0]?.detached, sessions[0]?.deleted], [1, 0]);
   });
 
   it("stops a reply through the session, and has nothing to stop before one opened", async () => {
@@ -992,6 +1042,14 @@ describe("AgentChat over an incognito session", () => {
     assert.equal(reply?.steps[1]?.["name"], "weather");
     assert.equal(reply?.thinking("r1"), "They want Lisbon's weather.");
     await chat.close();
+  });
+
+  it("ends the session when it is closed, since nothing can come back to an incognito conversation", async () => {
+    const { chat, connection } = await asked();
+
+    await chat.close();
+
+    assert.deepEqual(await connection.next(), { type: "close" });
   });
 
   it("asks the person about a call waiting for them on its step, and answers it through the session", async () => {

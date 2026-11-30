@@ -23,6 +23,8 @@ export {
   AGENT_CHAT_PAGE_SIZE,
   AgentChat,
   AgentChatStore,
+  ConversationClosedError,
+  ToolCallNotShownError,
   type AgentActivity,
   type AgentChatMessage,
   type AgentChatOptions,

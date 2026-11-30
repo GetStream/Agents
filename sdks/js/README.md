@@ -75,7 +75,13 @@ a credential decide, because a Stream key and secret are in the environment for 
 reasons that have nothing to do with this router.
 
 A page that signs somebody out calls `api.clearUser()`, and a guest from `api.guestUser()` is
-acted as with `api.setUser(guest)`, which takes the token it was minted with.
+acted as with `api.setUser(guest)`, which takes the token it was minted with. A page remembers
+its guest in localStorage, one per app (router, key and customer), so two apps served from one
+site are two guests, and its tabs renew it once between them rather than each spending its
+refresh secret. Before claiming a guest for the account that signed in, a backend checks the
+token the page sent: `await api.verifyUserToken(token)` is its claims, `user_id` among them,
+when this app signed it and it has not expired, and undefined otherwise. A guest id on its own
+proves nothing.
 
 A secret belongs on a server. A browser holding one could rewrite every agent in the app,
 which is why the browser passes a token instead — and why the operations that configure an
@@ -93,8 +99,9 @@ run = await api.simulations.runs.get(run.id);
 await api.memories.truncate("user-123");
 ```
 
-A failure raises `RouterError`, carrying the status, the operation and what the router said
-went wrong. Branch on `code` (`not_configured`, `validation_failed`, ...) or `type`, not on the
+Every error the package throws extends `StreamAgentsError`, whose `retryable` says whether
+the same call could work if made again as it is. A failure raises `RouterError`, carrying the
+status, the operation and what the router said went wrong. Branch on `code` (`not_configured`, `validation_failed`, ...) or `type`, not on the
 message, and expect codes you do not know; quote `requestId` to support, since a 500 says only
 "something went wrong".
 
@@ -286,8 +293,12 @@ keep what it learns in this one, with `filter` and `app_id` to narrow it. From a
 remembered for the user `setUser` named, whatever `user_id` it was handed, since a device may
 only name its own; a backend names whichever of its users it means, or the one it acts for.
 
-`session.close()` stops a conversation and keeps everything it recorded and remembered, so
-a conversation in writing is usually left running. `session.delete()`, or
+`session.close()` ends a conversation for everyone watching it, other pages and devices
+included, and keeps everything it recorded and remembered. `session.detach()` lets go of it
+without ending it, which is what a page leaving a conversation does: it goes on for whoever
+else is in it, and one kept in Stream Chat that nobody watches is ended by the router a few
+minutes later (a call, though, is kept going while voice is on), still keeping what it recorded, so a conversation in writing is usually let go
+of rather than closed. `session.delete()`, or
 `sessions.delete(id)` without a handle, deletes it with its turns and what it taught
 memory. A conversation this process is not holding is renamed with `sessions.update(id, …)`,
 put on its call and taken off with `sessions.startVoice(id)` and `sessions.stopVoice(id)`,
@@ -334,6 +345,11 @@ for await (const event of session.events()) {
   console.log(event.kind, event.text);
 }
 ```
+
+A loop that falls 256 events behind throws an `EventsOverrunError` once it has read what it
+holds, rather than going on with a hole or ending as though the conversation had. The session
+answers its tool calls whether anybody reads or not, and `session.conversation` still holds
+what was said.
 
 `join` opens a session with voice on, and the backend joins the session's own call,
 `agent:<session id>`. `chat` holds the same conversation in writing instead — the same
@@ -400,7 +416,11 @@ agent.tools.register<{ flight_id: string }>({
   timeoutMs: 20_000,
   run: async ({ flight_id }, toolCallContext) => {
     await toolCallContext.disallowInterruptions();
-    return bookings.book(flight_id, { user: toolCallContext.user.id, key: toolCallContext.id });
+    return bookings.book(flight_id, {
+      user: toolCallContext.user.id,
+      key: `${toolCallContext.sessionId}/${toolCallContext.id}`,
+      signal: toolCallContext.signal,
+    });
   },
 });
 ```
@@ -421,12 +441,17 @@ agent.tools.register<{ flight_id: string }>({
   `toolCallContext.approved` set. A `{name}` that is not in `parameters` is refused when the
   tool is registered.
 
-`toolCallContext` is the call being answered: its `id`, which a call sent again keeps, so it is
-the key to make a side effect happen once; `sessionId`, `turnId`, the `user` whose turn asked,
-and the `conversation`. A call cancelled, as when the caller talks over the agent, fails at once
-and its result is no longer waited on. `update(text)` says how the call is going: a voice agent
-tells the caller in its own words once nobody is talking. `say(text)` has it say `text` as
-written, which a speech-to-speech model may paraphrase. `disallowInterruptions()` keeps the call
+`toolCallContext` is the call being answered: its `id`, `sessionId`, `turnId`, the `user` whose
+turn asked, and the `conversation`. A call the router sends again keeps its `id`, but the id is
+the model's, unique only within a session, and a turn written again calls with new ones: make a
+side effect happen once with `sessionId` and `id` together. `user.id` and `conversation.custom`
+are what the router was told, not proof: a device with an anonymous token names its own user,
+and whoever created the session wrote its custom, so check anything a call authorizes against
+your own records. A call cancelled, as when the caller talks over the agent, fails at once and
+its result is no longer waited on; `signal` aborts then, and when the call times out or its
+session ends, so pass it to whatever the tool waits on. `update(text)` says how the call is
+going: a voice agent tells the caller in its own words once nobody is talking.
+`disallowInterruptions()` keeps the call
 going from then on, for a write that must not stop halfway, and rejects with a
 `CallNotHeldError` when the call had already been stopped, so the write never starts. A call the router addresses to another
 watcher of the session (`run: false`) is left for whoever runs it.
@@ -549,7 +574,10 @@ them. A worker that also answers calls or messages hosts them with `dispatch.hos
 before `run`.
 
 Tool names must be unique across the clients hosted by one worker. `stop` also cancels a
-socket upgrade still in progress; work already running is drained.
+socket upgrade still in progress; work already running is drained. A hosted call still running
+keeps the connection open until it has answered, or for `stop({ graceMs })` (10 seconds), since
+its result can only reach the model over it; until then the worker serves as before, and what
+is left after is cancelled. Aborting the `signal` given to `run` stops at once.
 
 Server side only. A worker is offered other people's callers, so anything that can open
 that socket could answer for the whole app.
@@ -786,7 +814,11 @@ A version brought back is sent again as new messages, with new ids, and memories
 version the person left are kept: the rest of what to tell the person is under "Regenerate and
 edit".
 
-Make one per conversation and close it when the person leaves it. In React, make the chat and
+Make one per conversation and close it when the person leaves it. `chat.close()` deletes a new
+conversation nothing was asked in, so it is not listed; lets go of one kept in Stream Chat
+(`session.detach()`), so it goes on for the person's other pages and devices until the router
+ends it a few minutes after nobody watches; and ends an incognito one, which nothing can come
+back to, and one on a call, which the router keeps going while voice is on. In React, make the chat and
 the controller in an effect and let them go in its cleanup, so StrictMode's second mount makes
 fresh ones rather than reusing closed ones:
 

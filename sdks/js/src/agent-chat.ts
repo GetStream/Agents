@@ -1,5 +1,5 @@
 import type { Turn } from "./conversation.js";
-import { RouterError } from "./errors.js";
+import { RouterError, StreamAgentsError } from "./errors.js";
 import { LiveUI } from "./live-ui.js";
 import { LiveReasoning } from "./reasoning.js";
 import type { CreateResponseOptions, ImageSource, UIAction } from "./responses.js";
@@ -232,7 +232,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
    */
   session(): Promise<Session> {
     if (this.closed) {
-      return Promise.reject(new Error("The conversation was closed"));
+      return Promise.reject(new ConversationClosedError());
     }
     if (this.dropped()) {
       this.opening = undefined;
@@ -333,14 +333,16 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
   /**
    * Answers a tool call the conversation shows waiting for the person, such as an approval card's
    * Allow or Not now. The call is read from the loaded messages, so one asked before the session
-   * was opened here, after a restart or on another device, is answered too. Rejects when neither
-   * the session nor a loaded message has the call waiting, so the card can offer to try again.
+   * was opened here, after a restart or on another device, is answered too. Only a reply the
+   * agent wrote counts: anybody else in the channel can post a message carrying a step, and its
+   * arguments would otherwise reach a tool here. Rejects when neither the session nor a loaded
+   * message has the call waiting, so the card can offer to try again.
    */
   async decide(toolCallId: string, answer: { allowed: boolean; summary?: string }): Promise<void> {
     const session = await this.session();
-    const shown = callShown(this.state.getLatestValue().messages, toolCallId);
+    const shown = callShown(this.state.getLatestValue().messages, toolCallId, session.created.agent_id);
     if (!shown.call && !session.approvals.some((request) => request.id === toolCallId)) {
-      throw new Error(`No loaded message shows the tool call ${toolCallId} waiting for an answer`);
+      throw new ToolCallNotShownError(toolCallId);
     }
     session.decide(toolCallId, { ...answer, ...shown });
   }
@@ -362,8 +364,12 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
   }
 
   /**
-   * Stops following the channel and lets the session go: deleted when it was a new conversation's
-   * that nothing was asked in, closed otherwise. Safe to call twice.
+   * Stops following the channel and lets the session go, which is what a chat screen unmounting
+   * does: a new conversation's that nothing was asked in is deleted, so it isn't listed; one kept
+   * in Stream Chat is let go of (`Session.detach`), so it goes on for the person's other pages
+   * and devices, and the router ends it once nobody watches; an incognito one, which nothing
+   * can come back to, and one on a call, which the router keeps going while voice is on, are
+   * ended. Safe to call twice.
    */
   async close(): Promise<void> {
     if (this.closed) {
@@ -380,7 +386,10 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       return;
     }
     const unused = this.sessionId === undefined && !this.asked;
-    await (unused ? opened.delete() : opened.close()).catch(() => undefined);
+    // One on a call is ended too: the router keeps a call going for as long as it is on, watched
+    // or not, so letting go of it would leave the agent on the line.
+    const letGo = opened.conversationId && !opened.voice.started;
+    await (unused ? opened.delete() : letGo ? opened.detach() : opened.close()).catch(() => undefined);
   }
 
   /**
@@ -421,9 +430,10 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     const opened = this.id;
     const session = await this.openSession(opened);
     if (this.closed) {
-      // The person moved on while it opened. A conversation created for them was never used.
-      await (opened === undefined ? session.delete() : session.close()).catch(() => undefined);
-      throw new Error("The conversation was closed");
+      // The person moved on while it opened. A conversation created for them was never used,
+      // and one carried on goes on for whoever else is in it.
+      await (opened === undefined ? session.delete() : session.detach()).catch(() => undefined);
+      throw new ConversationClosedError();
     }
     // An incognito session keeps no channel: its messages are made from its socket instead.
     if (!this.reader && session.conversationId) {
@@ -431,15 +441,15 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
         const { channel } = await session.chat();
         await this.follow(channel);
       } catch (error) {
-        // A session whose conversation can't be read is no use; let it go, to open again.
-        await (opened === undefined ? session.delete() : session.close()).catch(() => undefined);
+        // A session whose conversation can't be read is no use here; let go of it, to open again.
+        await (opened === undefined ? session.delete() : session.detach()).catch(() => undefined);
         throw error;
       }
     }
     if (this.closed) {
-      // Closed while its channel opened: nothing more is asked of it.
-      await (opened === undefined ? session.delete() : session.close()).catch(() => undefined);
-      throw new Error("The conversation was closed");
+      // Closed while its channel opened: nothing more is asked of it here.
+      await (opened === undefined ? session.delete() : session.detach()).catch(() => undefined);
+      throw new ConversationClosedError();
     }
     this.followSession(session);
     this.state.partialNext({ session });
@@ -521,9 +531,24 @@ function sameActivity(a: AgentActivity | undefined, b: AgentActivity | undefined
  * A tool call as a reply shows it waiting for the person: its `ai_tool_call` step, and the
  * request and turn the router wrote the reply for (`support_runtime`). Nothing when no loaded
  * message shows the call waiting, such as once it was answered.
+ *
+ * Only a message the agent wrote, `agentId`, is read, as the router reads a turn of the agent's
+ * (`readsAsWritten`): a channel can hold other people, and a step one of them posted would run a
+ * tool here with arguments they chose.
  */
-function callShown(messages: readonly AgentChatMessage[], id: string): Pick<ToolDecision, "call"> {
+function callShown(
+  messages: readonly AgentChatMessage[],
+  id: string,
+  agentId: string | undefined,
+): Pick<ToolDecision, "call"> {
+  if (!agentId) {
+    return {};
+  }
   for (const message of messages) {
+    const author = messageField(message, "user") as { id?: unknown } | undefined;
+    if (author?.id !== agentId) {
+      continue;
+    }
     const attachments = messageField(message, "attachments");
     // An attachment's own fields are under its `custom` in stream-chat 10, as a message's are.
     const step = (Array.isArray(attachments) ? (attachments as unknown[]) : []).find(
@@ -542,10 +567,12 @@ function callShown(messages: readonly AgentChatMessage[], id: string): Pick<Tool
     const turnId = runtime?.["turn_id"];
     // Kept as JSON on the step, and left off one too long to show.
     const args = messageField(step, "arguments");
+    const target = messageField(step, "target_user_id");
     return {
       call: {
         name,
         ...(args === undefined ? {} : { arguments: typeof args === "string" ? args : JSON.stringify(args) }),
+        ...(typeof target === "string" && target ? { targetUserId: target } : {}),
         ...(typeof requestId === "string" && requestId ? { requestId } : {}),
         ...(typeof turnId === "string" && turnId ? { turnId } : {}),
       },
@@ -754,4 +781,26 @@ function readerV9(channel: ChannelV9, pageSize: number, events: ReaderEvents): C
  */
 function mayHaveReachedRouter(error: unknown): boolean {
   return error instanceof RouterError && (error.status === 0 || error.status >= 500);
+}
+
+/** What an `AgentChat` that was closed answers whatever is asked of it after. */
+export class ConversationClosedError extends StreamAgentsError {
+  constructor() {
+    super("The conversation was closed");
+    this.name = "ConversationClosedError";
+  }
+}
+
+/**
+ * What `AgentChat.decide` answers for a call neither its session nor a loaded reply of the
+ * agent's shows waiting, such as one already answered, so the card can offer to try again.
+ */
+export class ToolCallNotShownError extends StreamAgentsError {
+  readonly toolCallId: string;
+
+  constructor(toolCallId: string) {
+    super(`No loaded message shows the tool call ${toolCallId} waiting for an answer`);
+    this.name = "ToolCallNotShownError";
+    this.toolCallId = toolCallId;
+  }
 }

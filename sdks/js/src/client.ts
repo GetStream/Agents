@@ -4,14 +4,17 @@ import {
   type StreamUser,
   type TokenSource,
   type UserTokenOptions,
+  type VerifiedToken,
 } from "./backend.js";
 import { Connections } from "./connections.js";
 import { ConfigurationError, errorOf, RouterError } from "./errors.js";
 import type { components, paths } from "./generated/api.js";
 import {
   ANONYMOUS_GUEST_REFUSED,
+  browserStore,
   claimGuestUser,
   forgetGuest,
+  guestStorageKey,
   guestUser,
   type Guest,
   type GuestStore,
@@ -26,7 +29,7 @@ import { Simulations } from "./simulations.js";
 import { SpendLimits } from "./spend-limits.js";
 import { StreamPeers, type StreamClients } from "./stream.js";
 import { Teams } from "./teams.js";
-import { Tools } from "./tools.js";
+import { anySignal, Tools } from "./tools.js";
 
 /** The schemas from the spec, so callers can name a request or a response they build. */
 export type Schemas = components["schemas"];
@@ -204,6 +207,20 @@ export class Client {
   }
 
   /**
+   * The claims of a token this app signed, or undefined when it is not one, as
+   * `Backend.verifyUserToken`. Server side only. Read it before acting on a token a page sent,
+   * such as claiming the guest it names:
+   *
+   * ```ts
+   * const guest = await api.verifyUserToken(guestToken);
+   * if (guest) await api.claimGuestUser(guest.user_id, account.id);
+   * ```
+   */
+  verifyUserToken(token: string): Promise<VerifiedToken | undefined> {
+    return this.backend.verifyUserToken(token);
+  }
+
+  /**
    * Forgets the user, which is what signing out is. The Stream clients `session.chat()` and
    * `session.video()` built stay connected as them until `disconnect`.
    */
@@ -288,9 +305,9 @@ export class Client {
       : guestUser(this, options, store);
   }
 
-  /** Forgets the remembered guest, which is what signing in has to do. */
+  /** Forgets the remembered guest of this client's app, which is what signing in has to do. */
   forgetGuest(store?: GuestStore): void {
-    return store === undefined ? forgetGuest() : forgetGuest(store);
+    return forgetGuest(store ?? browserStore(guestStorageKey(this)));
   }
 
   /**
@@ -385,7 +402,7 @@ export class Client {
       const timer = late ? setTimeout(() => late.abort(), timeoutMs) : undefined;
       const stops = [signal, late?.signal].filter((each): each is AbortSignal => each !== undefined);
       if (stops.length > 0) {
-        request.signal = stops.length === 1 ? stops[0]! : AbortSignal.any(stops);
+        request.signal = anySignal(stops);
       }
       try {
         return await this.backend.request(url.toString(), request);
@@ -570,7 +587,13 @@ function fill(template: string, path: Record<string, string | number> | undefine
       // Nothing was sent: this is a mistake in the call, which no retry would fix.
       throw new ConfigurationError(`${template} needs a ${name}`);
     }
-    return encodeURIComponent(String(value));
+    const segment = String(value);
+    // Encoding leaves these alone, and the URL would then lose or climb a segment: a tool named
+    // ".." taken off a session would delete the session itself.
+    if (segment === "" || segment === "." || segment === "..") {
+      throw new ConfigurationError(`${template} cannot take ${JSON.stringify(segment)} as its ${name}`);
+    }
+    return encodeURIComponent(segment);
   });
 }
 

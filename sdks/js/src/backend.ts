@@ -109,6 +109,14 @@ function categoryClaims(team: string | undefined, categories: readonly string[])
   };
 }
 
+/** The claims of a token `verifyUserToken` found this app signed, and still valid. */
+export interface VerifiedToken {
+  readonly user_id: string;
+  /** When it stops working, in seconds since 1970. */
+  readonly exp: number;
+  readonly [claim: string]: unknown;
+}
+
 /** What a user token is minted with beside the user it names. */
 export interface UserTokenOptions {
   /** The team the user's work is counted under, such as `finance`. */
@@ -553,12 +561,27 @@ export class Backend {
       throw new ConfigurationError("a user token needs the user's id");
     }
     const validity = options.validitySeconds ?? TOKEN_VALIDITY_SECONDS;
-    if (!(validity > 0)) {
-      throw new ConfigurationError("a user token has to be valid for some seconds");
+    if (!(validity > 0) || !Number.isFinite(validity)) {
+      throw new ConfigurationError("a user token has to be valid for some seconds, and not for ever");
     }
     const team = options.team || undefined;
     const categories = checkedCategories(team, options.usageCategories ?? []);
     return signToken({ user_id: userId, ...categoryClaims(team, categories) }, this.apiSecret, validity);
+  }
+
+  /**
+   * The claims of a token this app signed, such as a guest's from `guestUser` or one from
+   * `createUserToken`, or undefined when it is not one: signed with another secret, expired,
+   * or not a token at all. Server side only, because it is checked with the secret.
+   *
+   * What a backend reads before it acts on a token a page sent it, such as claiming the guest
+   * it names for the account that just signed in: a guest id on its own is no proof.
+   */
+  async verifyUserToken(token: string): Promise<VerifiedToken | undefined> {
+    if (!this.apiSecret) {
+      throw new ConfigurationError("a user token is checked with the app's secret, which only a backend holds");
+    }
+    return verifyToken(token, this.apiSecret);
   }
 
   /** Whether requests and sockets carry the end user's token, rather than none or a minted one. */
@@ -1045,6 +1068,10 @@ export async function signToken(
   if (!secret) {
     throw new ConfigurationError("a token cannot be signed without a secret");
   }
+  // Infinity would be written as `"exp": null`, a token that never expires.
+  if (!(validitySeconds > 0) || !Number.isFinite(validitySeconds)) {
+    throw new ConfigurationError("a token has to be valid for some seconds, and not for ever");
+  }
 
   const issued = Math.floor(Date.now() / 1000);
   const payload = { iat: issued, exp: issued + validitySeconds, ...claims };
@@ -1061,6 +1088,59 @@ export async function signToken(
   );
   const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(signing));
   return `${signing}.${base64urlBytes(new Uint8Array(mac))}`;
+}
+
+/**
+ * The claims of an HS256 token signed with `secret` whose `exp` has not passed, or undefined.
+ * A token with no `exp` is refused: one that never expires is not one this package signs.
+ */
+async function verifyToken(token: string, secret: string): Promise<VerifiedToken | undefined> {
+  const [header, payload, mac, ...rest] = token.split(".");
+  if (!header || !payload || !mac || rest.length > 0) {
+    return undefined;
+  }
+  let claims: Record<string, unknown>;
+  try {
+    const algorithm = (JSON.parse(fromBase64url(header)) as { alg?: unknown }).alg;
+    if (algorithm !== "HS256") {
+      return undefined;
+    }
+    const parsed: unknown = JSON.parse(fromBase64url(payload));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return undefined;
+    }
+    claims = parsed as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["verify"],
+  );
+  let signature: Uint8Array<ArrayBuffer>;
+  try {
+    signature = Uint8Array.from(fromBase64url(mac), (char) => char.charCodeAt(0));
+  } catch {
+    return undefined;
+  }
+  const valid = await crypto.subtle.verify("HMAC", key, signature, new TextEncoder().encode(`${header}.${payload}`));
+  const exp = claims["exp"];
+  if (!valid || typeof exp !== "number" || exp <= Date.now() / 1000) {
+    return undefined;
+  }
+  if (typeof claims["user_id"] !== "string" || !claims["user_id"]) {
+    return undefined;
+  }
+  return claims as unknown as VerifiedToken;
+}
+
+/** The text a base64url part holds, as `atob` gives it: one character per byte. */
+function fromBase64url(part: string): string {
+  const base64 = part.replace(/-/g, "+").replace(/_/g, "/");
+  return atob(base64 + "=".repeat((4 - (base64.length % 4)) % 4));
 }
 
 function base64url(text: string): string {

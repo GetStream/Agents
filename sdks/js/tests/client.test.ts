@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { Client, ConfigurationError, RouterError } from "../src/index.js";
+import { Client, ConfigurationError, RouterError, SocketClosedError, StreamAgentsError } from "../src/index.js";
 import { TestRouter } from "./router.js";
 
 describe("Client", () => {
@@ -42,6 +42,33 @@ describe("Client", () => {
     await api.get("/v1/agents/sessions/{id}", { path: { id: "../configs" } });
 
     assert.equal(router.last.path, "/v1/agents/sessions/..%2Fconfigs");
+  });
+
+  it("refuses a path parameter that would lose or climb a segment, which encoding leaves alone", async () => {
+    for (const id of ["", ".", ".."]) {
+      await assert.rejects(
+        () => api.delete("/v1/agents/sessions/{id}/tools/{name}", { path: { id: "sess_1", name: id } }),
+        ConfigurationError,
+      );
+    }
+    assert.equal(router.received.length, 0, "a tool named .. never became a delete of the session");
+  });
+
+  it("says which of its failures are worth trying again, under one class every one of them extends", () => {
+    const failures = [
+      new RouterError(0, "GET /x", "no answer"),
+      new RouterError(503, "GET /x", "down"),
+      new RouterError(429, "GET /x", "slow down"),
+      new RouterError(400, "GET /x", "invalid"),
+      new SocketClosedError(),
+      new ConfigurationError("missing"),
+    ];
+
+    assert.ok(failures.every((failure) => failure instanceof StreamAgentsError));
+    assert.deepEqual(
+      failures.map((failure) => failure.retryable),
+      [true, true, true, false, true, false],
+    );
   });
 
   it("refuses to send a template with a parameter missing", async () => {

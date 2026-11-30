@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -936,6 +936,25 @@ describe("Agent", () => {
       const last = router.requestsTo("POST", "/v1/agents/sync").at(-1);
       assert.equal(recorded.hash, (last?.body as Schemas["SyncAgentRequest"]).hash);
       assert.match(recorded.synced_at, /^\d{4}-\d\d-\d\dT/);
+    });
+
+    it("never writes the sync stamp through a link, so a sync cannot overwrite a file outside the directory", async () => {
+      const stored = { id: "cfg_1", name: "jean", created_at: "2026-01-01T00:00:00Z", sync_hash: "" };
+      router.serve("POST", "/v1/agents/sync", { body: { unchanged: false, config: stored } });
+      const base = await mkdtemp(join(tmpdir(), "vision-agents-"));
+      const root = join(base, "jean");
+      await mkdir(root);
+      await writeFile(join(root, "agent.yaml"), "name: jean\n");
+      const outside = join(base, "outside.txt");
+      await writeFile(outside, "keep me\n");
+      await symlink(outside, join(root, ".agent_sync"));
+      const loaded = await loadFolder(root);
+
+      await new Agent({ folder: loaded, client: api }).sync();
+      await new Agent({ folder: loaded, client: api }).sync();
+
+      assert.equal(await readFile(outside, "utf8"), "keep me\n");
+      assert.equal(router.requestsTo("POST", "/v1/agents/sync").length, 2, "with no stamp of its own, each sync is sent");
     });
 
     describe("ui_instructions", () => {

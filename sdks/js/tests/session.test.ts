@@ -5,6 +5,7 @@ import {
   CallNotHeldError,
   Client,
   ConfigurationError,
+  EventsOverrunError,
   Conversation,
   RouterError,
   Session,
@@ -219,6 +220,20 @@ describe("Session", () => {
     await session.close();
   });
 
+  it("lets go of a conversation on detach without ending it for everyone else watching", async () => {
+    const [session, connection] = await opened();
+    const sent: string[] = [];
+    connection.socket.on("message", (data) => sent.push(String(data)));
+    const gone = new Promise((resolve) => connection.socket.once("close", resolve));
+
+    await session.detach();
+    await gone;
+
+    assert.deepEqual(sent, [], "no close frame, which would end the session for every watcher");
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 0);
+    assert.equal(session.live, false);
+  });
+
   it("asks for interim speech only when told to", async () => {
     const opening = Session.open(api, { start_voice: true }, { interim: true });
     const connection = await router.socket();
@@ -431,6 +446,28 @@ describe("Session", () => {
     connection.send({ type: "tool_cancel", id: "call_1" });
 
     assert.deepEqual(await connection.next(), { type: "tool_result", tool_call_id: "call_1", error: "slow was cancelled" });
+    await session.close();
+  });
+
+  it("aborts the signal a running tool was handed when the model cancels it, so its work can stop", async () => {
+    let handed: AbortSignal | undefined;
+    const tools = new Tools().register({
+      name: "slow",
+      description: "Take a while",
+      run: (_input, context) => {
+        handed = context.signal;
+        return new Promise(() => undefined);
+      },
+    });
+    const [session, connection] = await opened(tools);
+
+    connection.send({ type: "tool_call", id: "call_1", name: "slow", arguments: "{}" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(handed?.aborted, false);
+    connection.send({ type: "tool_cancel", id: "call_1" });
+
+    assert.equal((await connection.next())["error"], "slow was cancelled");
+    assert.equal(handed?.aborted, true);
     await session.close();
   });
 
@@ -814,7 +851,7 @@ describe("Session", () => {
     await session.close();
   });
 
-  it("ends a reader that falls too far behind rather than leave a hole in what it reads", async () => {
+  it("tells a reader that fell too far behind, rather than leave a hole or look like the conversation ended", async () => {
     const [session, connection] = await opened();
     const slow = session.events();
     const started = slow.next();
@@ -829,11 +866,45 @@ describe("Session", () => {
     }
 
     let read = 0;
-    for await (const event of slow) {
-      read++;
-      assert.notEqual(event.kind, "say", "nothing after the hole");
+    await assert.rejects(async () => {
+      for await (const event of slow) {
+        read++;
+        assert.notEqual(event.kind, "say", "nothing after the hole");
+      }
+    }, EventsOverrunError);
+    assert.equal(read, 256, "what it held is read first");
+    assert.equal(session.live, true, "the conversation goes on");
+    await session.close();
+  });
+
+  it("reports a handler that throws without ending the process or the handlers after it", async () => {
+    const [session, connection] = await opened();
+    const reported: unknown[] = [];
+    const global = globalThis as { reportError?: ((error: unknown) => void) | undefined };
+    const before = global.reportError;
+    global.reportError = (error) => reported.push(error);
+    const heard: string[] = [];
+    session.on("heard", () => {
+      throw new Error("the page's mistake");
+    });
+    session.on("heard", (event) => heard.push(event.kind));
+    try {
+      connection.send({ type: "heard", text: "hello" });
+      connection.send({ type: "say", text: "marker" });
+      for await (const event of session.events()) {
+        if (event.kind === "say") break;
+      }
+    } finally {
+      if (before) {
+        global.reportError = before;
+      } else {
+        delete global.reportError;
+      }
     }
-    assert.equal(read, 256);
+
+    assert.deepEqual(heard, ["heard"]);
+    assert.match(String(reported[0]), /the page's mistake/);
+    assert.equal(session.live, true);
     await session.close();
   });
 
@@ -1192,6 +1263,21 @@ describe("Session", () => {
         session.say("still there?");
         assert.deepEqual(await connection.next(), { type: "say", text: "still there?" });
         assert.deepEqual(ran, ["A-1042"]);
+        await session.close();
+      });
+
+      it("leaves alone a call the conversation shows waiting for somebody else", async () => {
+        const page = new Client({ url: router.url, customerId: "local", apiKey: "vak_live_x" });
+        await page.setUser({ id: "bob" }, "token-for-bob");
+        const opening = Session.open(page, { start_voice: true }, { tools: refunds() });
+        const connection = await router.socket();
+        const session = await opening;
+
+        session.decide("call_1", { allowed: true, call: { ...shown, targetUserId: "ana" } });
+        session.say("still there?");
+
+        assert.deepEqual(await connection.next(), { type: "say", text: "still there?" });
+        assert.deepEqual(ran, []);
         await session.close();
       });
 

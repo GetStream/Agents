@@ -1,7 +1,7 @@
 import { followRewinds, heldIds, pruneRewound } from "./branches.js";
 import type { Client, Schemas } from "./client.js";
 import { Conversation } from "./conversation.js";
-import { ConfigurationError, RouterError } from "./errors.js";
+import { ConfigurationError, EventsOverrunError, RouterError, reportListenerError } from "./errors.js";
 import { CameraFrames } from "./frames.js";
 import { Responses } from "./responses.js";
 import { Socket, type Frame, flag, nested, text } from "./socket.js";
@@ -27,7 +27,7 @@ const BUFFERED_EVENTS = 256;
 interface Reader {
   queue: SessionEvent[];
   wake: (() => void) | undefined;
-  /** Fallen too far behind: it ends once it has read what it holds. */
+  /** Fallen too far behind: it throws once it has read what it holds. */
   behind: boolean;
 }
 
@@ -62,6 +62,8 @@ export interface ToolDecision {
     readonly arguments?: string;
     readonly requestId?: string;
     readonly turnId?: string;
+    /** The person the step waits for, when it names one. Another person's call is left alone. */
+    readonly targetUserId?: string;
   };
 }
 
@@ -448,6 +450,11 @@ export class Session {
     if (this.answered.has(id)) {
       return;
     }
+    // A call the step says waits for somebody else is theirs to answer, not this client's.
+    const me = this.client.backend.userId;
+    if (call.targetUserId && me && call.targetUserId !== me) {
+      return;
+    }
     const ids = {
       ...(call.requestId ? { request_id: call.requestId } : {}),
       ...(call.turnId ? { turn_id: call.turnId } : {}),
@@ -480,7 +487,9 @@ export class Session {
    *
    * Each loop over it is told everything from when it started reading, so a caption view and a
    * latency panel can each have one. The first loop also gets what arrived while nobody was
-   * reading. A loop that falls 256 events behind is ended rather than left with a hole.
+   * reading. A loop that falls 256 events behind throws an `EventsOverrunError` once it has
+   * read what it holds, rather than going on with a hole or ending as though the conversation
+   * had: the session still answers its tool calls, and its stores still hold what was said.
    */
   async *events(): AsyncGenerator<SessionEvent> {
     const reader: Reader = {
@@ -496,7 +505,10 @@ export class Session {
           yield next;
           continue;
         }
-        if (this.ended || reader.behind) {
+        if (reader.behind) {
+          throw new EventsOverrunError(BUFFERED_EVENTS);
+        }
+        if (this.ended) {
           return;
         }
         await new Promise<void>((resolve) => {
@@ -795,19 +807,38 @@ export class Session {
   }
 
   /**
-   * @internal Stops watching the conversation without ending it, for a watcher of its own such
-   * as an attached `VoiceSession`'s: the socket closes, and the session goes on for whoever
-   * else holds it.
+   * Stops watching the conversation without ending it: this client lets go, and the session
+   * goes on for every other page, device or watcher of it, which `close` would end it for.
+   * What a page leaving a conversation does, such as a chat screen unmounting.
+   *
+   * A conversation kept in Stream Chat that nobody watches any more is ended by the router a
+   * few minutes later, keeping what it recorded, so letting go is not leaving it running for
+   * ever; one opened again in that time carries on where it was. A call is the exception: the
+   * router keeps it going while voice is on, so stop voice, or `close`, to end it. Safe to call
+   * twice.
    */
-  async stopWatching(): Promise<void> {
+  async detach(): Promise<void> {
+    this.unfollowRewinds?.();
+    this.unfollowRewinds = undefined;
+    this.detachStop?.();
+    this.detachStop = undefined;
     this.socket?.close();
     await this.finished.catch(() => undefined);
   }
 
   /**
-   * Stops the conversation. Safe to call after it has already ended, and while it is being
-   * stopped: a second call waits for the first rather than stopping it again. Everything it
-   * recorded and remembered is kept; `delete` is what takes those away.
+   * @internal
+   * @deprecated `detach`, which this was called before it was public.
+   */
+  stopWatching(): Promise<void> {
+    return this.detach();
+  }
+
+  /**
+   * Ends the conversation, for everyone watching it, not only this client: `detach` is how to
+   * let go of it without ending it. Safe to call after it has already ended, and while it is
+   * being stopped: a second call waits for the first rather than stopping it again. Everything
+   * it recorded and remembered is kept; `delete` is what takes those away.
    */
   close(): Promise<void> {
     if (!this.closing) {
@@ -1186,9 +1217,7 @@ export class Session {
         handler(event);
       } catch (cause) {
         // A handler runs on the socket's read, which one mistake must not stop.
-        queueMicrotask(() => {
-          throw cause;
-        });
+        reportListenerError(cause);
       }
     }
     if (this.readers.size === 0) {
