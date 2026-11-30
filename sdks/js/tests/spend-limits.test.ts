@@ -506,7 +506,8 @@ describe("verifying a user token", () => {
     assert.equal(await server.verifyUserToken(stale), undefined);
     assert.equal(await server.verifyUserToken("guest-7"), undefined);
     // A payload of null, which a forged token can carry, is no claims rather than a TypeError.
-    assert.equal(await server.verifyUserToken("eyJhbGciOiJIUzI1NiJ9.bnVsbA.AAAA"), undefined);
+    const part = (text: string) => Buffer.from(text).toString("base64url");
+    assert.equal(await server.verifyUserToken([part('{"alg":"HS256"}'), part("null"), "AAAA"].join(".")), undefined);
   });
 
   it("checks nothing without the secret, which a device does not hold", async () => {

@@ -718,6 +718,11 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 
 ## Breaking Changes
 
+### The JavaScript SDK lets go of a chat on close and says when an events reader fell behind
+
+- `AgentChat.close()` now lets go of a conversation kept in Stream Chat (`session.detach()`) instead of ending it for every page and device watching it; the router ends it once nobody has watched it for a few minutes. A new conversation nothing was asked in is still deleted, and an incognito conversation, or one with voice on, is still ended. Call `session.close()` to end one at once.
+- A `session.events()` loop that falls 256 events behind now throws `EventsOverrunError` once it has read what it holds, instead of ending as though the conversation had. Wrap a loop that may fall behind in `try`/`catch`.
+
 - Python SDK: `MCPBaseServer` now implements `connect()`, `disconnect()`, `__aenter__`, and `__aexit__` directly, adds the `connection_state` property (`MCPConnectionState`), and requires custom subclasses to implement `_open_session`, `_server_description`, and `_supervisor_name` (#2655).
 
 ### `CustomConnectorRequest`'s endpoint is optional in the Go, Rust, PHP and Python SDKs
