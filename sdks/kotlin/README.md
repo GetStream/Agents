@@ -378,6 +378,19 @@ callers, Stream's hosted one for now, throws `AgentsException.Configuration`, an
 mints the guest instead. Against a router with an api key, `setUser(user, TokenProvider)` is asked for a token
 when one is needed and again after a 401, never on every request.
 
+An app that kept its guest in `filesDir` moves the file before the first `guestUser`, so the
+guest carries over and its secret stops being backed up:
+
+```kotlin
+val old = File(filesDir, "guest.json")
+val kept = File(noBackupFilesDir, "guest.json")
+if (old.exists() && !kept.exists()) {
+    old.copyTo(kept)
+    old.delete()
+}
+val guest = agents.guestUser(GuestOptions(name = "Ada"), FileGuestStore(kept))
+```
+
 ## What is deliberately not here
 
 The router is server-side only by default: a handful of operations are marked
