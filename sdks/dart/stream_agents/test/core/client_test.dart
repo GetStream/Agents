@@ -1861,7 +1861,17 @@ void main() {
       expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), 'guest-1');
     });
 
-    test('a signed-out guest is forgotten, and nobody is asked as afterwards', () async {
+    test('a signed-out guest is forgotten by their store', () async {
+      router.answer('POST /v1/agents/guests', Answer(201, guest('guest-1')));
+      final store = MemoryGuestStore();
+      agents.setGuest(await agents.guestUser(store: store));
+
+      await agents.forgetGuest(store);
+
+      expect(await store.read(), isNull);
+    });
+
+    test('after a guest signs out nobody is asked as', () async {
       router
         ..answer('POST /v1/agents/guests', Answer(201, guest('guest-1')))
         ..answer('POST /v1/agents/sessions/query', Answer(200, pageJson([])));
@@ -1871,7 +1881,6 @@ void main() {
       await agents.forgetGuest(store);
       await agents.sessions.query();
 
-      expect(await store.read(), isNull);
       expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), isNull);
     });
 

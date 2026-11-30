@@ -45,8 +45,10 @@ final class MemoryGuestStore implements GuestStore {
 final class Guests {
   final _stores = <String, GuestStore>{};
 
-  /// By the secret spent. Kept once it succeeded: a caller that read the secret before the
-  /// store was written gets what it was spent on rather than spending it again.
+  /// The renewals under way or done, by the secret spent.
+  ///
+  /// One is kept once it succeeded: a caller that read the secret before the store was written
+  /// gets what it was spent on rather than spending it again.
   final _renewals = <String, Future<api.GuestUser>>{};
 
   /// How many times each store was cleared or handed a new guest here.
@@ -56,15 +58,19 @@ final class Guests {
 
   GuestStore? storeOf(String id) => _stores[id];
 
-  /// How many times [store] was cleared or handed a new guest here. A renewal that began at
-  /// another count writes nothing back, since the guest it renews is no longer the one held.
+  /// How many times [store] was cleared or handed a new guest here.
+  ///
+  /// A renewal that began at another count writes nothing back, since the guest it renews is no
+  /// longer the one held.
   int generationOf(GuestStore store) => _generations[store] ?? 0;
 
   /// Counts [store] as cleared or handed a new guest, before either happens.
   void replaced(GuestStore store) => _generations[store] = generationOf(store) + 1;
 
   /// Spends [secret] with [renew], unless it already went to a renewal, which is answered
-  /// instead. One that failed is forgotten, so the secret can be tried again.
+  /// instead.
+  ///
+  /// One that failed is forgotten, so the secret can be tried again.
   Future<api.GuestUser> renewing(String secret, Future<api.GuestUser> Function() renew) async {
     final renewal = _renewals.putIfAbsent(secret, renew);
     try {
