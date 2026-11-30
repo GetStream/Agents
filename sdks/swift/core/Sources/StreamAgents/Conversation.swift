@@ -19,9 +19,10 @@ public struct Turn: Sendable, Hashable, Identifiable {
     public var isDone = false
 
     /// A turn of your own, such as one for a preview. `id` only has to be unique among the
-    /// turns shown together.
+    /// turns shown together, and stay the same each time the turn is built, as a view's
+    /// identity. An agent turn shows as still being written until `isDone`.
     public init(
-        id: String = UUID().uuidString, speaker: Speaker, text: String, at: Date = Date(),
+        id: String, speaker: Speaker, text: String, at: Date = Date(),
         ui: TurnUI? = nil, steps: [TurnStep] = [], isDone: Bool = false
     ) {
         self.id = id

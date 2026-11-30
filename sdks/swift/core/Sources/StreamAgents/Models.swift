@@ -68,7 +68,8 @@ public struct Session: Sendable, Hashable, Identifiable {
     }
 
     /// A session of your own, such as one for a preview: a live text session unless said
-    /// otherwise.
+    /// otherwise, kept in no Stream Chat channel, as an incognito one is, until it is given a
+    /// `conversationID`. `isText` and `modality` are set apart, as the router sends them.
     public init(
         id: String, callID: String = "", callType: String = "", agentID: String = "",
         isText: Bool = true, state: State = .live, modality: Modality = .text,
