@@ -117,6 +117,8 @@ public class AgentSession internal constructor(
     private val state = MutableStateFlow(Conversation())
     private val connected = MutableStateFlow(false)
     private val stoppedBy = MutableStateFlow<AgentsException?>(null)
+    /** Whether this has stopped following the conversation, which one never started has not. */
+    private val hasStopped = MutableStateFlow(false)
     private val held = MutableStateFlow<List<ToolApprovalRequest>>(emptyList())
     private val calls = MutableStateFlow<Map<String, AgentEvent.ToolCallState>>(emptyMap())
     private val broadcast = MutableSharedFlow<AgentEvent>(
@@ -573,12 +575,13 @@ public class AgentSession internal constructor(
 
     /**
      * Waits until this stops following the conversation, and says why: null for a session that
-     * ended, was closed or was let go of, or the failure of a socket that dropped. A `left` event
+     * ended, was closed or was let go of, or the failure of a socket that dropped. One that has not
+     * started following it yet has not stopped, and is waited for. A `left` event
      * is not this: the router sends one whenever the agent moves between a call and writing, and
      * the socket stays open; a session that ends closes it.
      */
     internal suspend fun awaitStop(): AgentsException? {
-        connected.first { !it }
+        hasStopped.first { it }
         return stoppedBy.value
     }
 
@@ -593,6 +596,7 @@ public class AgentSession internal constructor(
             phase = Phase.Closed
             connected.value = false
         }
+        hasStopped.value = true
         socket?.close()
         scope.cancel()
         held.value = emptyList()
@@ -620,6 +624,7 @@ public class AgentSession internal constructor(
             phase = Phase.Closed
             connected.value = false
         }
+        hasStopped.value = true
         held.value = emptyList()
         state.update { it.copy(state = Conversation.State.Ended) }
         running.values.forEach { it.cancel() }
