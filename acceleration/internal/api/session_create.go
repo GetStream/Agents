@@ -215,19 +215,21 @@ var errAnonymousConversation = forbidden("conversation_id needs a verified calle
 // Resolve refuses a new session's request before anything is made for it, as Huma runs it
 // after the request is read and before createSession. The session socket reads the same
 // request from its first frame and refuses it with refuseSessionRequest, so both answer alike.
-func (r *CreateSessionRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
-	return r.problems(ctx.Context(), prefix)
+func (r *createSessionRequest) Resolve(ctx huma.Context) []error {
+	var prefix huma.PathBuffer
+	prefix.Push("body")
+	return sessionProblems(ctx.Context(), &r.Body, &prefix)
 }
 
-// problems is what is wrong with the request, as the caller is told it. A device's request
+// sessionProblems is what is wrong with the request, as the caller is told it. A device's request
 // that names who the agent is, or whose memories to read, in a way its credential does not
 // allow is refused alone with the 403 that says so, and a caller acting for a user Stream
 // keeps for itself is refused alone too. Otherwise it is every field that is wrong.
-func (r *CreateSessionRequest) problems(ctx context.Context, prefix *huma.PathBuffer) []error {
+func sessionProblems(ctx context.Context, r *CreateSessionRequest, prefix *huma.PathBuffer) []error {
 	if failure, refused := refuseReservedActingFor(ctx, "CreateSession"); refused {
 		return []error{failure}
 	}
-	if failure, refused := r.refuseDeviceIdentity(ctx); refused {
+	if failure, refused := refuseDeviceIdentity(ctx, r); refused {
 		return []error{failure}
 	}
 	var problems []error
@@ -284,7 +286,7 @@ func (r *CreateSessionRequest) problems(ctx context.Context, prefix *huma.PathBu
 //
 // Why: clients generated before the schema dropped its defaults (CHA-7262) fill them in for
 // user_id and user_name, so a device sending exactly those is let through rather than refused.
-func (r *CreateSessionRequest) refuseDeviceIdentity(ctx context.Context) (APIError, bool) {
+func refuseDeviceIdentity(ctx context.Context, r *CreateSessionRequest) (APIError, bool) {
 	if value(r.LegacyConversationId) != "" && !KindFrom(ctx).Verified() {
 		return errAnonymousConversation, true
 	}
@@ -326,7 +328,7 @@ func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (AP
 	}
 	var prefix huma.PathBuffer
 	prefix.Push("body")
-	if problems := request.problems(ctx, &prefix); len(problems) > 0 {
+	if problems := sessionProblems(ctx, &request, &prefix); len(problems) > 0 {
 		return validationRefusal(problems), true
 	}
 	return APIError{}, false

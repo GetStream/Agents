@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/apispec"
 )
 
@@ -259,14 +260,7 @@ func scalar(value any) bool {
 // namedEnum declares a string enum as a schema of its own, where a Huma enum tag would
 // repeat the values inline on every field using it, and returns the reference to it.
 func namedEnum(registry huma.Registry, name, description string, values ...string) *huma.Schema {
-	enum := make([]any, 0, len(values))
-	for _, value := range values {
-		enum = append(enum, value)
-	}
-	schema := &huma.Schema{Type: huma.TypeString, Description: description, Enum: enum}
-	schema.PrecomputeMessages()
-	registry.Map()[name] = schema
-	return &huma.Schema{Ref: "#/components/schemas/" + name}
+	return schema.NamedEnum(registry, name, description, values...)
 }
 
 // optionalParam is a query parameter a request may leave out. Huma takes no pointer for one,
