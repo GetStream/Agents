@@ -11,6 +11,9 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -808,6 +811,72 @@ class VisionAgentsTest {
         val stored = Json.parseToJsonElement(store.read()!!).jsonObject
         assertEquals("guest-2", stored["id"]?.jsonPrimitive?.content)
         assertEquals("s9", stored["refresh_secret"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `a guest whose token is refused is renewed through their store and the request goes through`() = runTest {
+        val store = FileGuestStore(File(Files.createTempDirectory("guest").toFile(), "guest.json"))
+        store.write("""{"id":"guest-1","token":"old","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s1"}""")
+        router.answer = {
+            when {
+                it.method == "POST" ->
+                    Reply(201, """{"id":"guest-1","token":"new","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s2"}""")
+                // The router stops taking a guest token a day after it was minted.
+                it.header("Authorization") == "Bearer old" -> Reply(401, envelope("authentication", "unauthenticated", "expired"))
+                else -> Reply(200, sessionJson())
+            }
+        }
+        val keyed = StreamAgents(url = router.url, apiKey = "key")
+        keyed.setUser(keyed.guestUser(store = store))
+
+        val session = keyed.sessions.get("s1")
+
+        assertEquals("s1", session.id)
+        val (refused, renewal, retried) = router.requests.toList()
+        assertEquals("Bearer old", refused.header("Authorization"))
+        assertEquals("/v1/agents/guests", renewal.path)
+        assertEquals("anonymous", renewal.header("Stream-Auth-Type"), "the expired token proves nothing")
+        assertNull(renewal.header("Authorization"))
+        assertEquals("""{"id":"guest-1","refresh_secret":"s1"}""", renewal.body)
+        assertEquals("Bearer new", retried.header("Authorization"))
+        assertEquals("s2", Json.parseToJsonElement(store.read()!!).jsonObject["refresh_secret"]?.jsonPrimitive?.content)
+        keyed.close()
+    }
+
+    @Test
+    fun `two renewals at once spend the secret once`() = runTest {
+        val store = FileGuestStore(File(Files.createTempDirectory("guest").toFile(), "guest.json"))
+        store.write("""{"id":"guest-1","token":"old","expires_at":"2020-01-01T00:00:00Z","refresh_secret":"s1"}""")
+        router.answer = {
+            // Long enough for the second renewal to start before the first is answered.
+            Thread.sleep(200)
+            Reply(201, """{"id":"guest-1","token":"new","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s2"}""")
+        }
+
+        val renewed = coroutineScope {
+            listOf(async { agents.guestUser(store = store) }, async { agents.guestUser(store = store) }).awaitAll()
+        }
+
+        assertEquals(listOf("new", "new"), renewed.map { it.token })
+        assertEquals(1, router.requests.size, "a secret works once")
+    }
+
+    @Test
+    fun `a renewal answered with somebody new is not acted on`() = runTest {
+        val store = FileGuestStore(File(Files.createTempDirectory("guest").toFile(), "guest.json"))
+        store.write("""{"id":"guest-1","token":"old","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"spent"}""")
+        router.answer = {
+            if (it.method == "POST") Reply(201, """{"id":"guest-2","token":"other","refresh_secret":"s9"}""")
+            else Reply(401, envelope("authentication", "unauthenticated", "expired"))
+        }
+        val keyed = StreamAgents(url = router.url, apiKey = "key")
+        keyed.setUser(keyed.guestUser(store = store))
+
+        val refused = assertFailsWith<AgentsException.Configuration> { keyed.sessions.get("s1") }
+
+        assertTrue("guest-2" in refused.message.orEmpty() && "setUser" in refused.message.orEmpty(), refused.message)
+        assertEquals("guest-1", keyed.backend.user?.id)
+        keyed.close()
     }
 
     @Test

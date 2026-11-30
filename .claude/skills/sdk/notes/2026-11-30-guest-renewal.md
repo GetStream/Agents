@@ -7,4 +7,4 @@ What Swift does now, and what the other client SDKs should check:
 - **One secret, one renewal.** Two renewals at once, such as the app's own `guestUser(store:)` on launch and a refused request's, share one request; a second would spend a spent secret and be answered with somebody new.
 - **Somebody new is not acted on.** A renewal answered with another guest id is an error that says to pass the new guest to `setUser`.
 
-JavaScript (`setUser(guest)` with `user.token`), Kotlin and Dart need checking. In a browser a page reload usually comes before the day is up, so JavaScript may matter less. The Go SDK mints guests on a backend and holds no device session, so there is nothing to follow there.
+Kotlin does the same now (`Backend.setUser(guest)`, `Backend.renewing`). JavaScript (`setUser(guest)` with `user.token`) and Dart need checking. In a browser a page reload usually comes before the day is up, so JavaScript may matter less. The Go SDK mints guests on a backend and holds no device session, so there is nothing to follow there.

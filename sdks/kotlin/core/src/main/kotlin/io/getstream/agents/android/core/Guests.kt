@@ -73,29 +73,35 @@ public data class GuestOptions(
  * is no proof of anything. Name and custom go along either way: a returning guest keeps their
  * own, and a new one is given these. Whatever comes back replaces what was remembered, its next
  * secret included, and the secret stays in the store: [Guest] does not carry it.
+ *
+ * [refused] is a token the router refused: a remembered guest holding it is renewed whatever its
+ * expiry says, and one holding another was renewed since, so it is handed back.
  */
-internal suspend fun Backend.guest(options: GuestOptions, store: GuestStore?): Guest {
+internal suspend fun Backend.guest(options: GuestOptions, store: GuestStore?, refused: String? = null): Guest {
     val held = if (options.fresh) null else store?.read()?.let(::remembered)
-    if (held != null) {
+    if (held != null && held.token != refused) {
         val expiry = instantOrNull(held.expiresAt)
-        if (expiry == null || expiry > Clock.System.now()) return Guest.of(held)
+        if (expiry == null || expiry > Clock.System.now()) {
+            store?.let { rememberGuest(held.id, it) }
+            return Guest.of(held)
+        }
     }
 
     // An id with no secret proves nothing and is ignored, so it is only sent with one.
     val secret = held?.refreshSecret?.takeIf { it.isNotEmpty() }
-    val minted = post(
-        listOf("v1", "agents", "guests"),
-        GuestUserRequest.serializer(),
-        GuestUserRequest(
-            id = held?.id?.takeIf { secret != null },
-            refreshSecret = secret,
-            name = options.name,
-            custom = options.custom,
-        ),
-        GuestSchema.serializer(),
-        anonymously = anonymous,
+    val request = GuestUserRequest(
+        id = held?.id?.takeIf { secret != null },
+        refreshSecret = secret,
+        name = options.name,
+        custom = options.custom,
     )
+    val anonymously = anonymous
+    val mint: suspend () -> GuestSchema = {
+        post(listOf("v1", "agents", "guests"), GuestUserRequest.serializer(), request, GuestSchema.serializer(), anonymously)
+    }
+    val minted = if (secret != null) renewing(secret, mint) else mint()
     store?.write(wire.encodeToString(GuestSchema.serializer(), minted))
+    store?.let { rememberGuest(minted.id, it) }
     return Guest.of(minted)
 }
 
