@@ -1826,6 +1826,99 @@ void main() {
       expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), 'guest-1');
     });
 
+    group('signing out while a guest is renewed', () {
+      final later = DateTime.utc(2999).toIso8601String();
+      late Completer<void> renewal;
+      late StreamAgents keyed;
+      late MemoryGuestStore store;
+
+      setUp(() async {
+        renewal = Completer<void>();
+        router
+          ..answer(
+            'POST /v1/agents/guests',
+            Answer(201, {...guest('guest-1', token: 'new'), 'refresh_secret': 's2'}),
+          )
+          ..hold('POST /v1/agents/guests', renewal.future)
+          ..answerInTurn('GET /v1/agents/sessions/s1', [
+            Answer(401, errorJson('authentication', 'unauthenticated', 'the token has expired')),
+          ])
+          ..answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
+        keyed = StreamAgents(url: router.url, apiKey: 'key');
+        addTearDown(keyed.close);
+        store = MemoryGuestStore();
+        await store.write(
+          '{"id":"guest-1","token":"old","refresh_secret":"s1","expires_at":"$later"}',
+        );
+        keyed.setGuest(await keyed.guestUser(store: store));
+      });
+
+      /// Signs out once the renewal a refused request started has reached the router, then
+      /// lets the router answer it.
+      Future<Object?> signOutDuringRenewal() async {
+        final request = keyed.sessions.get('s1').then<Object?>((s) => s, onError: (Object e) => e);
+        await until(() => router.arrived.any((r) => r.path == '/v1/agents/guests'));
+        await keyed.forgetGuest(store);
+        renewal.complete();
+        return request;
+      }
+
+      test('the guest is not written back to the store', () async {
+        await signOutDuringRenewal();
+
+        expect(await store.read(), isNull);
+      });
+
+      test('the request the renewal was for fails', () async {
+        final answered = await signOutDuringRenewal();
+
+        expect(answered, isA<StateError>());
+        expect(router.arrived.where((r) => r.header('Authorization') == 'Bearer new'), isEmpty);
+      });
+
+      test('a renewal the app asked for is not written back either', () async {
+        await store.write(
+          '{"id":"guest-1","token":"old","refresh_secret":"s1",'
+          '"expires_at":"2020-01-01T00:00:00Z"}',
+        );
+        final renewed = keyed.guestUser(store: store);
+        await until(() => router.arrived.isNotEmpty);
+        await keyed.forgetGuest(store);
+        renewal.complete();
+
+        await expectLater(renewed, throwsStateError);
+        expect(await store.read(), isNull);
+      });
+
+      test('a fresh guest minted meanwhile is the one the store keeps', () async {
+        await store.write(
+          '{"id":"guest-1","token":"old","refresh_secret":"s1",'
+          '"expires_at":"2020-01-01T00:00:00Z"}',
+        );
+        // The held renewal is answered after the fresh guest, so it takes the second answer.
+        router.answerInTurn('POST /v1/agents/guests', [
+          Answer(201, {...guest('guest-2', token: 'other'), 'refresh_secret': 's9'}),
+          Answer(201, {...guest('guest-1', token: 'new'), 'refresh_secret': 's2'}),
+        ]);
+        final renewed = keyed.guestUser(store: store);
+        await until(() => router.arrived.isNotEmpty);
+        await keyed.guestUser(options: const GuestOptions(fresh: true), store: store);
+        renewal.complete();
+
+        await expectLater(renewed, throwsStateError);
+        expect((jsonDecode((await store.read())!) as Map)['id'], 'guest-2');
+      });
+
+      test('a guest asked for once signed out is remembered', () async {
+        await keyed.forgetGuest(store);
+        renewal.complete();
+
+        await keyed.guestUser(store: store);
+
+        expect((jsonDecode((await store.read())!) as Map)['refresh_secret'], 's2');
+      });
+    });
+
     test('after signing out a device with the app key asks for a guest anonymously', () async {
       router.answer('POST /v1/agents/guests', Answer(201, guest('guest-2')));
       final keyed = StreamAgents(url: router.url, apiKey: 'key')

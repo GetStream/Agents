@@ -415,6 +415,8 @@ final class Backend {
   /// its expiry says, and one holding another was renewed since, so it is handed back.
   @internal
   Future<Guest> guest(GuestOptions options, {GuestStore? store, String? refused}) async {
+    // Taken before the store is read, so a sign-out at any point after it is seen.
+    final generation = store == null ? 0 : guests.generationOf(store);
     final held = store == null || options.fresh ? null : await readGuest(store);
     final expires = held?.guest.expiresAt;
     if (held != null &&
@@ -438,6 +440,12 @@ final class Backend {
     final answer = secret == null ? await mint() : await guests.renewing(secret, mint);
     final minted = guestOf(answer);
     if (store != null) {
+      if (secret == null) {
+        // Somebody new: a renewal of whoever the store held, still running, writes nothing back.
+        guests.replaced(store);
+      } else if (guests.generationOf(store) != generation) {
+        throw StateError('guest ${held!.guest.id} was signed out while their token was renewed');
+      }
       await writeGuest(store, minted, refreshSecret: answer.refreshSecret);
       guests.remember(store, minted.id);
     }

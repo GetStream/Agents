@@ -49,9 +49,19 @@ final class Guests {
   /// store was written gets what it was spent on rather than spending it again.
   final _renewals = <String, Future<api.GuestUser>>{};
 
+  /// How many times each store was cleared or handed a new guest here.
+  final _generations = <GuestStore, int>{};
+
   void remember(GuestStore store, String id) => _stores[id] = store;
 
   GuestStore? storeOf(String id) => _stores[id];
+
+  /// How many times [store] was cleared or handed a new guest here. A renewal that began at
+  /// another count writes nothing back, since the guest it renews is no longer the one held.
+  int generationOf(GuestStore store) => _generations[store] ?? 0;
+
+  /// Counts [store] as cleared or handed a new guest, before either happens.
+  void replaced(GuestStore store) => _generations[store] = generationOf(store) + 1;
 
   /// Spends [secret] with [renew], unless it already went to a renewal, which is answered
   /// instead. One that failed is forgotten, so the secret can be tried again.
