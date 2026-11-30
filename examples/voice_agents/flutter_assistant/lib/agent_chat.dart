@@ -74,9 +74,10 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   AgentSession? get session => _session;
   AgentSession? _session;
 
-  /// Whether a carried-on conversation's messages are still being read, so the screen waits
-  /// for them rather than greeting a new conversation. It is false once they are told to the
-  /// conversation, and once they could not be read.
+  /// Whether a carried-on conversation's messages are still being read.
+  ///
+  /// The screen waits on it rather than greeting a new conversation. It turns false once the
+  /// messages are shown, or once they could not be read.
   ValueListenable<bool> get isReading => _isReading;
   late final _isReading = ValueNotifier(sessionId != null);
 
@@ -239,14 +240,13 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   /// Carries on the conversation's session, or starts one for a new conversation, and opens
   /// its channel.
   ///
-  /// A carried-on conversation shows from its channel while its socket opens, which takes
-  /// seconds while the router carries an ended one on. If the socket cannot open, what it said
-  /// stays shown, the session is left running as one that could not be attached is, and opening
-  /// again attaches again.
+  /// A carried-on conversation shows from its channel while its socket opens. If the socket
+  /// cannot open, the messages stay shown, the session is left running, and opening again
+  /// attaches again.
   Future<AgentSession> _start() async {
     try {
       final session = await _sessions.start(sessionId);
-      // Awaited once the channel is read; a socket refused before then is not uncaught.
+      // `ignore` keeps a refusal before the channel is read from going uncaught; awaited below.
       final watching = sessionId != null ? (session.start()..ignore()) : null;
       final stream.Channel channel;
       try {

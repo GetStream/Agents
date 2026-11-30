@@ -9,6 +9,8 @@
 
 ✅ Added
 
+- `agents.attach(sessionId, start: false)` - returns before the socket opens, so a screen can
+  show the conversation's channel meanwhile; `session.start()` then opens it.
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go
   through `responses.create`, and `say`, `interrupt`, `events` and `addTools` throw a
   `StateError` saying so.

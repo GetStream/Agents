@@ -98,11 +98,11 @@ final class StreamAgents {
   /// another screen, or a fork. It is also how a conversation is carried on.
   ///
   /// A session opened by somebody else is not found, because reading one is reading a
-  /// conversation. One whose socket cannot open throws why, and is left running.
+  /// conversation. If the socket cannot open, this throws and the session is left running.
   ///
-  /// With [start] false it comes back before its socket opens, which can take seconds while
-  /// the router carries an ended conversation on, so a screen can show the conversation's
-  /// channel meanwhile. [AgentSession.start] then follows it, and throws why it could not.
+  /// If [start] is false, this returns before the socket opens, which can take seconds for an
+  /// ended conversation, so a screen can show the conversation's channel meanwhile. Call
+  /// [AgentSession.start] to open it; that throws if the socket cannot open.
   Future<AgentSession> attach(
     String sessionId, {
     List<AgentTool> tools = const [],

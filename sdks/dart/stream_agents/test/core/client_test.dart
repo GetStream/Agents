@@ -1395,22 +1395,19 @@ void main() {
   group('StreamAgents.attach', () {
     setUp(() => router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson())));
 
-    test(
-      'without starting opens no socket until started, so the channel can be read meanwhile',
-      () async {
-        final session = await agents.attach('s1', start: false);
+    test('with start false returns before the socket opens, and start opens it', () async {
+      final session = await agents.attach('s1', start: false);
 
-        expect(session.id, 's1');
-        expect(session.connection.value, Connection.notStarted);
-        expect(router.upgrades, isEmpty);
+      expect(session.id, 's1');
+      expect(session.connection.value, Connection.notStarted);
+      expect(router.upgrades, isEmpty);
 
-        await session.start();
+      await session.start();
 
-        expect(session.isConnected, isTrue);
-        expect(router.upgrades.single.path, '/v1/agents/sessions/s1/events');
-        await session.close();
-      },
-    );
+      expect(session.isConnected, isTrue);
+      expect(router.upgrades.single.path, '/v1/agents/sessions/s1/events');
+      await session.close();
+    });
 
     test('waits for the socket by default, and throws when it is refused', () async {
       router.refuseSockets = true;
