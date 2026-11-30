@@ -208,6 +208,57 @@ void main() {
       expect(first.connected, isTrue);
     });
 
+    test("a client let go while it waits for the last user's disconnect is never opened", () async {
+      final opened = <String>[];
+      Future<_Peer> open(StreamCredentials credentials) async {
+        opened.add(credentials.user.id);
+        return _Peer(credentials.user.id);
+      }
+
+      Future<void> disconnect(_Peer peer) async {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        peer.connected = false;
+      }
+
+      final backend = _signedIn('john');
+      await backend.shared('chat', open: open, disconnect: disconnect);
+      backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane');
+
+      final jane = expectLater(
+        backend.shared('chat', open: open, disconnect: disconnect),
+        throwsStateError,
+      );
+      backend.setUser(const StreamUser(id: 'bob'), token: () async => 'token-for-bob');
+      final bob = await backend.shared('chat', open: open, disconnect: disconnect);
+
+      await jane;
+      expect(bob.user, 'bob');
+      expect(opened, ['john', 'bob']);
+    });
+
+    test(
+      "a goodbye that throws an Error is reported, and the next user's client still opens",
+      () async {
+        final peers = _Peers();
+        final reported = <Object>[];
+        await runZonedGuarded(() async {
+          final backend = _signedIn('john');
+          await backend.shared(
+            'chat',
+            open: peers.open,
+            disconnect: (_) async => throw StateError('bye failed'),
+          );
+          backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane');
+          final jane = await backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
+          await backend.disconnectStream();
+
+          expect(jane.connected, isFalse);
+        }, (error, _) => reported.add(error));
+
+        expect(reported, [isA<StateError>()]);
+      },
+    );
+
     test("the next user's client opens even when the last user's goodbye failed", () async {
       final peers = _Peers();
       final backend = _signedIn('john');

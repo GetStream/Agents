@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:http/http.dart' as http;
 import 'package:meta/meta.dart';
 
@@ -333,7 +335,8 @@ final class Backend {
     final key = '$kind:$apiKey:${who.user.id}';
     final entry = _built.putIfAbsent(key, () {
       final leaving = _leaving;
-      return _Built(
+      late final _Built built;
+      built = _Built(
         who.user.id,
         (() async {
           // Only awaited when there is something to wait for: an `await` always yields, and
@@ -341,11 +344,17 @@ final class Backend {
           // under.
           if (leaving != null) {
             await leaving;
+            // Let go while it waited: the user changed or signed out, so it is opened as
+            // nobody, rather than as whoever is set now.
+            if (built.disconnected) {
+              throw _letGo;
+            }
           }
           return open(await streamCredentials());
         })(),
         (client) => disconnect(client as T),
       );
+      return built;
     });
     final T client;
     try {
@@ -357,10 +366,7 @@ final class Backend {
       rethrow;
     }
     if (entry.disconnected) {
-      throw StateError(
-        'this Stream client was disconnected while it was opening: the user signed out or '
-        'changed, or the clients were disconnected',
-      );
+      throw _letGo;
     }
     return client;
   }
@@ -398,6 +404,10 @@ final class Backend {
           await _disconnect(entry);
         } on Exception {
           continue;
+        } catch (error, stack) {
+          // A bug rather than a goodbye that failed: reported as uncaught, without leaving
+          // every client opened after it waiting on it.
+          Zone.current.handleUncaughtError(error, stack);
         }
       }
     }();
@@ -577,6 +587,12 @@ final class _Built {
 /// there is no token provider, or when the refused request carried no `Authorization`.
 bool expireBackendToken(Backend backend, Map<String, String> refused) =>
     backend._expireToken(refused);
+
+/// What a session waiting on a client that was let go or disconnected is told.
+final _letGo = StateError(
+  'this Stream client was disconnected while it was opening: the user signed out or changed, '
+  'or the clients were disconnected',
+);
 
 /// A token about to expire is as good as expired by the time it reaches the router.
 const _leeway = Duration(minutes: 1);

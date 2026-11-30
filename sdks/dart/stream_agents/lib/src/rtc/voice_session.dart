@@ -246,7 +246,8 @@ final class VoiceSession {
 
   /// Leaves this device's call. Closes the router session only if this device started it;
   /// an attached device navigating away leaves it running and closes only its own socket.
-  /// The Video client stays connected for the next call, until [StreamAgents.disconnect].
+  /// The Video client stays connected for the next call, until the user signs out or changes,
+  /// or [StreamAgents.disconnect].
   Future<void> leave() => _leave(closeSession: _createdLocally);
 
   /// Hangs up: leaves the call and ends the agent session, whoever started it.
