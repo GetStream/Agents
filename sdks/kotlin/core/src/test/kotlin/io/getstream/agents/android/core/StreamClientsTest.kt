@@ -1,6 +1,7 @@
 package io.getstream.agents.android.core
 
 import java.util.Collections
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -9,9 +10,15 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
 
 /** Stands in for a Stream client: something with an identity of its own, connected as a user. */
 private class Peer(val user: String) {
@@ -235,6 +242,38 @@ class StreamClientsTest {
         assertTrue(jane.connected)
         assertEquals(listOf("jane"), connected.toList())
         assertEquals(0, overlapped.get())
+    }
+
+    // A token fetch or a Chat connect can hang, offline or with a provider that never answers;
+    // the next user waits for the last one's client no longer than a request would.
+    @Test
+    fun `the next user's client opens when the last one's never finishes opening`() = runTest {
+        val quick = OkHttpClient.Builder()
+            .connectTimeout(50, TimeUnit.MILLISECONDS)
+            .readTimeout(50, TimeUnit.MILLISECONDS)
+            .build()
+        val backend = Backend(apiKey = "key", okHttpClient = quick).apply { setUser(User("john"), "token-for-john") }
+        val asked = CompletableDeferred<Unit>()
+        val hangs: suspend (StreamCredentials) -> Peer = {
+            if (it.user.id == "john") {
+                asked.complete(Unit)
+                awaitCancellation()
+            }
+            Peer(it.user.id)
+        }
+        val disconnect: suspend (Peer) -> Unit = { it.connected = false }
+        val john = backgroundScope.async(Dispatchers.Default) { backend.shared("chat", hangs, disconnect) }
+        withContext(Dispatchers.Default) { withTimeout(2_000) { asked.await() } }
+
+        backend.setUser(User("jane"), "token-for-jane")
+        val jane = withContext(Dispatchers.Default) {
+            withTimeout(2_000) { backend.shared("chat", hangs, disconnect) }
+        }
+        withContext(Dispatchers.Default) { withTimeout(2_000) { backend.disconnectStream() } }
+
+        assertEquals("jane", jane.user)
+        assertTrue(john.isActive, "john's client is still opening, and is disconnected whenever it opens")
+        backend.close()
     }
 
     @Test

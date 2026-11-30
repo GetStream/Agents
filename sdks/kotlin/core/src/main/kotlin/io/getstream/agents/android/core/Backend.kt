@@ -17,6 +17,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
@@ -116,8 +117,19 @@ public class Backend(
     /** The router's base URL, with no trailing slash. */
     public val url: String = url.trimEnd('/')
 
-    internal val http: HttpClient = (okHttpClient ?: OkHttpClient()).let { client ->
-        HttpClient(OkHttp) {
+    /**
+     * How long a client built next waits for the last user's to be disconnected: no longer than
+     * OkHttp waits to connect and read an answer, since a token fetch or a connect can hang. Zero
+     * when both of those wait for good, and so does this.
+     */
+    private val letGoLimit: Long
+
+    internal val http: HttpClient
+
+    init {
+        val client = okHttpClient ?: OkHttpClient()
+        letGoLimit = client.connectTimeoutMillis.toLong() + client.readTimeoutMillis
+        http = HttpClient(OkHttp) {
             expectSuccess = false
             install(WebSockets)
             engine {
@@ -314,16 +326,16 @@ public class Backend(
     }
 
     /**
-     * Takes every client built here out of [built] and disconnects them in the background, after
-     * whatever was being let go before. Called holding [built].
+     * Takes every client built here out of [built] and disconnects them in the background. A
+     * client built next waits for that, after whatever was being let go before, but no longer
+     * than [letGoLimit]: one still opening may never finish, and is disconnected whenever it
+     * does. Called holding [built].
      */
     private fun letGo() {
         if (built.isEmpty()) return
         val gone = built.values.toList()
         built.clear()
-        val before = leaving
-        leaving = opening.launch {
-            before?.join()
+        val goodbyes = opening.launch {
             for (entry in gone) {
                 try {
                     entry.disconnect(entry.opening.await())
@@ -334,6 +346,11 @@ public class Backend(
                     // hear that one failed to: the user it was connected as is gone.
                 }
             }
+        }
+        val before = leaving
+        leaving = opening.launch {
+            before?.join()
+            if (letGoLimit > 0) withTimeoutOrNull(letGoLimit) { goodbyes.join() } else goodbyes.join()
         }
     }
 

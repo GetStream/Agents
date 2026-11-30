@@ -73,7 +73,8 @@ session to ask for `chat()` or `join()` builds the client, and every session aft
 that one, so the user is one connection and one presence to Stream however many conversations
 are open. Leaving a call or closing a session disconnects nothing. Signing out (`clearUser` or
 `forgetGuest`), or setting another user, disconnects the clients built for the last one, and so
-does `agents.disconnect()`.
+does `agents.disconnect()`. The next user's clients open once those are gone, waiting no longer
+than the `OkHttpClient`'s connect and read timeouts for one that is still opening.
 
 An app that already has a `ChatClient` or a `StreamVideo` hands it over, connected as the same
 user, and it is used instead of a second one and never disconnected here:
