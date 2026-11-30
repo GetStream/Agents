@@ -132,7 +132,8 @@ final class VoiceSession {
   /// agents' key, user and token, which every voice session then shares. Without a key, user
   /// and token there is nothing to join with, which is an [ArgumentError].
   ///
-  /// Leaving while it is under way wins: the call it joined is left again.
+  /// Leaving while it is under way wins: the call it joined is left again. A join that failed
+  /// can be tried again.
   Future<void> join({bool camera = false}) async {
     final state = _state.value;
     if (_joining || state.isJoined || _left > 0) {

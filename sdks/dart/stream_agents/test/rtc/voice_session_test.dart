@@ -221,6 +221,28 @@ void main() {
       keyed.close();
     });
 
+    test('a join that failed can be tried again', () async {
+      var asked = 0;
+      final keyed = StreamAgents(
+        url: router.url,
+        customerId: 'acme',
+        apiKey: 'stream-key',
+        userId: 'ada',
+        token: () async {
+          asked++;
+          throw const HttpException('backend unavailable');
+        },
+      );
+      final voice = await VoiceSession.attach(keyed, 'voice-1');
+      await voice.join();
+
+      await voice.join();
+
+      expect(asked, 2, reason: 'the second join was not tried');
+      await voice.end();
+      keyed.close();
+    });
+
     test('joins nothing after hanging up', () async {
       final keyed = StreamAgents(
         url: router.url,
