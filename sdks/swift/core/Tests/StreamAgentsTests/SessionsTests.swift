@@ -362,6 +362,48 @@ import os
         #expect(stopped.path == "/v1/agents/sessions/s1/stop")
     }
 
+    /// The router closes a socket with 1000 once its session ends, which is no failure. Any other
+    /// close is one, and says what the router said rather than what URLSession made of it.
+    @MainActor
+    @Test func theRouterEndingTheSessionIsNoFailureAndAnyOtherCloseSaysWhy() async throws {
+        for (code, reason) in [(UInt16(1000), "the session ended"), (1011, "the relay to the session ended")] {
+            let server = try RouterServer(upgrades: [.close(code, reason)])
+            defer { server.listener.cancel() }
+            let session = AgentSession(
+                backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+
+            await session.start()
+            try await waitUntil { session.state == .ended }
+
+            #expect(!session.isConnected)
+            if code == 1000 {
+                #expect(session.failure == nil, "\(String(describing: session.failure))")
+            } else if case .socketClosed(let closed, let said)? = session.failure {
+                #expect(closed == 1011)
+                #expect(said == "the relay to the session ended")
+            } else {
+                Issue.record("\(String(describing: session.failure)) is not the router's close")
+            }
+        }
+    }
+
+    /// A socket that dropped with no close at all is still a failure.
+    @MainActor
+    @Test func aSocketThatDroppedIsAFailure() async throws {
+        let server = try RouterServer(upgrades: [.drop])
+        defer { server.listener.cancel() }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+
+        await session.start()
+        try await waitUntil { session.state == .ended }
+
+        guard case .socketClosed? = session.failure else {
+            Issue.record("\(String(describing: session.failure)) is not a socket that closed")
+            return
+        }
+    }
+
     /// A refused socket never reads as connected, says why, and starting again follows the
     /// conversation, to a reader that was waiting for it too.
     @MainActor
@@ -708,6 +750,9 @@ struct RouterServer {
         case refuse(Int)
         /// Taken, and the connection dropped once the call is sent, as a network that went away.
         case drop
+        /// Taken, and closed with this code and reason once the call is sent, as the router closes
+        /// a socket once its session ends.
+        case close(UInt16, String)
     }
 
     let listener: NWListener
@@ -817,6 +862,8 @@ struct RouterServer {
                 connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in connection.cancel() })
             case .drop:
                 upgrade(connection, key: key, command, close, dropping: true)
+            case .close(let code, let reason):
+                upgrade(connection, key: key, command, close, closing: (code, reason))
             }
         }
     }
@@ -846,7 +893,8 @@ struct RouterServer {
 
     private static func upgrade(
         _ connection: NWConnection, key: String, _ command: AsyncThrowingStream<Data, any Error>.Continuation,
-        _ close: AsyncThrowingStream<[Data], any Error>.Continuation, dropping: Bool = false
+        _ close: AsyncThrowingStream<[Data], any Error>.Continuation, dropping: Bool = false,
+        closing: (code: UInt16, reason: String)? = nil
     ) {
         let accept = Data(Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8)))
             .base64EncodedString()
@@ -859,7 +907,11 @@ struct RouterServer {
                 content: Data(head.utf8) + frame(0x1, Data(call.utf8)),
                 completion: .contentProcessed { _ in connection.cancel() })
         }
-        connection.send(content: Data(head.utf8) + frame(0x1, Data(call.utf8)), completion: .idempotent)
+        var sent = Data(head.utf8) + frame(0x1, Data(call.utf8))
+        if let closing {
+            sent += frame(0x8, Data([UInt8(closing.code >> 8), UInt8(closing.code & 0xff)]) + Data(closing.reason.utf8))
+        }
+        connection.send(content: sent, completion: .idempotent)
         listen(connection, Data(), [], command, close)
     }
 

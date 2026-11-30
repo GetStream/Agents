@@ -145,6 +145,9 @@ control frames yourself.
 - Closing is idempotent: cancel the reader, then `cancel(with: .normalClosure, reason:)`. Never
   a bare `cancel()` for a close the user asked for.
 - A cancelled read is a close we asked for, not a failure. Finish the stream, do not throw.
+- A 1000 close (or 1005, no code) is the router saying the session ended, not a failure: finish
+  the stream, so `failure` stays nil. Any other close throws `socketClosed` with the router's
+  `closeReason`, never URLSession's description of the connection going.
 
 **No automatic reconnection, on purpose.** `respond` and `tool_result` are not idempotent, and
 the protocol has no sequence number, cursor or acknowledgement to resume from. Replaying after
