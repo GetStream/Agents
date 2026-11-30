@@ -45,13 +45,13 @@ var registered func(operation huma.Operation, input reflect.Type)
 // register declares an operation. Use it, not huma.Register, so that a field marked
 // serverside is refused from a client-side caller without the handler checking it.
 func register[I, O any](api huma.API, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
-	huma.Register(api, operation, humabind.Guarded(serverSideGuard(operation, reflect.TypeFor[I]()), handler))
+	huma.Register(api, operation, humabind.Intercepted(serverSideInterceptor(operation, reflect.TypeFor[I]()), handler))
 }
 
-// serverSideGuard refuses an operation's request when a caller that is not server-side sent
+// serverSideInterceptor refuses an operation's request when a caller that is not server-side sent
 // a field marked serverside. It is nil for an operation with no such field. register and
 // the controllers humabind registers both use it.
-func serverSideGuard(operation huma.Operation, input reflect.Type) humabind.Guard {
+func serverSideInterceptor(operation huma.Operation, input reflect.Type) humabind.Interceptor {
 	if registered != nil {
 		registered(operation, input)
 	}

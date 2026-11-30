@@ -21,23 +21,23 @@ const ClientAccessibleExtension = "x-client-accessible"
 // Option adjusts the generated Huma operation for transport-specific settings.
 type Option func(*huma.Operation)
 
-// Guard refuses a request before its controller runs. The input is a pointer to the request.
-type Guard func(ctx context.Context, input any) error
+// Interceptor refuses a request before its controller runs. The input is a pointer to the request.
+type Interceptor func(ctx context.Context, input any) error
 
 // API is the Huma API controllers are registered on.
 type API struct {
 	huma.API
-	// Guard returns the guard of an operation, or nil when it needs none.
-	Guard func(operation huma.Operation, input reflect.Type) Guard
+	// Interceptor returns the interceptor of an operation, or nil when it needs none.
+	Interceptor func(operation huma.Operation, input reflect.Type) Interceptor
 }
 
-// Guarded runs guard before handler. A nil guard refuses nothing.
-func Guarded[Input, Output any](guard Guard, handler func(context.Context, *Input) (*Output, error)) func(context.Context, *Input) (*Output, error) {
-	if guard == nil {
+// Intercepted runs interceptor before handler. A nil interceptor refuses nothing.
+func Intercepted[Input, Output any](interceptor Interceptor, handler func(context.Context, *Input) (*Output, error)) func(context.Context, *Input) (*Output, error) {
+	if interceptor == nil {
 		return handler
 	}
 	return func(ctx context.Context, input *Input) (*Output, error) {
-		if err := guard(ctx, input); err != nil {
+		if err := interceptor(ctx, input); err != nil {
 			return nil, err
 		}
 		return handler(ctx, input)
@@ -47,11 +47,11 @@ func Guarded[Input, Output any](guard Guard, handler func(context.Context, *Inpu
 // register binds a controller onto api at method and path.
 func register[Input, Output any](api API, method, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
 	op := operation(method, path, c.Spec(), opts...)
-	var guard Guard
-	if api.Guard != nil {
-		guard = api.Guard(op, reflect.TypeFor[Input]())
+	var interceptor Interceptor
+	if api.Interceptor != nil {
+		interceptor = api.Interceptor(op, reflect.TypeFor[Input]())
 	}
-	huma.Register(api.API, op, Guarded(guard, c.Handle))
+	huma.Register(api.API, op, Intercepted(interceptor, c.Handle))
 }
 
 // Get registers a GET controller.

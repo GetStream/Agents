@@ -118,8 +118,8 @@ func (s *HumabindSuite) TestBodyControllerDecodesRequestAndWritesStatusAndRespon
 	s.Equal(sampleResponse{ID: "item-1", Name: "alpha"}, got)
 }
 
-func (s *HumabindSuite) TestGuardRefusesBeforeTheController() {
-	s.api.Guard = func(operation huma.Operation, input reflect.Type) humabind.Guard {
+func (s *HumabindSuite) TestInterceptorRefusesBeforeTheController() {
+	s.api.Interceptor = func(operation huma.Operation, input reflect.Type) humabind.Interceptor {
 		s.Equal("createItem", operation.OperationID)
 		s.Equal(reflect.TypeFor[echoInput](), input)
 		return func(_ context.Context, input any) error {
