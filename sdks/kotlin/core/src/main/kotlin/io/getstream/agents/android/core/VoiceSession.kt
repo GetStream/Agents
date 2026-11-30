@@ -84,10 +84,11 @@ public class VoiceSession private constructor(
     /**
      * Joins the call from this device.
      *
-     * The agent is already there: it joined when the session was created. The microphone is on
-     * and plays through the speaker; the camera is off unless [camera] is true, and starts on
-     * the back lens, since what an agent is shown is whatever the caller is pointing at. Both are
-     * set before joining, so no front-facing frame is ever published. While the camera is on, the
+     * The agent is already there: it joined when the session was created. The microphone is on,
+     * unless [setMuted] turned it off before, and the call plays through the speaker; the camera
+     * is off unless [camera] is true, and starts on the back lens, since what an agent is shown is
+     * whatever the caller is pointing at. All of it is set before joining, so no front-facing
+     * frame and no muted microphone is ever published. While the camera is on, the
      * agent can look through it: see [setCameraEnabled].
      *
      * It joins on the client handed over with [use], or else on one built from the agents' key,
@@ -135,7 +136,8 @@ public class VoiceSession private constructor(
             joining = call
             call.camera.setDirection(CameraDirection.Back)
             call.camera.setEnabled(camera)
-            call.microphone.setEnabled(true)
+            // Muted before joining stays muted: a microphone turned on here would be published.
+            call.microphone.setEnabled(!muted.value)
             // Created rather than only joined: which of this and the agent's own join arrives
             // first is a race, and the agent creates it the same way.
             when (val result = call.join(create = true)) {
@@ -151,9 +153,11 @@ public class VoiceSession private constructor(
                 // Before the phase says joined: if starting the filter throws, the join failed,
                 // and the finally below leaves the call, reports why and lets it be tried again.
                 if (camera) look(call)
+                // Muted or unmuted while the call was being joined, which [setMuted] could only
+                // remember: under the lock, so the call joins as the last word on it said.
+                call.microphone.setEnabled(!muted.value)
                 phase = on
                 cameraOn.value = camera
-                muted.value = false
                 stoppedBy.value = null
                 joined.value = call
                 joining = null
@@ -176,13 +180,16 @@ public class VoiceSession private constructor(
         }
     }
 
-    /** Turns this device's microphone off or on. The agent stays on the call either way. */
+    /**
+     * Turns this device's microphone off or on. The agent stays on the call either way. Before
+     * the call is joined, or while it is being joined, it says how to join: muted, the microphone
+     * is never turned on.
+     */
     public fun setMuted(muted: Boolean) {
         // Under the lock, so a leave on another thread takes the call first or after, never
         // between: a left call is not muted or unmuted.
         synchronized(lock) {
-            val call = joined.value ?: return
-            call.microphone.setEnabled(!muted)
+            joined.value?.microphone?.setEnabled(!muted)
             this.muted.value = muted
         }
     }

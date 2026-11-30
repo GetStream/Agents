@@ -120,6 +120,24 @@ class VoiceSessionTest {
         voice.session.close()
     }
 
+    @Test
+    fun `a mute set before joining is kept, through a join that failed too`() = runBlocking {
+        val voice = attach()
+
+        voice.setMuted(true)
+        assertTrue(voice.isMuted.value, "a mute before joining was dropped")
+
+        val joining = joins.launch { voice.join() }
+        assertTrue(eventually { gate.asked.get() == 1 })
+        gate.fail()
+        joining.join()
+
+        assertTrue(voice.isMuted.value)
+        voice.setMuted(false)
+        assertFalse(voice.isMuted.value)
+        voice.session.close()
+    }
+
     /** A voice session on a session this device attached to, so leaving closes nothing. */
     private suspend fun attach(): VoiceSession = VoiceSession.attach(ContextWrapper(null), agents, "s1")
 
