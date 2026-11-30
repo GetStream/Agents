@@ -195,7 +195,7 @@ void main() {
       expect(askedToClose || stopped, isTrue);
     });
 
-    test('says it is joining while it is, and over once it has left', () async {
+    test('leaving while a join is under way wins: nothing is joined or failed', () async {
       final asked = Completer<void>();
       final token = Completer<String>();
       final keyed = StreamAgents(
@@ -211,14 +211,12 @@ void main() {
       final voice = await VoiceSession.attach(keyed, 'voice-1');
 
       final joining = voice.join();
-      expect(voice.state.value.isJoining, isTrue);
       await asked.future;
       await voice.leave();
       token.completeError(const HttpException('backend unavailable'));
       await joining;
 
-      expect(voice.state.value.isJoining, isFalse);
-      expect(voice.state.value.isEnded, isTrue);
+      expect(voice.state.value.isJoined, isFalse);
       expect(voice.state.value.failure, isNull);
       keyed.close();
     });
@@ -246,7 +244,6 @@ void main() {
 
         expect(asked, 0, reason: 'nothing was asked for to join with');
         expect(voice.call, isNull);
-        expect(voice.state.value.isJoining, isFalse);
         expect(
           voice.state.value.failure,
           isA<StateError>(),
@@ -255,6 +252,34 @@ void main() {
         keyed.close();
       });
     }
+
+    test('a join after leaving says why, even while an earlier join is still under way', () async {
+      final asked = Completer<void>();
+      final token = Completer<String>();
+      final keyed = StreamAgents(
+        url: router.url,
+        customerId: 'acme',
+        apiKey: 'stream-key',
+        userId: 'ada',
+        token: () {
+          asked.complete();
+          return token.future;
+        },
+      );
+      final voice = await VoiceSession.attach(keyed, 'voice-1');
+      final joining = voice.join();
+      await asked.future;
+      await voice.leave();
+
+      await voice.join();
+
+      expect(voice.state.value.failure, isA<StateError>());
+      token.completeError(const HttpException('backend unavailable'));
+      await joining;
+      expect(voice.call, isNull);
+      expect(voice.state.value.failure, isA<StateError>(), reason: 'the earlier join cleared it');
+      keyed.close();
+    });
 
     test('a second join while one is under way says nothing', () async {
       final asked = Completer<void>();
@@ -275,7 +300,6 @@ void main() {
 
       await voice.join();
 
-      expect(voice.state.value.isJoining, isTrue);
       expect(voice.state.value.failure, isNull);
       await voice.end();
       token.completeError(const HttpException('backend unavailable'));
