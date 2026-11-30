@@ -59,6 +59,43 @@ class ConversationTest {
         assertEquals(listOf("Sure."), conversation.turns.map { it.text })
     }
 
+    /**
+     * On a call a line the agent says as written, its greeting above all, comes as `said` in
+     * place of `responded`, and is the agent's turn like any reply.
+     */
+    @Test
+    fun `a line the agent says as written is its turn`() {
+        val conversation = Conversation().after(
+            """{"type":"said","turn_id":"say-1764500000000000001","text":"Hi, this is the travel desk. Where to?","purpose":"greeting"}""",
+            """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"Lisbon"}""",
+            """{"type":"said","turn_id":"say-1764500000000000002","text":"One moment."}""",
+        )
+
+        assertEquals(listOf("Hi, this is the travel desk. Where to?", "Lisbon", "One moment."), conversation.turns.map { it.text })
+        assertEquals(listOf(true, false, true), conversation.turns.map { it.isAgent })
+        assertEquals("say-1764500000000000001", conversation.turns.first().id)
+        assertEquals(listOf(true, true), conversation.turns.filter { it.isAgent }.map { it.isDone })
+    }
+
+    /**
+     * A line the voice would not say is cut off before any of it is heard, and is taken out
+     * again, as the router takes it out of what the model was told. One cut off once it was
+     * being heard stays, as a reply cut off does.
+     */
+    @Test
+    fun `a line nobody heard is taken back, and one cut off stays`() {
+        val conversation = Conversation().after(
+            """{"type":"said","turn_id":"say-1","text":"Hi, this is the travel desk.","purpose":"greeting"}""",
+            """{"type":"interrupted","turn_id":"say-1","participant":{}}""",
+            """{"type":"said","turn_id":"say-2","text":"Our hours are nine to five."}""",
+            """{"type":"speaking","turn_id":"say-2","synthesis_id":"s1","text":"Our hours are nine to five.","at":"2026-11-30T10:00:00Z","delay_ms":0}""",
+            """{"type":"interrupted","turn_id":"say-2","participant":{"id":"p1","user_id":"u1","name":"Alice"},"synthesis_id":"s1","heard_ms":800}""",
+        )
+
+        assertEquals(listOf("Our hours are nine to five."), conversation.turns.map { it.text })
+        assertTrue(conversation.turns.single().isDone)
+    }
+
     @Test
     fun `what was heard on a call becomes a participant turn`() {
         val conversation = Conversation().after(
