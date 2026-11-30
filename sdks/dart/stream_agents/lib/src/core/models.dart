@@ -343,7 +343,9 @@ final class AgentImage {
   /// An absolute HTTP(S) URL or a base64 data URI.
   final String url;
 
-  /// How closely the model looks. Null lets the model decide.
+  /// How closely the model looks.
+  ///
+  /// Null lets the model decide.
   final ImageDetail? detail;
 }
 
