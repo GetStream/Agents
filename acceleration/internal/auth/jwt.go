@@ -2,7 +2,7 @@ package auth
 
 import (
 	"context"
-	"crypto"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,11 +11,13 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-// JWTClaims is the payload the auth gateway signs and forwards to the router.
+// JWTClaims is the payload signed with Ed25519 (EdDSA) and sent to the router.
 //
-// SDKs omit customer_id and app_id unless running locally without a gateway; in
-// production the gateway looks them up from api_key, verifies the caller's token,
-// and re-signs the JWT with both claims set.
+// In proxied mode the gateway resolves customer_id and app_id from api_key and
+// signs the token with its private key. In api_key mode the customer's server
+// signs the token with its private key and the router resolves customer_id and
+// app_id from the app's stored public key. In noauth mode SDKs include
+// customer_id and app_id directly and signature verification is skipped.
 type JWTClaims struct {
 	jwt.RegisteredClaims
 	CustomerID string `json:"customer_id,omitempty"`
@@ -24,33 +26,101 @@ type JWTClaims struct {
 	AuthType   string `json:"auth_type,omitempty"`
 }
 
-// NewJWT builds an authenticator that verifies gateway-signed EdDSA (Ed25519)
-// JWTs using the gateway's PEM-encoded public key.
-func NewJWT(publicKeyPEM string) (Authenticator, error) {
+// PublicKeyApp is the tenant and Ed25519 public key an api_key resolves to.
+// Only the public key is stored; the private signing key never leaves the caller.
+type PublicKeyApp struct {
+	OrganizationID string
+	AppID          string
+	PublicKey      ed25519.PublicKey
+}
+
+// PublicKeyLookup resolves a public api_key to its app and Ed25519 public key.
+type PublicKeyLookup func(ctx context.Context, apiKey string) (PublicKeyApp, error)
+
+// ParseEd25519PublicKey parses a PEM-encoded PKIX Ed25519 public key.
+func ParseEd25519PublicKey(publicKeyPEM string) (ed25519.PublicKey, error) {
 	trimmed := strings.TrimSpace(publicKeyPEM)
 	if trimmed == "" {
 		return nil, errors.New("auth: jwt public key is required")
 	}
-	key, err := jwt.ParseEdPublicKeyFromPEM([]byte(trimmed))
+	parsed, err := jwt.ParseEdPublicKeyFromPEM([]byte(trimmed))
 	if err != nil {
 		return nil, fmt.Errorf("auth: parse jwt Ed25519 public key: %w", err)
+	}
+	key, ok := parsed.(ed25519.PublicKey)
+	if !ok {
+		return nil, errors.New("auth: jwt key is not an Ed25519 public key")
+	}
+	return key, nil
+}
+
+// NewJWT verifies gateway-signed EdDSA JWTs against a single Ed25519 public key
+// (proxied mode).
+func NewJWT(publicKeyPEM string) (Authenticator, error) {
+	key, err := ParseEd25519PublicKey(publicKeyPEM)
+	if err != nil {
+		return nil, err
 	}
 	return jwtAuth{publicKey: key}, nil
 }
 
-type jwtAuth struct {
-	publicKey crypto.PublicKey
+// NewJWTWithLookup verifies EdDSA JWTs against the Ed25519 public key resolved
+// from api_key (api_key mode).
+func NewJWTWithLookup(lookup PublicKeyLookup) (Authenticator, error) {
+	if lookup == nil {
+		return nil, errors.New("auth: jwt public key lookup is required")
+	}
+	return jwtAuth{lookup: lookup}, nil
 }
 
-func (j jwtAuth) Authenticate(_ context.Context, r *http.Request) (Principal, error) {
+// NewJWTNoVerify parses the same JWT claims without checking the signature
+// (local dev / noauth mode).
+func NewJWTNoVerify() Authenticator {
+	return jwtAuth{noVerify: true}
+}
+
+type jwtAuth struct {
+	publicKey ed25519.PublicKey
+	lookup    PublicKeyLookup
+	noVerify  bool
+}
+
+func (j jwtAuth) Authenticate(ctx context.Context, r *http.Request) (Principal, error) {
 	raw := jwtToken(r)
 	if raw == "" {
 		return Principal{}, ErrUnauthenticated
 	}
+	apiKey := strings.TrimSpace(r.URL.Query().Get(APIKeyParam))
+
+	if j.noVerify {
+		var claims JWTClaims
+		if _, _, err := jwt.NewParser().ParseUnverified(raw, &claims); err != nil {
+			return Principal{}, ErrUnauthenticated
+		}
+		return principalFromClaims(claims.CustomerID, claims.AppID, apiKey, claims)
+	}
+
+	key := j.publicKey
+	var customerID, appID string
+	if j.lookup != nil {
+		if apiKey == "" {
+			return Principal{}, ErrUnauthenticated
+		}
+		app, err := j.lookup(ctx, apiKey)
+		if err != nil {
+			return Principal{}, err
+		}
+		if len(app.PublicKey) != ed25519.PublicKeySize {
+			return Principal{}, ErrUnauthenticated
+		}
+		key = app.PublicKey
+		customerID = app.OrganizationID
+		appID = app.AppID
+	}
 
 	var claims JWTClaims
 	_, err := jwt.ParseWithClaims(raw, &claims,
-		func(*jwt.Token) (any, error) { return j.publicKey, nil },
+		func(*jwt.Token) (any, error) { return key, nil },
 		// Pin EdDSA so a token cannot downgrade to "none" or confuse the public key as an HMAC secret.
 		jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
 		jwt.WithExpirationRequired(),
@@ -59,8 +129,16 @@ func (j jwtAuth) Authenticate(_ context.Context, r *http.Request) (Principal, er
 		return Principal{}, ErrUnauthenticated
 	}
 
-	customerID := strings.TrimSpace(claims.CustomerID)
-	appID := strings.TrimSpace(claims.AppID)
+	if j.lookup == nil {
+		customerID = claims.CustomerID
+		appID = claims.AppID
+	}
+	return principalFromClaims(customerID, appID, apiKey, claims)
+}
+
+func principalFromClaims(customerID, appID, apiKey string, claims JWTClaims) (Principal, error) {
+	customerID = strings.TrimSpace(customerID)
+	appID = strings.TrimSpace(appID)
 	if customerID == "" || appID == "" {
 		return Principal{}, ErrUnauthenticated
 	}
@@ -82,7 +160,7 @@ func (j jwtAuth) Authenticate(_ context.Context, r *http.Request) (Principal, er
 		UserID:         userID,
 		Kind:           kind,
 		ServerSide:     serverSide,
-		APIKey:         strings.TrimSpace(r.URL.Query().Get(APIKeyParam)),
+		APIKey:         apiKey,
 	}, nil
 }
 

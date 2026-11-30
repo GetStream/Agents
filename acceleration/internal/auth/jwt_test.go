@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
@@ -16,6 +17,7 @@ import (
 
 type JWTSuite struct {
 	suite.Suite
+	publicKey    ed25519.PublicKey
 	privateKey   ed25519.PrivateKey
 	publicKeyPEM string
 	auth         Authenticator
@@ -32,6 +34,7 @@ func (s *JWTSuite) SetupTest() {
 	der, err := x509.MarshalPKIXPublicKey(pub)
 	s.Require().NoError(err)
 
+	s.publicKey = pub
 	s.privateKey = priv
 	s.publicKeyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 
@@ -64,6 +67,11 @@ func (s *JWTSuite) TestEmptyPublicKeyIsRefused() {
 
 func (s *JWTSuite) TestInvalidPublicKeyIsRefused() {
 	_, err := NewJWT("not-a-pem-key")
+	s.Require().Error(err)
+}
+
+func (s *JWTSuite) TestNilLookupIsRefused() {
+	_, err := NewJWTWithLookup(nil)
 	s.Require().Error(err)
 }
 
@@ -233,5 +241,66 @@ func (s *JWTSuite) TestRawHeadersCannotOverrideJWTClaims() {
 	s.Equal("app-1", principal.AppID)
 	s.Equal("user-1", principal.UserID)
 	s.False(principal.ServerSide)
+	s.Equal(KindAuthenticated, principal.Kind)
+}
+
+func (s *JWTSuite) TestLookupResolvesTenantFromPublicKeyAndIgnoresClaimTenant() {
+	authenticator, err := NewJWTWithLookup(func(_ context.Context, apiKey string) (PublicKeyApp, error) {
+		if apiKey != "pub-key" {
+			return PublicKeyApp{}, ErrUnauthenticated
+		}
+		return PublicKeyApp{
+			OrganizationID: "resolved-org",
+			AppID:          "resolved-app",
+			PublicKey:      s.publicKey,
+		}, nil
+	})
+	s.Require().NoError(err)
+
+	claims := s.validClaims()
+	claims.CustomerID = "spoofed-org"
+	claims.AppID = "spoofed-app"
+
+	r := httptest.NewRequest(http.MethodGet, "/v1/sessions?api_key=pub-key", nil)
+	r.Header.Set("Authorization", "Bearer "+s.sign(s.privateKey, claims))
+
+	principal, err := authenticator.Authenticate(s.T().Context(), r)
+	s.Require().NoError(err)
+	s.Equal("resolved-org", principal.OrganizationID)
+	s.Equal("resolved-app", principal.AppID)
+	s.Equal("user-1", principal.UserID)
+	s.Equal("pub-key", principal.APIKey)
+}
+
+func (s *JWTSuite) TestLookupWithoutAPIKeyIsRefused() {
+	authenticator, err := NewJWTWithLookup(func(_ context.Context, _ string) (PublicKeyApp, error) {
+		return PublicKeyApp{OrganizationID: "org-1", AppID: "app-1", PublicKey: s.publicKey}, nil
+	})
+	s.Require().NoError(err)
+
+	r := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+	r.Header.Set("Authorization", "Bearer "+s.sign(s.privateKey, s.validClaims()))
+
+	_, err = authenticator.Authenticate(s.T().Context(), r)
+	s.Require().ErrorIs(err, ErrUnauthenticated)
+}
+
+func (s *JWTSuite) TestNoVerifyParsesClaimsWithoutCheckingSignature() {
+	authenticator := NewJWTNoVerify()
+
+	_, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+	s.Require().NoError(err)
+
+	claims := s.validClaims()
+	claims.ExpiresAt = nil
+
+	r := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+	r.Header.Set("Authorization", "Bearer "+s.sign(otherPriv, claims))
+
+	principal, err := authenticator.Authenticate(s.T().Context(), r)
+	s.Require().NoError(err)
+	s.Equal("org-1", principal.OrganizationID)
+	s.Equal("app-1", principal.AppID)
+	s.Equal("user-1", principal.UserID)
 	s.Equal(KindAuthenticated, principal.Kind)
 }
