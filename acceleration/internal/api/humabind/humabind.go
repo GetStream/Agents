@@ -59,6 +59,10 @@ func (a *API) UseValidator(validators ...ValidateFunc) {
 // RegisterOperation registers handler on api. The validators run in order before it, and the
 // first error is the answer.
 func RegisterOperation[Input, Output any](api huma.API, operation huma.Operation, validators Validators, handler func(context.Context, *Input) (*Output, error)) {
+	// huma.Register casts api to internal Huma types, which a wrapper hides.
+	if a, ok := api.(*API); ok {
+		api = a.API
+	}
 	huma.Register(api, operation, func(ctx context.Context, input *Input) (*Output, error) {
 		if err := validators.Validate(ctx, input); err != nil {
 			return nil, err
@@ -69,7 +73,7 @@ func RegisterOperation[Input, Output any](api huma.API, operation huma.Operation
 
 // register binds a controller onto api at method and path.
 func register[Input, Output any](api *API, method, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
-	RegisterOperation(api.API, operation(method, path, c.Spec(), opts...), api.validators, c.Handle)
+	RegisterOperation(api, operation(method, path, c.Spec(), opts...), api.validators, c.Handle)
 }
 
 // Get registers a GET controller.
