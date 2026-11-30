@@ -196,7 +196,8 @@ export class Session {
   /**
    * What the agent is doing: listening, responding, working or idle, and ended once the
    * conversation is over. Fed from the socket beside `events()`, like `speech`, so a page can
-   * show it without a loop of its own. Not the lifecycle, which is `created.state`.
+   * show it without a loop of its own. Not the lifecycle: `created` is the session as it was
+   * opened and never changes; `live`, `wait()` and a state of `ended` say whether it goes on.
    */
   readonly state = new ConversationState();
   /**
@@ -263,6 +264,8 @@ export class Session {
   private readonly finished: Promise<void>;
   private ended = false;
   private stopped = false;
+  /** Let go of with `detach`, which ends nothing but this client's socket. */
+  private letGo = false;
   /** The stop under way, or done, which a second `close()` waits for rather than sending again. */
   private closing: Promise<void> | undefined;
 
@@ -818,12 +821,23 @@ export class Session {
    * twice.
    */
   async detach(): Promise<void> {
+    this.letGo = true;
     this.unfollowRewinds?.();
     this.unfollowRewinds = undefined;
     this.detachStop?.();
     this.detachStop = undefined;
     this.socket?.close();
     await this.finished.catch(() => undefined);
+  }
+
+  /**
+   * Whether this client let go of the session with `detach`, so a socket it ended says nothing
+   * of whether the session did.
+   *
+   * @internal
+   */
+  get detached(): boolean {
+    return this.letGo;
   }
 
   /**
@@ -966,6 +980,9 @@ export class Session {
 
   private end(cause?: Error): void {
     this.ended = true;
+    // The button goes back to whatever it did before, rather than trying a socket that is gone.
+    this.detachStop?.();
+    this.detachStop = undefined;
     this.speech.close();
     this.state.end();
     this.asking.clear();
@@ -1176,7 +1193,8 @@ export class Session {
       this.unfollowRewinds?.();
       this.unfollowRewinds = followRewinds(connected, opened.channel, channel);
       this.detachStop?.();
-      this.detachStop = interruptsOnStop(opened.channel, () => this.interrupt());
+      // Nor for a session whose socket has already ended, which has nothing left to interrupt.
+      this.detachStop = this.ended ? undefined : interruptsOnStop(opened.channel, () => this.interrupt());
     }
     this.chatOpened = opened;
     return opened;
@@ -1300,29 +1318,62 @@ interface StopsAIResponse {
 
 /**
  * Makes the channel's `stopAIResponse`, which the default stop button of Stream Chat's composers
- * calls, stop the reply through `interrupt`. Stream Chat's own only sends `ai_indicator.stop`,
- * which the agent does not act on; it still goes out after, for the views that follow it, such
- * as a reply that stops typing itself out. Returns what gives the channel its own back, undefined
- * for a channel that has none.
+ * calls, stop the reply through `interrupt`. What the button did before still runs after: Stream
+ * Chat's own only sends `ai_indicator.stop`, which the agent does not act on, but the views that
+ * follow it need it, such as a reply that stops typing itself out. Returns what gives the channel
+ * back what it had, undefined for a channel that has no `stopAIResponse`.
  */
+/**
+ * The stop hooks sessions have put on channels, and what each found there: a hook let go of
+ * while another session's was on top of it stays in that one's chain until the top one goes,
+ * which then puts back what the dead one found rather than the dead one.
+ */
+const stopHooks = new WeakMap<object, { readonly before: () => Promise<void>; readonly setOnChannel: boolean; released: boolean }>();
+
 function interruptsOnStop(channel: unknown, interrupt: () => void): (() => void) | undefined {
   if (typeof channel !== "object" || channel === null) {
     return undefined;
   }
-  // Stream Chat's own, from the class rather than the channel, so a session that opens the
-  // channel while another still has it replaces that one's rather than calling through it.
-  const own = (Object.getPrototypeOf(channel) as Partial<StopsAIResponse> | null)?.stopAIResponse;
-  if (typeof own !== "function") {
+  // Whatever the button calls now, not only Stream Chat's own from the class: the client hands
+  // every caller the same channel object, so an app may have set its own on it, or another
+  // session still holding the channel its hook. Replacing either would lose it for good.
+  const stoppable = channel as Partial<StopsAIResponse>;
+  const before = stoppable.stopAIResponse;
+  if (typeof before !== "function") {
     return undefined;
   }
-  const stoppable = channel as Partial<StopsAIResponse>;
+  const setOnChannel = Object.prototype.hasOwnProperty.call(channel, "stopAIResponse");
+  // Dropped once let go of, so a hook left in another's chain holds no session.
+  let interrupting: (() => void) | undefined = interrupt;
   const stop = async (): Promise<void> => {
-    interrupt();
-    await own.call(channel);
+    if (interrupting) {
+      try {
+        interrupting();
+      } catch {
+        // A socket that has closed cannot carry the interrupt, and the button must still do
+        // what it did before rather than reject.
+      }
+    }
+    await before.call(channel);
   };
+  const hook = { before, setOnChannel, released: false };
+  stopHooks.set(stop, hook);
   stoppable.stopAIResponse = stop;
   return () => {
-    if (stoppable.stopAIResponse === stop) {
+    interrupting = undefined;
+    hook.released = true;
+    // Let go of out of order, under another session's hook, this one only passes through.
+    if (stoppable.stopAIResponse !== stop) {
+      return;
+    }
+    // What this one found, past any hooks under it that were let go of already.
+    let restored = { before, setOnChannel };
+    for (let under = stopHooks.get(before); under?.released; under = stopHooks.get(restored.before)) {
+      restored = { before: under.before, setOnChannel: under.setOnChannel };
+    }
+    if (restored.setOnChannel) {
+      stoppable.stopAIResponse = restored.before;
+    } else {
       delete stoppable.stopAIResponse;
     }
   };

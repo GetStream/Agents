@@ -81,7 +81,10 @@ export type TurnStep = ReasoningStep | ToolStep;
 
 /** The conversation as the socket has left it. The same object until something in it changes. */
 export interface ConversationRecord {
-  /** The conversation so far, oldest first. */
+  /**
+   * The conversation so far, oldest first. Every turn is kept for as long as the session is,
+   * since an incognito `AgentChat` builds its messages from them: a long conversation holds all of it.
+   */
   readonly turns: readonly Turn[];
   /**
    * What the agent last reported going wrong, such as speech recognition failing on a call,
@@ -133,6 +136,12 @@ export class Conversation {
    * merges a patch onto it.
    */
   private readonly cut = new Set<string>();
+  /**
+   * What the caller typed that the router has not yet said it heard. A call echoes typed words
+   * back as `heard`, which confirms the turn rather than adding one; a text session echoes
+   * nothing, and its turns stay here, which a weak set lets go of with the turn.
+   */
+  private readonly unconfirmed = new WeakSet<Turn>();
 
   constructor(connected: boolean) {
     this.snapshot = Object.freeze({
@@ -162,6 +171,7 @@ export class Conversation {
    */
   said(said: string, now = Date.now()): () => void {
     const turn = participantTurn(said, undefined, now);
+    this.unconfirmed.add(turn);
     this.turns([...this.snapshot.turns, turn]);
     return () => {
       const turns = this.snapshot.turns;
@@ -186,21 +196,37 @@ export class Conversation {
     }
     switch (frame.type) {
       case "heard": {
-        // A text session echoes nothing back, so what the caller typed is already here. A
-        // call transcribes what was spoken, which is the first anyone hears of it.
+        // What the caller typed is already here, so its echo confirms that turn rather than
+        // adding one. Only the last turn is matched, and only when it is a typed one still
+        // waiting with the same words: a turn already heard is not, so a "yes" said twice, or
+        // the same words from a second person, each show; and an older typed turn is not, since
+        // a text session echoes nothing, so "yes" typed then and said on the call later is two.
         const heard = text(frame, "text");
-        const last = turns[turns.length - 1];
-        if (last?.speaker === "participant" && last.text === heard) {
+        const who = participantOf(frame);
+        const index = turns.length - 1;
+        const last = turns[index];
+        const typed = last && this.unconfirmed.has(last) && last.text === heard ? last : undefined;
+        if (!typed) {
+          this.turns([...turns, participantTurn(heard, who, now)]);
           return;
         }
-        this.turns([...turns, participantTurn(heard, participantOf(frame), now)]);
+        this.unconfirmed.delete(typed);
+        if (who) {
+          const next = turns.slice();
+          next[index] = Object.freeze({ ...typed, participant: who });
+          this.turns(next);
+        }
         return;
       }
       case "responding": {
         const turnId = text(frame, "turn_id");
         this.uiRawByTurn.delete(turnId);
         this.resumedAt.set(turnId, now);
-        this.turns([...turns, Object.freeze({ id: turnId, speaker: "agent", text: "", at: now })]);
+        // A turn an early delta already started, or a `responding` delivered again, is the one
+        // there: a second copy would split the reply, the rest of it written to the newer one.
+        if (this.agentTurnIndex(turnId) === -1) {
+          this.turns([...turns, Object.freeze({ id: turnId, speaker: "agent", text: "", at: now })]);
+        }
         return;
       }
       case "response_delta": {
@@ -340,6 +366,8 @@ export class Conversation {
   disconnected(cause?: Error): void {
     this.uiRawByTurn.clear();
     this.resumedAt.clear();
+    // Only a UI still to come is merged onto a turn that was not cut off, and none comes now.
+    this.cut.clear();
     this.change({
       connected: false,
       approvals: Object.freeze([]),
