@@ -207,7 +207,7 @@ import os
         let agents = StreamAgents(url: try await server.url(), customerID: "acme")
 
         var read: [String] = []
-        for try await item in agents.sessions.responses("s1").unwind(responseID: "r1") {
+        for try await item in agents.sessions.responses("s1").allItems(responseID: "r1") {
             read.append(item.text)
         }
 

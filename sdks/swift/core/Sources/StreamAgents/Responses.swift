@@ -121,9 +121,9 @@ public struct Responses: Sendable {
     /// Every item, oldest first, read a page at a time as the loop asks for more.
     ///
     /// Paging is inside rather than outside because a conversation's length is not something the
-    /// caller chose: `for try await item in responses.unwind()` reads a turn or a thousand the
+    /// caller chose: `for try await item in responses.allItems()` reads a turn or a thousand the
     /// same way.
-    public func unwind(responseID: String? = nil) -> ResponseItems {
+    public func allItems(responseID: String? = nil) -> ResponseItems {
         ResponseItems(responses: self, responseID: responseID)
     }
 
