@@ -77,6 +77,14 @@ reasons that have nothing to do with this router.
 A page that signs somebody out calls `api.clearUser()`, and a guest from `api.guestUser()` is
 acted as with `api.setUser(guest)`, which takes the token it was minted with.
 
+Signing out also disconnects the Stream Chat and Video clients `session.chat()` and
+`session.video()` connected as that user, so the page stops receiving their messages and calls,
+and `setUser` with somebody else does the same for the last user's. The next user's open once
+those have gone, so two are never connected at once, waiting no longer than `timeoutMs` for one
+that is still opening. A session asked for `chat()` or `video()` again opens them on the new
+clients. A new token for the same user keeps them, and the clients handed over with `api.use()`
+are the app's, so they stay connected.
+
 A secret belongs on a server. A browser holding one could rewrite every agent in the app,
 which is why the browser passes a token instead — and why the operations that configure an
 agent answer a browser with a 403 rather than trusting it.

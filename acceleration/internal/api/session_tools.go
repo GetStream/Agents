@@ -85,7 +85,7 @@ func (*OfferedTool) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.
 }
 
 func (s *Server) registerSessionTools(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listSessionTools",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}/tools",
@@ -99,7 +99,7 @@ func (s *Server) registerSessionTools(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The tools"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 	}, s.listSessionTools)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "addSessionTools",
 		Method:        http.MethodPost,
 		Path:          "/v1/agents/sessions/{id}/tools",
@@ -127,7 +127,7 @@ func (s *Server) registerSessionTools(api huma.API) {
 			http.StatusNotFound, http.StatusConflict},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.addSessionTools)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "removeSessionTool",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/sessions/{id}/tools/{name}",

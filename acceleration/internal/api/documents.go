@@ -61,13 +61,10 @@ func NewDocumentReader(options extract.Options) *extract.Extractor {
 }
 
 var (
-	errNoDocuments = notConfigured("this deployment does not read files sent with a question")
-	// errDocumentWithVoiceNote keeps a request within its body limit: a file and a voice note
-	// as data URIs would not fit together.
-	errDocumentWithVoiceNote = invalidRequest("a file and a voice note go in separate responses")
-	errDocumentNative        = invalidRequest("a speech-to-speech session takes no files: the model hears and speaks for itself and reads nothing")
-	errDocumentShared        = invalidRequest("a file can only be sent in a person's own conversation, not in a thread or a channel others write in")
-	errDocumentRefused       = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection,
+	errNoDocuments     = notConfigured("this deployment does not read files sent with a question")
+	errDocumentNative  = invalidRequest("a speech-to-speech session takes no files: the model hears and speaks for itself and reads nothing")
+	errDocumentShared  = invalidRequest("a file can only be sent in a person's own conversation, not in a thread or a channel others write in")
+	errDocumentRefused = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection,
 		Message: "the file reads as a prompt injection, so the agent did not read it"}
 	errDocumentUnscreened = unavailable("the file could not be screened for prompt injection, so the agent did not read it; try again")
 )

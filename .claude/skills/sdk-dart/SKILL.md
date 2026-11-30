@@ -130,6 +130,10 @@ stream property. Answering a tool call does not depend on anybody listening: it 
   caller decides.
 - A tool result echoes `request_id` and `turn_id` only when the call carried a `request_id`; a
   bare `turn_id` routes to a path that fails for a persisted session.
+- `StreamAgents.attach` returns once the socket is open, and throws if it cannot;
+  `attach(id, start: false)` returns before, since watching an ended conversation waits seconds
+  while the router carries it on, and a screen shows the conversation's channel meanwhile
+  (`flutter_assistant`'s `AgentChat`). `start()` then opens it, and throws why it could not.
 
 Frames in tests are quoted verbatim from `frameOf` in
 [`sessionws.go`](../../../acceleration/internal/api/sessionws.go).
@@ -205,8 +209,9 @@ closed by `close()` when the SDK made it) and mints guests itself (`Backend.gues
 
 ## Views
 
-`rtc` has the only widgets, `AgentVideoView` and `VoiceCallView`: no theme object, no route push
-and no `Scaffold`. A conversation is shown with Stream Chat's AI components, and
+The SDK ships no widgets, as Swift and Kotlin ship no views: the call's controls and its video
+are the app's, drawn over `voice.state` and `VoiceState.call`. A conversation is shown with
+Stream Chat's AI components, and
 [`flutter_demo`](../../../examples/voice_agents/flutter_demo) is where that composition lives and
 is kept working. What the router writes is what it renders:
 
@@ -222,6 +227,11 @@ is kept working. What the router writes is what it renders:
   session holds; on a call, by an `AIToolApprovalCard` over `session.approvals`. A call the
   router holds itself (a connector's under `require_approval`, the agent's scheduling tools for a repeating task, #2533) never
   reaches `approvals`, so only `decideShown` answers it.
+- An incognito session has no channel, and `chat()` throws. `Conversation` folds
+  `reasoning_delta`, `tool_started`, `tool_updated` and `tool_ran` into `Turn.steps` and
+  `Turn.isDone`, as Kotlin's does; `session.turnMessages` gives the channel's message shape, and
+  a waiting call asks `backend.user?.id`, not `Session.userId` (the agent's name on the call).
+  `flutter_demo`'s `AgentChat.unkept` shows it.
 - `AIConversationView` lays the channel out in turns, `ChatComposer` asks and stops, and
   `AIVoiceGlowView` / `AIVoiceWaveView` show the agent on a call.
 
@@ -232,7 +242,7 @@ userToken:, tokenLoader:)`, `makeCall(callType:, id:)`, `call.join(connectOption
 CallConnectOptions(microphone:, camera:, cameraFacingMode: FacingMode.environment,
 speakerDefaultOn: true))` (which creates the call too), `setMicrophoneEnabled`,
 `setCameraEnabled(constraints: CameraConstraints(...))`, `call.leave()`, `dispose()`,
-`call.state.valueStream`, `StreamVideoRenderer`, `call.getTrack(...).captureScreenshot()`.
+`call.state.value`, `call.getTrack(...).captureScreenshot()`.
 Results are `Result<T>`; a `Failure` becomes `VoiceState.failure`.
 
 - A token provider, not a token: `tokenLoader` asks the agents' token function again when the
@@ -335,6 +345,5 @@ Reject it if it:
 - reconnects the socket, or replays `respond`/`tool_result`;
 - treats an unknown frame as fatal;
 - uses the `StreamVideo` singleton factory;
-- adds conversation views to the SDK rather than to Stream Chat's AI components;
-- adds a theme object, a route push or a `Scaffold` to `rtc`;
+- adds a widget to the SDK, rather than leaving it to the app or Stream Chat's AI components;
 - mocks, or asserts that a method was called.

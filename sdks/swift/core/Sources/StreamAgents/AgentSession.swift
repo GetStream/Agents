@@ -51,11 +51,12 @@ public final class AgentSession: ObservableObject {
     /// This session's turns as the router wrote them down: asking, reading back, rewinding.
     ///
     /// What is asked here is shown in `turns` straight away, since a conversation in writing
-    /// is never heard back.
+    /// is never heard back, and taken back if the router refused it or never got it.
     public var responses: Responses {
         Responses(
             backend: backend, sessionID: session.id,
-            asked: { [weak self] text in self?.conversation.said(text) })
+            asked: { [weak self] text in self?.conversation.asked(text) },
+            takeBack: { [weak self] id in self?.conversation.takeBack(id) })
     }
 
     /// Where the session lives and who is asking, for the chat channel to connect as.
@@ -130,6 +131,17 @@ public final class AgentSession: ObservableObject {
                 query: ["decisions": "false"]),
             headers: [:],
             urlSession: backend.urlSession)
+    }
+
+    /// Nobody holds the session any more, so nothing else would close its socket, stop its tools
+    /// or end its readers' streams. The socket is closed as `detach()` closes it, leaving the
+    /// session running for whoever else follows it: what ending it means is the app's to say.
+    deinit {
+        for call in running.values {
+            call.cancel()
+        }
+        subscribers?.values.forEach { $0.finish() }
+        Task { [socket] in await socket.close() }
     }
 
     /// Opens the socket and starts following the conversation, returning once the router is
@@ -574,6 +586,11 @@ public final class AgentSession: ObservableObject {
     private func stopped(_ attempt: UUID, _ error: (any Error)?) {
         guard isCurrent(attempt) else { return }
         lifecycle = .dropped(Self.reason(error))
+        // Nothing could send what they return, so they are stopped, as detaching stops them.
+        for call in running.values {
+            call.cancel()
+        }
+        running = [:]
         approvals = []
         conversation.state = .ended
         finishSubscribers()
@@ -614,10 +631,8 @@ public final class AgentSession: ObservableObject {
         if let state = event.toolCallState {
             toolCalls[state.id] = state
         }
-        if let kind = event.kind {
-            for handler in handlers.withLock({ $0.values.filter { $0.kind == kind }.map(\.handle) }) {
-                handler(event)
-            }
+        for handler in handlers.withLock({ $0.values.filter { $0.kind == event.kind }.map(\.handle) }) {
+            handler(event)
         }
         for (id, continuation) in subscribers ?? [:] {
             switch continuation.yield(event) {
@@ -675,7 +690,8 @@ public final class AgentSession: ObservableObject {
     private func show(_ frames: CameraFrames, for call: AgentEvent.ToolCall) {
         let arguments = call.argumentValues
         let at = Date(timeIntervalSince1970: (arguments["at_ms"]?.numberValue ?? Date().timeIntervalSince1970 * 1000) / 1000)
-        let limit = Int(arguments["limit"]?.numberValue ?? 1)
+        // Written by a model, so a number past what an Int holds is read as none, not converted.
+        let limit = arguments["limit"]?.numberValue.flatMap { Int(exactly: $0.rounded(.towardZero)) } ?? 1
         let answer: Command
         do {
             let selected = try frames.select(at: at, limit: limit)

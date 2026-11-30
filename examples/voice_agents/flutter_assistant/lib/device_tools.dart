@@ -278,6 +278,20 @@ abstract final class DeviceTools {
   static String _coordinates(Position here) =>
       'They are at latitude ${here.latitude}, longitude ${here.longitude}';
 
+  /// The starts of the days from [start] to [end], at most two weeks of them.
+  static List<DateTime> calendarDates(DateTime start, DateTime end) {
+    final first = DateTime(start.year, start.month, start.day);
+    final last = end.isBefore(first) ? first : DateTime(end.year, end.month, end.day);
+    return [
+      for (
+        var day = first;
+        !day.isAfter(last) && day.difference(first).inDays < 14;
+        day = DateTime(day.year, day.month, day.day + 1)
+      )
+        day,
+    ];
+  }
+
   /// The person's calendar from [start] to [end], at most two weeks of it, a list of what is on
   /// each day, or null when it isn't shared with the app.
   ///
@@ -287,16 +301,7 @@ abstract final class DeviceTools {
     DateTime end,
   ) async {
     if (!await Permissions.allOf([Permission.calendarFullAccess])) return null;
-    final first = DateTime(start.year, start.month, start.day);
-    final last = end.isBefore(first) ? first : DateTime(end.year, end.month, end.day);
-    final days = [
-      for (
-        var day = first;
-        !day.isAfter(last) && day.difference(first).inDays < 14;
-        day = DateTime(day.year, day.month, day.day + 1)
-      )
-        day,
-    ];
+    final days = calendarDates(start, end);
     final isoDay = DateFormat('yyyy-MM-dd');
     try {
       final lines = await _calendar.invokeMethod<List<Object?>>('eventsBetween', {

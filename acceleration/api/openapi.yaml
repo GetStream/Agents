@@ -14868,6 +14868,7 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ConnectChannelRequest'
+        required: true
       responses:
         "200":
           content:
@@ -15012,6 +15013,7 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/LinkChannelRequest'
+        required: true
       responses:
         "200":
           content:
@@ -24264,6 +24266,7 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/SuspendTelephonyRequest'
+        required: true
       responses:
         "200":
           content:
@@ -24473,6 +24476,7 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ReviewUseCaseRequest'
+        required: true
       responses:
         "200":
           content:
@@ -24548,6 +24552,7 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/BusinessProfileRequest'
+        required: true
       responses:
         "200":
           content:
@@ -25307,6 +25312,7 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/CreateOptOutRequest'
+        required: true
       responses:
         "201":
           content:
@@ -25424,6 +25430,7 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/SetSandboxRecipientsRequest'
+        required: true
       responses:
         "200":
           content:
@@ -25822,6 +25829,7 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/UseCaseRequest'
+        required: true
       responses:
         "201":
           content:
@@ -25954,6 +25962,7 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/UseCaseRequest'
+        required: true
       responses:
         "200":
           content:

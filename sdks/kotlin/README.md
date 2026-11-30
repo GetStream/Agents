@@ -51,7 +51,9 @@ val state: StateFlow<ChannelState?> = chat.channelState(context, viewModelScope)
 val voice = VoiceSession.start(context, agents, options = SessionOptions(agent = "docs"))
 voice.join()
 
-// Signing out: closes the Stream Chat and Video clients the SDK built.
+// Signing out: forgets the user, so nothing more is done for them, and closes the Stream Chat
+// and Video clients the SDK built.
+agents.clearUser()
 agents.disconnect()
 ```
 
@@ -69,7 +71,10 @@ Stream is set up once. The key, and the user and token `setUser` is given, are w
 Stream Chat and Stream Video all connect with. Nothing connects when the user is set: the first
 session to ask for `chat()` or `join()` builds the client, and every session after it shares
 that one, so the user is one connection and one presence to Stream however many conversations
-are open. Leaving a call or closing a session disconnects nothing; `agents.disconnect()` does.
+are open. Leaving a call or closing a session disconnects nothing. Signing out (`clearUser` or
+`forgetGuest`), or setting another user, disconnects the clients built for the last one, and so
+does `agents.disconnect()`. The next user's clients open once those are gone, waiting no longer
+than the `OkHttpClient`'s connect and read timeouts for one that is still opening.
 
 An app that already has a `ChatClient` or a `StreamVideo` hands it over, connected as the same
 user, and it is used instead of a second one and never disconnected here:
@@ -88,10 +93,20 @@ talks to and is handed the user's token by its own backend.
 
 `AgentSession` owns a coroutine scope and `close()` ends it, so the usual home is a `ViewModel`
 that closes it in `onCleared`. Closing stops the session and keeps what it recorded and
-remembered; `delete()` (or `agents.sessions.delete(id)`) deletes it, turns and memories
-included. The channel from `chat(context)` is what Stream Chat's AI components show: the reply
+remembered; `detach()` lets go of it without stopping it, for a screen that only follows a
+conversation others are watching too; `delete()` (or `agents.sessions.delete(id)`) deletes it,
+turns and memories included. Always do one of the three: nothing ends a session for you, and
+one that is dropped keeps its socket open and stays a watcher on the router until the socket
+drops or the process ends.
+
+The channel from `chat(context)` is what Stream Chat's AI components show: the reply
 streaming in, its reasoning and tool calls, and the approvals waiting on the person. On a call,
 `voice.call` is the Stream `Call` that Stream Video's Compose views render.
+
+An approval card tapped in that channel is answered with
+`chat.decide(chat.shownToolCall(messages, toolCallId) ?: return, allowed)`. `shownToolCall` reads
+the call only from a reply the agent wrote, still waiting and asking this person, since anybody
+in the channel can post a card, and an allowed call runs with the arguments it shows.
 
 An `incognito` session has no channel, so `chat(context)` throws. Show it from its socket
 instead: `chat.turnMessages` is a `Flow` of the conversation in the same shape, one
@@ -120,7 +135,8 @@ stops what it is saying first rather than waiting for it to finish.
 
 `sessions.create` opens a conversation and watches it. `SessionOptions(startVoice = true)` puts
 the agent on the session's call as well; `agents.agent("docs").chat(...)` and `.voice(...)` are
-the same call with `startVoice` false and true. `SessionOptions(watch = false)` opens one with no
+the same call with `startVoice` false and true, and `.voice(...)` always watches, since the call's
+transcript and tools are what it is for. `SessionOptions(watch = false)` opens one with no
 socket and declares no tools: its turns go through `responses.create` and come back from
 `responses.items()`, and `say`, `interrupt`, `decide` and `addTools` throw
 `AgentsException.Configuration`. The router's row is `.session` either way.
@@ -274,7 +290,7 @@ val found = sessions.search("billing", filter = SessionFilter.ProjectIdIn(listOf
 ```
 
 A filter is one of `SessionFilter.ProjectId(eq)`, `SessionFilter.ProjectIdIn(values)` (1 to 50
-projects), `SessionFilter.Agent(eq)`, `SessionFilter.Text(q)`, or `SessionFilter.And(...)` and
+projects), `SessionFilter.Agent(eq)`, or `SessionFilter.And(...)` and
 `SessionFilter.Or(...)` over 1 to 10 of them, nested up to 3 deep. `toJson()` is what goes on
 the wire: `{"$or": [{"project_id": {"$eq": "health"}}, {"project_id": {"$eq": "billing"}}]}`.
 From `agents.agent("docs").sessions` the list is always narrowed to that agent. Only ever the
@@ -282,13 +298,12 @@ signed-in user's own conversations come back.
 
 A sort is a list of `SessionSort(field, direction)`, `direction` being -1 for descending (the
 default) or 1 for ascending. Leaving it out is the most recent message first. The orders the
-router takes are `LastMessageAt` either way, `Pinned` alone or followed by `LastMessageAt`, and
-`Relevance`, which only sorts a filter holding a `Text`. A cursor is only good with the sort it
-came from.
+router takes are `LastMessageAt` either way, and `Pinned` alone or followed by `LastMessageAt`.
+Best match first is `search`'s own order, as it is the only one a text search takes. A cursor is
+only good with the sort it came from.
 
 `search` finds conversations by title, description, project and agent name, best match first.
-It takes the same `filter`, `limit` and `cursor` and no sort, and refuses a filter that already
-holds a `Text`.
+It takes the same `filter`, `limit` and `cursor` and no sort.
 
 `update` renames a conversation or relabels it, `chat.update(title = "Billing")` on an open one
 and `sessions.update(id, title = "Billing")` on one that ended. A device may change `title`,
@@ -350,16 +365,31 @@ so a schedule's `at` is a local time in the task's zone.
 ### Guests, and who this device is
 
 ```kotlin
-val guest = agents.guestUser(GuestOptions(name = "Ada"), FileGuestStore(File(filesDir, "guest.json")))
+val guest = agents.guestUser(GuestOptions(name = "Ada"), FileGuestStore(File(noBackupFilesDir, "guest.json")))
 agents.setUser(guest)
 ```
 
 The stored guest is reused on the next launch rather than minting a second one with an empty
 history. Once its token expires the refresh secret stored beside it brings back the same guest;
-it works once, so the store has to keep what each answer hands back. With no user set the guest is asked for anonymously; a router that admits no anonymous
+it works once, so the store has to keep what each answer hands back. A guest passed to `setUser`
+is renewed the same way once the router refuses their token, so an app left running past the day a
+token lasts carries on. With no user set the guest is asked for anonymously; a router that admits no anonymous
 callers, Stream's hosted one for now, throws `AgentsException.Configuration`, and your backend
 mints the guest instead. Against a router with an api key, `setUser(user, TokenProvider)` is asked for a token
 when one is needed and again after a 401, never on every request.
+
+An app that kept its guest in `filesDir` moves the file before the first `guestUser`, so the
+guest carries over and its secret stops being backed up:
+
+```kotlin
+val old = File(filesDir, "guest.json")
+val kept = File(noBackupFilesDir, "guest.json")
+if (old.exists() && !kept.exists()) {
+    old.copyTo(kept)
+    old.delete()
+}
+val guest = agents.guestUser(GuestOptions(name = "Ada"), FileGuestStore(kept))
+```
 
 ## What is deliberately not here
 

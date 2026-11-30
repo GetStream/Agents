@@ -295,7 +295,7 @@ func branchMessageOf(row store.AgentBranchMessage) BranchMessage {
 
 // registerBranches declares the operations served in branches.go.
 func (s *Server) registerBranches(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listResponseSiblings",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}/responses/{response_id}/siblings",
@@ -313,7 +313,7 @@ func (s *Server) registerBranches(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.listResponseSiblings)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getResponseBranch",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}/responses/{response_id}/branch",
@@ -333,7 +333,7 @@ func (s *Server) registerBranches(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getResponseBranch)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "activateResponse",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/responses/{response_id}/activate",

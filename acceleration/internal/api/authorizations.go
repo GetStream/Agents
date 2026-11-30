@@ -196,7 +196,7 @@ type attempt struct {
 // started by the backend for the user it acts for (architecture doc, one-way door 7), and
 // the end user's browser only ever sees the launch page that backend hands it.
 func (s *Server) registerAuthorizations(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "createAuthorization",
 		Method:        http.MethodPost,
 		Path:          "/v1/agents/connections/{id}/authorizations",

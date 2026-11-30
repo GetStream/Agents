@@ -46,8 +46,8 @@ type getUserRequest struct {
 }
 
 type putUserRequest struct {
-	UserID string            `path:"user_id" minLength:"1" doc:"The Stream user id the app chat knows the user by: the id the app's own token signs."`
-	Body   *AgentUserRequest `required:"true"`
+	UserID string `path:"user_id" minLength:"1" doc:"The Stream user id the app chat knows the user by: the id the app's own token signs."`
+	Body   AgentUserRequest
 }
 
 type putUserResponse struct {
@@ -55,7 +55,7 @@ type putUserResponse struct {
 }
 
 func (s *Server) registerUserPhones(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateUser",
 		Method:      http.MethodPut,
 		Path:        "/v1/agents/users/{user_id}",
@@ -78,7 +78,7 @@ func (s *Server) registerUserPhones(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
 	}, s.putUser)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getUser",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/users/{user_id}",
@@ -136,7 +136,7 @@ func (s *Server) userApp(ctx context.Context, customerID string) (int64, error) 
 }
 
 // phoneHistoryOf is how much of the number's past a PUT gives the user, nil for no word on it.
-func phoneHistoryOf(request *AgentUserRequest) (*store.PhoneHistory, error) {
+func phoneHistoryOf(request AgentUserRequest) (*store.PhoneHistory, error) {
 	include, since := request.IncludePhoneHistory, request.PhoneHistorySince
 	if request.Phone == nil && (include != nil || since != nil) {
 		return nil, invalidRequest("include_phone_history and phone_history_since need a phone")

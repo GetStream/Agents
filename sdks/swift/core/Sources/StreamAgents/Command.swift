@@ -5,7 +5,7 @@ import Foundation
 /// The commands `readCommands` in the router accepts, but for `respond`: asking is
 /// `responses.create`, which names the turn it starts. Everything else a caller might want is
 /// a request rather than a frame.
-public enum Command: Sendable, Hashable {
+enum Command: Sendable, Hashable {
     /// Speak this without going through the model.
     case say(String)
     /// Abandon the reply in flight, or with `requestID` the one answering that request.
@@ -54,7 +54,7 @@ extension Command: Encodable {
         case requestID = "request_id", turnID = "turn_id", allowed, summary
     }
 
-    public func encode(to encoder: Encoder) throws {
+    func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
         case .say(let text):

@@ -52,6 +52,23 @@ func (*Policy) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schem
 	return schema
 }
 
+// Resolve refuses a retired budget (with its own budget_moved code) and any retention,
+// data policy or tag that no tag on the struct can check.
+func (p *Policy) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if p.Budget != nil {
+		return []error{errBudgetMoved}
+	}
+	var retention *huma.ErrorDetail
+	if message, ok := toolOutputRetentionComplaint("tool_output_retention", options.Retention(value(p.ToolOutputRetention))); !ok {
+		retention = invalid(prefix, "tool_output_retention", message, nil)
+	}
+	return problems(
+		retention,
+		problemOf(prefix, "data_policy", policyDataPolicyOf(p.DataPolicy).Floor().Validate()),
+		problemOf(prefix, "tags", routing.Tags(p.Tags).Validate()),
+	)
+}
+
 // PolicyDataPolicy is what a policy requires of what happens to what its requests send. It has
 // no region: where work is done is an agent's own, or a direct call's.
 type PolicyDataPolicy struct {
@@ -120,7 +137,7 @@ type policyResponse struct {
 
 func (s *Server) registerPolicies(api huma.API) {
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getAppPolicy",
 		Method:      http.MethodGet,
 		Path:        "/v1/policies/app",
@@ -134,7 +151,7 @@ func (s *Server) registerPolicies(api huma.API) {
 		},
 		Errors: errs,
 	}, s.getAppPolicy)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateAppPolicy",
 		Method:      http.MethodPut,
 		Path:        "/v1/policies/app",
@@ -145,7 +162,7 @@ func (s *Server) registerPolicies(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The policy was stored"}},
 		Errors:    errs,
 	}, s.updateAppPolicy)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getOrganizationPolicy",
 		Method:      http.MethodGet,
 		Path:        "/v1/policies/organization",
@@ -157,7 +174,7 @@ func (s *Server) registerPolicies(api huma.API) {
 		},
 		Errors: errs,
 	}, s.getOrganizationPolicy)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateOrganizationPolicy",
 		Method:      http.MethodPut,
 		Path:        "/v1/policies/organization",
@@ -193,9 +210,6 @@ func (s *Server) updateAppPolicy(ctx context.Context, request *policyRequest) (*
 	}
 	if s.policies == nil {
 		return nil, errNoPolicies
-	}
-	if request.Body.Budget != nil {
-		return nil, errBudgetMoved
 	}
 	policy, err := s.savePolicy(ctx, store.ScopeApp, customerID, request.Body, customerID)
 	if err != nil {
@@ -235,9 +249,6 @@ func (s *Server) updateOrganizationPolicy(ctx context.Context, request *policyRe
 	organizationID := OrganizationFrom(ctx)
 	if organizationID == "" {
 		return nil, errNoOrganization
-	}
-	if request.Body.Budget != nil {
-		return nil, errBudgetMoved
 	}
 	policy, err := s.savePolicy(ctx, store.ScopeOrganization, organizationID, request.Body, customerID)
 	if err != nil {
@@ -283,15 +294,6 @@ func (s *Server) savePolicy(ctx context.Context, scope store.PolicyScope, id str
 			}
 		}
 		document.RequireOwnStreamApp = nil
-	}
-	if message, ok := toolOutputRetentionComplaint("tool_output_retention", document.ToolOutputRetention); !ok {
-		return Policy{}, invalidRequest(message)
-	}
-	if err := document.DataPolicy.Floor().Validate(); err != nil {
-		return Policy{}, invalidRequest(err.Error())
-	}
-	if err := routing.Tags(sent.Tags).Validate(); err != nil {
-		return Policy{}, invalidRequest(err.Error())
 	}
 	for _, model := range value(sent.AllowedModels) {
 		if !s.routes(model) {
