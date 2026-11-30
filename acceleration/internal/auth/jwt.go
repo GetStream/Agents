@@ -2,7 +2,9 @@ package auth
 
 import (
 	"context"
+	"crypto"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -22,17 +24,22 @@ type JWTClaims struct {
 	AuthType   string `json:"auth_type,omitempty"`
 }
 
-// NewJWT builds an authenticator that verifies gateway-signed HS256 JWTs using
-// the shared signing secret.
-func NewJWT(secret string) (Authenticator, error) {
-	if strings.TrimSpace(secret) == "" {
-		return nil, errors.New("auth: jwt signing secret is required")
+// NewJWT builds an authenticator that verifies gateway-signed EdDSA (Ed25519)
+// JWTs using the gateway's PEM-encoded public key.
+func NewJWT(publicKeyPEM string) (Authenticator, error) {
+	trimmed := strings.TrimSpace(publicKeyPEM)
+	if trimmed == "" {
+		return nil, errors.New("auth: jwt public key is required")
 	}
-	return jwtAuth{secret: []byte(secret)}, nil
+	key, err := jwt.ParseEdPublicKeyFromPEM([]byte(trimmed))
+	if err != nil {
+		return nil, fmt.Errorf("auth: parse jwt Ed25519 public key: %w", err)
+	}
+	return jwtAuth{publicKey: key}, nil
 }
 
 type jwtAuth struct {
-	secret []byte
+	publicKey crypto.PublicKey
 }
 
 func (j jwtAuth) Authenticate(_ context.Context, r *http.Request) (Principal, error) {
@@ -43,9 +50,9 @@ func (j jwtAuth) Authenticate(_ context.Context, r *http.Request) (Principal, er
 
 	var claims JWTClaims
 	_, err := jwt.ParseWithClaims(raw, &claims,
-		func(*jwt.Token) (any, error) { return j.secret, nil },
-		// Pin the algorithm so a token cannot downgrade verification to "none".
-		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		func(*jwt.Token) (any, error) { return j.publicKey, nil },
+		// Pin EdDSA so a token cannot downgrade to "none" or confuse the public key as an HMAC secret.
+		jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
 		jwt.WithExpirationRequired(),
 	)
 	if err != nil {

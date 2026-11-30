@@ -45,8 +45,8 @@ const (
 	// there is nothing to build, and the mode exists so that configuration naming it is
 	// understood rather than rejected.
 	Custom Mode = "custom"
-	// JWT verifies a gateway-signed JWT carrying the caller's identity claims. The router
-	// stores no per-customer API keys in this mode; it only holds the shared signing secret.
+	// JWT verifies a gateway-signed Ed25519 JWT carrying the caller's identity claims.
+	// The router stores no per-customer API keys in this mode; it only holds the gateway's public key.
 	JWT Mode = "jwt"
 )
 
@@ -303,7 +303,7 @@ func New(mode Mode, lookup Lookup) (Authenticator, error) {
 	case Custom:
 		return nil, fmt.Errorf("auth: %s builds no authenticator; supply one with api.WithAuthenticator", Custom)
 	case JWT:
-		return nil, fmt.Errorf("auth: %s needs a signing secret; build it with auth.NewJWT", JWT)
+		return nil, fmt.Errorf("auth: %s needs a public key; build it with auth.NewJWT", JWT)
 	default:
 		return nil, fmt.Errorf("auth: unknown mode %q", mode)
 	}

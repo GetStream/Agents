@@ -1,6 +1,10 @@
 package auth
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,8 +16,9 @@ import (
 
 type JWTSuite struct {
 	suite.Suite
-	secret string
-	auth   Authenticator
+	privateKey   ed25519.PrivateKey
+	publicKeyPEM string
+	auth         Authenticator
 }
 
 func TestJWTSuite(t *testing.T) {
@@ -21,15 +26,22 @@ func TestJWTSuite(t *testing.T) {
 }
 
 func (s *JWTSuite) SetupTest() {
-	s.secret = "gateway-shared-secret"
-	var err error
-	s.auth, err = NewJWT(s.secret)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	s.Require().NoError(err)
+
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	s.Require().NoError(err)
+
+	s.privateKey = priv
+	s.publicKeyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+
+	s.auth, err = NewJWT(s.publicKeyPEM)
 	s.Require().NoError(err)
 }
 
-func (s *JWTSuite) sign(secret string, claims JWTClaims) string {
+func (s *JWTSuite) sign(key ed25519.PrivateKey, claims JWTClaims) string {
 	s.T().Helper()
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
+	token, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims).SignedString(key)
 	s.Require().NoError(err)
 	return token
 }
@@ -45,8 +57,13 @@ func (s *JWTSuite) validClaims() JWTClaims {
 	}
 }
 
-func (s *JWTSuite) TestEmptySecretIsRefused() {
+func (s *JWTSuite) TestEmptyPublicKeyIsRefused() {
 	_, err := NewJWT("   ")
+	s.Require().Error(err)
+}
+
+func (s *JWTSuite) TestInvalidPublicKeyIsRefused() {
+	_, err := NewJWT("not-a-pem-key")
 	s.Require().Error(err)
 }
 
@@ -57,7 +74,7 @@ func (s *JWTSuite) TestParseModeAcceptsJWT() {
 }
 
 func (s *JWTSuite) TestValidBearerTokenAuthenticatesClient() {
-	token := s.sign(s.secret, s.validClaims())
+	token := s.sign(s.privateKey, s.validClaims())
 	r := httptest.NewRequest(http.MethodGet, "/v1/sessions?api_key=pub-key", nil)
 	r.Header.Set("Authorization", "Bearer "+token)
 
@@ -79,7 +96,7 @@ func (s *JWTSuite) TestValidBearerTokenAuthenticatesServer() {
 	claims.UserID = ""
 
 	r := httptest.NewRequest(http.MethodPost, "/v1/sessions?api_key=pub-key", nil)
-	r.Header.Set("Authorization", "Bearer "+s.sign(s.secret, claims))
+	r.Header.Set("Authorization", "Bearer "+s.sign(s.privateKey, claims))
 
 	principal, err := s.auth.Authenticate(s.T().Context(), r)
 	s.Require().NoError(err)
@@ -93,7 +110,7 @@ func (s *JWTSuite) TestValidBearerTokenAuthenticatesServer() {
 }
 
 func (s *JWTSuite) TestWebSocketProtocolCarriesBareToken() {
-	token := s.sign(s.secret, s.validClaims())
+	token := s.sign(s.privateKey, s.validClaims())
 	r := httptest.NewRequest(http.MethodGet, "/v1/sessions/1/events?api_key=pub-key", nil)
 	r.Header.Set("Sec-WebSocket-Protocol", token)
 
@@ -106,7 +123,7 @@ func (s *JWTSuite) TestWebSocketProtocolCarriesBareToken() {
 }
 
 func (s *JWTSuite) TestWebSocketProtocolCarriesTokenAlongsideSubprotocol() {
-	token := s.sign(s.secret, s.validClaims())
+	token := s.sign(s.privateKey, s.validClaims())
 	r := httptest.NewRequest(http.MethodGet, "/v1/sessions/1/events?api_key=pub-key", nil)
 	r.Header.Set("Sec-WebSocket-Protocol", "bearer, "+token)
 
@@ -123,12 +140,15 @@ func (s *JWTSuite) TestMissingTokenIsRefused() {
 	s.Require().ErrorIs(err, ErrUnauthenticated)
 }
 
-func (s *JWTSuite) TestWrongSecretIsRefused() {
-	token := s.sign("other-secret", s.validClaims())
+func (s *JWTSuite) TestWrongKeyIsRefused() {
+	_, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+	s.Require().NoError(err)
+
+	token := s.sign(otherPriv, s.validClaims())
 	r := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	r.Header.Set("Authorization", "Bearer "+token)
 
-	_, err := s.auth.Authenticate(s.T().Context(), r)
+	_, err = s.auth.Authenticate(s.T().Context(), r)
 	s.Require().ErrorIs(err, ErrUnauthenticated)
 }
 
@@ -137,7 +157,7 @@ func (s *JWTSuite) TestExpiredTokenIsRefused() {
 	claims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(-time.Minute))
 
 	r := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
-	r.Header.Set("Authorization", "Bearer "+s.sign(s.secret, claims))
+	r.Header.Set("Authorization", "Bearer "+s.sign(s.privateKey, claims))
 
 	_, err := s.auth.Authenticate(s.T().Context(), r)
 	s.Require().ErrorIs(err, ErrUnauthenticated)
@@ -148,7 +168,7 @@ func (s *JWTSuite) TestTokenWithoutExpirationIsRefused() {
 	claims.ExpiresAt = nil
 
 	r := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
-	r.Header.Set("Authorization", "Bearer "+s.sign(s.secret, claims))
+	r.Header.Set("Authorization", "Bearer "+s.sign(s.privateKey, claims))
 
 	_, err := s.auth.Authenticate(s.T().Context(), r)
 	s.Require().ErrorIs(err, ErrUnauthenticated)
@@ -165,12 +185,23 @@ func (s *JWTSuite) TestUnsignedNoneAlgorithmIsRefused() {
 	s.Require().ErrorIs(err, ErrUnauthenticated)
 }
 
+func (s *JWTSuite) TestSymmetricHS256TokenIsRefused() {
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, s.validClaims()).SignedString([]byte(s.publicKeyPEM))
+	s.Require().NoError(err)
+
+	r := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+
+	_, err = s.auth.Authenticate(s.T().Context(), r)
+	s.Require().ErrorIs(err, ErrUnauthenticated)
+}
+
 func (s *JWTSuite) TestMissingAppIDIsRefused() {
 	claims := s.validClaims()
 	claims.AppID = ""
 
 	r := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
-	r.Header.Set("Authorization", "Bearer "+s.sign(s.secret, claims))
+	r.Header.Set("Authorization", "Bearer "+s.sign(s.privateKey, claims))
 
 	_, err := s.auth.Authenticate(s.T().Context(), r)
 	s.Require().ErrorIs(err, ErrUnauthenticated)
@@ -181,14 +212,14 @@ func (s *JWTSuite) TestMissingCustomerIDIsRefused() {
 	claims.CustomerID = ""
 
 	r := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
-	r.Header.Set("Authorization", "Bearer "+s.sign(s.secret, claims))
+	r.Header.Set("Authorization", "Bearer "+s.sign(s.privateKey, claims))
 
 	_, err := s.auth.Authenticate(s.T().Context(), r)
 	s.Require().ErrorIs(err, ErrUnauthenticated)
 }
 
 func (s *JWTSuite) TestRawHeadersCannotOverrideJWTClaims() {
-	token := s.sign(s.secret, s.validClaims())
+	token := s.sign(s.privateKey, s.validClaims())
 	r := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	r.Header.Set("Authorization", "Bearer "+token)
 	r.Header.Set(AuthTypeHeader, AuthTypeServer)
