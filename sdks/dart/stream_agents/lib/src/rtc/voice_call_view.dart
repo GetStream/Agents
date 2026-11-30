@@ -4,7 +4,8 @@ import 'package:flutter/material.dart';
 import 'voice_session.dart';
 
 /// The controls for a spoken conversation: mute, camera, and hang up. Joins the call when it
-/// is first built, and joins again when handed another voice session.
+/// is first built, and joins again when handed another voice session, unless that session has
+/// already left its call.
 ///
 /// It draws no transcript. Showing what was said is the UI package's job, over the same
 /// `session` the voice session holds, so a host can put the two together however it likes.
@@ -25,16 +26,25 @@ class _VoiceCallViewState extends State<VoiceCallView> {
   @override
   void initState() {
     super.initState();
-    widget.voice.join(camera: widget.camera);
+    _join();
   }
 
   @override
   void didUpdateWidget(VoiceCallView old) {
     super.didUpdateWidget(old);
     if (!identical(widget.voice, old.voice)) {
-      widget.voice.join(camera: widget.camera);
+      _join();
     } else if (old.camera && !widget.camera && widget.voice.state.value.isCameraEnabled) {
       widget.voice.setCameraEnabled(false);
+    }
+  }
+
+  /// Joins [VoiceCallView.voice], unless it has left its call: the status already says the call
+  /// ended, and a join would only replace whatever failure is shown with one about joining.
+  void _join() {
+    final voice = widget.voice;
+    if (!voice.state.value.isEnded) {
+      voice.join(camera: widget.camera);
     }
   }
 
