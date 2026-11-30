@@ -24,7 +24,8 @@ That is the price of one artifact; do not split it back up without being asked.
   same `stream-chat-swift`, which the app adds itself; see [Views](#views).
 - Stream's types cross the public API only where an app uses Stream's own SDK: the app's
   `StreamVideo` or `ChatClient` in `use`, `chat()` answering a `ChatChannelController`,
-  `VoiceSession.call`, and `LiveReasoning.read(_:)` taking a `ChatMessage`. The exception is
+  `VoiceSession.call`, `LiveReasoning.read(_:)` taking a `ChatMessage`, and `setUser` taking
+  Stream Chat's `TokenProvider`, so one closure connects a `ChatClient` and this. The exception is
   StreamCore, which Chat and Video both stand on: its `User` is who `setUser` acts for and its
   `RawJSON` is every open-ended value, and core `@_exported import`s it as they do. Do not
   write a second `User` or JSON enum beside them. Nothing generated crosses.
@@ -145,6 +146,9 @@ control frames yourself.
 - Closing is idempotent: cancel the reader, then `cancel(with: .normalClosure, reason:)`. Never
   a bare `cancel()` for a close the user asked for.
 - A cancelled read is a close we asked for, not a failure. Finish the stream, do not throw.
+- A 1000 close (or 1005, no code) is the router saying the session ended, not a failure: finish
+  the stream, so `failure` stays nil. Any other close throws `socketClosed` with the router's
+  `closeReason`, never URLSession's description of the connection going.
 
 **No automatic reconnection, on purpose.** `respond` and `tool_result` are not idempotent, and
 the protocol has no sequence number, cursor or acknowledgement to resume from. Replaying after
@@ -266,14 +270,22 @@ Stream's alone, for chat and video, and the router is still reached by customer 
 
 ```swift
 let agents = StreamAgents(apiKey: "your_api_key")
-agents.setUser(User(id: "jlahey")) { try await yourBackend.agentToken() }
+agents.setUser(User(id: "jlahey")) { completion in   // Stream Chat's TokenProvider
+    Task {
+        do { completion(.success(try Token(rawValue: try await yourBackend.agentToken()))) }
+        catch { completion(.failure(error)) }
+    }
+}
 let session = try await agents.agent("myagent").sessions.create()
 let turn = try await session.responses.create("Where is order 1042?")
 ```
 
 `sessions.create` returns once the session's socket is open, so the tools in its options are
 answered from the first turn, as in JS. `watch = false` opens it with no socket; `chat` and
-`voice` open one whose socket waits for `start()`.
+`voice` open one whose socket waits for `start()`. `attach(sessionID:)` returns once the socket
+is open too, and throws if it cannot; `attach(sessionID:start: false)` returns before, since
+watching an ended conversation waits seconds while the router carries it on, and a screen
+shows the conversation's channel meanwhile (`swift_assistant`'s `AgentChat`).
 
 and the advanced form is a request value, not thirty initialiser parameters:
 
@@ -293,9 +305,15 @@ model their config named.
 Async/await only. No completion handlers, no `.shared` singleton, no configuration read from
 `Info.plist` or the environment.
 
-**A token provider, not a token,** for anything with credentials. `Backend` takes a
-`TokenProvider` in `setUser` and threads it through requests, the socket handshake and a
-single 401 retry, single-flighted.
+**A token provider, not a token,** for anything with credentials. `Backend` takes Stream Chat's
+`TokenProvider` in `setUser`, asks it through `Backend.ask` (on the main queue, as Stream Chat
+does; the first answer heard, a second ignored rather than resuming a continuation twice, and a
+completion released uncalled failing the fetch rather than hanging it) and threads the result
+through requests, the socket handshake and a single 401 retry, single-flighted. Inside, a token
+is the async `FetchToken`, which the string form of `setUser` and guest renewal hand over
+directly. There is no public `TokenProvider` of our own: one beside Stream Chat's is ambiguous
+wherever an app importing both names it.
+It is the one completion handler in the public API, so that an app writes its provider once.
 
 **Stream is set up once.** The key, the user and the token from `setUser` are the one identity
 for the router, Stream Chat and Stream Video. `VoiceSession.join()` and `session.chat()` take
@@ -305,14 +323,21 @@ true)`, so an hour-long call outlives its token and two clients refreshing at on
 `agents.use(_:)` hands over the app's own `ChatClient` or `StreamVideo`, which is used first,
 kept across `setUser` and never disconnected here; one connected as another user is a
 `.configuration` error. `agents.disconnect()` closes only what was built, and closing a session
-closes nothing. A client is built only when a session first asks for one.
+closes nothing. Signing out (`clearUser`, `forgetGuest`) and `setUser` with another user
+disconnect what was built for the last user, since it would go on receiving what was theirs, and
+a client built next waits for that, so two of a kind are never connected at once; the same user
+with a new token keeps them. A client is built only when a session first asks for one.
 
 **Guests.** `agents.guestUser(_:store:)` mints a guest (`createGuestUser`), or hands back the
 one a `GuestStore` remembers; one whose token has expired is asked for again with its id and
 the `refresh_secret` the store keeps beside it, which the router answers with the same guest, a
 fresh token and the next secret. A secret works once, so whatever comes back replaces what was
 stored; one lost or spent gets a new guest. The secret stays in the store, never on `Guest`.
-`setUser(_ guest:)` acts as them, and `forgetGuest(store:)` clears the store and the user. `GuestStore` is three methods so an app
+`setUser(_ guest:)` acts as them, and `forgetGuest(store:)` clears the store and the user.
+A guest from a store is renewed through it once the router refuses their token (a day after it
+was minted): `Backend.guests` remembers each guest's store, a renewal goes anonymously, since the
+expired token proves nothing and the secret does, and one secret is spent on one renewal, which
+two at once share. A renewal answered with another guest is an error, never acted on. `GuestStore` is three methods so an app
 keeps the guest wherever it keeps things, the keychain included; `FileGuestStore(url:)` is the
 one provided, and a store holding something unreadable means a new guest, not an error.
 `GuestOptions(fresh: true)` is a "not me" button. Claiming a guest's history for an account is
@@ -441,7 +466,7 @@ Reject it if it:
 
 - mutates conversation state off the main actor, or hops per frame;
 - exposes a generated type publicly, or a Stream type outside `use`, `chat()`,
-  `VoiceSession.call` and `LiveReasoning`;
+  `VoiceSession.call`, `LiveReasoning` and `setUser`'s `TokenProvider`;
 - runs a tool that has an `approval` before `decide` allows it;
 - builds a second Stream client for a user who already has one, or disconnects one the app
   handed over;

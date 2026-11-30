@@ -8,12 +8,12 @@ from ...client import AuthenticatedClient, Client
 from ...models.create_opt_out_request import CreateOptOutRequest
 from ...models.error_response import ErrorResponse
 from ...models.opt_out import OptOut
-from ...types import UNSET, Response, Unset
+from ...types import Response
 
 
 def _get_kwargs(
     *,
-    body: CreateOptOutRequest | Unset = UNSET,
+    body: CreateOptOutRequest,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
 
@@ -22,8 +22,7 @@ def _get_kwargs(
         "url": "/v1/phone/opt-outs",
     }
 
-    if not isinstance(body, Unset):
-        _kwargs["json"] = body.to_dict()
+    _kwargs["json"] = body.to_dict()
 
     headers["Content-Type"] = "application/json"
 
@@ -89,7 +88,7 @@ def _build_response(
 def sync_detailed(
     *,
     client: AuthenticatedClient | Client,
-    body: CreateOptOutRequest | Unset = UNSET,
+    body: CreateOptOutRequest,
 ) -> Response[ErrorResponse | OptOut]:
     """Record an opt-out
 
@@ -99,7 +98,7 @@ def sync_detailed(
     Server-side only.
 
     Args:
-        body (CreateOptOutRequest | Unset):
+        body (CreateOptOutRequest):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -123,7 +122,7 @@ def sync_detailed(
 def sync(
     *,
     client: AuthenticatedClient | Client,
-    body: CreateOptOutRequest | Unset = UNSET,
+    body: CreateOptOutRequest,
 ) -> ErrorResponse | OptOut | None:
     """Record an opt-out
 
@@ -133,7 +132,7 @@ def sync(
     Server-side only.
 
     Args:
-        body (CreateOptOutRequest | Unset):
+        body (CreateOptOutRequest):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -152,7 +151,7 @@ def sync(
 async def asyncio_detailed(
     *,
     client: AuthenticatedClient | Client,
-    body: CreateOptOutRequest | Unset = UNSET,
+    body: CreateOptOutRequest,
 ) -> Response[ErrorResponse | OptOut]:
     """Record an opt-out
 
@@ -162,7 +161,7 @@ async def asyncio_detailed(
     Server-side only.
 
     Args:
-        body (CreateOptOutRequest | Unset):
+        body (CreateOptOutRequest):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -184,7 +183,7 @@ async def asyncio_detailed(
 async def asyncio(
     *,
     client: AuthenticatedClient | Client,
-    body: CreateOptOutRequest | Unset = UNSET,
+    body: CreateOptOutRequest,
 ) -> ErrorResponse | OptOut | None:
     """Record an opt-out
 
@@ -194,7 +193,7 @@ async def asyncio(
     Server-side only.
 
     Args:
-        body (CreateOptOutRequest | Unset):
+        body (CreateOptOutRequest):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

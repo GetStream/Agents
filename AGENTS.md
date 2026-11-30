@@ -99,11 +99,32 @@ The router serves its API with [chi](https://github.com/go-chi/chi) and [Huma](h
 The Go structs are the source of truth: `acceleration/api/openapi.yaml` is rendered from them and
 is never edited by hand.
 
-- Declare an operation with `huma.Register` in the file for its resource, with its request and
-  response bodies as Go structs beside it. `internal/api/policies.go` is the example to copy.
+- Declare an operation with `register` (`internal/api/validate.go`, not `huma.Register`) in the file
+  for its resource, with its request and response bodies as Go structs beside it. `internal/api/policies.go` is the example to copy.
 - Describe fields with `doc:` tags and constrain them with `minimum:`, `enum:`, `readOnly:` and
   the rest, so what validates a request is also what documents it. A type's own description goes
   in a `TransformSchema` method, and a named string enum in a `Schema` method using `namedEnum`.
+- Validate input as `internal/api/validate.go` describes, in this order:
+  - The request is a struct. A required field (the body) is a value, an optional one a pointer;
+    never a pointer tagged `required:"true"`, and never a `nil` check in a handler.
+  - Tags say what they can (`minLength`, `minimum`, `enum`, `pattern`, `maxItems`, ...). Huma
+    checks them before the handler runs; a handler never re-checks what a tag says.
+  - A field only a backend may send carries `serverside:"true"`
+    and is a pointer, slice, map or interface, so nil is "not sent". `register` refuses a
+    client-side request that sends it with a 403 `server_side_only`, naming each field. The
+    session socket calls `refuseServerSideFields` to do the same. Never write that check by hand.
+  - A rule a tag cannot say (two fields that exclude each other, a value that must parse) is a
+    `Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error` method on the request type
+    (`huma.ResolverWithPath`). Build its errors with `invalid(prefix, "field", "message", value)`,
+    a `*huma.ErrorDetail` located at the field, and keep the Resolve free of stored state: what
+    only a store can decide stays in the handler. A refusal that needs its own status or code is
+    returned from `Resolve` as an `APIError`.
+  - Never `UnmarshalJSON` (or `SkipValidateBody`) to validate: a type that keeps raw JSON to be
+    read later has its `Resolve` read it.
+  - Changing a tag changes `openapi.yaml` and so every SDK. A rule that would add `minLength`
+    or the like to a published field is a `Resolve` when the spec must not move.
+  - `TestRequestsFollowTheValidationRules` fails on a `serverside` field that nil cannot say, a
+    `serverside` tag whose value is not `"true"`, a pointer body tagged `required`, and `SkipValidateBody`.
 - Fail with an `APIError` (`internal/api/apierror.go`): `invalidRequest(...)`, `notFound(...)`
   and their siblings, whose type decides the status. A failure answered from several places is
   an `APIError` value of its own, named `errX` (`errUnknownConfig`, `errNoSessions`, built with

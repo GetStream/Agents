@@ -62,6 +62,10 @@ import Testing
         #expect(returned)
         #expect(await gate.asked == 0)
         #expect(voice.call == nil)
+        guard case .configuration? = voice.failure as? AgentsError else {
+            Issue.record("a join after leaving said nothing: \(String(describing: voice.failure))")
+            return
+        }
     }
 
     @Test func aJoinThatFailedCanBeTriedAgain() async throws {
@@ -116,7 +120,7 @@ import Testing
     /// Stream Video token comes from `gate`.
     private static func voice(_ gate: TokenGate) -> VoiceSession {
         let backend = Backend(url: URL(string: "http://127.0.0.1:9")!, customerID: "test", apiKey: "key")
-        backend.setUser(User(id: "john")) { try await gate.token() }
+        backend.identity.set(User(id: "john")) { try await gate.token() }
         let session = AgentSession(
             backend: backend,
             session: Session(

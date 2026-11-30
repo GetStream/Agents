@@ -511,7 +511,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		parts, err := parseToolOutput(command.Output)
 		failure := command.Error
 		if err != nil {
-			found.Report(invalidRequest(err.Error()), "tool")
+			found.Report(invalidContent(err), "tool")
 			parts, failure = nil, err.Error()
 		}
 		// Without a word back, a result naming no call it can settle looks to its sender as
@@ -586,7 +586,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		}
 		images, err := imagesFromWire(command.Images)
 		if err != nil {
-			found.Report(invalidRequest(err.Error()), "llm")
+			found.Report(invalidContent(err), "llm")
 			return true
 		}
 		if command.CommandID != "" && found.Durable() {
@@ -1205,11 +1205,17 @@ func errorText(err error) string {
 // The failure itself is kept by what reported it: the agent's log line, the socket's access
 // line or a router's request row.
 func refusalText(err error) string {
+	if errors.Is(err, policy.ErrScreenUnchecked) {
+		return screenUncheckedMessage
+	}
 	if _, refused := errors.AsType[startRefused](err); refused || errors.Is(err, harness.ErrCorrectable) {
 		return err.Error()
 	}
 	if answer, refused := refusedRequest(err).(interface{ apiError() APIError }); refused {
 		return answer.apiError().Message
+	}
+	if errors.Is(err, policy.ErrScreenImages) {
+		return policy.ErrScreenImages.Error()
 	}
 	if errors.Is(err, policy.ErrPromptInjection) {
 		return policy.ErrPromptInjection.Error()
@@ -1231,8 +1237,13 @@ func dependencyFailed(err error) bool {
 // a turn the prompt injection screen refused from any other failure. Every other error frame
 // is the one it always was.
 func withRefusal(failed frame, err error) frame {
-	if errors.Is(err, policy.ErrPromptInjection) {
+	if errors.Is(err, policy.ErrScreenUnchecked) {
+		failed["code"] = codePromptInjectionUnchecked
+	} else if errors.Is(err, policy.ErrPromptInjection) {
 		failed["code"] = codePromptInjection
+	}
+	if answer, ok := errors.AsType[APIError](err); ok && answer.Code == codeInvalidImage {
+		failed["code"] = codeInvalidImage
 	}
 	return failed
 }

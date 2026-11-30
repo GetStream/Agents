@@ -126,9 +126,9 @@ func (s *SessionVoiceSuite) TestADeviceMayNotNameACall() {
 		StartSessionVoiceRequest{Call: &call})
 
 	s.Equal(http.StatusForbidden, created)
-	s.Equal(errDeviceCall.Message, createFailure)
+	s.Equal(deviceRefusal("call").Message, createFailure)
 	s.Equal(http.StatusForbidden, started)
-	s.Equal(errDeviceCall.Message, startFailure)
+	s.Equal(deviceRefusal("call").Message, startFailure)
 	s.Empty(s.client.getSession(opened.Id).CallId, "the device's session stays in writing")
 }
 

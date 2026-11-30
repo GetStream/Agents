@@ -38,6 +38,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
@@ -292,6 +294,10 @@ type Options struct {
 	// ConnectorSecrets is the keyring connector consents and credentials are sealed under.
 	// Absent when connectors are off, in which case no consent can be started.
 	ConnectorSecrets *auth.Sealer
+	// ConnectorDataKeys opens connector credentials and OAuth client secrets sealed under an
+	// app's data key, and seals new OAuth client secrets under it when its sealing is on. It is
+	// nil when no KMS key wraps data keys.
+	ConnectorDataKeys *appkeys.Keys
 	// ConnectorResolver is the one door to a connection's credential. The events endpoint
 	// revokes through it when a provider says a grant ended. Absent when connectors are off,
 	// in which case the endpoint takes no events.
@@ -349,7 +355,11 @@ type Options struct {
 	// Release is the version this binary was built from, logged on every access line as
 	// build_version. Empty, which a local build is, logs none.
 	Release string
-	Logger  *slog.Logger
+	// Async dispatches durable background tasks (Stream Chat inbound events, post-call hooks,
+	// notifications, etc.). Nil falls back to legacy inline/SQL paths in unit tests that do
+	// not supply a dispatcher.
+	Async  async.Dispatcher
+	Logger *slog.Logger
 }
 
 // Server serves the router's HTTP API.
@@ -382,7 +392,7 @@ type Server struct {
 	chatInboundKeys    []ed25519.PublicKey
 	twilioAuthToken    string
 	twilioAlertSids    rueidis.Client // nil without Redis: every copy of an alert is counted
-	twilioCallSids     rueidis.Client // nil without Redis: every Twilio call is hung up
+	callSids           rueidis.Client // nil without Redis: every Twilio or Telnyx call is hung up
 	twilioAccountSID   string
 	telnyxConnectionID string
 	simulations        *simulation.Runner
@@ -394,27 +404,30 @@ type Server struct {
 	library            *voices.Catalogue
 	dispatch           *dispatch.Pool
 	secrets            *auth.Sealer
-	privateModels      bool
-	corsOrigins        []string
-	publicURL          string
-	dashboardURL       string
-	channels           *channels.Service
-	dlc                *dlc.Service
-	gate               *dlc.Gate
-	opsKey             string
-	manageKey          string
-	activityKeys       []string
-	authenticator      auth.Authenticator
-	authMode           auth.Mode
-	dataRetention      time.Duration
-	exportWritesWait   time.Duration
-	exportLineWait     time.Duration
-	importLineWait     time.Duration
-	forwardTimeout     time.Duration
-	exportWait         time.Duration
-	quota              *quota.Limiter
-	policies           *policy.Enforcer
-	connectors         core.Registry
+	// dataKeys seals new provider keys, custom model keys and channel line credentials under the
+	// app's data key when its sealing is on. It is options.ConnectorDataKeys, and nil when no KMS key wraps data keys.
+	dataKeys         *appkeys.Keys
+	privateModels    bool
+	corsOrigins      []string
+	publicURL        string
+	dashboardURL     string
+	channels         *channels.Service
+	dlc              *dlc.Service
+	gate             *dlc.Gate
+	opsKey           string
+	manageKey        string
+	activityKeys     []string
+	authenticator    auth.Authenticator
+	authMode         auth.Mode
+	dataRetention    time.Duration
+	exportWritesWait time.Duration
+	exportLineWait   time.Duration
+	importLineWait   time.Duration
+	forwardTimeout   time.Duration
+	exportWait       time.Duration
+	quota            *quota.Limiter
+	policies         *policy.Enforcer
+	connectors       core.Registry
 	// exporting holds the customers with an export running on this router, one each, and
 	// exports a place for each export running on it, of maxExports.
 	exporting sync.Map
@@ -425,10 +438,16 @@ type Server struct {
 	// healthLogs throttles the line a dependency that did not answer the health check logs:
 	// every probe asks.
 	healthLogs quota.Throttle
+	// forkRecallLogs throttles the line a reopened fork whose parent's turns cannot be read
+	// logs, to once a minute per app.
+	forkRecallLogs quota.Throttle
 	// connectorSecrets seals consent attempts; credentials stores what a consent got. Both
 	// are nil when connectors are off.
 	connectorSecrets *auth.Sealer
 	credentials      core.CredentialStore
+	// connectorDataKeys seals the apps' own OAuth client and signing secrets under the app's
+	// data key, and opens them. It is nil when no KMS key wraps data keys.
+	connectorDataKeys *appkeys.Keys
 	// connectorResolver, eventSecrets and channelBridge serve the connector events endpoint.
 	connectorResolver core.Resolver
 	eventSecrets      EventSecretLookup
@@ -438,10 +457,10 @@ type Server struct {
 	// a task due now is claimed now rather than at the worker's next look.
 	// Set by the process wiring (SetSchedulerKick); nil where no worker runs.
 	kickScheduler func()
-	// kickChatInbound wakes the Stream Chat delivery worker after the endpoint queues one.
-	// Set by the process wiring (SetChatInboundKick); nil where no worker runs.
-	kickChatInbound func()
-	mcpEvents       *mcpevents.Service
+	async         async.Dispatcher
+	asyncSettled  asyncTTLMap // answer markers of queued deliveries, used when s.live is nil (single node, tests)
+	asyncHeard    asyncTTLMap // cached speech-to-text transcripts of queued deliveries, used when s.live is nil
+	mcpEvents     *mcpevents.Service
 	// episodes ends a call's episodes on call.session_ended.
 	episodes *omnichannel.Closer
 	// chatCards opens the episodes of the app chat and writes their cards (chatEpisode); nil
@@ -633,6 +652,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		library:            options.VoiceLibrary,
 		dispatch:           options.Dispatch,
 		secrets:            options.Secrets,
+		dataKeys:           options.ConnectorDataKeys,
 		privateModels:      options.PrivateModelEndpoints,
 		corsOrigins:        options.CORSOrigins,
 		publicURL:          options.PublicURL,
@@ -661,6 +681,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		eventSecrets:       options.ConnectorEventSecrets,
 		channelBridge:      options.ChannelBridge,
 		eventForwarder:     options.EventForwarder,
+		async:              options.Async,
 		mcpEvents:          options.MCPEvents,
 		episodes:           options.Episodes,
 		readCallStats:      streamCallStats,
@@ -682,11 +703,12 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		draining:           make(chan struct{}),
 	}
 	if options.Store != nil && options.ConnectorSecrets != nil {
-		credentials, err := pgsealed.New(options.Store, options.ConnectorSecrets)
+		credentials, err := pgsealed.New(options.Store, options.ConnectorSecrets, pgsealed.WithDataKeys(options.ConnectorDataKeys))
 		if err != nil {
 			return nil, err
 		}
 		server.connectorSecrets, server.credentials = options.ConnectorSecrets, credentials
+		server.connectorDataKeys = options.ConnectorDataKeys
 	}
 	server.connectorTransports = options.ConnectorTransports
 	server.connectorLimiter = options.ConnectorLimiter
@@ -695,7 +717,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		server.runSlots, server.runsPerApp = concurrency.New(options.Live.Redis(), nil), options.RunsPerApp
 		server.newGuests = core.NewLimiter(options.Live.Redis(), nil)
 		server.twilioAlertSids = options.Live.Redis()
-		server.twilioCallSids = options.Live.Redis()
+		server.callSids = options.Live.Redis()
 	}
 	server.imageHTTP = options.ImageHTTP
 	server.documents = options.Documents
@@ -775,12 +797,6 @@ func (s *Server) SetSchedulerKick(kick func()) {
 	}
 }
 
-// SetChatInboundKick hands the server the Stream Chat delivery worker's wake-up, so a delivery
-// the endpoint queues is answered now rather than at the worker's next look.
-func (s *Server) SetChatInboundKick(kick func()) {
-	s.kickChatInbound = kick
-}
-
 // kickScheduled wakes the scheduled-task worker, when this process runs one.
 func (s *Server) kickScheduled() {
 	if s.kickScheduler != nil {
@@ -842,6 +858,8 @@ func (s *Server) Handler() http.Handler {
 	handle(mux, "GET /v1/data/changes", "ListDataChanges", s.listDataChanges)
 	handle(mux, "POST "+scheduledPeerPath, "ScheduledTaskDeliver", s.deliverScheduledForPeer)
 	handle(mux, "POST "+chatInboundPeerPath, "ChatInboundAnswer", s.answerChatInboundForPeer)
+	handle(mux, "POST "+internalTaskEnqueuePath, "InternalTaskEnqueue", s.handleInternalEnqueue)
+	handle(mux, "POST "+internalEventDispatchPath, "InternalEventDispatch", s.handleInternalEnqueue)
 	handle(mux, "POST "+threadTurnPeerPath, "ThreadTurnAnswer", s.answerThreadTurnForPeer)
 	handle(mux, "POST "+unansweredPeerPath, "PhoneEndUnanswered", s.endUnansweredForPeer)
 	handle(mux, "POST "+machinePeerPath, "PhoneMachine", s.tellMachineForPeer)
@@ -1802,7 +1820,7 @@ type healthResponse struct {
 }
 
 func (s *Server) registerHealth(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getHealth",
 		Method:      http.MethodGet,
 		Path:        healthPath,
@@ -2419,9 +2437,6 @@ func share(part, whole int64) *float64 {
 // runRollup aggregates every customer's request rows into a rollup table. It is a
 // maintenance job over the whole deployment, so it takes the ops key and no customer.
 func (s *Server) runRollup(ctx context.Context, request *runRollupRequest) (*runRollupResponse, error) {
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	if !request.Body.To.After(request.Body.From) {
 		return nil, invalidRequest("to must be after from")
 	}
@@ -2592,7 +2607,7 @@ func unknownModality(modality Modality) APIError {
 
 // registerServer declares the operations served in server.go.
 func (s *Server) registerServer(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listProviders",
 		Method:      http.MethodGet,
 		Path:        "/v1/{modality}/providers",
@@ -2602,7 +2617,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.listProviders)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listRoutes",
 		Method:      http.MethodGet,
 		Path:        "/v1/{modality}/routes",
@@ -2615,7 +2630,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.listRoutes)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "resolveTarget",
 		Method:      http.MethodGet,
 		Path:        "/v1/{modality}/routes/{target}",
@@ -2625,7 +2640,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.resolveTarget)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getStats",
 		Method:      http.MethodGet,
 		Path:        "/v1/{modality}/stats",
@@ -2635,7 +2650,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getStats)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getTagStats",
 		Method:      http.MethodGet,
 		Path:        "/v1/{modality}/stats/tags",
@@ -2647,7 +2662,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getTagStats)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getTurnStats",
 		Method:      http.MethodGet,
 		Path:        "/v1/turns/stats",
@@ -2661,7 +2676,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getTurnStats)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getSpend",
 		Method:      http.MethodGet,
 		Path:        "/v1/stats/spend",
@@ -2694,7 +2709,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getSpend)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getTagKeys",
 		Method:      http.MethodGet,
 		Path:        "/v1/stats/tags/keys",
@@ -2710,7 +2725,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getTagKeys)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getActivity",
 		Method:      http.MethodGet,
 		Path:        "/v1/stats/activity",
@@ -2726,7 +2741,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getActivity)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getAgentStats",
 		Method:      http.MethodGet,
 		Path:        "/v1/stats/agents",
@@ -2743,7 +2758,7 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getAgentStats)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "runRollup",
 		Method:      http.MethodPost,
 		Path:        "/v1/ops/stats/rollup",
@@ -2913,7 +2928,7 @@ type ToolStats struct {
 }
 
 type runRollupRequest struct {
-	Body *RollupRequest `required:"true"`
+	Body RollupRequest
 }
 
 type runRollupResponse struct {

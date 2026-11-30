@@ -1,4 +1,5 @@
 import Foundation
+import StreamChat
 // `User` and `RawJSON` cross the public API, so an app importing this has them, as Stream Chat
 // and Stream Video hand over theirs.
 @_exported import StreamCore
@@ -97,7 +98,12 @@ public struct SessionOptions: Sendable {
 /// A few lines get a conversation going:
 ///
 ///     let agents = StreamAgents(apiKey: "your_api_key")
-///     agents.setUser(User(id: "jlahey")) { try await yourBackend.agentToken() }
+///     agents.setUser(User(id: "jlahey")) { completion in
+///         Task {
+///             do { completion(.success(try Token(rawValue: try await yourBackend.agentToken()))) }
+///             catch { completion(.failure(error)) }
+///         }
+///     }
 ///     let session = try await agents.agent("myagent").sessions.create()
 ///     let turn = try await session.responses.create("Where is order 1042?")
 ///
@@ -129,7 +135,10 @@ public struct StreamAgents: Sendable {
     /// The reminders and later work agents hold for this user.
     public var scheduledTasks: ScheduledTasks { ScheduledTasks(backend: backend) }
 
-    /// Says who this device is acting for, and how to prove it. See `Backend.setUser`.
+    /// Says who this device is acting for, and how to prove it, with Stream Chat's
+    /// `TokenProvider`: the closure an app hands `ChatClient.connectUser` works here too. See
+    /// `Backend.setUser`: another user than the one set disconnects the Stream clients built for
+    /// the last one.
     public func setUser(_ user: User, token: @escaping TokenProvider) {
         backend.setUser(user, token: token)
     }
@@ -139,12 +148,15 @@ public struct StreamAgents: Sendable {
         backend.setUser(user, token: token)
     }
 
-    /// Acts as this guest from here on.
+    /// Acts as this guest from here on. A guest from `guestUser(store:)` is renewed through that
+    /// store once the router refuses their token, which lasts a day, so an app left running
+    /// carries on as them.
     public func setUser(_ guest: Guest) {
         backend.setUser(guest)
     }
 
-    /// Forgets the user, which is what signing out is.
+    /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
+    /// clients built for them. The ones the app gave with `use` stay connected.
     public func clearUser() {
         backend.clearUser()
     }
@@ -165,7 +177,8 @@ public struct StreamAgents: Sendable {
         try await backend.guest(options, store: store)
     }
 
-    /// Forgets the remembered guest without minting another, which is what signing out is.
+    /// Forgets the remembered guest without minting another, which is what signing out is, and
+    /// disconnects the Stream clients built for them, as `clearUser` does.
     public func forgetGuest(store: any GuestStore) throws {
         try store.clear()
         backend.clearUser()
@@ -282,9 +295,18 @@ public struct StreamAgents: Sendable {
     /// or on another screen — which is how a conversation is carried on. A session opened by
     /// somebody else is not found, because reading one is reading a conversation. One whose
     /// socket cannot open throws why, and is left running.
-    public func attach(sessionID: String, tools: [AgentTool] = []) async throws -> AgentSession {
+    ///
+    /// With `start` false it comes back before its socket opens, which can take seconds while
+    /// the router carries an ended conversation on, so a screen can show the conversation's
+    /// channel meanwhile. `start()` then follows it, and `failure` says why it could not.
+    ///
+    /// `tools` are what answer the tools the session was opened with: the router hands this
+    /// device the calls of its side's tools, and offers the model nothing new. A tool the session
+    /// never had is given to it with `add(tools:)`.
+    public func attach(sessionID: String, tools: [AgentTool] = [], start: Bool = true) async throws -> AgentSession {
         let session = try await sessions.get(sessionID)
         let attached = await AgentSession(backend: backend, session: session, tools: tools)
+        guard start else { return attached }
         await attached.start()
         if let failure = await attached.failure {
             await attached.detach()

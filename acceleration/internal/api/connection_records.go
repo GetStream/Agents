@@ -176,7 +176,7 @@ type deleteUserConnectionsRequest struct {
 // and their log with it. All three are server-side only: a connection's use is the app's
 // business, and a device never reaches a connection (registerConnections).
 func (s *Server) registerConnectionRecords(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listConnectionInvocations",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/connections/{id}/invocations",
@@ -191,7 +191,7 @@ func (s *Server) registerConnectionRecords(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of tool calls"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
 	}, s.listConnectionInvocations)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listConnectorAudit",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/connector-audit",
@@ -204,7 +204,7 @@ func (s *Server) registerConnectionRecords(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of audit rows"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listConnectorAudit)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteUserConnections",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/users/{user_id}/connections",

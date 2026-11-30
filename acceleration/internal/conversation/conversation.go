@@ -177,6 +177,11 @@ var ErrCommandNotFound = errors.New("command not found")
 // ErrAlreadyOpen is a conversation another session holds open.
 var ErrAlreadyOpen = errors.New("conversation is already open")
 
+// ErrNotYours is a conversation that belongs to another customer, agent or user. A caller who
+// gets it must be answered as if the conversation did not exist, since a different answer for
+// a conversation that is open would tell a stranger it is there.
+var ErrNotYours = errors.New("conversation is not the caller's")
+
 var ErrCommandConflict = errors.New("command ID was already used with different content")
 
 // ErrResponseRunning is a follow-up refused because a reply is still being written.
@@ -190,6 +195,16 @@ var ErrInvalid = errors.New("conversation: invalid request")
 
 // invalid marks err as ErrInvalid without changing its message.
 func invalid(err error) error { return marked{err, ErrInvalid} }
+
+// notYours is refused, the refusal of a conversation that is somebody else's, for a caller of
+// kind. The app's own backend gets refused as it is, since whether a conversation exists is no
+// secret from it. Anybody else gets it marked ErrNotYours, to be answered as an unknown one.
+func notYours(kind auth.Kind, refused error) error {
+	if kind == auth.KindServer {
+		return refused
+	}
+	return marked{refused, ErrNotYours}
+}
 
 // marked is err that is also kind, with err's own message.
 type marked struct{ err, kind error }
@@ -756,15 +771,17 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		c.mu.Lock()
 		if c.data.Customer != customer || (agentID != "" && c.data.Agent != agentID) || c.data.Owner == "" && caller != "" {
 			c.mu.Unlock()
-			return nil, nil, false, stack.Wrap(invalid(errors.New("conversation belongs to another customer or agent")))
+			return nil, nil, false, stack.Wrap(notYours(callerKind(ctx), invalid(errors.New("conversation belongs to another customer or agent"))))
 		}
 		agentID = c.data.Agent
-		if c.active {
-			c.mu.Unlock()
+		in := c.data.StreamApp
+		// The app's own backend is told the conversation is open before anything is read, as it
+		// always was: whether a conversation exists is no secret from it.
+		openToBackend := c.active && callerKind(ctx) == auth.KindServer
+		c.mu.Unlock()
+		if openToBackend {
 			return nil, nil, false, stack.Wrap(ErrAlreadyOpen)
 		}
-		in := c.data.StreamApp
-		c.mu.Unlock()
 
 		client, err := s.chats.ForApp(ctx, customer, in)
 		if err != nil {
@@ -776,6 +793,14 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		page, err := s.historyIn(ctx, client, customer, agentID, cid, "", caller, unwritten, hidden, voiceAgent)
 		if err != nil {
 			return nil, nil, false, stack.Wrap(err)
+		}
+		// Only a caller who passed the history read above gets ErrAlreadyOpen, since a stranger who got
+		// it would learn that the conversation exists.
+		c.mu.Lock()
+		active := c.active
+		c.mu.Unlock()
+		if active {
+			return nil, nil, false, stack.Wrap(ErrAlreadyOpen)
 		}
 		// A switch an earlier attempt left unfinished is finished once the read has shown the
 		// channel is the caller's, and the history read again without what it hid.
@@ -793,7 +818,7 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.data.Owner != caller && !page.shared {
-			return nil, nil, false, stack.Wrap(invalid(errors.New("conversation belongs to another user")))
+			return nil, nil, false, stack.Wrap(notYours(callerKind(ctx), invalid(errors.New("conversation belongs to another user"))))
 		}
 		c.data.Owner, c.data.OwnerKind = caller, callerKind(ctx)
 		c.shared, c.thread, c.dispatched, c.sessionCommand = page.shared, page.thread, page.dispatched, page.sessionCommand
@@ -838,6 +863,11 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		}
 	}
 	page, err := s.readPage(ctx, client, customer, agentID, cid, "", caller, nil, nil, data, voiceAgent)
+	// Chat answers 400 or 404 for a channel it does not have, as in history. That caller gets
+	// the same refusal as one who names somebody else's conversation, so the two look alike.
+	if refused, ok := errors.AsType[*getstream.StreamError](err); ok && !fresh && (refused.StatusCode == http.StatusBadRequest || refused.StatusCode == http.StatusNotFound) {
+		return nil, nil, false, stack.Wrap(marked{RefusedRead("invalid conversation channel"), ErrNotYours})
+	}
 	if err != nil {
 		return nil, nil, false, stack.Wrap(err)
 	}
@@ -953,19 +983,26 @@ func (s *Service) unwritten(customer, cid string) ([]operation, map[string]bool)
 // history rather than an error. An optional voiceAgent is the server-configured
 // media identity used to recognize settled legacy voice transcripts.
 func (s *Service) ContextForCaller(ctx context.Context, customer, agentID, cid, caller string, voiceAgent ...string) ([]llm.Message, bool, error) {
+	messages, truncated, _, err := s.SharedContextForCaller(ctx, customer, agentID, cid, caller, voiceAgent...)
+	return messages, truncated, err
+}
+
+// SharedContextForCaller works like ContextForCaller. It also returns whether the
+// conversation is open to every member of its channel.
+func (s *Service) SharedContextForCaller(ctx context.Context, customer, agentID, cid, caller string, voiceAgent ...string) ([]llm.Message, bool, bool, error) {
 	if cid == "" {
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	if len(voiceAgent) > 1 || (len(voiceAgent) == 1 && voiceAgent[0] != "" && !validAuthorID.MatchString(voiceAgent[0])) {
-		return nil, false, stack.Wrap(invalid(errors.New("invalid voice transcript author")))
+		return nil, false, false, stack.Wrap(invalid(errors.New("invalid voice transcript author")))
 	}
 	pending, hidden := s.unwritten(customer, cid)
 	page, err := s.history(ctx, customer, agentID, cid, "", caller, pending, hidden, voiceAgent...)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	messages, truncated := restored(ctx, cid, page)
-	return messages, truncated, nil
+	return messages, truncated, page.shared, nil
 }
 
 // channelFields are the channel's own fields rather than custom data, and name and
@@ -1049,7 +1086,7 @@ func (r RefusedRead) Error() string { return string(r) }
 // one would shut its owner out. Another member of a shared one is verified whether or not it has a kind.
 func ownedBy(custom map[string]any, customer, agentID, caller string, kind auth.Kind) error {
 	if custom[CustomerField] != customer || (agentID != "" && custom["support_agent_id"] != agentID) {
-		return stack.Wrap(RefusedRead("conversation belongs to another customer or agent"))
+		return stack.Wrap(notYours(kind, RefusedRead("conversation belongs to another customer or agent")))
 	}
 	rawOwner, bound := custom["support_owner_id"]
 	owner, valid := rawOwner.(string)
@@ -1068,12 +1105,12 @@ func ownedBy(custom map[string]any, customer, agentID, caller string, kind auth.
 		switch mode {
 		case "members":
 			if owner == "" || caller == "" {
-				return stack.Wrap(RefusedRead("shared conversations require a verified user"))
+				return stack.Wrap(notYours(kind, RefusedRead("shared conversations require a verified user")))
 			}
 			// A member is known by id alone, so only a caller whose id was checked is one.
 			if owner != caller {
 				if !kind.Verified() {
-					return stack.Wrap(RefusedRead("shared conversations require a verified user"))
+					return stack.Wrap(notYours(kind, RefusedRead("shared conversations require a verified user")))
 				}
 				return nil
 			}
@@ -1083,7 +1120,7 @@ func ownedBy(custom map[string]any, customer, agentID, caller string, kind auth.
 		}
 	}
 	if owner != caller || !kind.Reaches(ownerKind, caller) {
-		return stack.Wrap(RefusedRead("conversation belongs to another user"))
+		return stack.Wrap(notYours(kind, RefusedRead("conversation belongs to another user")))
 	}
 	return nil
 }
@@ -1312,7 +1349,7 @@ func (s *Service) readPage(ctx context.Context, client *getstream.Stream, custom
 			}
 		}
 		if !member {
-			return Page{}, stack.Wrap(RefusedRead("conversation caller is not a channel member"))
+			return Page{}, stack.Wrap(notYours(callerKind(ctx), RefusedRead("conversation caller is not a channel member")))
 		}
 	}
 	p := Page{agent: stored, shared: Shared(r.Data.Channel.Custom), thread: thread, named: channelType != streamapp.AgentChannelType, dispatched: dispatched, empty: len(r.Data.Messages) == 0, Messages: []Message{}, Truncated: len(r.Data.Messages) == limit,
@@ -1617,6 +1654,9 @@ func Supplied(lines []HistoryLine) []llm.Message {
 	return out
 }
 func (c *Conversation) CID() string { return c.data.CID }
+
+// Shared reports whether the conversation is open to every member of its channel (Shared).
+func (c *Conversation) Shared() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.shared }
 
 // CheckCaller rechecks shared membership before session commands, including when
 // a member is removed after opening the session. Session identity stays private.
@@ -2455,6 +2495,7 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 	}
 	m.Saved = !ephemeral
 	m.Error = ""
+	skipEnrich := skipEnrichFor(m.Role)
 	c.mu.Lock()
 	baseFormat, baseContent := c.lastUIFormat, c.lastUIContent
 	c.mu.Unlock()
@@ -2513,7 +2554,7 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 		channelType, id := channelOf(c.data.CID)
 		_, err := client.Chat().SendMessage(ctx, channelType, id, &getstream.SendMessageRequest{Message: getstream.MessageRequest{
 			ID: &m.ID, UserID: &user, Text: &text, Custom: custom, Attachments: chatFileAttachments(m.Files, m.Role == "user"),
-		}})
+		}, SkipEnrichUrl: skipEnrich})
 		if err != nil && ctx.Err() == nil {
 			existing, readErr := client.Chat().GetMessage(ctx, m.ID, &getstream.GetMessageRequest{})
 			if readErr == nil {
@@ -2529,11 +2570,20 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 		if op.reasoning != nil {
 			fields["reasoning"] = op.reasoning
 		}
-		_, err := client.Chat().EphemeralMessageUpdate(ctx, m.ID, &getstream.EphemeralMessageUpdateRequest{UserID: &user, Set: fields, Unset: uiUnset(fields)})
+		_, err := client.Chat().EphemeralMessageUpdate(ctx, m.ID, &getstream.EphemeralMessageUpdateRequest{UserID: &user, Set: fields, Unset: uiUnset(fields), SkipEnrichUrl: skipEnrich})
 		return err
 	}
-	_, err = client.Chat().UpdateMessagePartial(ctx, m.ID, &getstream.UpdateMessagePartialRequest{UserID: &user, Set: fields, Unset: uiUnset(fields)})
+	_, err = client.Chat().UpdateMessagePartial(ctx, m.ID, &getstream.UpdateMessagePartialRequest{UserID: &user, Set: fields, Unset: uiUnset(fields), SkipEnrichUrl: skipEnrich})
 	return err
+}
+
+// skipEnrichFor is the skip_enrich_url a write of a message with role carries: the agent's reply
+// asks Stream Chat for no link preview. A user's message is written as the user wrote it.
+func skipEnrichFor(role string) *bool {
+	if role != "assistant" {
+		return nil
+	}
+	return new(true)
 }
 func sameSnapshot(a, b Message) bool {
 	a.Saved = false

@@ -401,14 +401,14 @@ func (s *Server) registerLimits(api huma.API) {
 
 	list := op("listLimits", http.MethodGet, "/v1/spend/limits", "List the organization's spend limits",
 		"Every limit of the caller's organization, by id, with what each can spend once its parents are counted.")
-	huma.Register(api, list, func(ctx context.Context, request *ListLimitsParams) (*limitPageResponse, error) {
+	register(api, list, func(ctx context.Context, request *ListLimitsParams) (*limitPageResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.listLimits(ctx, organization, request)
 	})
-	huma.Register(api, manage(list), func(ctx context.Context, request *manageListLimitsRequest) (*limitPageResponse, error) {
+	register(api, manage(list), func(ctx context.Context, request *manageListLimitsRequest) (*limitPageResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -425,7 +425,7 @@ func (s *Server) registerLimits(api huma.API) {
 		http.StatusConflict)
 	create.DefaultStatus = http.StatusCreated
 	create.Responses = created
-	huma.Register(api, create, func(ctx context.Context, request *createLimitRequest) (*createdLimitResponse, error) {
+	register(api, create, func(ctx context.Context, request *createLimitRequest) (*createdLimitResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
@@ -434,7 +434,7 @@ func (s *Server) registerLimits(api huma.API) {
 	})
 	manageCreate := manage(create)
 	manageCreate.Responses = created
-	huma.Register(api, manageCreate, func(ctx context.Context, request *manageCreateLimitRequest) (*createdLimitResponse, error) {
+	register(api, manageCreate, func(ctx context.Context, request *manageCreateLimitRequest) (*createdLimitResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -446,14 +446,14 @@ func (s *Server) registerLimits(api huma.API) {
 	})
 
 	get := op("getLimit", http.MethodGet, "/v1/spend/limits/{limit_id}", "Read a spend limit", "One limit of the caller's organization.")
-	huma.Register(api, get, func(ctx context.Context, request *limitIDRequest) (*limitResponse, error) {
+	register(api, get, func(ctx context.Context, request *limitIDRequest) (*limitResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.getLimit(ctx, organization, request.LimitId)
 	})
-	huma.Register(api, manage(get), func(ctx context.Context, request *limitIDRequest) (*limitResponse, error) {
+	register(api, manage(get), func(ctx context.Context, request *limitIDRequest) (*limitResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -463,14 +463,14 @@ func (s *Server) registerLimits(api huma.API) {
 	update := op("updateLimit", http.MethodPatch, "/v1/spend/limits/{limit_id}", "Change a spend limit's amount or note",
 		"Only the amount and the note change. A higher amount is held to the parents' as a new limit is "+
 			"(400 limit_above_parent). The router that wrote it holds to it at once, every other within 5 s.")
-	huma.Register(api, update, func(ctx context.Context, request *updateLimitRequest) (*limitResponse, error) {
+	register(api, update, func(ctx context.Context, request *updateLimitRequest) (*limitResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.updateLimit(ctx, organization, request.LimitId, request.Body, audit)
 	})
-	huma.Register(api, manage(update), func(ctx context.Context, request *updateLimitRequest) (*limitResponse, error) {
+	register(api, manage(update), func(ctx context.Context, request *updateLimitRequest) (*limitResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -481,7 +481,7 @@ func (s *Server) registerLimits(api huma.API) {
 		"The subject is no longer held to it; a default at a level above takes over where there is one.")
 	remove.DefaultStatus = http.StatusNoContent
 	remove.Responses = map[string]*huma.Response{"204": {Description: "The limit was deleted"}}
-	huma.Register(api, remove, func(ctx context.Context, request *limitIDRequest) (*struct{}, error) {
+	register(api, remove, func(ctx context.Context, request *limitIDRequest) (*struct{}, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
@@ -490,7 +490,7 @@ func (s *Server) registerLimits(api huma.API) {
 	})
 	manageRemove := manage(remove)
 	manageRemove.Responses = remove.Responses
-	huma.Register(api, manageRemove, func(ctx context.Context, request *limitIDRequest) (*struct{}, error) {
+	register(api, manageRemove, func(ctx context.Context, request *limitIDRequest) (*struct{}, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -506,14 +506,14 @@ func (s *Server) registerLimits(api huma.API) {
 			"one app or once per subject, so every list has one value or one per subject. One subject "+
 			"answers a list of one. Spend is read from the usage records, so it is what admission counts "+
 			"within a few seconds.")
-	huma.Register(api, read, func(ctx context.Context, request *LimitUsageParams) (*subjectUsagesResponse, error) {
+	register(api, read, func(ctx context.Context, request *LimitUsageParams) (*subjectUsagesResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.limitUsage(ctx, organization, s.billedOrganization(ctx), request)
 	})
-	huma.Register(api, manage(read), func(ctx context.Context, request *manageLimitUsageRequest) (*subjectUsagesResponse, error) {
+	register(api, manage(read), func(ctx context.Context, request *manageLimitUsageRequest) (*subjectUsagesResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -526,14 +526,14 @@ func (s *Server) registerLimits(api huma.API) {
 			"invoices still show everything. Work recorded just before the reset that reaches the usage "+
 			"records after it counts after it, which can refuse a few seconds of in-flight spend. A subject "+
 			"with no limit answers 404 no_limit.")
-	huma.Register(api, reset, func(ctx context.Context, request *resetLimitUsageRequest) (*subjectUsageResponse, error) {
+	register(api, reset, func(ctx context.Context, request *resetLimitUsageRequest) (*subjectUsageResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.resetLimitUsage(ctx, organization, s.billedOrganization(ctx), request.Body, audit)
 	})
-	huma.Register(api, manage(reset), func(ctx context.Context, request *manageResetLimitUsageRequest) (*subjectUsageResponse, error) {
+	register(api, manage(reset), func(ctx context.Context, request *manageResetLimitUsageRequest) (*subjectUsageResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}

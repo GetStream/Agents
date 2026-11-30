@@ -64,11 +64,7 @@ func (s *Server) createSimulation(ctx context.Context, request *createSimulation
 	if s.store == nil {
 		return nil, errNoSimulations
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
-	simulation := storedSimulation(*request.Body, customerID)
+	simulation := storedSimulation(request.Body, customerID)
 	if failure := simulationComplaint(ctx, s, customerID, simulation); failure != nil {
 		return nil, failure
 	}
@@ -105,16 +101,12 @@ func (s *Server) updateSimulation(ctx context.Context, request *updateSimulation
 	if s.store == nil {
 		return nil, errNoSimulations
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
 	existing, err := s.store.Simulations.Get(ctx, customerID, request.Id)
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoSimulation, errUnknownSimulation)
 	}
 
-	simulation := storedSimulation(*request.Body, customerID)
+	simulation := storedSimulation(request.Body, customerID)
 	simulation.ID = existing.ID
 	if failure := simulationComplaint(ctx, s, customerID, simulation); failure != nil {
 		return nil, failure
@@ -404,7 +396,7 @@ func simulationLinesOf(lines []store.SimulationLine) []SimulationLine {
 
 // registerSimulations declares the operations served in simulations.go.
 func (s *Server) registerSimulations(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listSimulations",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/simulations",
@@ -414,7 +406,7 @@ func (s *Server) registerSimulations(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listSimulations)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createSimulation",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/simulations",
@@ -432,7 +424,7 @@ func (s *Server) registerSimulations(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.createSimulation)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getSimulation",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/simulations/{id}",
@@ -442,7 +434,7 @@ func (s *Server) registerSimulations(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getSimulation)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateSimulation",
 		Method:      http.MethodPut,
 		Path:        "/v1/agents/simulations/{id}",
@@ -457,7 +449,7 @@ func (s *Server) registerSimulations(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.updateSimulation)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "deleteSimulation",
 		Method:      http.MethodDelete,
 		Path:        "/v1/agents/simulations/{id}",
@@ -472,7 +464,7 @@ func (s *Server) registerSimulations(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.deleteSimulation)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "runSimulation",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/simulations/{id}/run",
@@ -489,7 +481,7 @@ func (s *Server) registerSimulations(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusTooManyRequests, http.StatusServiceUnavailable},
 	}, s.runSimulation)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listSimulationRuns",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/simulation-runs",
@@ -501,7 +493,7 @@ func (s *Server) registerSimulations(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listSimulationRuns)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getSimulationRun",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/simulation-runs/{id}",
@@ -511,7 +503,7 @@ func (s *Server) registerSimulations(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getSimulationRun)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "cancelSimulationRun",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/simulation-runs/{id}/cancel",
@@ -534,7 +526,7 @@ type listSimulationsResponse struct {
 }
 
 type createSimulationRequest struct {
-	Body *SimulationRequest `required:"true"`
+	Body SimulationRequest
 }
 
 type createSimulationResponse struct {
@@ -550,8 +542,8 @@ type getSimulationResponse struct {
 }
 
 type updateSimulationRequest struct {
-	Id   string             `path:"id" doc:"The resource, as returned when it was created."`
-	Body *SimulationRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body SimulationRequest
 }
 
 type updateSimulationResponse struct {

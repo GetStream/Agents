@@ -95,6 +95,17 @@ class WireTest {
     }
 
     @Test
+    fun `a step-up whose expiry is not a time reads without it rather than throwing`() {
+        val event = assertNotNull(
+            AgentEvent.decode("""{"type":"connector_scope_required","name":"crm","authorization_id":"a1","expires_at":"later"}"""),
+        )
+
+        val stepUp = assertNotNull(event.connectorScopeRequired)
+        assertEquals("a1", stepUp.authorizationId)
+        assertNull(stepUp.expiresAt)
+    }
+
+    @Test
     fun `arguments a model mangled decode to nothing rather than throwing`() {
         val call = AgentEvent.ToolCall("c1", "t", "{not json", "", "")
 

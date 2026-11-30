@@ -58,7 +58,7 @@ type getPricesRequest struct {
 type pricesResponse struct{ Body Prices }
 
 func (s *Server) registerPrices(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getPrices", Method: http.MethodGet, Path: "/v1/prices",
 		Summary: "Read the price list",
 		Description: "Every item this router prices, at the rates a customer is charged, which are what every " +

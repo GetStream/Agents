@@ -8,12 +8,12 @@ from ...client import AuthenticatedClient, Client
 from ...models.channel_account import ChannelAccount
 from ...models.connect_channel_request import ConnectChannelRequest
 from ...models.error_response import ErrorResponse
-from ...types import UNSET, Response, Unset
+from ...types import Response
 
 
 def _get_kwargs(
     *,
-    body: ConnectChannelRequest | Unset = UNSET,
+    body: ConnectChannelRequest,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
 
@@ -22,8 +22,7 @@ def _get_kwargs(
         "url": "/v1/agents/channels",
     }
 
-    if not isinstance(body, Unset):
-        _kwargs["json"] = body.to_dict()
+    _kwargs["json"] = body.to_dict()
 
     headers["Content-Type"] = "application/json"
 
@@ -89,7 +88,7 @@ def _build_response(
 def sync_detailed(
     *,
     client: AuthenticatedClient | Client,
-    body: ConnectChannelRequest | Unset = UNSET,
+    body: ConnectChannelRequest,
 ) -> Response[ChannelAccount | ErrorResponse]:
     """Connect a channel line
 
@@ -103,8 +102,8 @@ def sync_detailed(
     Server-side only: it carries provider credentials.
 
     Args:
-        body (ConnectChannelRequest | Unset): Credentials for one line, connected once for the app
-            and named by any number of agents under channels in agent.yaml. Sending a line already
+        body (ConnectChannelRequest): Credentials for one line, connected once for the app and
+            named by any number of agents under channels in agent.yaml. Sending a line already
             connected replaces its credentials and keeps its webhook URL.
 
     Raises:
@@ -129,7 +128,7 @@ def sync_detailed(
 def sync(
     *,
     client: AuthenticatedClient | Client,
-    body: ConnectChannelRequest | Unset = UNSET,
+    body: ConnectChannelRequest,
 ) -> ChannelAccount | ErrorResponse | None:
     """Connect a channel line
 
@@ -143,8 +142,8 @@ def sync(
     Server-side only: it carries provider credentials.
 
     Args:
-        body (ConnectChannelRequest | Unset): Credentials for one line, connected once for the app
-            and named by any number of agents under channels in agent.yaml. Sending a line already
+        body (ConnectChannelRequest): Credentials for one line, connected once for the app and
+            named by any number of agents under channels in agent.yaml. Sending a line already
             connected replaces its credentials and keeps its webhook URL.
 
     Raises:
@@ -164,7 +163,7 @@ def sync(
 async def asyncio_detailed(
     *,
     client: AuthenticatedClient | Client,
-    body: ConnectChannelRequest | Unset = UNSET,
+    body: ConnectChannelRequest,
 ) -> Response[ChannelAccount | ErrorResponse]:
     """Connect a channel line
 
@@ -178,8 +177,8 @@ async def asyncio_detailed(
     Server-side only: it carries provider credentials.
 
     Args:
-        body (ConnectChannelRequest | Unset): Credentials for one line, connected once for the app
-            and named by any number of agents under channels in agent.yaml. Sending a line already
+        body (ConnectChannelRequest): Credentials for one line, connected once for the app and
+            named by any number of agents under channels in agent.yaml. Sending a line already
             connected replaces its credentials and keeps its webhook URL.
 
     Raises:
@@ -202,7 +201,7 @@ async def asyncio_detailed(
 async def asyncio(
     *,
     client: AuthenticatedClient | Client,
-    body: ConnectChannelRequest | Unset = UNSET,
+    body: ConnectChannelRequest,
 ) -> ChannelAccount | ErrorResponse | None:
     """Connect a channel line
 
@@ -216,8 +215,8 @@ async def asyncio(
     Server-side only: it carries provider credentials.
 
     Args:
-        body (ConnectChannelRequest | Unset): Credentials for one line, connected once for the app
-            and named by any number of agents under channels in agent.yaml. Sending a line already
+        body (ConnectChannelRequest): Credentials for one line, connected once for the app and
+            named by any number of agents under channels in agent.yaml. Sending a line already
             connected replaces its credentials and keeps its webhook URL.
 
     Raises:

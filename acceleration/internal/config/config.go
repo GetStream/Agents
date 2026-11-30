@@ -128,6 +128,9 @@ type Config struct {
 	Usage       Usage       `koanf:"usage"`
 	Knowledge   Knowledge   `koanf:"knowledge"`
 	Limits      Limits      `koanf:"limits"`
+	// Async configures background task queueing, in-process or standalone worker pools,
+	// queue selection, concurrency, and periodic scheduling.
+	Async Async `koanf:"async"`
 	// ShardRouting is which shard does work for a place, the same on every router of the
 	// deployment. Unset, work stays on the router that received it.
 	ShardRouting ShardRouting `koanf:"shard_routing"`
@@ -210,6 +213,75 @@ const (
 	// LimitsOff refuses nothing for money. Work is still priced, recorded and shipped.
 	LimitsOff LimitsMode = "off"
 )
+
+const (
+	// AsyncBackendAsynq backs async task queues with Redis via asynq (staging & production).
+	AsyncBackendAsynq = "asynq"
+	// AsyncBackendInProcess runs async tasks through an in-memory worker pool inside this
+	// process (default in local development and testing).
+	AsyncBackendInProcess = "in_process"
+
+	// AsyncScopeBoth runs both shard-scoped and global-scoped queues.
+	AsyncScopeBoth = "both"
+	// AsyncScopeShard runs only shard-scoped queues (e.g. regional `router async-worker`).
+	AsyncScopeShard = "shard"
+	// AsyncScopeGlobal runs only global-scoped queues (e.g. global `router async-worker`).
+	AsyncScopeGlobal = "global"
+)
+
+// AsyncQueueNames are the canonical queue names accepted by async.worker.queues and
+// async.worker.queue_concurrency. Kept in sync with internal/async/queues.go.
+var AsyncQueueNames = []string{
+	"events",
+	"webhooks",
+	"media",
+	"image-post",
+	"image-draw",
+	"knowledge",
+	"knowledge-files",
+	"simulations",
+	"maintenance",
+}
+
+// Async configures background task processing: Celery-style queue selection, concurrency,
+// per-queue caps, backend choice (asynq vs in_process), and periodic scheduling.
+type Async struct {
+	// Backend is "asynq" (Redis) or "in_process" (in-memory worker pool).
+	Backend string `koanf:"backend"`
+	// Scope restricts which Redis scope workers process: "both" (default), "shard", or "global".
+	Scope string `koanf:"scope"`
+	// Worker configures the embedded or standalone async worker pool.
+	Worker AsyncWorker `koanf:"worker"`
+	// Scheduler configures periodic maintenance tasks (asynq.Scheduler / in-process ticker).
+	Scheduler AsyncScheduler `koanf:"scheduler"`
+}
+
+// AsyncWorker configures which queues a router or `router async-worker` process consumes and
+// how many tasks run concurrently.
+type AsyncWorker struct {
+	// Enabled starts the worker pool in this process. Set false on API pods when all queues
+	// are offloaded to dedicated `router async-worker` pods.
+	Enabled bool `koanf:"enabled"`
+	// Queues selects which queues to process, Celery-style:
+	//   ["all"]                       process every queue for this scope
+	//   ["events", "webhooks"]        process only the named queues (default weights)
+	//   ["events:10", "webhooks:6"]   process named queues with explicit priority weights
+	Queues []string `koanf:"queues"`
+	// Concurrency is the maximum number of concurrent tasks across general queues.
+	Concurrency int `koanf:"concurrency"`
+	// QueueConcurrency sets hard per-queue concurrency caps (e.g. knowledge-files=2,
+	// image-draw=2) run in their own worker pools so heavy tasks never starve fast queues.
+	QueueConcurrency map[string]int `koanf:"queue_concurrency"`
+	// StrictPriority always drains higher-priority queues before lower-priority ones.
+	StrictPriority bool `koanf:"strict_priority"`
+	// ShutdownTimeout bounds how long SIGTERM waits for active tasks to finish.
+	ShutdownTimeout time.Duration `koanf:"shutdown_timeout"`
+}
+
+// AsyncScheduler configures periodic task scheduling.
+type AsyncScheduler struct {
+	Enabled bool `koanf:"enabled"`
+}
 
 // Limits is what the router does about an organization's money before its work: a suspension,
 // its credit, the operator's spend hard limit and its budgets.
@@ -319,6 +391,25 @@ type Auth struct {
 	// KMSKey names the KMS key that unwraps each ROUTER_AUTH_KEK_V<n>_WRAPPED at startup, so
 	// the keyring itself is in no variable. Empty reads only the plain keys.
 	KMSKey string `koanf:"kms_key"`
+	// AppKeysKMSKey names the Cloud KMS key that wraps each app's data key. When it is set, the
+	// router can open the records sealed under an app's data key. The README section «Each app's
+	// data key» lists them. It seals new ones that way only with AppKeysSeal on. Leave it empty to
+	// keep only the router's own key, as before.
+	AppKeysKMSKey string `koanf:"app_keys_kms_key"`
+	// AppKeysSeal seals each new record listed in the README section «Each app's data key» under the app's data key. It needs AppKeysKMSKey.
+	// Turn it on only after every replica and every job that runs a router command runs a build that can open those records, since an older build cannot.
+	// While KMS is down a write seals under the router's key instead, and router_app_key_seal_fallbacks_total counts these.
+	AppKeysSeal bool `koanf:"app_keys_seal"`
+	// AppKeysTTL is how long the router keeps using an app's data key after KMS unwrapped it,
+	// before it asks KMS again.
+	AppKeysTTL time.Duration `koanf:"app_keys_ttl"`
+	// AppKeysStaleLimit is how long after its unwrap an app's data key is still used while
+	// KMS fails. Past it, a secret under that key does not open until KMS answers again.
+	AppKeysStaleLimit time.Duration `koanf:"app_keys_stale_limit"`
+	// AppKeysKMSTimeout is how long the router may take for each KMS call on an app's data key,
+	// together with the database read or insert that goes with it. That covers reading and
+	// unwrapping a key, and wrapping and storing a new one.
+	AppKeysKMSTimeout time.Duration `koanf:"app_keys_kms_timeout"`
 	// ProxyDeclaresKind says the proxy in front authenticates every caller and declares
 	// whether it is a backend or an end user. In proxy mode the router then reads only the
 	// app header and takes a caller that declares nothing for an end user. Off, a caller
@@ -646,6 +737,11 @@ var variables = map[string]string{
 	"shutdown.drain":             "ROUTER_SHUTDOWN_DRAIN",
 	"auth.mode":                  "ROUTER_AUTH_MODE",
 	"auth.kms_key":               "ROUTER_AUTH_KMS_KEY",
+	"auth.app_keys_kms_key":      "ROUTER_AUTH_APP_KEYS_KMS_KEY",
+	"auth.app_keys_seal":         "ROUTER_AUTH_APP_KEYS_SEAL",
+	"auth.app_keys_ttl":          "ROUTER_AUTH_APP_KEYS_TTL",
+	"auth.app_keys_stale_limit":  "ROUTER_AUTH_APP_KEYS_STALE_LIMIT",
+	"auth.app_keys_kms_timeout":  "ROUTER_AUTH_APP_KEYS_KMS_TIMEOUT",
 	"auth.ops_key":               "ROUTER_AUTH_OPS_KEY",
 	"auth.manage_key":            "ROUTER_AUTH_MANAGE_KEY",
 	"auth.activity_key":          "ROUTER_AUTH_ACTIVITY_KEY",
@@ -732,15 +828,34 @@ var variables = map[string]string{
 	"shard_routing.regions":   "ROUTER_SHARD_ROUTING_REGIONS",
 	"shard_routing.home":      "ROUTER_SHARD_ROUTING_HOME",
 	"shard_routing.residency": "ROUTER_SHARD_ROUTING_RESIDENCY",
+
+	"async.backend":                  "ROUTER_ASYNC_BACKEND",
+	"async.scope":                    "ROUTER_ASYNC_SCOPE",
+	"async.worker.enabled":           "ROUTER_ASYNC_WORKER_ENABLED",
+	"async.worker.queues":            "ROUTER_ASYNC_WORKER_QUEUES",
+	"async.worker.concurrency":       "ROUTER_ASYNC_WORKER_CONCURRENCY",
+	"async.worker.queue_concurrency": "ROUTER_ASYNC_WORKER_QUEUE_CONCURRENCY",
+	"async.worker.strict_priority":   "ROUTER_ASYNC_WORKER_STRICT_PRIORITY",
+	"async.worker.shutdown_timeout":  "ROUTER_ASYNC_WORKER_SHUTDOWN_TIMEOUT",
+	"async.scheduler.enabled":        "ROUTER_ASYNC_SCHEDULER_ENABLED",
 }
 
 // lists are the settings written as a comma-separated variable and as a sequence in YAML.
-var lists = map[string]bool{"trusted_proxies": true, "chat.inbound_keys": true, "shards": true}
+var lists = map[string]bool{
+	"trusted_proxies":     true,
+	"chat.inbound_keys":   true,
+	"shards":              true,
+	"async.worker.queues": true,
+}
 
 // pairs are the settings written as a comma-separated variable of name=value and as a
 // mapping in YAML.
 var pairs = map[string]bool{"knowledge.regions": true, "code_sandbox.targets": true,
 	"shard_routing.countries": true, "shard_routing.regions": true}
+
+// intPairs are settings written as a comma-separated variable of name=int and as a
+// map[string]int in YAML.
+var intPairs = map[string]bool{"async.worker.queue_concurrency": true}
 
 // pairLists are the settings written as a comma-separated variable of name=value|value and as
 // a mapping of sequences in YAML.
@@ -764,6 +879,11 @@ func Defaults() Config {
 		// can come to millions of tokens.
 		RateLimit: RateLimit{MessagesPerDay: 200, TokensPerDay: 5_000_000},
 		DataMove:  DataMove{Retention: 7 * 24 * time.Hour},
+		// Ten minutes and an hour are product decisions, not measurements. The Cloud KMS client
+		// retries a Decrypt that failed with Unavailable after 100 ms, then waits 1.3 times longer
+		// each try (defaultKeyManagementCallOptions, cloud.google.com/go/kms v1.26.0), so 3 s
+		// leaves room for a few retries and the request still gets its answer quickly.
+		Auth: Auth{AppKeysTTL: 10 * time.Minute, AppKeysStaleLimit: time.Hour, AppKeysKMSTimeout: 3 * time.Second},
 		Agent: Agent{ReplyHedge: 1200 * time.Millisecond, FlowHedge: 400 * time.Millisecond,
 			AudioFloorOverlapTimeout: 250 * time.Millisecond},
 		// One hour is Kanat's decision of 2026-10-07 (D4, wave 3b), not a measurement:
@@ -800,6 +920,24 @@ func Defaults() Config {
 			string(pricing.ByteHours):     {USD: 0.33, Per: 730_000_000_000},
 		}, MinChunk: ingest.DefaultLimits.MinChunk, MaxHeading: ingest.DefaultLimits.MaxHeading},
 		Limits: Limits{Mode: LimitsEnforce},
+		Async: Async{
+			Backend: AsyncBackendAsynq,
+			Scope:   AsyncScopeBoth,
+			Worker: AsyncWorker{
+				Enabled:     true,
+				Queues:      []string{"all"},
+				Concurrency: 32,
+				QueueConcurrency: map[string]int{
+					"events":          64,
+					"knowledge":       4,
+					"knowledge-files": 2,
+					"image-draw":      2,
+					"simulations":     4,
+				},
+				ShutdownTimeout: 30 * time.Second,
+			},
+			Scheduler: AsyncScheduler{Enabled: true},
+		},
 	}
 }
 
@@ -877,6 +1015,13 @@ func Load(path string) (Config, string, error) {
 	if config.Limits.Mode == "" {
 		config.Limits.Mode = LimitsEnforce
 	}
+	if rawQC := strings.TrimSpace(os.Getenv("ROUTER_ASYNC_WORKER_QUEUE_CONCURRENCY")); rawQC != "" {
+		for name, rawVal := range splitPairs(rawQC) {
+			if n, err := strconv.Atoi(rawVal); err != nil || n <= 0 {
+				return Config{}, "", fmt.Errorf("config: async.worker.queue_concurrency.%s (ROUTER_ASYNC_WORKER_QUEUE_CONCURRENCY) must be a positive integer, got %q", name, rawVal)
+			}
+		}
+	}
 	if err := config.validate(); err != nil {
 		return Config{}, "", err
 	}
@@ -901,11 +1046,17 @@ func environment() *env.Env {
 			if !known {
 				return "", nil
 			}
+			if strings.HasPrefix(key, "async.") && strings.TrimSpace(value) == "" {
+				return "", nil
+			}
 			if lists[key] {
 				return key, splitList(value)
 			}
 			if pairs[key] {
 				return key, splitPairs(value)
+			}
+			if intPairs[key] {
+				return key, splitIntPairs(value)
 			}
 			if pairLists[key] {
 				return key, splitPairLists(value)
@@ -990,6 +1141,24 @@ func (c Config) validate() error {
 	}
 	if c.Stream.AppID < 0 {
 		return fmt.Errorf("config: stream.app_id is a Stream app's id, got %d", c.Stream.AppID)
+	}
+	for setting, limit := range map[string]time.Duration{
+		"auth.app_keys_ttl (ROUTER_AUTH_APP_KEYS_TTL)":                 c.Auth.AppKeysTTL,
+		"auth.app_keys_kms_timeout (ROUTER_AUTH_APP_KEYS_KMS_TIMEOUT)": c.Auth.AppKeysKMSTimeout,
+	} {
+		if limit <= 0 {
+			return fmt.Errorf("config: %s must be more than zero, got %s", setting, limit)
+		}
+	}
+	if c.Auth.AppKeysSeal && c.Auth.AppKeysKMSKey == "" {
+		return errors.New("config: auth.app_keys_seal (ROUTER_AUTH_APP_KEYS_SEAL) is on, and auth.app_keys_kms_key " +
+			"(ROUTER_AUTH_APP_KEYS_KMS_KEY) is empty. Set auth.app_keys_kms_key to the Cloud KMS key that wraps " +
+			"the apps' data keys, or turn auth.app_keys_seal off")
+	}
+	if c.Auth.AppKeysStaleLimit < c.Auth.AppKeysTTL {
+		return fmt.Errorf("config: auth.app_keys_stale_limit (ROUTER_AUTH_APP_KEYS_STALE_LIMIT) is %s, shorter than "+
+			"auth.app_keys_ttl (%s). Set it to at least auth.app_keys_ttl, since a key is used that long anyway",
+			c.Auth.AppKeysStaleLimit, c.Auth.AppKeysTTL)
 	}
 	if c.DataMove.Retention < 0 {
 		return fmt.Errorf("config: data_move.retention cannot be negative, got %s", c.DataMove.Retention)
@@ -1102,7 +1271,93 @@ func (c Config) validate() error {
 		return fmt.Errorf("config: limits.mode (ROUTER_LIMITS_MODE) is %s, %s or %s, got %q",
 			LimitsEnforce, LimitsShadow, LimitsOff, c.Limits.Mode)
 	}
+	if err := c.Async.validate(); err != nil {
+		return err
+	}
 	return c.validateShard()
+}
+
+// asyncQueueScopes mirrors internal/async.QueueCatalog for config validation without an import cycle.
+var asyncQueueScopes = map[string]struct{ shard, global bool }{
+	"events":          {shard: true},
+	"webhooks":        {shard: true, global: true},
+	"media":           {shard: true},
+	"image-post":      {shard: true},
+	"image-draw":      {shard: true},
+	"knowledge":       {global: true},
+	"knowledge-files": {shard: true},
+	"simulations":     {shard: true},
+	"maintenance":     {shard: true, global: true},
+}
+
+// validate refuses unknown async backends, scopes, queue names, or non-positive concurrency.
+func (a Async) validate() error {
+	switch a.Backend {
+	case AsyncBackendAsynq, AsyncBackendInProcess:
+	default:
+		return fmt.Errorf("config: async.backend (ROUTER_ASYNC_BACKEND) is %s or %s, got %q",
+			AsyncBackendAsynq, AsyncBackendInProcess, a.Backend)
+	}
+	switch a.Scope {
+	case AsyncScopeBoth, AsyncScopeShard, AsyncScopeGlobal:
+	default:
+		return fmt.Errorf("config: async.scope (ROUTER_ASYNC_SCOPE) is %s, %s or %s, got %q",
+			AsyncScopeBoth, AsyncScopeShard, AsyncScopeGlobal, a.Scope)
+	}
+	if a.Worker.Concurrency <= 0 {
+		return fmt.Errorf("config: async.worker.concurrency (ROUTER_ASYNC_WORKER_CONCURRENCY) must be positive, got %d",
+			a.Worker.Concurrency)
+	}
+	if a.Worker.ShutdownTimeout < 0 {
+		return fmt.Errorf("config: async.worker.shutdown_timeout (ROUTER_ASYNC_WORKER_SHUTDOWN_TIMEOUT) cannot be negative, got %s",
+			a.Worker.ShutdownTimeout)
+	}
+	var hasAll bool
+	var matchedScope int
+	for _, entry := range a.Worker.Queues {
+		spec := strings.TrimSpace(entry)
+		if spec == "" {
+			continue
+		}
+		if spec == "all" {
+			hasAll = true
+			continue
+		}
+		name, weightRaw, hasWeight := strings.Cut(spec, ":")
+		name = strings.TrimSpace(name)
+		if !slices.Contains(AsyncQueueNames, name) {
+			return fmt.Errorf("config: async.worker.queues (ROUTER_ASYNC_WORKER_QUEUES) names unknown queue %q (known: %s)",
+				name, strings.Join(AsyncQueueNames, ", "))
+		}
+		if hasWeight {
+			weight, err := strconv.Atoi(strings.TrimSpace(weightRaw))
+			if err != nil || weight <= 0 {
+				return fmt.Errorf("config: async.worker.queues (ROUTER_ASYNC_WORKER_QUEUES) weight for %q must be a positive integer, got %q",
+					name, weightRaw)
+			}
+		}
+		sc := asyncQueueScopes[name]
+		if (a.Scope == AsyncScopeBoth && (sc.shard || sc.global)) ||
+			(a.Scope == AsyncScopeShard && sc.shard) ||
+			(a.Scope == AsyncScopeGlobal && sc.global) {
+			matchedScope++
+		}
+	}
+	if a.Worker.Enabled && len(a.Worker.Queues) > 0 && !hasAll && matchedScope == 0 {
+		return fmt.Errorf("config: async.worker.queues (%s) selects no queue for async.scope=%s",
+			strings.Join(a.Worker.Queues, ","), a.Scope)
+	}
+	for _, name := range slices.Sorted(maps.Keys(a.Worker.QueueConcurrency)) {
+		if !slices.Contains(AsyncQueueNames, name) {
+			return fmt.Errorf("config: async.worker.queue_concurrency (ROUTER_ASYNC_WORKER_QUEUE_CONCURRENCY) names unknown queue %q (known: %s)",
+				name, strings.Join(AsyncQueueNames, ", "))
+		}
+		if a.Worker.QueueConcurrency[name] <= 0 {
+			return fmt.Errorf("config: async.worker.queue_concurrency.%s must be positive, got %d",
+				name, a.Worker.QueueConcurrency[name])
+		}
+	}
+	return nil
 }
 
 // minActivityKey is the shortest activity key taken, in bytes: the job holding it is another
@@ -1370,6 +1625,11 @@ func (c Config) export() error {
 		"shutdown.drain":                c.Shutdown.Drain.String(),
 		"auth.mode":                     c.Auth.Mode,
 		"auth.kms_key":                  c.Auth.KMSKey,
+		"auth.app_keys_kms_key":         c.Auth.AppKeysKMSKey,
+		"auth.app_keys_seal":            fmt.Sprint(c.Auth.AppKeysSeal),
+		"auth.app_keys_ttl":             c.Auth.AppKeysTTL.String(),
+		"auth.app_keys_stale_limit":     c.Auth.AppKeysStaleLimit.String(),
+		"auth.app_keys_kms_timeout":     c.Auth.AppKeysKMSTimeout.String(),
 		"auth.ops_key":                  c.Auth.OpsKey,
 		"auth.manage_key":               c.Auth.ManageKey,
 		"auth.activity_key":             c.Auth.ActivityKey,
@@ -1443,6 +1703,16 @@ func (c Config) export() error {
 		"shard_routing.regions":   joinPairs(c.ShardRouting.Regions),
 		"shard_routing.home":      c.ShardRouting.Home,
 		"shard_routing.residency": joinPairLists(c.ShardRouting.Residency),
+
+		"async.backend":                  c.Async.Backend,
+		"async.scope":                    c.Async.Scope,
+		"async.worker.enabled":           fmt.Sprint(c.Async.Worker.Enabled),
+		"async.worker.queues":            strings.Join(c.Async.Worker.Queues, ","),
+		"async.worker.concurrency":       fmt.Sprint(c.Async.Worker.Concurrency),
+		"async.worker.queue_concurrency": joinIntPairs(c.Async.Worker.QueueConcurrency),
+		"async.worker.strict_priority":   fmt.Sprint(c.Async.Worker.StrictPriority),
+		"async.worker.shutdown_timeout":  c.Async.Worker.ShutdownTimeout.String(),
+		"async.scheduler.enabled":        fmt.Sprint(c.Async.Scheduler.Enabled),
 	}
 	for key, value := range values {
 		if value == "" {
@@ -1510,6 +1780,29 @@ func joinPairs(entries map[string]string) string {
 	written := make([]string, 0, len(entries))
 	for _, name := range slices.Sorted(maps.Keys(entries)) {
 		written = append(written, name+"="+entries[name])
+	}
+	return strings.Join(written, ",")
+}
+
+// splitIntPairs reads a comma-separated variable of name=int entries. A non-integer value is
+// recorded as 0 so validate() refuses it clearly.
+func splitIntPairs(raw string) map[string]int {
+	entries := map[string]int{}
+	for name, value := range splitPairs(raw) {
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			n = 0
+		}
+		entries[name] = n
+	}
+	return entries
+}
+
+// joinIntPairs writes what splitIntPairs reads, in name order.
+func joinIntPairs(entries map[string]int) string {
+	written := make([]string, 0, len(entries))
+	for _, name := range slices.Sorted(maps.Keys(entries)) {
+		written = append(written, fmt.Sprintf("%s=%d", name, entries[name]))
 	}
 	return strings.Join(written, ",")
 }

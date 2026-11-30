@@ -249,7 +249,7 @@ import Testing
     @Test func aTokenIsAskedForOnceUntilItExpires() async throws {
         let backend = Backend(apiKey: "key")
         let minted = Minted()
-        backend.setUser(User(id: "jlahey")) { "t\(await minted.next())" }
+        backend.identity.set(User(id: "jlahey")) { "t\(await minted.next())" }
 
         async let first = backend.headers()
         async let second = backend.headers()
@@ -263,7 +263,7 @@ import Testing
     @Test func aRejectedTokenIsReplacedAndTheRequestSentAgain() async throws {
         let backend = Backend(apiKey: "key", url: URL(string: "https://router.example.com")!)
         let minted = Minted()
-        backend.setUser(User(id: "jlahey")) { "t\(await minted.next())" }
+        backend.identity.set(User(id: "jlahey")) { "t\(await minted.next())" }
         let router = ExpiringRouter()
 
         let page = try await backend.client(transport: router).querySessions(sessionQueryPayload: .init())
@@ -351,8 +351,15 @@ import Testing
         #expect(session.projectID == "health")
     }
 
-    @Test func a403IsRecognisedAsAServerSideOnlyPath() {
-        #expect(AgentsError.http(HTTPFailure(status: 403, message: "server-side only")).isServerSideOnly)
+    @Test func onlyTheServerSideOnlyRefusalIsRecognisedAsOne() {
+        let refusal = #"{"error":{"type":"permission","code":"server_side_only","message":"this operation is server-side only"}}"#
+        #expect(AgentsError.http(HTTPFailure(status: 403, requestID: "", body: Data(refusal.utf8))).isServerSideOnly)
+        for code in ["account_suspended", "tier_limit_reached", "forbidden"] {
+            let other = #"{"error":{"type":"permission","code":"\#(code)","message":"refused"}}"#
+            #expect(
+                !AgentsError.http(HTTPFailure(status: 403, requestID: "", body: Data(other.utf8))).isServerSideOnly,
+                "a 403 \(code) is not a path only a backend may take")
+        }
         #expect(!AgentsError.http(HTTPFailure(status: 404, message: "no such session")).isServerSideOnly)
     }
 }

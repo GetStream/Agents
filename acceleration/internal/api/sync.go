@@ -160,7 +160,7 @@ type syncAgentResponse struct {
 }
 
 func (s *Server) registerSync(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "syncAgent",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sync",
@@ -211,23 +211,9 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	body := request.Body
 	name := strings.TrimSpace(body.Name)
 	hash := strings.TrimSpace(body.Hash)
-	if name == "" {
-		return nil, invalidRequest("an agent config needs a name")
-	}
-	if hash == "" {
-		return nil, invalidRequest("a hash is required, so a second sync can do nothing")
-	}
 
 	if s.store == nil {
 		return nil, errNoConfigs
-	}
-	if message, ok := syncComplaint(ctx, body); !ok {
-		return nil, invalidRequest(message)
-	}
-	// Before the hash is read, so a directory that still names any is refused rather than
-	// found unchanged.
-	if err := retiredComplaint(body.Plugins, body.PluginEvents, body.McpServers); err != nil {
-		return nil, err
 	}
 
 	existing, err := s.store.AgentConfigs.GetByName(ctx, customerID, name)
@@ -352,9 +338,6 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	for _, skill := range skills {
 		// Filled in by upsertSkills, since a new config has no id yet.
 		skill.ConfigId = name
-		if message, ok := skillComplaint(skill); !ok {
-			return nil, invalidRequest(message)
-		}
 		named = append(named, strings.TrimSpace(skill.Name))
 	}
 	if message, ok, err := s.newSkillNamesComplaint(ctx, customerID, existing.ID, named); err != nil {
@@ -504,6 +487,20 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 // syncComplaint reports what is wrong with the settings a directory declared, if
 // anything. It is the same reading configComplaint does, since a directory decides the
 // same things a config written by hand does.
+// Resolve refuses missing name/hash, retired fields, and any directory setting that breaks a
+// rule no tag can say, before the hash is read.
+func (r *SyncAgentRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
+	found := problems(
+		blankProblem(prefix, "name", r.Name, "an agent config needs a name"),
+		blankProblem(prefix, "hash", r.Hash, "a hash is required, so a second sync can do nothing"),
+	)
+	found = append(found, problems(retiredProblems(prefix, r.Plugins, r.PluginEvents, r.McpServers)...)...)
+	if message, ok := syncComplaint(ctx.Context(), *r); !ok {
+		found = append(found, invalid(prefix, "", message, nil))
+	}
+	return found
+}
+
 func syncComplaint(ctx context.Context, body SyncAgentRequest) (string, bool) {
 	if _, ok := modeOf(body.Mode); !ok {
 		return fmt.Sprintf("an agent is either %s or %s", store.AgentModeVoice, store.AgentModeText), false

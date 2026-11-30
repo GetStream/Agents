@@ -10,6 +10,8 @@ import io.getstream.agents.android.core.generated.SessionQuery as QuerySchema
 import io.getstream.agents.android.core.generated.TextMatch
 import io.getstream.agents.android.core.generated.UpdateSessionRequest
 import io.ktor.http.HttpMethod
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -67,13 +69,18 @@ public class Sessions internal constructor(
         if (!options.watch) return session
         try {
             session.start()
-        } catch (e: AgentsException) {
+        } catch (e: Throwable) {
             // The session is live in the router even though nothing here can watch it, so it is
-            // stopped rather than left holding a call nobody is listening to.
-            try {
-                close(created.id)
-            } catch (_: AgentsException) {
-                // What the caller needs to hear is why it could not be watched.
+            // stopped rather than left holding a call nobody is listening to, whatever the
+            // failure was. That includes a caller cancelled while the socket opened, such as a
+            // screen that went away, so the stop is sent whether or not the caller is still
+            // waiting.
+            withContext(NonCancellable) {
+                try {
+                    close(created.id)
+                } catch (_: AgentsException) {
+                    // What the caller needs to hear is why it could not be watched.
+                }
             }
             throw e
         }
@@ -98,7 +105,7 @@ public class Sessions internal constructor(
     /**
      * Finds conversations by what they were called: their title, description, project and
      * agent name, best match first. It narrows and pages the way [query] does, and takes no
-     * sort. A [filter] that already holds a [SessionFilter.Text] is refused.
+     * sort.
      *
      * What was said is not searched. An empty [text] is the same as [query], so a search box
      * nobody has typed in yet shows a person their conversations rather than nothing.
@@ -216,12 +223,7 @@ public class Sessions internal constructor(
      */
     private fun sent(filter: SessionFilter?, text: String): FilterSchema {
         var schema = filter?.schema() ?: FilterSchema()
-        if (text.isNotEmpty()) {
-            if (schema.text != null || schema.dollarAnd.orEmpty().any { it.text != null }) {
-                throw AgentsException.Configuration("a search sets the filter's text, so the filter cannot hold one too")
-            }
-            schema = schema.copy(text = TextMatch(text))
-        }
+        if (text.isNotEmpty()) schema = schema.copy(text = TextMatch(text))
         return if (agent.isNullOrEmpty()) schema else schema.copy(agent = Equals(agent))
     }
 

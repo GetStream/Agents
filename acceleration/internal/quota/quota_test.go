@@ -663,6 +663,111 @@ func (s *QuotaSuite) TestUserKeysAreEveryBucketAUserIsCountedIn() {
 	s.ErrorIs(s.allow(limiter, s.customer, s.caller), ErrExhausted, "which still answers for itself")
 }
 
+// spendWays are the two ways a response is counted against a caller.
+var spendWays = map[string]func(s *QuotaSuite, limiter *Limiter, caller routing.Caller){
+	"debit": func(s *QuotaSuite, limiter *Limiter, caller routing.Caller) {
+		limiter.Debit(s.ctx, s.customer, caller, 10)
+	},
+	"reserve": func(s *QuotaSuite, limiter *Limiter, caller routing.Caller) {
+		hold, _, err := limiter.Reserve(s.ctx, s.customer, caller, 0)
+		s.Require().NoError(err)
+		hold.Commit(s.ctx, 10)
+	},
+}
+
+func (s *QuotaSuite) TestAnUnverifiedNameNeverSpendsAVerifiedUsersDay() {
+	for name, spend := range spendWays {
+		s.Run(name, func() {
+			s.SetupTest()
+			limiter := s.limiter(2, 0)
+			defer limiter.Close()
+			claimed := routing.Caller{UserID: s.caller.UserID, IP: "198.51.100.1"}
+			for range 2 {
+				spend(s, limiter, claimed)
+			}
+			s.written(limiter)
+
+			s.ErrorIs(s.allow(limiter, s.customer, claimed), ErrExhausted, "the name used up its own day")
+			s.NoError(s.allow(limiter, s.customer, s.caller), "the user whose id it claimed still has theirs")
+		})
+	}
+}
+
+func (s *QuotaSuite) TestAVerifiedUsersSpendKeepsCountingInTheKeyItAlwaysDid() {
+	limiter := s.limiter(5, 0)
+	defer limiter.Close()
+	limiter.Debit(s.ctx, s.customer, s.caller, 10)
+	s.written(limiter)
+
+	// The key as it was written before unverified names got a bucket of their own, so a count
+	// in use at deploy time keeps being read.
+	key := "quota:" + time.Now().UTC().Format("20060102") + ":user:" + s.customer + ":" + s.caller.UserID
+	messages, err := s.redis.Do(s.ctx, s.redis.B().Hget().Key(key).Field(messagesField).Build()).AsInt64()
+	s.Require().NoError(err)
+	s.EqualValues(1, messages)
+}
+
+func (s *QuotaSuite) TestUnverifiedCallersWithTheSameNameShareTheirOwnBucket() {
+	for name, spend := range spendWays {
+		s.Run(name, func() {
+			s.SetupTest()
+			limiter := s.limiter(2, 0)
+			defer limiter.Close()
+			for range 2 {
+				spend(s, limiter, routing.Caller{UserID: s.caller.UserID, IP: "198.51.100.2"})
+			}
+			s.written(limiter)
+
+			elsewhere := routing.Caller{UserID: s.caller.UserID, IP: "198.51.100.3"}
+			s.ErrorIs(s.allow(limiter, s.customer, elsewhere), ErrExhausted, "from another address, the same name")
+			other := routing.Caller{UserID: s.caller.UserID + "-other", IP: "198.51.100.3"}
+			s.NoError(s.allow(limiter, s.customer, other), "another name has its own")
+		})
+	}
+}
+
+func (s *QuotaSuite) TestCallersWithoutAnyNameAreCountedByAddressOnly() {
+	for name, spend := range spendWays {
+		for _, verified := range []bool{false, true} {
+			s.Run(fmt.Sprintf("%s verified=%t", name, verified), func() {
+				s.SetupTest()
+				limiter := s.limiter(2, 0)
+				defer limiter.Close()
+				nameless := routing.Caller{IP: "198.51.100.7", Verified: verified}
+				for range 2 {
+					spend(s, limiter, nameless)
+				}
+				s.written(limiter)
+
+				s.ErrorIs(s.allow(limiter, s.customer, nameless), ErrExhausted, "the address used up its day")
+				elsewhere := routing.Caller{IP: "198.51.100.8", Verified: verified}
+				s.NoError(s.allow(limiter, s.customer, elsewhere), "another address, no name, shares nothing")
+				for _, kind := range []string{"user", "unverified"} {
+					keys, err := s.redis.Do(s.ctx, s.redis.B().Keys().Pattern("quota:*:"+kind+":"+s.customer+":*").Build()).AsStrSlice()
+					s.Require().NoError(err)
+					s.Empty(keys, "no name, so no "+kind+" bucket")
+				}
+			})
+		}
+	}
+}
+
+func (s *QuotaSuite) TestUserKeysIncludeTheBucketOfAnUnverifiedName() {
+	limiter := s.limiter(2, 0)
+	defer limiter.Close()
+	limiter.Debit(s.ctx, s.customer, routing.Caller{UserID: s.caller.UserID, IP: "198.51.100.4"}, 10)
+	s.written(limiter)
+
+	for _, key := range UserKeys(s.customer, s.caller.UserID, time.Now()) {
+		s.Require().NoError(s.redis.Do(s.ctx, s.redis.B().Del().Key(key).Build()).Error())
+	}
+	limiter.refresh(s.ctx)
+
+	spent, err := limiter.spent(s.ctx, userKey(s.customer, s.caller.UserID, false, time.Now()))
+	s.Require().NoError(err)
+	s.Equal([]spend{{}}, spent, "forgetting a user leaves no count under their id")
+}
+
 func (s *QuotaSuite) TestTheEffectiveQuotaIsTheSources() {
 	limiter := s.limiterWith(Limits{MessagesPerDay: 7}, s.appQuota(Limits{TokensPerDay: 9}))
 

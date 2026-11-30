@@ -51,7 +51,9 @@ val state: StateFlow<ChannelState?> = chat.channelState(context, viewModelScope)
 val voice = VoiceSession.start(context, agents, options = SessionOptions(agent = "docs"))
 voice.join()
 
-// Signing out: closes the Stream Chat and Video clients the SDK built.
+// Signing out: forgets the user, so nothing more is done for them, and closes the Stream Chat
+// and Video clients the SDK built.
+agents.clearUser()
 agents.disconnect()
 ```
 
@@ -69,7 +71,9 @@ Stream is set up once. The key, and the user and token `setUser` is given, are w
 Stream Chat and Stream Video all connect with. Nothing connects when the user is set: the first
 session to ask for `chat()` or `join()` builds the client, and every session after it shares
 that one, so the user is one connection and one presence to Stream however many conversations
-are open. Leaving a call or closing a session disconnects nothing; `agents.disconnect()` does.
+are open. Leaving a call or closing a session disconnects nothing. Signing out (`clearUser` or
+`forgetGuest`), or setting another user, disconnects the clients built for the last one, and so
+does `agents.disconnect()`.
 
 An app that already has a `ChatClient` or a `StreamVideo` hands it over, connected as the same
 user, and it is used instead of a second one and never disconnected here:
@@ -88,8 +92,13 @@ talks to and is handed the user's token by its own backend.
 
 `AgentSession` owns a coroutine scope and `close()` ends it, so the usual home is a `ViewModel`
 that closes it in `onCleared`. Closing stops the session and keeps what it recorded and
-remembered; `delete()` (or `agents.sessions.delete(id)`) deletes it, turns and memories
-included. The channel from `chat(context)` is what Stream Chat's AI components show: the reply
+remembered; `detach()` lets go of it without stopping it, for a screen that only follows a
+conversation others are watching too; `delete()` (or `agents.sessions.delete(id)`) deletes it,
+turns and memories included. Always do one of the three: nothing ends a session for you, and
+one that is dropped keeps its socket open and stays a watcher on the router until the socket
+drops or the process ends.
+
+The channel from `chat(context)` is what Stream Chat's AI components show: the reply
 streaming in, its reasoning and tool calls, and the approvals waiting on the person. On a call,
 `voice.call` is the Stream `Call` that Stream Video's Compose views render.
 
@@ -274,7 +283,7 @@ val found = sessions.search("billing", filter = SessionFilter.ProjectIdIn(listOf
 ```
 
 A filter is one of `SessionFilter.ProjectId(eq)`, `SessionFilter.ProjectIdIn(values)` (1 to 50
-projects), `SessionFilter.Agent(eq)`, `SessionFilter.Text(q)`, or `SessionFilter.And(...)` and
+projects), `SessionFilter.Agent(eq)`, or `SessionFilter.And(...)` and
 `SessionFilter.Or(...)` over 1 to 10 of them, nested up to 3 deep. `toJson()` is what goes on
 the wire: `{"$or": [{"project_id": {"$eq": "health"}}, {"project_id": {"$eq": "billing"}}]}`.
 From `agents.agent("docs").sessions` the list is always narrowed to that agent. Only ever the
@@ -282,13 +291,12 @@ signed-in user's own conversations come back.
 
 A sort is a list of `SessionSort(field, direction)`, `direction` being -1 for descending (the
 default) or 1 for ascending. Leaving it out is the most recent message first. The orders the
-router takes are `LastMessageAt` either way, `Pinned` alone or followed by `LastMessageAt`, and
-`Relevance`, which only sorts a filter holding a `Text`. A cursor is only good with the sort it
-came from.
+router takes are `LastMessageAt` either way, and `Pinned` alone or followed by `LastMessageAt`.
+Best match first is `search`'s own order, as it is the only one a text search takes. A cursor is
+only good with the sort it came from.
 
 `search` finds conversations by title, description, project and agent name, best match first.
-It takes the same `filter`, `limit` and `cursor` and no sort, and refuses a filter that already
-holds a `Text`.
+It takes the same `filter`, `limit` and `cursor` and no sort.
 
 `update` renames a conversation or relabels it, `chat.update(title = "Billing")` on an open one
 and `sessions.update(id, title = "Billing")` on one that ended. A device may change `title`,
@@ -350,7 +358,7 @@ so a schedule's `at` is a local time in the task's zone.
 ### Guests, and who this device is
 
 ```kotlin
-val guest = agents.guestUser(GuestOptions(name = "Ada"), FileGuestStore(File(filesDir, "guest.json")))
+val guest = agents.guestUser(GuestOptions(name = "Ada"), FileGuestStore(File(noBackupFilesDir, "guest.json")))
 agents.setUser(guest)
 ```
 

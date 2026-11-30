@@ -10,25 +10,34 @@ public struct Responses: Sendable {
 
     private let backend: Backend
     /// Shows what was asked in the transcript of the `AgentSession` asking it, since a
-    /// conversation in writing is never heard back.
-    private let asked: (@MainActor @Sendable (String) -> Void)?
+    /// conversation in writing is never heard back, naming the turn it is shown as.
+    private let asked: (@MainActor @Sendable (String) -> String?)?
+    /// Takes the turn `asked` showed back out, once it is certain it started nothing.
+    private let takeBack: (@MainActor @Sendable (String) -> Void)?
 
     init(
         backend: Backend, sessionID: String,
-        asked: (@MainActor @Sendable (String) -> Void)? = nil
+        asked: (@MainActor @Sendable (String) -> String?)? = nil,
+        takeBack: (@MainActor @Sendable (String) -> Void)? = nil
     ) {
         self.backend = backend
         self.sessionID = sessionID
         self.asked = asked
+        self.takeBack = takeBack
     }
 
     /// Asks the agent something and names the turn it answers as.
     ///
     /// It returns as soon as the agent has started answering rather than when it has finished,
     /// so the result is a handle on an answer in progress: `items(responseID:)` reads what has
-    /// been written down so far. Every question carries a fresh request id, so a retry of the
-    /// same request starts no second turn. In a conversation kept in Stream Chat, `images` are
-    /// data URIs, which the router shows on the person's message.
+    /// been written down so far. The question carries a request id of its own, so the request
+    /// sent again after a refused token starts no second turn; calling this again asks again.
+    /// In a conversation kept in Stream Chat, `images` are data URIs, which the router shows on
+    /// the person's message.
+    ///
+    /// The session's transcript shows the question at once. If this throws because the router
+    /// refused it (a 4xx), or it never left the device, it is taken back out; a gateway's 5xx or
+    /// a connection lost midway may come after the turn started, so then it stays.
     ///
     /// `maxOutputTokens` caps this answer, reasoning included, and `reasoningEffort` is how long
     /// the model may think first, one of the efforts the session's model accepts. Both cover the
@@ -44,9 +53,33 @@ public struct Responses: Sendable {
         let body = Self.body(
             text, images: images, maxOutputTokens: maxOutputTokens, reasoningEffort: reasoningEffort,
             uiAction: uiAction)
-        await asked?(text)
-        return Response(
-            try await backend.call { try await $0.createResponse(id: sessionID, createResponseRequest: body) })
+        let shown = await asked?(text) ?? nil
+        do {
+            return Response(
+                try await backend.call { try await $0.createResponse(id: sessionID, createResponseRequest: body) })
+        } catch {
+            if let shown, Self.startedNothing(error) {
+                await takeBack?(shown)
+            }
+            throw error
+        }
+    }
+
+    /// Whether a question that failed certainly started no turn: the router refused it, or it
+    /// never left the device. A 5xx can come from a gateway after the router started the turn,
+    /// and a connection lost midway may have carried the request there.
+    static func startedNothing(_ error: any Error) -> Bool {
+        switch error {
+        case AgentsError.http(let failure):
+            return (400..<500).contains(failure.status)
+        case AgentsError.configuration:
+            return true
+        case AgentsError.transport(let error as URLError):
+            return [.notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .dataNotAllowed]
+                .contains(error.code)
+        default:
+            return false
+        }
     }
 
     static func body(

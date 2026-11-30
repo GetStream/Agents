@@ -763,9 +763,11 @@ func WithImages(history []llm.Message, images []llm.ImagePart) []llm.Message {
 // Requested reports the tools the model asked to have run in one reply, checked against
 // offered, the tools the reply was offered.
 //
-// A call for a tool that was never offered is dropped rather than passed on: models invent
-// them, and the agent should not have to know which names are real. Running the rest is the
-// agent's job, because a tool acts on the call and the harness does not know there is one.
+// A call for a tool that was never offered is not passed on and never runs, since models
+// sometimes invent tool names. Whoever records the reply must still answer such a call, or the
+// turn waits for a result that never comes. The agent runs the other calls itself, since a tool
+// such as a transfer or a hang-up acts on the phone or video call the agent is on, and the
+// harness knows nothing about that call.
 func (h *Harness) Requested(turnID string, calls []llm.ToolCall, offered Tools) {
 	for _, call := range calls {
 		tool, known := offered.Lookup(call.Name)

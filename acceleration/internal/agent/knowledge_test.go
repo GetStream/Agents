@@ -3,11 +3,14 @@ package agent
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/turbopuffer"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -119,6 +122,129 @@ func (s *AgentSuite) TestALookupAskedAsASkillStillRuns() {
 	asked := s.knows.queries()
 	s.Require().Len(asked, 1)
 	s.Equal("where is my order", asked[0].Text)
+}
+
+// refusesPassages is a knowledge screen that refuses every passage holding flagged, as the
+// policy's does with a passage that reads as a prompt injection.
+func refusesPassages(flagged string) func(context.Context, routing.Owner, string) error {
+	return func(_ context.Context, _ routing.Owner, passage string) error {
+		if strings.Contains(passage, flagged) {
+			return policy.ErrPromptInjection
+		}
+		return nil
+	}
+}
+
+func (s *AgentSuite) TestALookupLeavesOutAPassageTheScreenRefusedAndSaysSo() {
+	s.reads(
+		knowledge.Document{Text: "Delivery is free over $50.", Source: "shipping.md"},
+		knowledge.Document{Text: "Returns are accepted within 30 days.", Source: "planted.md"},
+		knowledge.Document{Text: "Orders ship within two days.", Source: "dispatch.md"},
+	)
+	s.screensKnowledge = refusesPassages("planted.md")
+	s.join(false)
+	s.model.reply = []string{"Let me check that."}
+	s.asksFor("lookup", `{"query":"what does delivery cost"}`)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "how much is delivery")
+
+	ran := s.awaitToolRan()
+	s.NoError(ran.Err, "a withheld passage is no broken tool")
+	s.Contains(ran.Result, "Delivery is free over $50.")
+	s.Contains(ran.Result, "Orders ship within two days.")
+	s.NotContains(ran.Result, "Returns are accepted", "the refused passage never reaches the model")
+	s.NotContains(ran.Result, "planted.md")
+	s.Contains(ran.Result, "The prompt injection screen withheld one passage that matched.")
+	s.eventually(func() bool { return countOf[LookedUp](s.reported()) == 1 }, "nothing was looked up")
+	looked, _ := firstOf[LookedUp](s.reported())
+	s.Equal(2, looked.Documents, "only the passages the model reads are counted")
+}
+
+func (s *AgentSuite) TestALookupWithholdsAPassageTheScreenRefusedForItsText() {
+	s.reads(
+		knowledge.Document{Text: "Delivery is free over $50.", Source: "shipping.md"},
+		knowledge.Document{Text: "Returns are accepted within 30 days.", Source: "returns.md"},
+	)
+	s.screensKnowledge = refusesPassages("Returns are accepted")
+	s.join(false)
+	s.model.reply = []string{"Let me check that."}
+	s.asksFor("lookup", `{"query":"what does delivery cost"}`)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "how much is delivery")
+
+	ran := s.awaitToolRan()
+	s.NoError(ran.Err)
+	s.Contains(ran.Result, "Delivery is free over $50.")
+	s.NotContains(ran.Result, "returns.md", "the screen reads the passage's text, not only its source")
+	s.Contains(ran.Result, "The prompt injection screen withheld one passage that matched.")
+}
+
+func (s *AgentSuite) TestThePassageScreenIsAskedAsTheAgentsApp() {
+	s.reads(knowledge.Document{Text: "Delivery is free over $50.", Source: "shipping.md"})
+	var mu sync.Mutex
+	var asked []string
+	s.screensKnowledge = func(_ context.Context, owner routing.Owner, _ string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, owner.CustomerID)
+		return nil
+	}
+	s.join(false)
+	s.model.reply = []string{"Let me check that."}
+	s.asksFor("lookup", `{"query":"what does delivery cost"}`)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "how much is delivery")
+
+	s.NoError(s.awaitToolRan().Err)
+	mu.Lock()
+	defer mu.Unlock()
+	s.Equal([]string{"acme"}, asked, "the app's id decides whose policy screens the passage")
+}
+
+func (s *AgentSuite) TestALookupWhoseEveryPassageWasRefusedSaysHowMany() {
+	s.reads(
+		knowledge.Document{Text: "Returns are accepted within 30 days.", Source: "planted.md"},
+		knowledge.Document{Text: "Refunds take a week.", Source: "planted.md"},
+	)
+	s.screensKnowledge = refusesPassages("planted.md")
+	s.join(false)
+	s.model.reply = []string{"One moment."}
+	s.asksFor("lookup", `{"query":"how do returns work"}`)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "how do I return this")
+
+	ran := s.awaitToolRan()
+	s.NoError(ran.Err)
+	s.NotContains(ran.Result, "Refunds take a week.")
+	s.Contains(ran.Result, "The prompt injection screen withheld 2 passages that matched.")
+}
+
+func (s *AgentSuite) TestALookupTheScreenPassesIsAnsweredWhole() {
+	passages := []knowledge.Document{
+		{Text: "Delivery is free over $50.", Source: "shipping.md"},
+		{Text: "Orders ship within two days.", Source: "dispatch.md"},
+	}
+	s.reads(passages...)
+	s.screensKnowledge = refusesPassages("planted.md")
+	s.join(false)
+	s.model.reply = []string{"Let me check that."}
+	s.asksFor("lookup", `{"query":"what does delivery cost"}`)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "how much is delivery")
+
+	ran := s.awaitToolRan()
+	s.NoError(ran.Err)
+	s.Equal(knowledge.Prompt(passages), ran.Result, "the answer is what it is with no screen")
 }
 
 func (s *AgentSuite) TestAQuestionTheKnowledgeBaseDoesNotCoverIsAnsweredInWords() {

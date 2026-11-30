@@ -40,6 +40,7 @@ and billing as a direct API call.
 | `internal/phone/didww`  | Sells numbers and cannot dial: it has no call control API at all    |
 | `internal/store`     | Postgres and Redis state, one repository per model; migrations in `migrations/global` and `migrations/shard` |
 | `internal/live`      | Redis via rueidis: provider health and live per-customer counters   |
+| `internal/async`     | Background tasks on asynq, or in-process when no Redis is configured, and the `asynctest` test helpers; how to use them is in `.claude/skills/go/async.md` |
 | `internal/api`       | HTTP layer: Huma operations on chi, rendered into `api/openapi.yaml` |
 | `cmd/router`         | Serves the HTTP API                                                 |
 | `cmd/say`            | Types a line, hears it                                              |
@@ -87,7 +88,8 @@ go run ./cmd/router --config /etc/router.yaml
 
 Its keys are `addr`, `public_url`, `log_level`, `dashboard_url`,
 `trusted_proxies`, `routing_config`, `phone_config`, `prices_file`, `voices_bucket_url`, and the nested
-`postgres.dsn`, `redis.{addr,username,password}`, `node.{advertise,listen}`, `listen_fd`, `shutdown.drain`, `auth.{mode,kms_key}`,
+`postgres.dsn`, `redis.{addr,username,password}`, `node.{advertise,listen}`, `listen_fd`, `shutdown.drain`,
+`auth.{mode,kms_key,app_keys_kms_key,app_keys_seal,app_keys_ttl,app_keys_stale_limit,app_keys_kms_timeout}`,
 `rate_limit.{messages_per_day,tokens_per_day}`, `data_move.retention`, `connectors.enabled`,
 `knowledge.regions`, `code_sandbox.targets` and `stream.{api_key,api_secret}`. Naming no file
 loads one of the three embedded in the binary, by `ROUTER_ENV`.
@@ -118,6 +120,11 @@ the other commands that read them there.
 | `ROUTER_AUTH_KEK_V<n>_WRAPPED` | Version `n` of the keyring on a hosted router, as base64 ciphertext a KMS wrapped with the AAD `router-kek-v<n>`. The router unwraps it at startup with `ROUTER_AUTH_KMS_KEY`. Keep an old version until every row sealed under it is rewrapped |
 | `ROUTER_AUTH_KMS_KEY`   | The Cloud KMS key that unwraps every `ROUTER_AUTH_KEK_V<n>_WRAPPED`, as `projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>`. The router calls Cloud KMS once at startup, with Application Default Credentials. See «The key encryption key in Cloud KMS» |
 | `ROUTER_AUTH_KEK_VERSION` | Which keyring version seals new connector credentials and new API key secrets, defaults to `1`. Every `ROUTER_AUTH_KEK_V<n>_WRAPPED` that is set still opens its rows, so moving this back to an older version is safe |
+| `ROUTER_AUTH_APP_KEYS_KMS_KEY` | The Cloud KMS key that wraps each app's own data key, as `projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>`. With it set, the router opens the records in «Each app's data key» that are sealed under an app's data key. Unset, it uses only the keyring, as before. See «Each app's data key» |
+| `ROUTER_AUTH_APP_KEYS_SEAL` | `true` seals each new record listed in «Each app's data key» under the app's data key, and moves the ones still under the keyring there on their next use. Consents waiting for approval and call bridges are the exception: each is used once, so it is never moved. The router makes an app's data key the first time it seals one of that app's secrets, on a write or a move. It needs `ROUTER_AUTH_APP_KEYS_KMS_KEY`. Off by default |
+| `ROUTER_AUTH_APP_KEYS_TTL` | How long the router uses an app's data key after Cloud KMS unwrapped it, before it asks again, defaults to `10m` |
+| `ROUTER_AUTH_APP_KEYS_STALE_LIMIT` | How long after its unwrap an app's data key is still used while Cloud KMS fails, defaults to `1h`. It must be at least `ROUTER_AUTH_APP_KEYS_TTL` |
+| `ROUTER_AUTH_APP_KEYS_KMS_TIMEOUT` | How long each Cloud KMS call on an app's data key may take, with the database read or write that goes with it, defaults to `3s` |
 | `ROUTER_CONNECTORS_ENABLED` | `true` turns connectors on. The router then needs the keyring version `ROUTER_AUTH_KEK_VERSION` names, in every auth mode, and refuses to start without it. Off by default |
 | `ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE` | Direct calls one app may send to one connector through the connection proxy in a minute, counted in Redis across routers, defaults to `60`. A call over it is a 429 with `Retry-After`. `0` turns it off, and so does a router with no Redis |
 | `ROUTER_RUNS_CONCURRENT_PER_APP` | Headless runs (`POST /v1/agents/runs`) one app may have in flight, counted in Redis across routers, defaults to `20`. A run over it is a 429 `concurrency_limited` with `Retry-After`. `0` turns it off, and so does a router with no Redis. The child agents a run calls take no slot: at most 8 run at once inside their parent's |
@@ -148,8 +155,8 @@ the other commands that read them there.
 | `ROUTER_MOCK_PROVIDERS` | `true` adds `mock/mock-stt`, `mock/mock-tts` and `mock/mock-llm`, which answer from nothing, reach no vendor and bill nothing, for load testing the router itself (see `performance_benchmark/`). No capability alias routes to one, so a session only gets a mock by naming it. Off by default |
 | `ROUTER_TRUSTED_PROXIES` | CIDR ranges your own proxies sit in, comma separated, e.g. `10.0.0.0/8`. Decides how much of `X-Forwarded-For` is believed. Unset means none of it is, and the connection's address is used |
 | `ROUTER_DATA_MOVE_RETENTION` | How long recorded changes are kept while a customer moves between deployments, defaults to `168h`. See [Moving a customer](#moving-a-customer) |
-| `ROUTER_SHARD_ROUTING_DEFAULT`, `ROUTER_SHARD_ROUTING_COUNTRIES`, `ROUTER_SHARD_ROUTING_REGIONS` | Which shard a hook's work is done in (`shard_routing`): the shard for a country not listed, a dialled number's country to its shard (`DE=europe-west4,US=us-east4`), and an agent region other than `us` to its shard (`eu=europe-west4`). Every router of a deployment holds the same. Unset: every hook is done where it lands. See [Shards](#shards) |
-| `ROUTER_SHARD_ROUTING_HOME`, `ROUTER_SHARD_ROUTING_RESIDENCY` | Where an app's or agent's `routing_policy` places its work: the shard holding the configs, which `us_east` sends everything to (`us-east4`), and each geography `us`, `eu` or `ca` to its shards in order of preference, which `us_only`, `eu_only` and `canada_only` keep work in and never leave (`us=us-east4\|us-west1,eu=europe-west4,ca=northamerica-northeast1`). Every shard named must be in `ROUTER_SHARDS` |
+| `ROUTER_SHARD_ROUTING_DEFAULT`, `ROUTER_SHARD_ROUTING_COUNTRIES`, `ROUTER_SHARD_ROUTING_REGIONS` | Which shard a hook's work is done in (`shard_routing`): the shard for a country not listed, a dialled number's country to its shard (`DE=eu-1,US=us-1`), and an agent region other than `us` to its shard (`eu=eu-1`). Every router of a deployment holds the same. Unset: every hook is done where it lands. See [Shards](#shards) |
+| `ROUTER_SHARD_ROUTING_HOME`, `ROUTER_SHARD_ROUTING_RESIDENCY` | Where an app's or agent's `routing_policy` places its work: the shard holding the configs, which `us_east` sends everything to (`us-1`), and each geography `us`, `eu` or `ca` to its shards in order of preference, which `us_only`, `eu_only` and `canada_only` keep work in and never leave (`us=us-1\|us-2,eu=eu-1,ca=ca-1`). Every shard named must be in `ROUTER_SHARDS` |
 | `ROUTER_LOG_LEVEL`      | `debug`, `info` (default), `warn` or `error`               |
 | `HARNESS_SKILLS`        | Path to a skill set; defaults to the built-in one          |
 | `MEM0_API_KEY`          | mem0 credentials. Without it the agent remembers nothing   |
@@ -164,7 +171,7 @@ the other commands that read them there.
 | `TWILIO_WEBHOOK_AUTH_TOKEN` | Auth Token of the Twilio account whose webhooks the router checks (`X-Twilio-Signature`). It only checks signatures: those of the Monitor alerts and usage-trigger callbacks sent to `/v1/phone/hooks/twilio/events`, and the calls sent to `/v1/phone/hooks/twilio`, each signed over `ROUTER_PUBLIC_URL` and the path. Without it, or without `ROUTER_PUBLIC_URL`, both routes answer 404 and a Twilio number cannot be attached: an attached number's voice URL is `ROUTER_PUBLIC_URL` and `/v1/phone/hooks/twilio`, by POST. `ROUTER_PUBLIC_URL` must be an https address for a Twilio attach, so a local router on `http://localhost` refuses it. A call is answered once per `CallSid`, marked in Redis for a week: a copy of it is hung up, unless the first answer did not reach Twilio, and without Redis every call is hung up. A token with whitespace in it stops the router at start |
 | `TELNYX_API_KEY`        | Telnyx credentials                                         |
 | `TELNYX_CONNECTION_ID`  | The Telnyx TeXML application numbers and calls are on. Calls to the webhook from any other application are hung up |
-| `TELNYX_PUBLIC_KEY`     | Telnyx's public key (base64), to check the calls it sends to `/v1/phone/hooks/telnyx` and the account events it sends to `/v1/phone/hooks/telnyx/events`. Without it Telnyx numbers are not answered and the events route answers 404. Telnyx numbers also need a key encryption keyring (`ROUTER_DEV_KEK` locally, `ROUTER_AUTH_KEK_V<n>_WRAPPED` hosted): without one they cannot be attached |
+| `TELNYX_PUBLIC_KEY`     | Telnyx's public key (base64). It checks the calls Telnyx sends to `/v1/phone/hooks/telnyx` and the account events it sends to `/v1/phone/hooks/telnyx/events`. Without it Telnyx numbers are not answered and the events route answers 404. The router answers each call once: it keeps the call's `CallSid` in Redis for 11 minutes and hangs up a repeat. A repeat is answered only when the first answer failed to send, or Telnyx ended the request first. Without Redis the router hangs up every call. Telnyx numbers also need a key encryption keyring (`ROUTER_DEV_KEK` locally, `ROUTER_AUTH_KEK_V<n>_WRAPPED` hosted): without one they cannot be attached |
 | `DEEPGRAM_API_KEY`      | Deepgram Flux credentials                                  |
 | `CARTESIA_API_KEY`      | Cartesia credentials, used by Sonic and the Ink 2 transcriber |
 | `CARTESIA_VOICE_ID`     | Optional default voice; a built-in one is used when unset  |
@@ -240,6 +247,174 @@ if the KMS key changed too) to the previous values and restart. A value that wra
 key cannot be rolled back this way once the router has sealed rows under it: the rows it
 sealed open only with that key. A hosted router has no plain
 key to fall back to.
+
+#### Each app's data key
+
+A hosted router can also seal the secrets each app keeps with it under a data key of that app's
+own: connector credentials, provider keys, custom model keys and the other records in the table
+below. Cloud KMS wraps every data key with a second key. The router uses an unwrapped data key for
+`ROUTER_AUTH_APP_KEYS_TTL`, then asks Cloud KMS to unwrap it again. It keeps up to 10,000
+unwrapped data keys in memory, and drops the least recently used one first. Every unwrap shows
+in the Cloud KMS audit log, once Data Access audit logs are on for Cloud KMS.
+
+1. Make a second symmetric Cloud KMS key for the data keys, and give the router's service
+   account `roles/cloudkms.cryptoKeyEncrypterDecrypter` on that key only. The router encrypts
+   with it when an app needs its first data key, and decrypts with it when it opens one:
+
+   ```bash
+   gcloud kms keys add-iam-policy-binding DATA_KEY_KEY --keyring=KEYRING --location=LOCATION \
+     --member=serviceAccount:ROUTER_SERVICE_ACCOUNT --role=roles/cloudkms.cryptoKeyEncrypterDecrypter
+   ```
+
+2. Set `ROUTER_AUTH_APP_KEYS_KMS_KEY` to the key's resource name on every router of the
+   deployment and on every job that runs a router command, and give each job's service account
+   the same role on the data key. The jobs are `router usage storage`, `router usage sandboxes`,
+   `router phone move-twilio`, `router replicate`, `router stream-apps` and `router conversations`.
+   Each builds its own data keys from the setting, so a job without it cannot open a secret under
+   a data key. Deploy that build. Nothing is sealed under a data key yet: the routers and jobs only
+   become able to open such secrets.
+3. Once every router and job runs that build, set `ROUTER_AUTH_APP_KEYS_SEAL=true`. New secrets go
+   under the app's data key, and secrets still under the keyring move there on their next
+   use. A router that cannot open a data-key secret fails every use of it, which is why
+   this step waits for step 2 to finish everywhere.
+
+While Cloud KMS is down, a write seals under the keyring instead, so it still succeeds, and
+`router_app_key_seal_fallbacks_total` counts it. A use that would move credentials leaves them
+under the keyring and tries again on a later use.
+
+If Cloud KMS fails for an app whose data key the router does not hold, the router stops calling
+Cloud KMS for that app's writes and moves for 30 s. This keeps them from each waiting out
+`ROUTER_AUTH_APP_KEYS_KMS_TIMEOUT`. Other apps are not affected.
+
+`router_sealed_kek_opens_total{record="connector_credentials"}` counts every open of connector
+credentials still under the keyring. When its rate stays at zero, no use opens them under the
+keyring any more. A connection nobody used since sealing went on is not counted and is still
+under the keyring. This query counts every connection still under the keyring:
+
+```sql
+SELECT count(*) FROM connector_connections
+WHERE deleted_at IS NULL AND credentials_data_key_version IS NULL AND octet_length(credentials_sealed) > 0;
+```
+
+Once the rate and that count are both zero, the keyring opens no connector credentials.
+
+Provider keys, the keys an app keeps for its own accounts at the vendors, follow the same steps.
+A put seals a key under the app's data key, and a key still under the keyring moves there the
+next time work is routed on it. `router_sealed_kek_opens_total{record="provider_key"}` counts the
+opens under the keyring, and this query counts the keys still there:
+
+```sql
+SELECT count(*) FROM provider_keys WHERE api_key_data_key_version IS NULL OR kek_version <> 0;
+```
+
+When a key under a data key cannot be opened, for example because Cloud KMS fails, the work
+fails. It is never routed on the deployment's own key instead, since the app asked to be billed
+on its own account.
+
+An app's own OAuth client secrets and its provider apps' signing secrets follow the same steps.
+Their counters use `record="connector_oauth_client_secrets"` and `record="connector_signing_secrets"`.
+A secret moves when a consent, a refresh or a provider app's event opens it. This query counts
+the ones still under the keyring:
+
+```sql
+SELECT count(*) FILTER (WHERE octet_length(secret_sealed) > 0 AND secret_data_key_version IS NULL) AS client_secrets,
+       count(*) FILTER (WHERE octet_length(signing_secret_sealed) > 0 AND signing_secret_data_key_version IS NULL) AS signing_secrets
+FROM connector_oauth_clients;
+```
+
+The same settings cover the Stream trunk passwords the router keeps for each phone number, which
+it hands to the vendor that sends the number's calls. With `ROUTER_AUTH_APP_KEYS_SEAL=true`, a new
+trunk's password is sealed under the app's data key, or under the keyring while Cloud KMS is down.
+An incoming call opens the password under whichever key sealed it. If Cloud KMS cannot unwrap the
+app's data key for a call, the router hangs up that call and logs `could not find its trunk`. The
+next call asks Cloud KMS again.
+
+A trunk made before sealing went on starts under the keyring. It moves to the app's data key the
+first time the router opens its password: when a call comes in on it, when a number is attached
+to it, or when a number on it places a call. `router phone move-twilio --apply` moves the trunks of
+the numbers it moves too; without `--apply` it opens and counts them but moves nothing. While Cloud
+KMS is down, a trunk stays under the keyring and moves on a later use.
+
+`router_sealed_kek_opens_total{record="stream_trunk"}` counts each open under the keyring, including
+the open that moves a trunk. Once every trunk in use has moved, the counter stops rising. A trunk
+nobody used since sealing went on is not counted and is still under the keyring. This query counts
+every trunk still under the keyring:
+
+```sql
+SELECT count(*) FROM stream_trunks
+WHERE (bridge_password_data_key_version IS NULL OR bridge_password_kek_version <> 0)
+  AND octet_length(bridge_password_sealed) > 0;
+```
+
+Custom model keys, the keys of the endpoints an app serves its own models behind, follow the
+same steps. Creating or updating a model seals its key under the app's data key, and a key still
+under the keyring moves there the next time a session uses the model.
+`router_sealed_kek_opens_total{record="custom_model"}` counts the opens under the keyring, and
+this query counts the keys still there:
+
+```sql
+SELECT count(*) FROM custom_models
+WHERE octet_length(api_key_sealed) > 0 AND (api_key_data_key_version IS NULL OR kek_version <> 0);
+```
+
+When a custom model's key under a data key cannot be opened, the session that uses the model
+fails to start. If Cloud KMS, the router's setting or a database error reading the data key is
+the cause, the answer is a 503 that asks the caller to try again in a few minutes. If the session names a priority list, it moves on to
+the next entry instead. The router logs why the key did not open, with the app and model ids.
+
+A call placed through a vendor that fetches its call plan when the person answers keeps the
+trunk password in a call bridge for at most 10 minutes. With `ROUTER_AUTH_APP_KEYS_SEAL=true`,
+the password of a new bridge is sealed under the app's data key. While Cloud KMS is down, it is
+sealed under the keyring instead. The fetch opens the password under whichever key sealed it and
+then deletes the bridge, so a bridge is never moved to the data key. Bridges parked before you
+turned sealing on stay under the keyring and expire within 10 minutes. If Cloud KMS cannot unwrap
+the app's data key for a fetch, the router answers the vendor 404, logs
+`could not answer a placed call`, and that call is not connected.
+
+This table lists every record that can be under a data key, with its `record` label on
+`router_sealed_kek_opens_total` and `router_app_key_seal_fallbacks_total`. To count the rows still
+under the keyring, run `SELECT count(*) FROM <table> WHERE <condition>` with the condition from the
+last column. Call bridges are on each shard's database; every other table is on the global one.
+Consents waiting for approval and call bridges are used once and never moved, so their rows
+under the keyring go away as they are used or expire.
+
+| Record | `record` label | Table | Still under the keyring when |
+|---|---|---|---|
+| Connector credentials | `connector_credentials` | `connector_connections` | `deleted_at IS NULL AND credentials_data_key_version IS NULL AND octet_length(credentials_sealed) > 0` |
+| Provider keys | `provider_key` | `provider_keys` | `api_key_data_key_version IS NULL OR kek_version <> 0` |
+| OAuth client secrets | `connector_oauth_client_secrets` | `connector_oauth_clients` | `octet_length(secret_sealed) > 0 AND secret_data_key_version IS NULL` |
+| Signing secrets | `connector_signing_secrets` | `connector_oauth_clients` | `octet_length(signing_secret_sealed) > 0 AND signing_secret_data_key_version IS NULL` |
+| Slack configuration tokens | `connector_config_tokens` | `connector_config_tokens` | `tokens_data_key_version IS NULL` |
+| Consents waiting for approval | `connector_authorization_attempts` | `connector_authorization_attempts` | `attempt_data_key_version IS NULL AND consumed_at IS NULL AND expires_at > now()` |
+| Event destination secrets | `connector_event_destination_secrets` | `connector_event_destinations` | `secret_data_key_version IS NULL OR (previous_secret_sealed IS NOT NULL AND previous_until > now() AND previous_secret_data_key_version IS NULL)` |
+| MCP event subscription secrets | `connection_event_subscriptions` | `connection_event_subscriptions` | `secret_data_key_version IS NULL` |
+| Custom model keys | `custom_model` | `custom_models` | `octet_length(api_key_sealed) > 0 AND (api_key_data_key_version IS NULL OR kek_version <> 0)` |
+| Channel lines | `channel_account` | `channel_accounts` | `deleted_at IS NULL AND secrets_sealed IS NOT NULL AND (secrets_data_key_version IS NULL OR kek_version <> 0)` |
+| Stream app tokens | `stream_app_token` | `stream_app_tokens` | `token_data_key_version IS NULL OR kek_version <> 0` |
+| Stream trunk passwords | `stream_trunk` | `stream_trunks` | `octet_length(bridge_password_sealed) > 0 AND (bridge_password_data_key_version IS NULL OR bridge_password_kek_version <> 0)` |
+| SIP trunk passwords | `sip_trunk` | `sip_trunks` | `octet_length(password_sealed) > 0 AND password_kek_version <> 0` |
+| Call bridge passwords | `call_bridge` | `call_bridges` | `octet_length(trunk_password_sealed) > 0 AND (trunk_password_data_key_version IS NULL OR trunk_password_kek_version <> 0)` |
+
+Once sealing is on, a rollback must stay on a build that opens every record that can be under a
+data key, with `ROUTER_AUTH_APP_KEYS_KMS_KEY` still set. Those are the records in the table above.
+
+A build that cannot open a record under a data key fails like this:
+
+- Connector credentials: each use of them fails.
+- Provider keys: the app's model work runs on the deployment's own key, so the deployment pays for it.
+- Stream trunk passwords: each incoming call on such a trunk is hung up, and a number cannot be attached to it.
+- Custom model keys: each session that uses the model fails.
+- Stream app tokens: each Stream action of the app fails until the gateway sends a new token.
+- Call bridges: each call the vendor fetches is not connected, for the 10 minutes a bridge lasts.
+
+A build from before a record moved to the data key fails differently:
+
+- OAuth client secrets: a new secret is saved under the keyring but the row keeps its old data key version, so the router refuses to open it until the app saves it again.
+- SIP trunk passwords: a moved password reads as missing, so the router will not dial through the trunk until the password is set again.
+- Event destination secrets: a rotated secret is saved under the keyring but the row keeps its old data key version, so the router stops delivering to it until the app rotates the secret again.
+
+To stop sealing, set `ROUTER_AUTH_APP_KEYS_SEAL` back to `false`: records already under a data
+key keep opening, and new ones go under the keyring.
 
 ## Authentication
 
@@ -536,12 +711,15 @@ optional. The organization's are a floor its apps can tighten but not loosen.
 | `data_policy` | `allow_training` and `retention`, applied to every routed request as a floor under whatever it asked for. The stricter of the two scopes wins. A model that declares no `data_policy` meets no floor, so this narrows LLM, search and image routing to declared models. A policy has no `region`, and one sent is refused: where work is done is the agent's own `region`, or a direct call's `data_policy.region`; see [Regions](#regions) |
 | `quota` | What one end user may spend in a UTC day, in place of the deployment's default: the organization's for every user of its apps, the app's over it, and a named user's own (`/v1/policies/users/{user_id}`) over both. Unlike the rest, a more specific level wins rather than the stricter. See [Daily limits](#daily-limits) |
 | `tool_output_retention` | How long sessions keep what their tools were given and gave back: `none`, or `1h` to `3650d` such as `30d`. The shortest of the organization's, the app's and the agent config's `tools.output_retention` applies. See [What is recorded](#what-is-recorded) |
-| `prompt_injection` | Screens the newest input of every LLM response (the user's turn and any tool results) with the decision model router, using the default route (Jev), at the same time as the model call. Deltas are not held; the end of the response waits for the verdict (at most 2s), and an injection fails the response before its tool calls can be acted on |
+| `prompt_injection` | Screens the newest input of every LLM response (the user's turn and any tool results) for prompt injection. The decision model router reads it on its default route (Jev) while the model answers. Deltas are not held. The end of the response waits for the verdict (at most 2s), and an injection fails the response before its tool calls can be acted on. The decision model reads text only, so a response whose newest input has an image is always refused, even without `prompt_injection_fail_closed`. That covers a photo, a camera or video frame, and a screenshot a tool returns. Each passage a knowledge lookup finds is screened before the model reads it. A flagged passage is left out, and the model is told how many were withheld. With `prompt_injection_fail_closed` on, a passage the screen could not check is left out too |
+| `prompt_injection_fail_closed` | With `prompt_injection` on, refuses a response the screen could not check (the decision model failed, took longer than 2s, or the deployment has none), so every screened response is refused on a deployment with no decision model. The refusal is a 503 `prompt_injection_unchecked` that a caller may retry, not the 400 `prompt_injection` a flagged input gets. Without the setting, such a response goes through unchecked. True at either scope turns it on |
 
 The screen asks one question per harm in OpenRouter's prompt injection list (instruction
 override, privileged modes, system override, prompt extraction, role manipulation, DAN-style
-jailbreaks, safety bypass, role spoofing, control tokens), and decodes base64, hex and
-letter-spaced text first so an encoded attack is judged on what it says.
+jailbreaks, safety bypass, role spoofing, control tokens), plus one of our own for text that
+tells the assistant to send data out (post it, encode it, put it in a link or an image URL) or
+to call a tool the person did not ask for. It decodes base64, hex and letter-spaced text first
+so an encoded attack is judged on what it says.
 
 An organization's policy applies to the apps the router has seen that organization name. Behind
 a proxy that is the `X-Stream-Organization-Id` header; with API keys it is the key's app.
@@ -697,12 +875,14 @@ text follows (what it already holds counts toward the room that text needs; text
 sent, what was sent before it is spoken and billed, and money that could not be checked lets an
 utterance already speaking finish), and a stream
 (STT, STS, `routing.Slices`) a lease of one minute of its meters, renewed every 30 s and
-released when it ends. A speech-to-speech session whose lease is refused because its money ran
-out refuses its next turn with the money error and closes; nothing else stops a voice model
+released when it ends. A transcription is also renewed after each minute of audio it takes, so
+audio sent faster than real time is checked as fast as it arrives. A speech-to-speech session
+whose lease is refused because its money ran out refuses its next turn with the money error and closes; nothing else stops a voice model
 replying. One refused because the money could not be checked (holds unshared, a balance
 unread; `policy.Transient`) refuses that turn and stays open until a renewal lands. A transcription
-ends once two renewals of its lease in a row, 30 s apart, are refused because money ran out, and
-at the first refused because the organization is suspended. A renewal granted in between starts
+ends once two renewals of its lease in a row are refused because money ran out, and at the first
+refused because the organization is suspended. At real time the two refusals are 30 s apart;
+with audio sent faster they can come much closer together. A renewal granted in between starts
 the count again; one whose money could not be checked neither counts nor does so, and one refusal
 alone changes nothing. The count is the session's: it is kept when another model takes the session
 over, and forgotten when that model bills nothing (free, or on the customer's own key), which ends
@@ -1207,7 +1387,9 @@ no keys.
   is never the deployment organization's, even where one key reaches both.
 
 `router usage storage` and `router usage sandboxes` open the customers' keys with the same keyring
-as the router, so their CronJobs need its variables too.
+as the router, so their CronJobs need its variables too. That includes
+`ROUTER_AUTH_APP_KEYS_KMS_KEY`, with Decrypt on the data key for the CronJob's service account,
+since a customer's key can be under an app's data key.
 
 ## Pictures
 
@@ -1732,15 +1914,15 @@ responses, requests and their rollups in Postgres, provider health and the sessi
 in Redis. Any shard serves any app.
 
 ```yaml
-shard: us-west1
-shards: [us-east4, us-west1, europe-west4] # every shard's name, this one's included
+shard: us-2
+shards: [us-1, us-2, eu-1] # every shard's name, this one's included
 postgres:
   dsn: postgres://global/router
-  shard_dsn: postgres://usw1/router
+  shard_dsn: postgres://us2/router
 redis:
   addr: global:6379
   shard:
-    addr: usw1:6379
+    addr: us2:6379
 ```
 
 A shard reads and writes its own database and the global one, never another shard's. A request
@@ -1755,7 +1937,7 @@ fall back to the global ones, which is the single-node setup.
 
 `shard_dsn` without `shards` is refused, and so is `postgres.shards` (`ROUTER_POSTGRES_SHARDS`),
 the list of every shard's DSN routers once read: set `shards` (`ROUTER_SHARDS`, such as
-`us-east4,us-west1,europe-west4`) to the names instead. The routers sharing a global Redis keep
+`us-1,us-2,eu-1`) to the names instead. The routers sharing a global Redis keep
 the shard names they agree on there (`node:shards`), and a router naming others refuses to start
 with `shards differs from the running routers'`. A changed list starts 30 seconds after the
 last router with the old one stopped, so roll a change out by stopping every router first.
@@ -2033,7 +2215,6 @@ offered custom voices and the router routes around it for calls that want one.
 | ---------------------------------------- | -------------------------------------------------- |
 | `requests`                               | Unit of work: a turn, a synthesis, a completion, a memory call, a number bought |
 | `stats_hourly`, `stats_daily`            | Bucket, modality, customer, provider and model      |
-| `stats_tags_hourly`, `stats_tags_daily`  | Bucket, modality, customer and one cost label       |
 | `turn_stats_hourly`                      | Hour, customer and agent: turns, interruptions, audio |
 | `turn_latency_hourly`                    | Hour, customer, agent, leg and latency bin           |
 | `customer_activity`                      | App, area of the API, client and UTC day: requests, refusals, first and last |
@@ -2048,12 +2229,12 @@ offered custom voices and the router routes around it for calls that want one.
 Four things fall out of this that are worth stating.
 
 **Cost tags are the customer's own labels.** Any keys they like, up to sixteen per request,
-carried onto every row a session produces. They get their own rollup tables rather than more
-columns on `stats_hourly`, because a request carries a set of labels rather than one more
-dimension: a request tagged `{project, environment}` is unrolled into both breakdowns. Ask
-what drives spend with `GET /v1/{modality}/stats/tags?key=project`, or narrow the ordinary
-stats with a repeatable `tag=project:support`. Filtering reads the raw request rows, since a
-rollup bucket has already forgotten which labels its requests carried.
+carried onto every row a session produces. The breakdown is summed from the request rows (with
+shards, from the copies each shard ships). A request carries a set of labels, so a request
+tagged `{project, environment}` is unrolled into both breakdowns. Ask what drives spend with
+`GET /v1/{modality}/stats/tags?key=project`, or narrow the ordinary stats with a repeatable
+`tag=project:support`. Filtering reads the raw request rows, since a rollup bucket has already
+forgotten which labels its requests carried.
 
 A session's `project_id` is also its `project` tag when a backend sent it. An end user's device
 may send one too, which groups and filters its sessions and is no tag.
@@ -2372,14 +2553,13 @@ keeps those lines too. The line names the app in `app_id`, including a request t
 was accepted (for example a caller refused for its user level). A request refused for its usage categories names no app, so this query does not list it.
 ClickHouse holds these lines in `logs.agent_access_logs`. It takes `app_id` from the line's
 `app_id`, and from `customer`, the key older routers named it under, when that is missing. The status is `response`. It keeps 14 days.
-Each cluster has its own ClickHouse: staging is `us-east1-acceleration`, and prod has three clusters, so run the query on
-each. Find the organization's apps in Postgres first
+Each cluster has its own ClickHouse, so run the query on each. Find the organization's apps in Postgres first
 (`SELECT app_id FROM app_organizations WHERE organization_id = '<org>'`), then:
 
 ```sql
 SELECT error_code, operation_type, response AS status, count() AS refused, max(timestamp) AS last
 FROM logs.agent_access_logs
-WHERE k8s_namespace = 'accelerate-prod'  -- accelerate-staging on staging
+WHERE k8s_namespace = '<router namespace>'  -- the Kubernetes namespace the router runs in
   AND app_id IN (<app ids>)
   AND (response >= 400 OR error_code != '')
   AND timestamp > now() - INTERVAL 7 DAY
@@ -2906,13 +3086,13 @@ By default every start migrates, so the role in `postgres.dsn` owns the schema. 
 role that cannot change it, give `router migrate` a DSN of the owner's:
 
 ```yaml
-shard: us-west1 # a hosted deployment's only, as are shards and the two shard DSNs
-shards: [us-east4, us-west1, europe-west4]
+shard: us-2 # a hosted deployment's only, as are shards and the two shard DSNs
+shards: [us-1, us-2, eu-1]
 postgres:
   dsn: postgres://router_serving@global/router
   migrate_dsn: postgres://router_owner@global/router
-  shard_dsn: postgres://router_serving@usw1/router
-  shard_migrate_dsn: postgres://router_owner@usw1/router
+  shard_dsn: postgres://router_serving@us2/router
+  shard_migrate_dsn: postgres://router_owner@us2/router
 ```
 
 `router migrate` brings both databases up to date as the owner, then checks them as the serving

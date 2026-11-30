@@ -49,11 +49,16 @@ public data class Session(
     /** When this was pinned, or null for one that is not. */
     val pinnedAt: Instant? = null,
 ) {
+    /** Whether the session is still running. */
     public enum class State {
+        /** Running: it can be watched and asked things. */
         Live,
+
+        /** Stopped. It can still be read, renamed and deleted. */
         Ended,
     }
 
+    /** How the user took part. */
     public enum class Modality {
         /** Held in writing. */
         Text,
@@ -124,10 +129,17 @@ public data class AgentResponse(
     val createdAt: Instant,
     val finishedAt: Instant?,
 ) {
+    /** How answering the turn went. */
     public enum class Status {
+        /** Still being answered. */
         Running,
+
+        /** Answered. */
         Completed,
+
+        /** Ended by a failure, which [error] says. */
         Failed,
+
         /** Interrupted by the caller, which is not a failure: what was said still counts. */
         Cancelled,
         /** A status this SDK has never heard of. */
@@ -166,14 +178,29 @@ public data class ResponseItem(
     val payload: JsonObject,
     val at: Instant,
 ) {
+    /** What the item is. */
     public enum class Kind {
+        /** What the person asked: [text] is their words. */
         Said,
+
+        /** The model's reasoning before it answered: [text] is what it thought. */
         Thought,
+
+        /** The model calling a tool: [toolName] is which, and [payload] holds its arguments. */
         ToolCall,
+
+        /** What a tool answered: [toolName] is which, and [text] is what it returned. */
         ToolResult,
+
+        /** The agent's reply: [text] is what it said. */
         Answer,
+
+        /** A guardrail stopped the turn: [payload] holds why. */
         Blocked,
+
+        /** The turn failed: [text] says how. */
         Error,
+
         /** A kind this SDK has never heard of. */
         Unknown,
     }
@@ -230,7 +257,17 @@ public data class ImageSource(
     val url: String,
     val detail: Detail? = null,
 ) {
-    public enum class Detail { Auto, Low, High }
+    /** How closely the model looks at the image. Null leaves it to the model. */
+    public enum class Detail {
+        /** The model picks how closely to look. */
+        Auto,
+
+        /** A quick, low-resolution look, which costs fewer tokens. */
+        Low,
+
+        /** A close, high-resolution look, which costs more tokens. */
+        High,
+    }
 
     internal val schema: ImageSchema
         get() = ImageSchema(

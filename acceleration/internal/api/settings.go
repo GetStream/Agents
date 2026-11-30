@@ -114,7 +114,7 @@ type updateAppSettingsRequest struct {
 }
 
 func (s *Server) registerSettings(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getAppSettings",
 		Method:      http.MethodGet,
 		Path:        "/v1/settings/app",
@@ -126,7 +126,7 @@ func (s *Server) registerSettings(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The app's settings"}},
 		Errors:    []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable},
 	}, s.getAppSettings)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateAppSettings",
 		Method:      http.MethodPatch,
 		Path:        "/v1/settings/app",
