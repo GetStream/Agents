@@ -118,8 +118,8 @@ const (
 	APIKeyIDHeader        = "X-Stream-Api-Key-Id"
 	TierHeader            = "X-Stream-Organization-Tier"
 	UsageCategoriesHeader = "X-Stream-Usage-Categories"
-	// KYCHeader is whether the organization passed identity verification, as the proxy
-	// names it: "verified" or "not-verified". Not read in APIKey mode.
+	// KYCHeader carries whether the organization passed identity verification: the proxy
+	// sends "verified" or "not-verified". The router does not read it in APIKey mode.
 	KYCHeader = "X-Stream-Organization-KYC"
 )
 
@@ -222,8 +222,8 @@ type Principal struct {
 	// OrganizationTier is the organization's tier as the proxy named it. Empty in every other
 	// mode, where the organization's last known tier applies.
 	OrganizationTier string
-	// OrganizationKYC is whether the organization passed identity verification, as the proxy
-	// named it (KYCHeader). Empty in every other mode.
+	// OrganizationKYC is the value of KYCHeader, "verified" or "not-verified". It is empty in
+	// every mode that does not read the header.
 	OrganizationKYC string
 	// Levels is which sorts of end user the app its key resolved to turns away. Zero in every
 	// other mode, where no app is resolved.
@@ -400,8 +400,9 @@ func (p proxied) Authenticate(_ context.Context, r *http.Request) (Principal, er
 	if named == "" && (!p.declares || kind == KindServer) {
 		named = strings.TrimSpace(r.URL.Query().Get(UserParam))
 	}
-	// The key, the tier, KYC and the categories are believed as the app id is: the proxy writes
-	// them for the caller it authenticated and deletes a caller's own.
+	// The key, the tier, the KYC state and the categories are trusted the same way as the app
+	// id: the proxy sets them for the caller it authenticated and removes any copy the caller
+	// sent.
 	categories, err := headerCategories(r)
 	if err != nil {
 		return Principal{}, err
