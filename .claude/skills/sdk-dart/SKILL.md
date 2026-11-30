@@ -185,13 +185,22 @@ Names chosen to not collide with what a Flutter app imports: `StreamUser` (not `
 `AgentImage` (not `ImageSource`), commands suffixed `Command`. Stream Chat also exports a
 `Command`; a host importing both hides one.
 
-Guests: `guestUser` reuses what the `GuestStore` holds until a minute before it expires, then
-asks again with its id and the `refresh_secret` stored beside it (`readGuest` and `writeGuest`
-keep it off the public `GuestUser`). A secret works once, so whatever comes back replaces what was
-stored; one lost or spent gets a new guest. Once the token of a guest set with `setGuest` has
-expired, `guestUser` goes anonymously (`Backend.anonymous`), so renewing it never sends the
-expired token; a guest whose token still works, or a signed-in user, asks with their own. The store is the host's (shared preferences, secure storage);
-`MemoryGuestStore` is for tests and CLIs.
+Guests: `guestUser(options: GuestOptions(...), store:)` reuses what the `GuestStore` holds
+until a minute before it expires, then asks again with its id and the `refresh_secret` stored
+beside it (`readGuest` and `writeGuest` keep it off the public `Guest`). A secret works once, so
+whatever comes back replaces what was stored; one lost or spent gets a new guest, and two
+renewals at once share one request (`Backend.guests`, by secret). The store is the host's
+(shared preferences, secure storage); `MemoryGuestStore` is for tests and CLIs. There is no
+file store, since core does not import `dart:io`.
+
+A guest's token lasts a day (`guestTokenValidity`, `acceleration/internal/api/guests.go:31`), and
+the router refuses an expired one in auth, before the guest handler reads the refresh secret. So
+`setGuest` acts with a provider that hands out the guest's token and, asked again after the
+router refused it, renews it through the store the guest came from (`Backend.guests` remembers
+which), throwing a `StateError` when the renewal answers with somebody new. While acting for a
+guest from a store, a guest mint goes anonymously (`Backend.anonymous`): the secret is the proof.
+A guest from no store keeps its token. `Backend` cannot reach the router itself, so the
+`StreamAgents` built on it sets `Backend.renewGuest`.
 
 ## Views
 

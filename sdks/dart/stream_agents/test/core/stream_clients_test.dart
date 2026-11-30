@@ -258,6 +258,17 @@ void main() {
       );
     });
 
+    test('credentials and a guest, printed, never show the token', () async {
+      final backend = Backend(apiKey: 'key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => 'secret-token');
+
+      final printed = '${await backend.streamCredentials()}';
+      final guest = '${const Guest(id: 'guest-1', token: 'secret-token', name: 'Ada')}';
+
+      expect(printed, allOf(contains('ada'), contains('key'), isNot(contains('secret-token'))));
+      expect(guest, allOf(contains('guest-1'), isNot(contains('secret-token'))));
+    });
+
     test('a user with no id is refused, and whoever was set stays', () {
       final backend = _signedIn('john');
 
@@ -270,8 +281,8 @@ void main() {
 
     test('a guest is acted as under its name, and one with no name under none', () async {
       final backend = Backend(apiKey: 'key');
-      const named = GuestUser(id: 'guest-1', token: 'guest-token', name: 'Ada');
-      const nameless = GuestUser(id: 'guest-2', token: 'other-token');
+      const named = Guest(id: 'guest-1', token: 'guest-token', name: 'Ada');
+      const nameless = Guest(id: 'guest-2', token: 'other-token');
 
       backend.setGuest(named);
       final asNamed = await backend.streamCredentials();

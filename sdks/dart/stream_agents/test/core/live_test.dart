@@ -251,7 +251,10 @@ void main() {
 
       test('a guest holds a conversation of its own', () async {
         final store = MemoryGuestStore();
-        final guest = await agents.guestUser(name: 'Dart Guest', store: store);
+        final guest = await agents.guestUser(
+          options: const GuestOptions(name: 'Dart Guest'),
+          store: store,
+        );
         expect(guest.id, startsWith('guest-'));
         expect(guest.token, isNotEmpty);
         expect(await agents.guestUser(store: store), guest);

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'generated/api.dart' as api;
 import 'models.dart';
 import 'wire.dart';
 
@@ -39,12 +40,40 @@ final class MemoryGuestStore implements GuestStore {
   Future<void> clear() async => _value = null;
 }
 
+/// Which store each guest handed out came from, so their token can be renewed through it, and
+/// what each refresh secret was spent on.
+final class Guests {
+  final _stores = <String, GuestStore>{};
+
+  /// By the secret spent. Kept once it succeeded: a caller that read the secret before the
+  /// store was written gets what it was spent on rather than spending it again.
+  final _renewals = <String, Future<api.GuestUser>>{};
+
+  void remember(GuestStore store, String id) => _stores[id] = store;
+
+  GuestStore? storeOf(String id) => _stores[id];
+
+  /// Spends [secret] with [renew], unless it already went to a renewal, which is answered
+  /// instead. One that failed is forgotten, so the secret can be tried again.
+  Future<api.GuestUser> renewing(String secret, Future<api.GuestUser> Function() renew) async {
+    final renewal = _renewals.putIfAbsent(secret, renew);
+    try {
+      return await renewal;
+    } catch (_) {
+      if (identical(_renewals[secret], renewal)) {
+        _renewals.remove(secret);
+      }
+      rethrow;
+    }
+  }
+}
+
 /// What a store holds: the guest, and the refresh secret that brings them back once their
 /// token has expired.
 ///
-/// The secret is kept here and not on [GuestUser]: it is a credential for coming back as this
+/// The secret is kept here and not on [Guest]: it is a credential for coming back as this
 /// guest, and nothing an app does with a guest needs it.
-typedef RememberedGuest = ({GuestUser guest, String? refreshSecret});
+typedef RememberedGuest = ({Guest guest, String? refreshSecret});
 
 /// The guest a store holds, or null for nothing or something unreadable under the key.
 ///
@@ -63,7 +92,7 @@ Future<RememberedGuest?> readGuest(GuestStore store) async {
     final expires = decoded['expires_at'];
     final secret = decoded['refresh_secret'];
     return (
-      guest: GuestUser(
+      guest: Guest(
         id: decoded['id'] as String,
         token: decoded['token'] as String,
         name: decoded['name'] is String ? decoded['name'] as String : '',
@@ -81,7 +110,7 @@ Future<RememberedGuest?> readGuest(GuestStore store) async {
 
 /// Remembers [guest] with the refresh secret the router handed out with it, which replaces
 /// the one held before: each works once.
-Future<void> writeGuest(GuestStore store, GuestUser guest, {String? refreshSecret}) => store.write(
+Future<void> writeGuest(GuestStore store, Guest guest, {String? refreshSecret}) => store.write(
   jsonEncode({
     'id': guest.id,
     'token': guest.token,

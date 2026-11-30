@@ -307,8 +307,8 @@ final class ResponseItem {
 ///
 /// The [token] is a Stream user token with role guest: it is what the chat and video SDKs
 /// connect with, and what a router verifying tokens takes as this guest.
-final class GuestUser {
-  const GuestUser({
+final class Guest {
+  const Guest({
     required this.id,
     required this.token,
     this.name = '',
@@ -321,17 +321,37 @@ final class GuestUser {
   final String name;
   final Map<String, Object?> custom;
 
-  /// When the token stops working. A guest coming back after it is minted a fresh one.
+  /// When the token stops working, or null when the router did not say.
   final DateTime? expiresAt;
 
   @override
-  bool operator ==(Object other) => other is GuestUser && other.id == id && other.token == token;
+  bool operator ==(Object other) =>
+      other is Guest &&
+      other.id == id &&
+      other.token == token &&
+      other.name == name &&
+      _sameJson(other.custom, custom) &&
+      other.expiresAt == expiresAt;
 
   @override
-  int get hashCode => Object.hash(id, token);
+  int get hashCode => Object.hash(id, token, name, expiresAt);
 
+  /// Who the guest is, never their token.
   @override
-  String toString() => 'GuestUser($id)';
+  String toString() => 'Guest(id: $id, name: $name, custom: $custom, expiresAt: $expiresAt)';
+}
+
+/// Who a new guest is, for a transcript a person reads later.
+final class GuestOptions {
+  const GuestOptions({this.name, this.custom, this.fresh = false});
+
+  final String? name;
+  final Map<String, Object?>? custom;
+
+  /// Mint a new guest even if one is remembered. For a "not me" button: the person holding the
+  /// phone is somebody else, and the remembered guest would hand them the last one's
+  /// conversations.
+  final bool fresh;
 }
 
 /// An image handed to the model alongside a question.

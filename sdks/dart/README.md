@@ -213,7 +213,7 @@ await agents.sessions.delete(session.id);
 ### Guests, finding conversations, looking something up
 
 ```dart
-final guest = await agents.guestUser(name: 'Ada', store: yourGuestStore);
+final guest = await agents.guestUser(options: const GuestOptions(name: 'Ada'), store: yourGuestStore);
 agents.setGuest(guest);
 
 final found = await agents.sessions.search('refund');

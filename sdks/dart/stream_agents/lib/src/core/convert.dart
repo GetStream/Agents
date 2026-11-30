@@ -68,7 +68,7 @@ ResponseItem itemOf(api.AgentResponseItem wire) => ResponseItem(
   at: wire.at,
 );
 
-GuestUser guestOf(api.GuestUser wire) => GuestUser(
+Guest guestOf(api.GuestUser wire) => Guest(
   id: wire.id,
   token: wire.token,
   name: wire.name ?? '',

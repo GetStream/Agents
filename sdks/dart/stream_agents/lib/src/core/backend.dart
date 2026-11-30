@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import 'guests.dart';
 import 'models.dart';
 
 /// The release this is: the `version` in pubspec.yaml, which a package cannot read when it runs.
@@ -55,6 +56,20 @@ final class StreamCredentials {
   final String apiKey;
   final StreamUser user;
   final String token;
+
+  @override
+  bool operator ==(Object other) =>
+      other is StreamCredentials &&
+      other.apiKey == apiKey &&
+      other.user == user &&
+      other.token == token;
+
+  @override
+  int get hashCode => Object.hash(apiKey, user, token);
+
+  /// The key and the user, never the token: a logged credential is the commonest way one leaks.
+  @override
+  String toString() => 'StreamCredentials(apiKey: $apiKey, user: $user, token: [redacted])';
 }
 
 /// Where the router is and who is asking.
@@ -114,6 +129,16 @@ final class Backend {
 
   _Identity? _identity;
 
+  /// Which store each guest came from, so a guest's token can be renewed through it.
+  @internal
+  final guests = Guests();
+
+  /// Asks the router for the guest [store] holds again, renewing it when it still holds the
+  /// [refused] token: what [setGuest] renews a guest with. Set by the `StreamAgents` built on
+  /// this, which is what reaches the router.
+  @internal
+  Future<Guest> Function(GuestStore store, String refused)? renewGuest;
+
   /// The app's own clients by kind, kept whoever signs in.
   final _given = <String, Object>{};
 
@@ -128,18 +153,17 @@ final class Backend {
 
   bool get _byCustomer => customerId.isNotEmpty;
 
-  /// Whether this holds the app's key and nobody to act for yet, or a guest whose token has
-  /// expired, which is how a guest is asked for: `Stream-Auth-Type: anonymous` and no token. An
-  /// expired token is never sent: renewing it is what the request is for, and the refresh
-  /// secret is the proof.
+  /// Whether this holds the app's key and nobody to act for yet, or acts for a guest it has a
+  /// store for, which is how a guest is asked for: `Stream-Auth-Type: anonymous` and no token.
+  /// A guest's own token is not sent, since renewing it is what the request is for once it has
+  /// expired, and the refresh secret is the proof.
   @internal
   bool get anonymous {
     if (_byCustomer) {
       return false;
     }
     final who = _identity;
-    final expires = who?.expiresAt;
-    return who == null || (expires != null && !expires.isAfter(DateTime.now()));
+    return who == null || guests.storeOf(who.user.id) != null;
   }
 
   /// Who this is acting for, or null until [setUser].
@@ -157,14 +181,12 @@ final class Backend {
 
   /// Acts as [guest] from here on, under the guest's name, or none when it has none.
   ///
-  /// Once its token has expired, asking for a guest again to renew it goes anonymously with
-  /// the refresh secret the store keeps, never with the expired token.
-  void setGuest(GuestUser guest) => _set(
-    _Identity(
-      StreamUser(id: guest.id, name: guest.name.isEmpty ? null : guest.name),
-      () async => guest.token,
-      expiresAt: guest.expiresAt,
-    ),
+  /// A guest from `guestUser(store:)` is renewed through that store once the router refuses
+  /// their token, as it does a day after it was minted. A guest from no store keeps the token
+  /// they came with.
+  void setGuest(Guest guest) => setUser(
+    StreamUser(id: guest.id, name: guest.name.isEmpty ? null : guest.name),
+    token: _tokenFor(guest),
   );
 
   /// Forgets the user, which is what signing out is.
@@ -377,6 +399,31 @@ final class Backend {
     _dropToken();
   }
 
+  /// What [setGuest] acts with: the token the guest came with, and once the router refused it,
+  /// the one the store they came from is renewed to.
+  TokenProvider _tokenFor(Guest guest) {
+    final store = guests.storeOf(guest.id);
+    // The token handed out last, null until the first is: asked again, it is the one refused.
+    String? handed;
+    return () async {
+      final refused = handed;
+      final renew = renewGuest;
+      if (store == null || refused == null || renew == null) {
+        handed = guest.token;
+        return guest.token;
+      }
+      final renewed = await renew(store, refused);
+      if (renewed.id != guest.id) {
+        throw StateError(
+          'guest ${guest.id} could not be renewed, so the router made another, ${renewed.id}, '
+          'which the store now holds: pass it to setGuest',
+        );
+      }
+      handed = renewed.token;
+      return renewed.token;
+    };
+  }
+
   /// Forgets the token held, and any being fetched, so the next request asks again.
   void _dropToken() {
     _pendingToken = null;
@@ -396,13 +443,10 @@ final class Backend {
 
 /// Who [Backend] acts for and how to prove it, replaced whole by [Backend.setUser].
 final class _Identity {
-  _Identity(this.user, this.token, {this.expiresAt});
+  _Identity(this.user, this.token);
 
   final StreamUser user;
   final TokenProvider token;
-
-  /// When a guest's token stops working, as [Backend.setGuest] was told.
-  final DateTime? expiresAt;
 }
 
 final class _Built {

@@ -8,6 +8,10 @@
   out. `withUser` and `withGuest` are removed. `StreamCredentials.userId` is now `user.id`, and
   `Backend.userId` is `backend.user?.id`.
 - `forgetGuest` also clears the user, so signing a guest out is one call.
+- `GuestUser` is now `Guest`, and `guestUser` takes its name, custom and `fresh` as a
+  `GuestOptions` value: `guestUser(options: GuestOptions(name: 'Ada'), store: store)`.
+- `StreamCredentials` and `Guest` never print their token: `toString()` shows who they are and
+  `[redacted]`.
 - `useChat` and `useVideo` keep the app's client whoever `setUser` names next. A client connected
   as somebody other than the user set is refused by `session.chat()` and `VoiceSession.join()`
   rather than when it is handed over.
@@ -30,6 +34,14 @@
 
 - `StreamUser` - the user's id, name and image. Stream Chat and Stream Video show the name and
   picture.
+
+🐞 Fixed
+
+- A guest from `guestUser(store:)` kept working only a day: once the router refused their token,
+  every request failed until the app restarted, and asking for the guest again sent the expired
+  token. `setGuest` now renews the token through the store when the router refuses it, a guest
+  from a store asks for guests anonymously with the refresh secret, and two renewals at once
+  spend the secret once.
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go
   through `responses.create`, and `say`, `interrupt`, `events` and `addTools` throw a
   `StateError` saying so.

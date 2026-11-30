@@ -48,11 +48,9 @@ void main() {
 
     test('a client connected as somebody else opens no conversation of theirs', () async {
       final client = stream.StreamChatClient('stream-key');
-      await client.connectUser(
-        stream.User(id: 'bob'),
-        client.devToken('bob').rawValue,
-        connectWebSocket: false,
-      );
+      // What connecting as bob leaves, without reaching Stream.
+      // ignore: invalid_use_of_internal_member
+      client.state.currentUser = stream.OwnUser(id: 'bob');
       agents.useChat(client);
 
       await expectLater(sessionOf(agents).chat(), throwsArgumentError);

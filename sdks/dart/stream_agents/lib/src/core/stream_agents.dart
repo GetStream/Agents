@@ -48,6 +48,8 @@ final class StreamAgents {
     _operations = api.Operations(HttpWire(backend, _client));
     sessions = Sessions(_operations, backend);
     scheduledTasks = ScheduledTasks(_operations);
+    backend.renewGuest = (store, refused) =>
+        _guest(const GuestOptions(), store: store, refused: refused);
   }
 
   final Backend backend;
@@ -69,8 +71,9 @@ final class StreamAgents {
       backend.setUser(user, token: token);
 
   /// Acts as [guest] from here on. On a router verifying tokens, the guest's own token is the
-  /// credential.
-  void setGuest(GuestUser guest) => backend.setGuest(guest);
+  /// credential, renewed through the store it came from once the router refuses it. See
+  /// [Backend.setGuest].
+  void setGuest(Guest guest) => backend.setGuest(guest);
 
   /// Forgets the user, which is what signing out is.
   void clearUser() => backend.clearUser();
@@ -118,46 +121,22 @@ final class StreamAgents {
   /// rather than a second one with an empty history. A remembered guest whose token has
   /// expired comes back with their id and the refresh secret kept beside it, which the router
   /// answers with the same guest and a fresh token. Without the secret, or with one already
-  /// spent, the router mints somebody new, since a guest id is no proof of anything; [name] and
-  /// [custom] go along either way, kept by a returning guest and given to a new one. Whatever
-  /// comes back replaces what was remembered, its next secret included. [fresh] mints a new
+  /// spent, the router mints somebody new, since a guest id is no proof of anything; the
+  /// [options]' name and custom go along either way, kept by a returning guest and given to a
+  /// new one. Whatever comes back replaces what was remembered, its next secret included, and a
+  /// secret is spent once however many ask at the same time. [GuestOptions.fresh] mints a new
   /// guest whatever is remembered, for a "not me" button: reusing the remembered one would hand
   /// the person at the keyboard somebody else's conversations.
   ///
-  /// Pass it to [setGuest] to act as them. With an api key and no user set it is asked for
-  /// anonymously, which a router must admit; one that does not throws a [StateError], and the
-  /// guest is minted by your backend instead.
+  /// Pass it to [setGuest] to act as them. With an api key and no user set, or acting for a
+  /// guest from a store, it is asked for anonymously, which a router must admit; one that does
+  /// not throws a [StateError], and the guest is minted by your backend instead.
   /// Throws a [RouterException] with status 403 when the app does not admit guests, or with
   /// code `account_suspended` when its organization is suspended. One address minting too many
   /// new guests in an hour is a 429 `rate_limited`: wait [RouterException.retryAfterSeconds]
   /// before asking again. A guest coming back with its refresh secret is not counted.
-  Future<GuestUser> guestUser({
-    String? name,
-    Map<String, Object?>? custom,
-    GuestStore? store,
-    bool fresh = false,
-  }) async {
-    final held = store == null || fresh ? null : await readGuest(store);
-    final expires = held?.guest.expiresAt;
-    if (held != null && (expires == null || expires.isAfter(DateTime.now().add(_leeway)))) {
-      return held.guest;
-    }
-    // An id with no secret proves nothing and is ignored, so it is only sent with one.
-    final secret = held?.refreshSecret;
-    final answer = await _operations.createGuestUser(
-      body: api.GuestUserRequest(
-        id: secret == null ? null : held?.guest.id,
-        refreshSecret: secret,
-        name: name,
-        custom: custom,
-      ),
-    );
-    final minted = guestOf(answer);
-    if (store != null) {
-      await writeGuest(store, minted, refreshSecret: answer.refreshSecret);
-    }
-    return minted;
-  }
+  Future<Guest> guestUser({GuestOptions options = const GuestOptions(), GuestStore? store}) =>
+      _guest(options, store: store);
 
   /// Forgets the remembered guest without minting another, and the user, which is what
   /// signing a guest out is.
@@ -170,6 +149,39 @@ final class StreamAgents {
     if (backend.user == user) {
       backend.clearUser();
     }
+  }
+
+  /// The guest [store] holds, or a new one. [refused] is a token the router refused: a
+  /// remembered guest holding it is renewed whatever its expiry says, and one holding another
+  /// was renewed since, so it is handed back.
+  Future<Guest> _guest(GuestOptions options, {GuestStore? store, String? refused}) async {
+    final held = store == null || options.fresh ? null : await readGuest(store);
+    final expires = held?.guest.expiresAt;
+    if (held != null &&
+        held.guest.token != refused &&
+        (expires == null || expires.isAfter(DateTime.now().add(_leeway)))) {
+      backend.guests.remember(store!, held.guest.id);
+      return held.guest;
+    }
+    // An id with no secret proves nothing and is ignored, so it is only sent with one.
+    final secret = held?.refreshSecret;
+    Future<api.GuestUser> mint() => _operations.createGuestUser(
+      body: api.GuestUserRequest(
+        id: secret == null ? null : held?.guest.id,
+        refreshSecret: secret,
+        name: options.name,
+        custom: options.custom,
+      ),
+    );
+    // A secret works once, and spending it again would be answered with somebody new, so the
+    // renewal it already went to is waited for, or handed back, instead.
+    final answer = secret == null ? await mint() : await backend.guests.renewing(secret, mint);
+    final minted = guestOf(answer);
+    if (store != null) {
+      await writeGuest(store, minted, refreshSecret: answer.refreshSecret);
+      backend.guests.remember(store, minted.id);
+    }
+    return minted;
   }
 
   /// Disconnects the Stream Chat and Video clients built for sessions, and none the app
