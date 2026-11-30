@@ -418,6 +418,10 @@ public class Backend(
                 return@TokenProvider guest.token
             }
             val renewed = guest(GuestOptions(), store, refused)
+            // Signed out while it was renewed: the store keeps the renewal, the request does not.
+            if (identity?.user?.id != guest.id) {
+                throw AgentsException.Configuration("guest ${guest.id} was signed out while their token was renewed")
+            }
             if (renewed.id != guest.id) {
                 throw AgentsException.Configuration(
                     "guest ${guest.id} could not be renewed, so the router made another, ${renewed.id}, " +

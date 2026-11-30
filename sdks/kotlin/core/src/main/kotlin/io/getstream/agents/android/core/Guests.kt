@@ -77,10 +77,13 @@ public data class GuestOptions(
  * secret included, and the secret stays in the store: [Guest] does not carry it.
  *
  * [refused] is a token the router refused: a remembered guest holding it is renewed whatever its
- * expiry says, and one holding another was renewed since, so it is handed back.
+ * expiry says, and one holding another was renewed since, so it is handed back. Such a renewal
+ * runs behind a request rather than for the app, so a store that no longer holds what it was
+ * renewed from (the guest was forgotten meanwhile) is left as it is, and the renewal is refused.
  */
 internal suspend fun Backend.guest(options: GuestOptions, store: GuestStore?, refused: String? = null): Guest {
-    val held = if (options.fresh) null else store?.read()?.let(::remembered)
+    val stored = if (options.fresh) null else store?.read()
+    val held = stored?.let(::remembered)
     if (held != null && held.token != refused) {
         val expiry = instantOrNull(held.expiresAt)
         if (expiry == null || expiry > Clock.System.now()) {
@@ -102,6 +105,9 @@ internal suspend fun Backend.guest(options: GuestOptions, store: GuestStore?, re
         post(listOf("v1", "agents", "guests"), GuestUserRequest.serializer(), request, GuestSchema.serializer(), anonymously)
     }
     val minted = if (secret != null) renewing(secret, mint) else mint()
+    if (refused != null && store != null && store.read() != stored) {
+        throw AgentsException.Configuration("guest ${held?.id} was signed out while their token was renewed")
+    }
     store?.write(wire.encodeToString(GuestSchema.serializer(), minted))
     store?.let { rememberGuest(minted.id, it) }
     return Guest.of(minted)
