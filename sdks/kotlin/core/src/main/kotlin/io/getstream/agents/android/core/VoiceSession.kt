@@ -45,6 +45,12 @@ public fun StreamAgents.use(video: StreamVideo) {
  * readable even before anybody is listening to it. That is [session], the same [AgentSession] a
  * text conversation uses. The app must hold `RECORD_AUDIO`, and `CAMERA` for a camera, before
  * [join]: asking for them is a screen's job, not this.
+ *
+ * Always finish with [leave] or [end]. [end] closes [session]. [leave] closes it only for a
+ * session this device started; one made with [attach] leaves the call but keeps [session]
+ * watching, so its transcript can still be shown, and the app then closes it or lets go of it
+ * with [AgentSession.close] or [AgentSession.detach]. Nothing does this for you: a session never
+ * closed or detached keeps its socket open and stays a watcher on the router.
  */
 public class VoiceSession private constructor(
     private val context: Context,
