@@ -67,6 +67,19 @@ import Testing
     finished.cancel()
   }
 
+  /// The router writes whole milliseconds; anything else reads as none, or whole, rather than
+  /// trapping on one past what an Int holds.
+  @Test(arguments: [("300", 300), ("12.9", 12), ("1e300", 0), ("-1e300", 0)])
+  func aDurationIsReadAsWholeMilliseconds(written: String, read: Int) throws {
+    let event = try JSONDecoder().decode(
+      AgentEvent.self,
+      from: Data(
+        #"{"type":"tool_call.finished","tool_call_id":"call-1","tool":"search_flights","status":"completed","duration_ms":\#(written)}"#
+          .utf8))
+
+    #expect(event.toolCallState?.durationMS == read)
+  }
+
   @Test func aCallForAnotherWatcherIsNotRunAndOneAlreadyApprovedIsNotAskedAgain() async throws {
     let server = try FrameServer(frames: [
       #"{"type":"tool_call","id":"elsewhere","name":"lookup","arguments":"{}","run":false}"#,

@@ -162,7 +162,7 @@ extension AgentEvent {
             status: ToolCallState.Status(rawValue: string("status")),
             progress: string("progress"),
             startedAt: date("started_at"),
-            durationMS: Int(self["duration_ms"].numberValue ?? 0),
+            durationMS: self["duration_ms"].numberValue.flatMap { Int(exactly: $0.rounded(.towardZero)) } ?? 0,
             approvedAt: date("approved_at"),
             rejectedAt: date("rejected_at"),
             error: string("error"),
