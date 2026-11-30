@@ -9,6 +9,16 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 )
 
+// CreateSessionInput is the createSession request.
+type CreateSessionInput struct {
+	Body CreateSessionRequest
+}
+
+// CreateSessionOutput is the createSession response.
+type CreateSessionOutput struct {
+	Body Session
+}
+
 // CreateSessionRequest is the CreateSessionRequest schema.
 type CreateSessionRequest struct {
 	Agent             *string                    `json:"agent,omitempty" doc:"The name of an agent config to start from, as an alternative to config_id. It is what a caller actually knows the agent as: \"docs\" rather than an id they never chose. A name matching nothing is refused rather than silently starting an unconfigured agent, and naming both this and config_id is refused too, since there is no sensible answer when they disagree."`
