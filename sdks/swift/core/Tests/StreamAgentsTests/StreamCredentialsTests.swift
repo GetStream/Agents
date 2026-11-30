@@ -1,6 +1,7 @@
 import Foundation
 import StreamChat
 import Testing
+import os
 
 @testable import StreamAgents
 
@@ -41,7 +42,7 @@ import Testing
     }
 
     /// A provider that answers with a failure fails the request with it, and one that answers
-    /// twice is heard once rather than crashing the app.
+    /// twice at once is heard once rather than crashing the app.
     @Test func aChatTokenProviderThatFailsOrAnswersTwiceIsHeardOnce() async throws {
         struct Refused: Error {}
         let failing = Backend(apiKey: "key")
@@ -50,11 +51,48 @@ import Testing
 
         let twice = Backend(apiKey: "key")
         twice.setUser(User(id: "jlahey")) { completion in
-            completion(.success(Token.development(userId: "first")))
-            completion(.success(Token.development(userId: "second")))
+            DispatchQueue.concurrentPerform(iterations: 2) { index in
+                completion(.success(Token.development(userId: "answer-\(index)")))
+            }
         }
-        let first = Token.development(userId: "first").rawValue
-        #expect(try await twice.headers()["Authorization"] == "Bearer \(first)")
+        let sent = try #require(try await twice.headers()["Authorization"])
+        #expect(["0", "1"].map { "Bearer \(Token.development(userId: "answer-\($0)").rawValue)" }.contains(sent))
+    }
+
+    /// A provider that returns without calling its completion, as one whose `self` is gone does,
+    /// fails the request instead of leaving every request waiting for a token that never comes.
+    @Test func aChatTokenProviderThatNeverAnswersFailsTheRequest() async throws {
+        let backend = Backend(apiKey: "key")
+        backend.setUser(User(id: "jlahey")) { _ in }
+        let outcome = OSAllocatedUnfairLock<Result<[String: String], any Error>?>(initialState: nil)
+
+        // In a task of its own, so a fetch that hangs fails the deadline rather than the run.
+        Task {
+            do {
+                let headers = try await backend.headers()
+                outcome.withLock { $0 = .success(headers) }
+            } catch {
+                outcome.withLock { $0 = .failure(error) }
+            }
+        }
+        try await waitUntil { outcome.withLock { $0 } != nil }
+
+        guard case .failure(AgentsError.configuration)? = outcome.withLock({ $0 }) else {
+            Issue.record("\(String(describing: outcome.withLock { $0 })) does not say the provider never answered")
+            return
+        }
+    }
+
+    /// Stream Chat asks its provider on the main queue, so one written for it, which may touch
+    /// the main actor's state, is asked there here too.
+    @Test func aChatTokenProviderIsAskedOnTheMainQueue() async throws {
+        let backend = Backend(apiKey: "key")
+        backend.setUser(User(id: "jlahey")) { completion in
+            struct OffTheMainQueue: Error {}
+            completion(Thread.isMainThread ? .success(Token.development(userId: "jlahey")) : .failure(OffTheMainQueue()))
+        }
+
+        #expect(try await backend.headers()["Authorization"] == "Bearer \(Token.development(userId: "jlahey").rawValue)")
     }
 
     @Test func twoClientsRefreshingAtOnceFetchOneToken() async throws {

@@ -15,6 +15,33 @@ public struct StreamCredentials: Sendable, Hashable {
 /// after a 401.
 typealias FetchToken = @Sendable () async throws -> String
 
+/// The one answer a completion-style token provider gives. Released unanswered, it fails the
+/// fetch, so a provider that returned without calling its completion, such as one whose `self`
+/// was gone, does not leave the token being fetched forever.
+private final class TokenAnswer: Sendable {
+    private let waiting: AllocatedUnfairLock<CheckedContinuation<String, any Error>?>
+
+    init(_ continuation: CheckedContinuation<String, any Error>) {
+        waiting = AllocatedUnfairLock(continuation)
+    }
+
+    func resume(with result: Result<String, any Error>) {
+        take()?.resume(with: result)
+    }
+
+    deinit {
+        take()?.resume(
+            throwing: AgentsError.configuration("the token provider let go of its completion without calling it"))
+    }
+
+    private func take() -> CheckedContinuation<String, any Error>? {
+        waiting.withLock { held in
+            defer { held = nil }
+            return held
+        }
+    }
+}
+
 /// Where the router is and who is asking.
 ///
 /// A phone holds no secret worth having, so this carries no API secret. A deployment is
@@ -87,9 +114,11 @@ public struct Backend: Sendable {
     /// Says who this device is acting for, and how to prove it.
     ///
     /// `token` is Stream Chat's `TokenProvider`, so the closure an app hands `ChatClient`'s
-    /// `connectUser` works here too. It is asked once, then again after a 401, because a token
-    /// expires and an hour-long conversation should not end when it does. An answer after the
-    /// first is ignored.
+    /// `connectUser` works here too, called on the main queue as Stream Chat calls it. It is
+    /// asked once, then again after a 401, because a token expires and an hour-long conversation
+    /// should not end when it does. An answer after the first is ignored; a completion let go of
+    /// without being called fails the request. One kept and never called holds every request
+    /// until the next `setUser`.
     ///
     /// On a local router the token is not read, and the user id is what names the end user.
     /// Another user than the one set disconnects the Stream Chat and Video clients built for the
@@ -110,18 +139,14 @@ public struct Backend: Sendable {
         identity.set(User(id: guest.id, name: guest.name.isEmpty ? nil : guest.name), token: token(for: guest))
     }
 
-    /// One token from a provider that answers through a completion, heard once however many
-    /// times it answers.
+    /// One token from a provider that answers through a completion, asked on the main queue as
+    /// Stream Chat asks it. The first answer is the one heard, and a completion the provider lets
+    /// go of without calling fails the request rather than holding every request after it.
     static func ask(_ provider: @escaping TokenProvider) async throws -> String {
-        let waiting = AllocatedUnfairLock<CheckedContinuation<String, any Error>?>(nil)
-        return try await withCheckedThrowingContinuation { continuation in
-            waiting.withLock { $0 = continuation }
-            provider { result in
-                let first = waiting.withLock { held in
-                    defer { held = nil }
-                    return held
-                }
-                first?.resume(with: result.map(\.rawValue))
+        try await withCheckedThrowingContinuation { continuation in
+            let answer = TokenAnswer(continuation)
+            DispatchQueue.main.async {
+                provider { answer.resume(with: $0.map(\.rawValue)) }
             }
         }
     }

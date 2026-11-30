@@ -270,7 +270,12 @@ Stream's alone, for chat and video, and the router is still reached by customer 
 
 ```swift
 let agents = StreamAgents(apiKey: "your_api_key")
-agents.setUser(User(id: "jlahey")) { try await yourBackend.agentToken() }
+agents.setUser(User(id: "jlahey")) { completion in   // Stream Chat's TokenProvider
+    Task {
+        do { completion(.success(try Token(rawValue: try await yourBackend.agentToken()))) }
+        catch { completion(.failure(error)) }
+    }
+}
 let session = try await agents.agent("myagent").sessions.create()
 let turn = try await session.responses.create("Where is order 1042?")
 ```
@@ -301,11 +306,13 @@ Async/await only. No completion handlers, no `.shared` singleton, no configurati
 `Info.plist` or the environment.
 
 **A token provider, not a token,** for anything with credentials. `Backend` takes Stream Chat's
-`TokenProvider` in `setUser`, asks it through `Backend.ask` (one answer heard, a second ignored
-rather than resuming a continuation twice) and threads the result through requests, the socket
-handshake and a single 401 retry, single-flighted. Inside, a token is the async `FetchToken`,
-which the string form of `setUser` and guest renewal hand over directly. There is no public
-`TokenProvider` of our own: one beside Stream Chat's is ambiguous in every app importing both.
+`TokenProvider` in `setUser`, asks it through `Backend.ask` (on the main queue, as Stream Chat
+does; the first answer heard, a second ignored rather than resuming a continuation twice, and a
+completion released uncalled failing the fetch rather than hanging it) and threads the result
+through requests, the socket handshake and a single 401 retry, single-flighted. Inside, a token
+is the async `FetchToken`, which the string form of `setUser` and guest renewal hand over
+directly. There is no public `TokenProvider` of our own: one beside Stream Chat's is ambiguous
+wherever an app importing both names it.
 It is the one completion handler in the public API, so that an app writes its provider once.
 
 **Stream is set up once.** The key, the user and the token from `setUser` are the one identity
