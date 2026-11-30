@@ -196,7 +196,10 @@ class AgentSessionTest {
         val session = agents.sessions.get("s1")
         val waiting = CompletableDeferred<Unit>()
         val backend = Backend(router.url, apiKey = "key")
+        val asked = AtomicInteger()
         backend.setUser(User("john")) {
+            // Held only the first time: closing the session afterwards may ask for a token too.
+            if (asked.incrementAndGet() > 1) return@setUser "token"
             waiting.complete(Unit)
             awaitCancellation()
         }
