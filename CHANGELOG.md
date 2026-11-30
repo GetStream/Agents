@@ -723,6 +723,7 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 - Kotlin SDK: `SessionSocket` and `Command` are internal. Neither was usable from an app (`SessionSocket` had no public constructor and nothing returned one); `AgentSession`'s `say`, `interrupt`, `decide`, `declineLogin` and `close` send the same frames (AND-2082).
 - Kotlin SDK: `SessionFilter.Text` is removed. Search words with `sessions.search(text, filter)`, which sets the text itself and sorts by relevance (#2779).
 - Kotlin SDK: `SessionSortField.Relevance` is removed: it only sorts a text search, which only `sessions.search` makes, and that is already in order of relevance (#2779).
+- Swift SDK: `SessionSort.relevance` is removed: the router sorts only a text search by relevance, and `sessions.search` takes no sort, so nothing could use it (#2793).
 - Kotlin SDK: `SessionSocket` and `Command` are internal. `SessionSocket` had no public constructor and nothing returned one; `Command`'s cases and `encode()` were public, so code that built or encoded a frame no longer compiles. `AgentSession`'s `say`, `interrupt`, `decide`, `declineLogin` and `close` send the same frames (#2775).
 - Kotlin SDK: `StreamAgents.attach` takes `start` (default `true`). Source compatible, but code compiled against the old signature must be recompiled (#2776).
 

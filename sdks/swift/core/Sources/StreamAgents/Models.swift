@@ -172,7 +172,8 @@ public indirect enum SessionFilter: Sendable, Hashable, Encodable {
 /// One step of the order a query lists conversations in.
 ///
 /// Leaving the sort out is `[.lastMessageAt()]`. `[.pinned]` or `[.pinned, .lastMessageAt()]`
-/// lists the pinned ones first. A device cannot sort by review score.
+/// lists the pinned ones first. A device cannot sort by review score, and there is no sort by
+/// relevance: the router sorts a text search, `Sessions.search`, by relevance and nothing else.
 public struct SessionSort: Sendable, Hashable, Encodable {
     let field: String
     let direction: Int
@@ -185,9 +186,6 @@ public struct SessionSort: Sendable, Hashable, Encodable {
 
     /// The pinned conversations first. It comes first in a sort, and `lastMessageAt` may follow.
     public static let pinned = SessionSort(field: "pinned", direction: -1)
-
-    /// Best match first. It only sorts a text search, which `Sessions.search` already sorts so.
-    public static let relevance = SessionSort(field: "relevance", direction: -1)
 }
 
 /// The body of `POST /v1/agents/sessions/query`.
