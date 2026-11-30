@@ -102,8 +102,7 @@ final class StreamAgents {
   ///
   /// With [start] false it comes back before its socket opens, which can take seconds while
   /// the router carries an ended conversation on, so a screen can show the conversation's
-  /// channel meanwhile. [AgentSession.start] then follows it, and throws why it could not, as
-  /// [AgentSession.failure] then says.
+  /// channel meanwhile. [AgentSession.start] then follows it, and throws why it could not.
   Future<AgentSession> attach(
     String sessionId, {
     List<AgentTool> tools = const [],
