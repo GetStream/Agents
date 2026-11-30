@@ -98,6 +98,27 @@ class WireTest {
         assertNull(assertNotNull(AgentEvent.decode("""{"type":"tool_ran"}""")).connectorScopeRequired)
     }
 
+    /**
+     * An app finishes a step-up the way the router's launch page takes a native app's handoff:
+     * `launch_url#handoff_token=<handoff_token>`, the token never in the query.
+     */
+    @Test
+    fun `a step-up is opened with its handoff in the fragment`() {
+        val event = assertNotNull(
+            AgentEvent.decode(
+                """{"type":"connector_scope_required","name":"crm","connector_id":"custom_crm","connection_id":"conn-1","scopes":[],"authorization_id":"attempt-1","launch_url":"https://router.example/v1/agents/connectors/oauth/launch/attempt-1","handoff_token":"q5Xn0dZJb9C2_4bKzWm-Y1t3o8pLr6vHs7aEeUiFgQw","expires_at":"2026-10-07T12:00:00Z"}""",
+            ),
+        )
+
+        val url = assertNotNull(event.connectorScopeRequired).authorizationUrl
+
+        assertEquals(
+            "https://router.example/v1/agents/connectors/oauth/launch/attempt-1#handoff_token=q5Xn0dZJb9C2_4bKzWm-Y1t3o8pLr6vHs7aEeUiFgQw",
+            url,
+        )
+        assertNull(java.net.URI(url).query)
+    }
+
     @Test
     fun `a step-up whose expiry is not a time reads without it rather than throwing`() {
         val event = assertNotNull(
