@@ -10,6 +10,13 @@ public struct Participant: Sendable, Hashable {
     /// What to show for this participant: their name, or their user id when they have none.
     public var display: String { name.isEmpty ? userID : name }
 
+    /// Somebody of your own, such as one for a preview.
+    public init(id: String = "", userID: String, name: String = "") {
+        self.id = id
+        self.userID = userID
+        self.name = name
+    }
+
     init(_ fields: [String: RawJSON]) {
         id = fields["id"]?.stringValue ?? ""
         userID = fields["user_id"]?.stringValue ?? ""

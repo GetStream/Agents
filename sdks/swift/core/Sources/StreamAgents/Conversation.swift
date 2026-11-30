@@ -18,6 +18,21 @@ public struct Turn: Sendable, Hashable, Identifiable {
     /// participant's turn.
     public var isDone = false
 
+    /// A turn of your own, such as one for a preview. `id` only has to be unique among the
+    /// turns shown together.
+    public init(
+        id: String = UUID().uuidString, speaker: Speaker, text: String, at: Date = Date(),
+        ui: TurnUI? = nil, steps: [TurnStep] = [], isDone: Bool = false
+    ) {
+        self.id = id
+        self.speaker = speaker
+        self.text = text
+        self.at = at
+        self.ui = ui
+        self.steps = steps
+        self.isDone = isDone
+    }
+
     public enum Speaker: Sendable, Hashable {
         /// A person, on the call or typing. Nil when the router did not say who.
         case participant(Participant?)
@@ -54,6 +69,17 @@ public enum TurnStep: Sendable, Hashable, Identifiable {
         public let at: Date
         /// How long the model thought, once it is done.
         public var duration: TimeInterval?
+
+        public init(
+            id: String, isStreaming: Bool = false, text: String, at: Date = Date(),
+            duration: TimeInterval? = nil
+        ) {
+            self.id = id
+            self.isStreaming = isStreaming
+            self.text = text
+            self.at = at
+            self.duration = duration
+        }
     }
 
     public struct ToolCall: Sendable, Hashable {
@@ -69,6 +95,18 @@ public enum TurnStep: Sendable, Hashable, Identifiable {
         public let at: Date
         /// How long it ran, once it is no longer running.
         public var duration: TimeInterval?
+
+        public init(
+            id: String, name: String, status: Status, summary: String = "", at: Date = Date(),
+            duration: TimeInterval? = nil
+        ) {
+            self.id = id
+            self.name = name
+            self.status = status
+            self.summary = summary
+            self.at = at
+            self.duration = duration
+        }
 
         public enum Status: String, Sendable {
             case running
@@ -445,6 +483,15 @@ public struct TurnUI: Sendable, Hashable {
     /// changing with every delta, such as a gauge reading 8 before 86. A patch, which changes
     /// only some statements of the turn before's OpenUI, is already merged onto it here.
     public var content: String
+
+    public init(
+        format: String = TurnUI.openUI, version: String? = nil, isStreaming: Bool = false, content: String
+    ) {
+        self.format = format
+        self.version = version
+        self.isStreaming = isStreaming
+        self.content = content
+    }
 
     /// The UI as a message's `ai_ui` custom field holds it, the shape StreamChatAI's
     /// `AIUIDocument(customData:)` reads under that key.

@@ -66,6 +66,35 @@ public struct Session: Sendable, Hashable, Identifiable {
         createdAt = schema.createdAt
         pinnedAt = schema.pinnedAt
     }
+
+    /// A session of your own, such as one for a preview: a live text session unless said
+    /// otherwise.
+    public init(
+        id: String, callID: String = "", callType: String = "", agentID: String = "",
+        isText: Bool = true, state: State = .live, modality: Modality = .text,
+        conversationID: String = "", userID: String = "", projectID: String = "", team: String = "",
+        title: String = "", description: String = "", custom: [String: RawJSON] = [:],
+        instructions: String = "", llm: String = "", createdAt: Date = Date(), pinnedAt: Date? = nil
+    ) {
+        self.id = id
+        self.callID = callID
+        self.callType = callType
+        self.agentID = agentID
+        self.isText = isText
+        self.state = state
+        self.modality = modality
+        self.conversationID = conversationID
+        self.userID = userID
+        self.projectID = projectID
+        self.team = team
+        self.title = title
+        self.description = description
+        self.custom = custom
+        self.instructions = instructions
+        self.llm = llm
+        self.createdAt = createdAt
+        self.pinnedAt = pinnedAt
+    }
 }
 
 /// Somebody talking to an agent before they have signed up.
@@ -105,6 +134,13 @@ public struct Page<Item: Sendable>: Sendable {
     public let hasMore: Bool
     /// Pass as `cursor` for the next page. Nil on the last one.
     public let nextCursor: String?
+
+    /// A page of your own, such as one for a preview.
+    public init(items: [Item], hasMore: Bool = false, nextCursor: String? = nil) {
+        self.items = items
+        self.hasMore = hasMore
+        self.nextCursor = nextCursor
+    }
 }
 
 extension Page: Equatable where Item: Equatable {}
