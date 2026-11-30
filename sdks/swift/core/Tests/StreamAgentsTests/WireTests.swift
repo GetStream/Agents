@@ -351,8 +351,15 @@ import Testing
         #expect(session.projectID == "health")
     }
 
-    @Test func a403IsRecognisedAsAServerSideOnlyPath() {
-        #expect(AgentsError.http(HTTPFailure(status: 403, message: "server-side only")).isServerSideOnly)
+    @Test func onlyTheServerSideOnlyRefusalIsRecognisedAsOne() {
+        let refusal = #"{"error":{"type":"permission","code":"server_side_only","message":"this operation is server-side only"}}"#
+        #expect(AgentsError.http(HTTPFailure(status: 403, requestID: "", body: Data(refusal.utf8))).isServerSideOnly)
+        for code in ["account_suspended", "tier_limit_reached", "forbidden"] {
+            let other = #"{"error":{"type":"permission","code":"\#(code)","message":"refused"}}"#
+            #expect(
+                !AgentsError.http(HTTPFailure(status: 403, requestID: "", body: Data(other.utf8))).isServerSideOnly,
+                "a 403 \(code) is not a path only a backend may take")
+        }
         #expect(!AgentsError.http(HTTPFailure(status: 404, message: "no such session")).isServerSideOnly)
     }
 }
