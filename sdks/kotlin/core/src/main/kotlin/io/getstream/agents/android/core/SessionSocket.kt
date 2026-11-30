@@ -62,16 +62,13 @@ internal class SessionSocket(
             throw AgentsException.Configuration("a session socket is opened once")
         }
         val ws = try {
-            val headers = backend.headers()
-            val url = backend.socketUrl("v1", "agents", "sessions", sessionId, "events", query = query)
             try {
-                backend.http.webSocketSession(url) {
-                    headers.forEach { (name, value) -> header(name, value) }
-                }
-            } catch (e: HandshakeRefused) {
-                throw e.failure
-            } catch (e: IOException) {
-                throw AgentsException.Transport(e)
+                connect()
+            } catch (e: AgentsException.Http) {
+                // Refused for its token, the likeliest reason being that it expired: dialled once
+                // more with a fresh one, as a request is. A second refusal is not the token's age.
+                if (e.status != 401 || !backend.expireToken()) throw e
+                connect()
             }
         } catch (e: Throwable) {
             // Nothing was opened, so it can be opened again, unless it was closed meanwhile.
@@ -105,6 +102,21 @@ internal class SessionSocket(
             if (phase.get() != Phase.Closed && reason != null && reason.code !in normalCloses) {
                 throw AgentsException.SocketClosed(reason.code.toInt(), reason.message)
             }
+        }
+    }
+
+    /** Dials the socket with the headers held now, and what the router said if it refuses. */
+    private suspend fun connect(): DefaultClientWebSocketSession {
+        val headers = backend.headers()
+        val url = backend.socketUrl("v1", "agents", "sessions", sessionId, "events", query = query)
+        return try {
+            backend.http.webSocketSession(url) {
+                headers.forEach { (name, value) -> header(name, value) }
+            }
+        } catch (e: HandshakeRefused) {
+            throw e.failure
+        } catch (e: IOException) {
+            throw AgentsException.Transport(e)
         }
     }
 

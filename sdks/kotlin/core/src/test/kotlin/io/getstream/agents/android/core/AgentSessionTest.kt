@@ -6,6 +6,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -1251,6 +1252,39 @@ class AgentSessionTest {
         assertEquals(401, refused.status)
         assertEquals("unauthenticated", refused.code)
         assertEquals("token expired", refused.reason)
+    }
+
+    @Test
+    fun `a socket refused for an expired token opens once more with a fresh one`() = runBlocking {
+        val asked = AtomicInteger()
+        val signedIn = StreamAgents(url = router.url, apiKey = "key")
+        signedIn.setUser(User("john")) { "token-${asked.incrementAndGet()}" }
+        router.refuseHandshake = Reply(401, envelope("authentication", "unauthenticated", "token expired"))
+        router.refuseOnce = true
+
+        val chat = signedIn.chat()
+
+        assertTrue(chat.isConnected.value)
+        assertEquals(
+            listOf("Bearer token-1", "Bearer token-2"),
+            router.handshakes.map { it.header("Authorization") },
+        )
+        chat.close()
+        signedIn.close()
+    }
+
+    @Test
+    fun `a socket refused twice for its token says so rather than asking again`() = runBlocking {
+        val asked = AtomicInteger()
+        val signedIn = StreamAgents(url = router.url, apiKey = "key")
+        signedIn.setUser(User("john")) { "token-${asked.incrementAndGet()}" }
+        router.refuseHandshake = Reply(401, envelope("authentication", "unauthenticated", "token expired"))
+
+        val refused = assertFailsWith<AgentsException.Http> { signedIn.agent("docs").sessions.create() }
+
+        assertEquals(401, refused.status)
+        assertEquals(2, router.handshakes.size)
+        signedIn.close()
     }
 
     @Test
