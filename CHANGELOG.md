@@ -727,6 +727,7 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 - Kotlin SDK: `StreamAgents.attach` takes `start` (default `true`). Source compatible, but code compiled against the old signature must be recompiled (#2776).
 
 - Swift SDK: `AgentEvent.Kind` is a `RawRepresentable` struct, not an enum, and names every frame the router writes (`said`, `speaking`, `blocked` and nine more). `AgentEvent.kind` is never nil, `Kind.allCases` is gone, and a `switch` over it needs a `default` (#2787).
+- Swift SDK: a tool call's state is kept in one place, `Turn.steps`: `TurnStep.toolCall` carries the router's `ToolCallState` (folded from `tool_call.*`) in place of `TurnStep.ToolCall`, which is gone, and `AgentSession.toolCalls` and `toolCalls(forTurn:)` are gone; read a turn's calls from its steps. A router from before 2026-11-18, which sends no `tool_call.*` frames, shows no tool steps (#2800).
 
 ### `CustomConnectorRequest`'s endpoint is optional in the Go, Rust, PHP and Python SDKs
 

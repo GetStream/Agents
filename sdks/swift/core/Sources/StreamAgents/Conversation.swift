@@ -32,8 +32,9 @@ public struct Turn: Sendable, Hashable, Identifiable {
 public enum TurnStep: Sendable, Hashable, Identifiable {
     /// A round of the model's thinking, which is read, never spoken.
     case reasoning(Reasoning)
-    /// A call of a tool: what was called and how it went, not what it was given or gave.
-    case toolCall(ToolCall)
+    /// A call of a tool, as the router last reported it: what was called, whether it runs,
+    /// waits for a person or how it ended, not what it was given or gave.
+    case toolCall(ToolCallState)
 
     public var id: String {
         switch self {
@@ -54,27 +55,6 @@ public enum TurnStep: Sendable, Hashable, Identifiable {
         public let at: Date
         /// How long the model thought, once it is done.
         public var duration: TimeInterval?
-    }
-
-    public struct ToolCall: Sendable, Hashable {
-        /// The call's id, which `AgentSession.decide` answers it by while it waits in `approvals`.
-        public let id: String
-        /// The tool.
-        public let name: String
-        public var status: Status
-        /// What whoever runs it last said about how it is going (`tool_update`), or the empty
-        /// string.
-        public var summary: String
-        /// When it began.
-        public let at: Date
-        /// How long it ran, once it is no longer running.
-        public var duration: TimeInterval?
-
-        public enum Status: String, Sendable {
-            case running
-            case completed
-            case failed
-        }
     }
 }
 
@@ -198,28 +178,12 @@ public struct Conversation: Sendable, Hashable {
             let began = resumedAt[event.turnID] ?? now
             amend(event.turnID, startingAt: now) { $0.think(event.text, began: began) }
 
-        case .toolStarted:
-            let call = TurnStep.ToolCall(
-                id: event.string("tool_call_id"), name: event.string("tool"), status: .running,
-                summary: "", at: now)
-            amend(event.turnID, startingAt: now) {
-                $0.settle(at: now)
-                $0.call(call)
-            }
-
-        case .toolUpdated:
-            // Words to say as written are a line of the reply, not how the call is going.
-            guard event["verbatim"].boolValue != true, !event.text.isEmpty else { return }
-            amend(event.turnID) { $0.changeCall(event.string("id")) { $0.summary = event.text } }
-
-        case .toolRan:
-            let status: TurnStep.ToolCall.Status = event.errorText.isEmpty ? .completed : .failed
-            amend(event.turnID) {
-                $0.changeCall(event.string("tool_call_id")) { call in
-                    call.status = status
-                    call.duration = now.timeIntervalSince(call.at)
-                }
-            }
+        case .toolCallStarted, .toolCallProgress, .toolCallFinished:
+            // Each carries the call's whole state, so the latest is the step. The router still
+            // sends `tool_started`, `tool_updated` and `tool_ran` beside them, which are left
+            // alone so that no call is shown twice.
+            guard let call = event.toolCallState else { return }
+            amend(call.turnID, startingAt: now) { $0.track(call, at: now) }
 
         case .uiDelta:
             let delta = event.string("delta")
@@ -404,21 +368,15 @@ extension Turn {
         steps[steps.count - 1] = .reasoning(round)
     }
 
-    /// Begins `call`, unless the turn already shows it. A round of thinking's id is ours, so a
-    /// call may share it.
-    fileprivate mutating func call(_ call: TurnStep.ToolCall) {
-        guard !steps.contains(where: { if case .toolCall(let shown) = $0 { shown.id == call.id } else { false } })
-        else { return }
-        steps.append(.toolCall(call))
-    }
-
-    /// Changes the running call `id`, if the turn has one.
-    fileprivate mutating func changeCall(_ id: String, _ change: (inout TurnStep.ToolCall) -> Void) {
-        for (index, step) in steps.enumerated() {
-            guard case .toolCall(var call) = step, call.id == id, call.status == .running else { continue }
-            change(&call)
-            steps[index] = .toolCall(call)
-            return
+    /// Shows `call` as it now is: in place of the step it had, or as a new step after the
+    /// thinking it ends. A round of thinking's id is ours, so a call may share it.
+    fileprivate mutating func track(_ call: ToolCallState, at now: Date) {
+        let shown = steps.firstIndex { if case .toolCall(let earlier) = $0 { earlier.id == call.id } else { false } }
+        if let shown {
+            steps[shown] = .toolCall(call)
+        } else {
+            settle(at: now)
+            steps.append(.toolCall(call))
         }
     }
 }

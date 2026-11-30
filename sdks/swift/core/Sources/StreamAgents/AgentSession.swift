@@ -30,23 +30,11 @@ public final class AgentSession: ObservableObject {
     /// first. A conversation kept in Stream Chat also shows each on its reply's step.
     @Published public private(set) var approvals: [ToolApprovalRequest] = []
 
-    /// Every tool call of the session by its id, as it was last reported: running, waiting for
-    /// a person's approval, or how it ended, whichever process runs it. Finished calls stay.
-    @Published public private(set) var toolCalls: [String: ToolCallState] = [:]
-
     /// What the router holds this session by, which is what addresses it and its socket.
     public var id: String { session.id }
 
     public var turns: [Turn] { conversation.turns }
     public var state: Conversation.State { conversation.state }
-
-    /// The calls one agent turn made, in the order they started: the ones to show under that
-    /// turn's message. A view reading it redraws as they change, as with `toolCalls`.
-    public func toolCalls(forTurn turnID: String) -> [ToolCallState] {
-        toolCalls.values
-            .filter { $0.turnID == turnID }
-            .sorted { ($0.startedAt ?? .distantPast, $0.id) < ($1.startedAt ?? .distantPast, $1.id) }
-    }
 
     /// This session's turns as the router wrote them down: asking, reading back, rewinding.
     ///
@@ -628,9 +616,6 @@ public final class AgentSession: ObservableObject {
 
     private func apply(_ event: AgentEvent) {
         conversation.apply(event)
-        if let state = event.toolCallState {
-            toolCalls[state.id] = state
-        }
         for handler in handlers.withLock({ $0.values.filter { $0.kind == event.kind }.map(\.handle) }) {
             handler(event)
         }

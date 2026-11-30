@@ -369,9 +369,15 @@ private func event(_ json: String) throws -> AgentEvent {
         conversation.apply(
             try event(#"{"type":"reasoning_delta","turn_id":"t1","text":"The user wants "}"#), at: at(1))
         conversation.apply(try event(#"{"type":"reasoning_delta","turn_id":"t1","text":"Lisbon."}"#), at: at(2))
+        // The router sends each call's tool_started, tool_updated and tool_ran beside its
+        // tool_call.* state, as here; only the state is a step, so nothing shows twice.
         conversation.apply(
             try event(
                 #"{"type":"tool_started","tool_call_id":"call_1","tool":"search","turn_id":"t1","started_at":"2026-11-19T10:00:03Z"}"#
+            ), at: at(3))
+        conversation.apply(
+            try event(
+                #"{"type":"tool_call.started","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0,"display_title":"Searching the web"}"#
             ), at: at(3))
         conversation.apply(
             try event(
@@ -379,7 +385,7 @@ private func event(_ json: String) throws -> AgentEvent {
             ), at: at(4))
         conversation.apply(
             try event(
-                #"{"type":"tool_updated","id":"call_1","turn_id":"t1","tool":"search","text":"One moment.","verbatim":true}"#
+                #"{"type":"tool_call.progress","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":1000,"display_title":"Searching the web","progress":"Reading 3 pages"}"#
             ), at: at(4))
         conversation.apply(
             try event(
@@ -387,11 +393,23 @@ private func event(_ json: String) throws -> AgentEvent {
             ), at: at(5))
         conversation.apply(
             try event(
+                #"{"type":"tool_call.started","tool_call_id":"call_2","tool":"get_weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:05Z","duration_ms":0}"#
+            ), at: at(5))
+        conversation.apply(
+            try event(
                 #"{"type":"tool_ran","tool_call_id":"call_1","turn_id":"t1","tool":"search","arguments":"{}","result":"…","files":null,"error":""}"#
             ), at: at(6))
         conversation.apply(
             try event(
+                #"{"type":"tool_call.finished","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":3000,"display_title":"Searching the web","progress":"Reading 3 pages"}"#
+            ), at: at(6))
+        conversation.apply(
+            try event(
                 #"{"type":"tool_ran","tool_call_id":"call_2","turn_id":"t1","tool":"get_weather","arguments":"{}","result":"","files":null,"error":"no forecast"}"#
+            ), at: at(7))
+        conversation.apply(
+            try event(
+                #"{"type":"tool_call.finished","tool_call_id":"call_2","tool":"get_weather","turn_id":"t1","status":"failed","started_at":"2026-11-19T10:00:05Z","duration_ms":2000,"error":"no forecast"}"#
             ), at: at(7))
         conversation.apply(
             try event(
@@ -411,12 +429,14 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(round.id == "r1")
         #expect(round.text == "The user wants Lisbon.")
         #expect(round.isStreaming == false)
-        #expect(search.name == "search")
-        #expect(search.status == .completed)
-        #expect(search.summary == "Reading 3 pages")
-        #expect(search.duration == 3)
+        #expect(search.tool == "search")
+        #expect(search.status == .success)
+        #expect(search.title == "Searching the web", "a finished call shows what it did, not its last progress")
+        #expect(search.progress == "Reading 3 pages")
+        #expect(search.durationMS == 3000)
         #expect(weather.status == .failed)
-        #expect(weather.duration == 2)
+        #expect(weather.error == "no forecast")
+        #expect(weather.durationMS == 2000)
 
         // The tools' results are taken up in a turn of their own.
         conversation.apply(try event(#"{"type":"responding","turn_id":"t2","prompt":""}"#), at: at(8))
@@ -522,12 +542,12 @@ private func event(_ json: String) throws -> AgentEvent {
         for _ in 0..<2 {
             conversation.apply(
                 try event(
-                    #"{"type":"tool_started","tool_call_id":"r1","tool":"get_weather","turn_id":"t1","started_at":"2026-11-19T10:00:03Z"}"#
+                    #"{"type":"tool_call.started","tool_call_id":"r1","tool":"get_weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0}"#
                 ))
         }
         conversation.apply(
             try event(
-                #"{"type":"tool_ran","tool_call_id":"r1","turn_id":"t1","tool":"get_weather","arguments":"{}","result":"Sunny","files":null,"error":""}"#
+                #"{"type":"tool_call.finished","tool_call_id":"r1","tool":"get_weather","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":400}"#
             ))
 
         let steps = try #require(conversation.turns.first).steps
@@ -537,6 +557,6 @@ private func event(_ json: String) throws -> AgentEvent {
         }
         #expect(round.id == "r1")
         #expect(call.id == "r1")
-        #expect(call.status == .completed)
+        #expect(call.status == .success)
     }
 }

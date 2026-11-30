@@ -29,7 +29,15 @@ private func searched() throws -> Conversation {
         ), at: at(3))
     conversation.apply(
         try event(
+            #"{"type":"tool_call.started","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0,"display_title":"Searching the web"}"#
+        ), at: at(3))
+    conversation.apply(
+        try event(
             #"{"type":"tool_ran","tool_call_id":"call_1","turn_id":"t1","tool":"search","arguments":"{}","result":"10:00-18:30","files":null,"error":""}"#
+        ), at: at(3.5))
+    conversation.apply(
+        try event(
+            #"{"type":"tool_call.finished","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":500,"display_title":"Searching the web"}"#
         ), at: at(3.5))
     conversation.apply(
         try event(#"{"pending_work":true,"type":"responded","turn_id":"t1","text":"","time_to_first_token_ms":0}"#),
@@ -62,6 +70,7 @@ private func searched() throws -> Conversation {
         #expect(thinking == ["r1", "call_1", "r2"])
         #expect(try fields(reply.steps[0])["duration_ms"] == .number(3000))
         #expect(try fields(reply.steps[1])["status"] == .string("completed"))
+        #expect(try fields(reply.steps[1])["display_title"] == .string("Searching the web"))
         #expect(try fields(reply.steps[1])["duration_ms"] == .number(500))
         #expect(reply.reasoning == ["r1": "Look up its hours.", "r2": "Sundays are open."])
     }
@@ -88,7 +97,7 @@ private func searched() throws -> Conversation {
         conversation.apply(try event(#"{"type":"responding","turn_id":"t1","prompt":"Remind me to call Bob at 5."}"#))
         conversation.apply(
             try event(
-                #"{"type":"tool_started","tool_call_id":"call_9","tool":"add_reminder","turn_id":"t1","started_at":"2026-11-19T10:00:03Z"}"#
+                #"{"type":"tool_call.started","tool_call_id":"call_9","tool":"add_reminder","turn_id":"t1","status":"waiting","started_at":"2026-11-19T10:00:03Z","duration_ms":0}"#
             ))
         let tool = AgentTool(
             name: "add_reminder", description: "Adds a reminder.",

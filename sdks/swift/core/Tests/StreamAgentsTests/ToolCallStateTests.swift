@@ -24,7 +24,14 @@ import Testing
     var cancellable: AnyCancellable?
   }
 
-  @Test func theSessionKeepsEachCallsLastStateAndAHandlerHearsItsKindUntilCancelled() async throws {
+  /// The calls an agent turn shows as its steps, in the order they began.
+  private static func calls(in session: AgentSession, turn: String) -> [ToolCallState] {
+    session.turns.first { $0.id == turn && $0.speaker.isAgent }?.steps.compactMap {
+      if case .toolCall(let call) = $0 { call } else { nil }
+    } ?? []
+  }
+
+  @Test func eachTurnShowsItsCallsLastStateAndAHandlerHearsItsKindUntilCancelled() async throws {
     let server = try FrameServer(frames: [
       Self.state("tool_call.started", "in_progress"),
       Self.state("tool_call.progress", "in_progress", #","progress":"Searching for flights""#),
@@ -50,11 +57,11 @@ import Testing
     defer { Task { await session.close() } }
 
     let deadline = ContinuousClock.now + .seconds(30)
-    while session.toolCalls["call-1"]?.status.isFinished != true, ContinuousClock.now < deadline {
+    while Self.calls(in: session, turn: "t1").first?.status.isFinished != true, ContinuousClock.now < deadline {
       try await Task.sleep(for: .milliseconds(10))
     }
 
-    let call = try #require(session.toolCalls["call-1"])
+    let call = try #require(Self.calls(in: session, turn: "t1").first)
     #expect(call.status == .failed)
     #expect(call.error == "the airline is down")
     #expect(call.progress == "", "the finished frame carries the whole state")
@@ -62,10 +69,10 @@ import Testing
     #expect(call.displayTitle == "Searching flights")
     #expect(call.turnID == "t1")
     #expect(call.custom == ["cheapest": .number(129)])
-    #expect(session.toolCalls["call-3"]?.custom == [:])
-    #expect(session.toolCalls(forTurn: "t1").map(\.title) == ["Searching flights"])
-    #expect(session.toolCalls(forTurn: "t2").map(\.title) == ["list_issues", "Reading 12 issues"])
-    #expect(session.toolCalls(forTurn: "t3").isEmpty)
+    #expect(Self.calls(in: session, turn: "t2").last?.custom == [:])
+    #expect(Self.calls(in: session, turn: "t1").map(\.title) == ["Searching flights"])
+    #expect(Self.calls(in: session, turn: "t2").map(\.title) == ["list_issues", "Reading 12 issues"])
+    #expect(Self.calls(in: session, turn: "t3").isEmpty)
     #expect(heard.progress == ["Searching for flights"])
     #expect(heard.finished == 1)
     #expect(later == ["t2"], "a kind this SDK has no constant for is heard too")
