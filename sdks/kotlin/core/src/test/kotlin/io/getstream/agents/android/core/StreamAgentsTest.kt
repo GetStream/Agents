@@ -401,11 +401,11 @@ class VisionAgentsTest {
     fun `a filter serialises to the wire's own keys`() {
         val filter = SessionFilter.And(
             SessionFilter.Or(SessionFilter.ProjectId("a"), SessionFilter.ProjectIdIn(listOf("b", "c"))),
-            SessionFilter.Text("billing"),
+            SessionFilter.Agent("billing"),
         )
 
         assertEquals(
-            """{"${'$'}and":[{"${'$'}or":[{"project_id":{"${'$'}eq":"a"}},{"project_id":{"${'$'}in":["b","c"]}}]},{"text":{"${'$'}q":"billing"}}]}""",
+            """{"${'$'}and":[{"${'$'}or":[{"project_id":{"${'$'}eq":"a"}},{"project_id":{"${'$'}in":["b","c"]}}]},{"agent":{"${'$'}eq":"billing"}}]}""",
             filter.toJson().toString(),
         )
     }
@@ -419,7 +419,6 @@ class VisionAgentsTest {
         sessions.query(sort = listOf(SessionSort(SessionSortField.LastMessageAt, direction = 1)))
         sessions.query(sort = listOf(SessionSort(SessionSortField.Pinned)))
         sessions.query(sort = listOf(SessionSort(SessionSortField.Pinned), SessionSort(SessionSortField.LastMessageAt, 1)))
-        sessions.query(filter = SessionFilter.Text("pricing"), sort = listOf(SessionSort(SessionSortField.Relevance)))
 
         assertEquals(
             listOf(
@@ -427,7 +426,6 @@ class VisionAgentsTest {
                 """{"filter":{},"sort":[{"field":"last_message_at","direction":1}]}""",
                 """{"filter":{},"sort":[{"field":"pinned","direction":-1}]}""",
                 """{"filter":{},"sort":[{"field":"pinned","direction":-1},{"field":"last_message_at","direction":1}]}""",
-                """{"filter":{"text":{"${'$'}q":"pricing"}},"sort":[{"field":"relevance","direction":-1}]}""",
             ),
             router.requests.map { it.body },
         )
@@ -485,17 +483,6 @@ class VisionAgentsTest {
                 """"agent":{"${'$'}eq":"docs"},"text":{"${'$'}q":"billing"}},"limit":10}""",
             paged,
         )
-    }
-
-    @Test
-    fun `a search refuses a filter that already holds words`() = runTest {
-        assertFailsWith<AgentsException.Configuration> {
-            agents.sessions.search("billing", filter = SessionFilter.Text("pricing"))
-        }
-        assertFailsWith<AgentsException.Configuration> {
-            agents.sessions.search("billing", filter = SessionFilter.And(SessionFilter.ProjectId("a"), SessionFilter.Text("pricing")))
-        }
-        assertTrue(router.requests.isEmpty())
     }
 
     @Test

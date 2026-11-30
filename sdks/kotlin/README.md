@@ -274,7 +274,7 @@ val found = sessions.search("billing", filter = SessionFilter.ProjectIdIn(listOf
 ```
 
 A filter is one of `SessionFilter.ProjectId(eq)`, `SessionFilter.ProjectIdIn(values)` (1 to 50
-projects), `SessionFilter.Agent(eq)`, `SessionFilter.Text(q)`, or `SessionFilter.And(...)` and
+projects), `SessionFilter.Agent(eq)`, or `SessionFilter.And(...)` and
 `SessionFilter.Or(...)` over 1 to 10 of them, nested up to 3 deep. `toJson()` is what goes on
 the wire: `{"$or": [{"project_id": {"$eq": "health"}}, {"project_id": {"$eq": "billing"}}]}`.
 From `agents.agent("docs").sessions` the list is always narrowed to that agent. Only ever the
@@ -283,12 +283,11 @@ signed-in user's own conversations come back.
 A sort is a list of `SessionSort(field, direction)`, `direction` being -1 for descending (the
 default) or 1 for ascending. Leaving it out is the most recent message first. The orders the
 router takes are `LastMessageAt` either way, `Pinned` alone or followed by `LastMessageAt`, and
-`Relevance`, which only sorts a filter holding a `Text`. A cursor is only good with the sort it
+`Relevance`, which only sorts a text search and so is `search`'s own order. A cursor is only good with the sort it
 came from.
 
 `search` finds conversations by title, description, project and agent name, best match first.
-It takes the same `filter`, `limit` and `cursor` and no sort, and refuses a filter that already
-holds a `Text`.
+It takes the same `filter`, `limit` and `cursor` and no sort.
 
 `update` renames a conversation or relabels it, `chat.update(title = "Billing")` on an open one
 and `sessions.update(id, title = "Billing")` on one that ended. A device may change `title`,
