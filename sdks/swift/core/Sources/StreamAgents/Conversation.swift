@@ -257,6 +257,12 @@ public struct Conversation: Sendable, Hashable {
             }
             state = resting
 
+        case .said:
+            // A line the agent says as written, such as a call's greeting, which a voice reports
+            // in place of `responded`. It is the whole turn, and done: nothing more is written.
+            write(event.text, to: event.turnID, at: now) { $0 = event.text }
+            amend(event.turnID) { $0.isDone = true }
+
         case .delegated:
             delegated.append(Delegation(task: event.string("task_id"), skill: event.string("skill")))
             state = .working(delegated.map(\.skill))

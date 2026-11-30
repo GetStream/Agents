@@ -50,6 +50,24 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.turns.map(\.text) == ["Sure."])
     }
 
+    /// On a call a line the agent says as written, its greeting above all, comes as `said` in
+    /// place of `responded`, and is the agent's turn like any reply.
+    @Test func aLineTheAgentSaysAsWrittenIsItsTurn() throws {
+        var conversation = Conversation()
+
+        conversation.apply(
+            try event(#"{"type":"said","turn_id":"t0","text":"Hi, this is the travel desk. Where to?","purpose":"greeting"}"#))
+        conversation.apply(
+            try event(#"{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"Lisbon"}"#))
+        conversation.apply(try event(#"{"type":"said","turn_id":"t1","text":"One moment."}"#))
+        conversation.apply(try event(#"{"type":"said","turn_id":"t1","text":"One moment."}"#))
+
+        #expect(conversation.turns.map(\.text) == ["Hi, this is the travel desk. Where to?", "Lisbon", "One moment."])
+        #expect(conversation.turns.map(\.speaker.isAgent) == [true, false, true])
+        #expect(conversation.turns.map(\.id).first == "t0")
+        #expect(conversation.turns.filter(\.speaker.isAgent).map(\.isDone) == [true, true])
+    }
+
     @Test func whatWasHeardOnACallBecomesAParticipantTurn() throws {
         var conversation = Conversation()
 
