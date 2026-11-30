@@ -1315,6 +1315,27 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a socket closed while its handshake is refused for its token is not dialled again`() = runBlocking {
+        val asked = AtomicInteger()
+        val signedIn = StreamAgents(url = router.url, apiKey = "key")
+        signedIn.setUser(User("john")) { "token-${asked.incrementAndGet()}" }
+        val chat = AgentSession(signedIn.backend, signedIn.sessions.get("s1"), emptyList())
+        val upgrade = CompletableDeferred<Unit>()
+        router.holdHandshake = upgrade
+        router.refuseHandshake = Reply(401, envelope("authentication", "unauthenticated", "token expired"))
+        val starting = async { runCatching { chat.start() } }
+        until { router.handshakes.isNotEmpty() }
+
+        chat.close()
+        upgrade.complete(Unit)
+        starting.await()
+
+        assertEquals(1, router.handshakes.size, "a closed socket is not dialled again")
+        assertEquals(1, asked.get(), "nor is the token provider asked again for it")
+        signedIn.close()
+    }
+
+    @Test
     fun `a session whose socket was refused can be started again`() = runBlocking {
         val chat = AgentSession(agents.backend, agents.sessions.get("s1"), emptyList())
         router.refuseHandshake = Reply(503, envelope("unavailable", "unavailable", "draining"))
