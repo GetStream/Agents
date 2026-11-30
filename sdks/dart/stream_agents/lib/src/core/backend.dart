@@ -449,11 +449,14 @@ final class Backend {
     final answer = secret == null ? await mint() : await guests.renewing(secret, mint);
     final minted = guestOf(answer);
     if (store != null) {
+      // A renewal for a refused token is for whoever the store held when it began, so it writes
+      // nothing once they were signed out, even when it found the store already empty.
+      if ((secret != null || refused != null) && guests.generationOf(store) != generation) {
+        throw StateError('the guest was signed out while their token was renewed');
+      }
       if (secret == null) {
         // Somebody new: a renewal of whoever the store held, still running, writes nothing back.
         guests.replaced(store);
-      } else if (guests.generationOf(store) != generation) {
-        throw StateError('guest ${held!.guest.id} was signed out while their token was renewed');
       }
       await writeGuest(store, minted, refreshSecret: answer.refreshSecret);
       guests.remember(store, minted.id);

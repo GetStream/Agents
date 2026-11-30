@@ -2033,6 +2033,60 @@ void main() {
       });
     });
 
+    group('a token refused while forgetGuest clears the store', () {
+      final later = DateTime.utc(2999).toIso8601String();
+      late Completer<void> renewal;
+      late StreamAgents keyed;
+
+      setUp(() {
+        renewal = Completer<void>();
+        router
+          ..answer(
+            'POST /v1/agents/guests',
+            Answer(201, {...guest('guest-1', token: 'new'), 'refresh_secret': 's2'}),
+          )
+          ..answerInTurn('GET /v1/agents/sessions/s1', [
+            Answer(401, errorJson('authentication', 'unauthenticated', 'the token has expired')),
+          ])
+          ..answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
+        keyed = StreamAgents(url: router.url, apiKey: 'key');
+        addTearDown(keyed.close);
+      });
+
+      /// Refuses a request while [store] is being cleared, lets the clear finish, then lets
+      /// the router answer the renewal the refusal started.
+      Future<void> refuseWhileClearing(_SlowClearStore store) async {
+        await store.write(
+          '{"id":"guest-1","token":"old","refresh_secret":"s1","expires_at":"$later"}',
+        );
+        keyed.setGuest(await keyed.guestUser(store: store));
+        router.hold('POST /v1/agents/guests', renewal.future);
+        final signedOut = keyed.forgetGuest(store);
+        final request = keyed.sessions.get('s1').then<Object?>((s) => s, onError: (Object e) => e);
+        await until(() => router.arrived.any((r) => r.path == '/v1/agents/guests'));
+        store.cleared.complete();
+        await signedOut;
+        renewal.complete();
+        await request;
+      }
+
+      test('a renewal that read the guest before the clear landed is not written back', () async {
+        final store = _SlowClearStore(emptiesFirst: false);
+
+        await refuseWhileClearing(store);
+
+        expect(await store.read(), isNull);
+      });
+
+      test('a renewal that found the store already empty writes no new guest', () async {
+        final store = _SlowClearStore(emptiesFirst: true);
+
+        await refuseWhileClearing(store);
+
+        expect(await store.read(), isNull);
+      });
+    });
+
     test('after signing out a device with the app key asks for a guest anonymously', () async {
       router.answer('POST /v1/agents/guests', Answer(201, guest('guest-2')));
       final keyed = StreamAgents(url: router.url, apiKey: 'key')
@@ -2373,4 +2427,28 @@ final class _UnclearableStore implements GuestStore {
 
   @override
   Future<void> clear() async => throw StateError('the disk is full');
+}
+
+/// A store whose [clear] finishes only once [cleared] completes, emptying it first or last.
+final class _SlowClearStore implements GuestStore {
+  _SlowClearStore({required this.emptiesFirst});
+
+  final bool emptiesFirst;
+  final cleared = Completer<void>();
+  String? _value;
+
+  @override
+  Future<String?> read() async => _value;
+
+  @override
+  Future<void> write(String value) async => _value = value;
+
+  @override
+  Future<void> clear() async {
+    if (emptiesFirst) {
+      _value = null;
+    }
+    await cleared.future;
+    _value = null;
+  }
 }
