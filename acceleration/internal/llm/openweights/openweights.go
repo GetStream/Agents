@@ -137,14 +137,17 @@ func FamilyOf(model string) Family {
 }
 
 // Efforts are the rungs a family answers to, and are empty for a model with no switch. A
-// family with a switch but no ladder takes any of them as "think": a caller can ask a model
-// to reason without knowing which kind of switch it has, and only DeepSeek Pro is sent the
-// rung itself.
+// family with a switch but no ladder thinks in full or not at all, so it takes only high:
+// a lower rung would be a promise of a cheaper answer it cannot keep.
 func Efforts(model string) []string {
-	if !Thinks(model) {
+	switch FamilyOf(model) {
+	case FamilyNone:
 		return nil
+	case FamilyDeepSeekPro:
+		return []string{"low", "medium", "high"}
+	default:
+		return []string{"high"}
 	}
-	return []string{"low", "medium", "high"}
 }
 
 // Thinks reports whether a family has a switch at all. A model that does not is left
