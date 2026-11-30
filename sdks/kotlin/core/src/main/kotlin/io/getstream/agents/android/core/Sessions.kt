@@ -10,6 +10,7 @@ import io.getstream.agents.android.core.generated.SessionQuery as QuerySchema
 import io.getstream.agents.android.core.generated.TextMatch
 import io.getstream.agents.android.core.generated.UpdateSessionRequest
 import io.ktor.http.HttpMethod
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -73,15 +74,16 @@ public class Sessions internal constructor(
             // The session is live in the router even though nothing here can watch it, so it is
             // stopped rather than left holding a call nobody is listening to, whatever the
             // failure was. That includes a caller cancelled while the socket opened, such as a
-            // screen that went away, so the stop is sent whether or not the caller is still
-            // waiting.
-            withContext(NonCancellable) {
+            // screen that went away: the stop is sent in the background then, since a caller that
+            // went away is not to be held up by it, which offline takes every timeout there is.
+            val stop: suspend () -> Unit = {
                 try {
                     close(created.schema.id)
                 } catch (_: AgentsException) {
                     // What the caller needs to hear is why it could not be watched.
                 }
             }
+            if (e is CancellationException) backend.background(stop) else withContext(NonCancellable) { stop() }
             throw e
         }
         return session

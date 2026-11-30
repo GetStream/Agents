@@ -1547,10 +1547,28 @@ class AgentSessionTest {
 
         opening.cancelAndJoin()
 
+        // Sent in the background, since the caller went away.
+        until { router.requests.size >= 2 }
         assertEquals(
             listOf("POST /v1/agents/sessions", "POST /v1/agents/sessions/s1/stop"),
             router.requests.map { "${it.method} ${it.path}" },
         )
+    }
+
+    @Test
+    fun `a screen cancelled while its session opens is not held up by a slow stop`() = runBlocking {
+        router.holdHandshake = CompletableDeferred()
+        router.answer = {
+            if (it.path.endsWith("/stop")) Thread.sleep(3_000)
+            Reply(201, SESSION)
+        }
+        val opening = launch { agents.voice() }
+        until { router.handshakes.isNotEmpty() }
+
+        val waited = kotlin.time.measureTime { opening.cancelAndJoin() }
+
+        assertTrue(waited < 1.seconds, "the cancelled caller waited $waited for the stop")
+        until { router.requests.any { it.path == "/v1/agents/sessions/s1/stop" } }
     }
 
     @Test

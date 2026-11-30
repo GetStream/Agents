@@ -500,6 +500,11 @@ public class Backend(
             protocol = if (protocol == URLProtocol.HTTPS) URLProtocol.WSS else URLProtocol.WS
         }.buildString()
 
+    /** Runs [block] outside any caller, for what must be done whether or not anybody waits for it. */
+    internal fun background(block: suspend () -> Unit) {
+        opening.launch { block() }
+    }
+
     override fun close() {
         opening.cancel()
         http.close()
