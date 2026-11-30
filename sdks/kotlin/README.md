@@ -350,7 +350,7 @@ so a schedule's `at` is a local time in the task's zone.
 ### Guests, and who this device is
 
 ```kotlin
-val guest = agents.guestUser(GuestOptions(name = "Ada"), FileGuestStore(File(filesDir, "guest.json")))
+val guest = agents.guestUser(GuestOptions(name = "Ada"), FileGuestStore(File(noBackupFilesDir, "guest.json")))
 agents.setUser(guest)
 ```
 
