@@ -58,7 +58,10 @@ public class StreamAgents(public val backend: Backend) : AutoCloseable {
             backend.onToolError = value
         }
 
-    /** Says who this device is acting for, and how to prove it. See [Backend.setUser]. */
+    /**
+     * Says who this device is acting for, and how to prove it. See [Backend.setUser]: another
+     * user than the one set disconnects the Stream clients built for the last one.
+     */
     public fun setUser(user: User, token: TokenProvider): Unit = backend.setUser(user, token)
 
     public fun setUser(user: User, token: String): Unit = backend.setUser(user, token)
@@ -137,7 +140,10 @@ public class StreamAgents(public val backend: Backend) : AutoCloseable {
     public suspend fun guestUser(options: GuestOptions = GuestOptions(), store: GuestStore? = null): Guest =
         backend.guest(options, store)
 
-    /** Forgets the remembered guest without minting another, which is what signing out is. */
+    /**
+     * Forgets the remembered guest without minting another, which is what signing out is, and
+     * disconnects the Stream clients built for them, as [Backend.clearUser] does.
+     */
     public fun forgetGuest(store: GuestStore) {
         store.clear()
         backend.clearUser()

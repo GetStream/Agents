@@ -524,6 +524,19 @@ class VisionAgentsTest {
     }
 
     @Test
+    fun `an id that is a dot segment or empty is refused, since it would name another path`() = runTest {
+        router.answer = { Reply(200, sessionJson()) }
+
+        for (id in listOf(".", "..", "")) {
+            assertFailsWith<AgentsException.Configuration> { agents.sessions.get(id) }
+            assertFailsWith<AgentsException.Configuration> { agents.sessions.delete(id) }
+            assertFailsWith<AgentsException.Configuration> { agents.sessions.responses(id).rewind("r1") }
+            assertFailsWith<AgentsException.Configuration> { agents.scheduledTasks.pause(id) }
+        }
+        assertEquals(emptyList(), router.requests.map { "${it.method} ${it.path}" })
+    }
+
+    @Test
     fun `stopping, deleting, rewinding and forking are the requests the router takes`() = runTest {
         router.answer = { arrived ->
             when {

@@ -435,6 +435,47 @@ import os
         #expect(await events.next()?.string("id") == "c1")
     }
 
+    /// What is asked is shown at once, and taken back when the router refused it. A gateway's
+    /// 5xx, or a connection lost on the way back, may follow a turn that started, so there the
+    /// question stays for its answer.
+    @MainActor
+    @Test(arguments: [
+        (Self.refused, false),
+        (SessionServer.Answer.badGateway, true),
+        (SessionServer.Answer.dropped, true),
+    ])
+    func aQuestionTheRouterRefusedIsTakenBack(answer: SessionServer.Answer, kept: Bool) async throws {
+        let server = try SessionServer(answer: answer)
+        defer { server.listener.cancel() }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [],
+            watched: false)
+
+        await #expect(throws: (any Error).self) { _ = try await session.responses.create("Where is order 1042?") }
+
+        #expect(try await server.request().path == "/v1/agents/sessions/s1/responses")
+        #expect(session.conversation.turns.map(\.text) == (kept ? ["Where is order 1042?"] : []))
+    }
+
+    /// A question that never left the device, with nothing listening where the router should be
+    /// or no user to send it as, is taken back too.
+    @MainActor
+    @Test func aQuestionThatNeverLeftIsTakenBack() async throws {
+        let nobodyThere = Backend(url: URL(string: "http://127.0.0.1:1")!, customerID: "acme")
+        let nobodySignedIn = Backend(apiKey: "key", url: URL(string: "http://127.0.0.1:1")!)
+        for backend in [nobodyThere, nobodySignedIn] {
+            let session = AgentSession(backend: backend, session: Self.s1, tools: [], watched: false)
+
+            await #expect(throws: AgentsError.self) { _ = try await session.responses.create("Where is order 1042?") }
+
+            #expect(session.conversation.turns.isEmpty)
+        }
+    }
+
+    private static let refused = SessionServer.Answer(
+        status: 400, headers: ["Content-Type": "application/json"],
+        body: #"{"error":{"type":"invalid_request","code":"validation_failed","message":"text is too long"}}"#)
+
     /// Following a conversation somebody else holds fails as opening one does when its socket is
     /// refused, and leaves the session running for them.
     @MainActor
@@ -452,6 +493,31 @@ import os
         let next = try #require(try await requests.next())
         #expect(next.method == "GET", "the session is not stopped")
         #expect(next.path == "/v1/agents/sessions/s1")
+    }
+
+    /// A socket that dropped stops this device's tools still running, as detaching does: nothing
+    /// could send what they return.
+    @MainActor
+    @Test func aToolStillRunningWhenTheSocketDropsIsStopped() async throws {
+        let server = try RouterServer(upgrades: [.drop])
+        defer { server.listener.cancel() }
+        let stopped = OSAllocatedUnfairLock(initialState: false)
+        let lookup = AgentTool(name: "local_lookup", description: "Read local state") { _ in
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                stopped.withLock { $0 = true }
+                throw error
+            }
+            return "slept through it"
+        }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [lookup])
+
+        await session.start()
+        try await waitUntil { session.state == .ended }
+
+        try await waitUntil { stopped.withLock { $0 } }
     }
 
     /// Attaching without starting opens no socket, so a screen can read the conversation while
