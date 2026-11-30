@@ -223,6 +223,9 @@ export class Session {
   private readonly socket: Socket | undefined;
   /** The Stream Chat channel and the video call, each opened on first use. */
   private chatPeer: Promise<SessionChat> | undefined;
+  /** `client.peers.letGo` when the channel and the call were asked for. */
+  private chatLetGo = 0;
+  private videoLetGo = 0;
   /** The channel once it has opened, which a regenerate, an edit or an activation prunes. */
   private chatOpened: SessionChat | undefined;
   /** Stops following the channel's rewinds. */
@@ -736,7 +739,9 @@ export class Session {
    * of Stream Chat's composers calls, also interrupts the reply, as `interrupt()` does.
    */
   chat(): Promise<SessionChat> {
-    if (!this.chatPeer) {
+    // Signing out since disconnected the client it was opened on, so it is opened again.
+    if (!this.chatPeer || this.chatLetGo !== this.client.peers.letGo) {
+      this.chatLetGo = this.client.peers.letGo;
       const opening = this.openChat();
       this.chatPeer = opening;
       // A failure is not kept: the next call tries again, since what failed may have been the
@@ -759,7 +764,8 @@ export class Session {
    * asking for one says so.
    */
   video(): Promise<SessionVideo> {
-    if (!this.videoPeer) {
+    if (!this.videoPeer || this.videoLetGo !== this.client.peers.letGo) {
+      this.videoLetGo = this.client.peers.letGo;
       const opening = this.openVideo();
       this.videoPeer = opening;
       // Not kept when it fails, for the same reason as chat's, and so a failed join can be tried again.

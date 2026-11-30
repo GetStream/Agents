@@ -173,6 +173,21 @@ func (s *StoreSuite) TestRollupStopsAtTheBucketHoldingTheEndOfTheWindow() {
 	s.EqualValues(1000, buckets[0].AudioMsTotal)
 }
 
+func (s *StoreSuite) TestARollupOfLabelledRequestsWritesOnlyTheProviderBucket() {
+	labels := map[string]string{"project": "support", "environment": "prod"}
+	s.tagged("acme", s.base.Add(10*time.Minute), 1000, labels)
+	s.tagged("acme", s.base.Add(20*time.Minute), 2000, labels)
+
+	written, err := s.store.Buckets.Rollup(s.ctx, Hourly, s.base, s.base.Add(time.Hour))
+	s.Require().NoError(err)
+	s.EqualValues(1, written, "one provider bucket, none per label")
+	s.Len(s.rolledUp("stats_hourly", "acme"), 1)
+
+	labelled, err := s.store.shard.NewSelect().Table("stats_tags_hourly").Where("customer_id = ?", "acme").Count(s.ctx)
+	s.Require().NoError(err)
+	s.Zero(labelled)
+}
+
 func (s *StoreSuite) TestRollupOverPartOfABucketRecomputesAllOfIt() {
 	for _, window := range []struct {
 		name     string
@@ -198,12 +213,6 @@ func (s *StoreSuite) TestRollupOverPartOfABucketRecomputesAllOfIt() {
 			s.Require().Len(buckets, 1)
 			s.EqualValues(3000, buckets[0].AudioMsTotal, "the bucket keeps both requests")
 			s.EqualValues(2, buckets[0].RequestCount)
-
-			var tagged []TagBucket
-			s.Require().NoError(s.store.shard.NewSelect().Table("stats_tags_hourly").
-				Where("customer_id = ?", customer).Scan(s.ctx, &tagged))
-			s.Require().Len(tagged, 1)
-			s.EqualValues(3000, tagged[0].AudioMsTotal, "so does the label's")
 		})
 	}
 }
@@ -518,13 +527,13 @@ func (s *StoreSuite) TestBucketQueryBudgets() {
 		s.record("acme", s.base.Add(time.Duration(i)*time.Minute), 1000, 100, true)
 	}
 
-	// A router rolls up its own shard: one statement for the table and one for its labels'.
-	s.Equal(2, s.countQueries(func() {
+	// A router rolls up its own shard: one statement for the table.
+	s.Equal(1, s.countQueries(func() {
 		_, err := s.store.Buckets.Rollup(s.ctx, Hourly, s.base, s.base.Add(time.Hour))
 		s.Require().NoError(err)
 	}))
-	// A wider window is the same two a bucket at a time, so no statement covers all of it.
-	s.Equal(6, s.countQueries(func() {
+	// A wider window is the same one a bucket at a time, so no statement covers all of it.
+	s.Equal(3, s.countQueries(func() {
 		_, err := s.store.Buckets.Rollup(s.ctx, Hourly, s.base.Add(30*time.Minute), s.base.Add(3*time.Hour))
 		s.Require().NoError(err)
 	}))

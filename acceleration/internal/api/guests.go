@@ -366,10 +366,6 @@ func (s *Server) claimGuestUser(ctx context.Context, request *claimGuestUserRequ
 	if s.store == nil {
 		return nil, notFound("this deployment records no guests, so there is nothing to claim")
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
 	guestID := strings.TrimSpace(request.Body.GuestId)
 	userID := strings.TrimSpace(request.Body.UserId)
 	if guestID == "" || userID == "" {
@@ -515,7 +511,7 @@ func conversationChannel(cid string) string {
 
 // registerGuests declares the operations served in guests.go.
 func (s *Server) registerGuests(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createGuestUser",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/guests",
@@ -542,7 +538,7 @@ func (s *Server) registerGuests(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized},
 	}, s.createGuestUser)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "claimGuestUser",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/guests/claim",
@@ -575,7 +571,7 @@ type createGuestUserResponse struct {
 }
 
 type claimGuestUserRequest struct {
-	Body *ClaimGuestRequest `required:"true"`
+	Body ClaimGuestRequest
 }
 
 type claimGuestUserResponse struct {

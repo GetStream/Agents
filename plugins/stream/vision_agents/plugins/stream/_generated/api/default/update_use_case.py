@@ -9,13 +9,13 @@ from ...client import AuthenticatedClient, Client
 from ...models.error_response import ErrorResponse
 from ...models.use_case import UseCase
 from ...models.use_case_request import UseCaseRequest
-from ...types import UNSET, Response, Unset
+from ...types import Response
 
 
 def _get_kwargs(
     id: str,
     *,
-    body: UseCaseRequest | Unset = UNSET,
+    body: UseCaseRequest,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
 
@@ -26,8 +26,7 @@ def _get_kwargs(
         ),
     }
 
-    if not isinstance(body, Unset):
-        _kwargs["json"] = body.to_dict()
+    _kwargs["json"] = body.to_dict()
 
     headers["Content-Type"] = "application/json"
 
@@ -104,7 +103,7 @@ def sync_detailed(
     id: str,
     *,
     client: AuthenticatedClient | Client,
-    body: UseCaseRequest | Unset = UNSET,
+    body: UseCaseRequest,
 ) -> Response[ErrorResponse | UseCase]:
     """Update a 10DLC use case
 
@@ -115,8 +114,8 @@ def sync_detailed(
 
     Args:
         id (str):
-        body (UseCaseRequest | Unset): What an app sends texts and makes calls for. Saved as a
-            draft and submitted for review once it and the business profile are complete.
+        body (UseCaseRequest): What an app sends texts and makes calls for. Saved as a draft and
+            submitted for review once it and the business profile are complete.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -142,7 +141,7 @@ def sync(
     id: str,
     *,
     client: AuthenticatedClient | Client,
-    body: UseCaseRequest | Unset = UNSET,
+    body: UseCaseRequest,
 ) -> ErrorResponse | UseCase | None:
     """Update a 10DLC use case
 
@@ -153,8 +152,8 @@ def sync(
 
     Args:
         id (str):
-        body (UseCaseRequest | Unset): What an app sends texts and makes calls for. Saved as a
-            draft and submitted for review once it and the business profile are complete.
+        body (UseCaseRequest): What an app sends texts and makes calls for. Saved as a draft and
+            submitted for review once it and the business profile are complete.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -175,7 +174,7 @@ async def asyncio_detailed(
     id: str,
     *,
     client: AuthenticatedClient | Client,
-    body: UseCaseRequest | Unset = UNSET,
+    body: UseCaseRequest,
 ) -> Response[ErrorResponse | UseCase]:
     """Update a 10DLC use case
 
@@ -186,8 +185,8 @@ async def asyncio_detailed(
 
     Args:
         id (str):
-        body (UseCaseRequest | Unset): What an app sends texts and makes calls for. Saved as a
-            draft and submitted for review once it and the business profile are complete.
+        body (UseCaseRequest): What an app sends texts and makes calls for. Saved as a draft and
+            submitted for review once it and the business profile are complete.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -211,7 +210,7 @@ async def asyncio(
     id: str,
     *,
     client: AuthenticatedClient | Client,
-    body: UseCaseRequest | Unset = UNSET,
+    body: UseCaseRequest,
 ) -> ErrorResponse | UseCase | None:
     """Update a 10DLC use case
 
@@ -222,8 +221,8 @@ async def asyncio(
 
     Args:
         id (str):
-        body (UseCaseRequest | Unset): What an app sends texts and makes calls for. Saved as a
-            draft and submitted for review once it and the business profile are complete.
+        body (UseCaseRequest): What an app sends texts and makes calls for. Saved as a draft and
+            submitted for review once it and the business profile are complete.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

@@ -63,14 +63,11 @@ func (s *Server) createRouterConfig(ctx context.Context, request *createRouterCo
 	if s.store == nil {
 		return nil, errNoRouterConfigs
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if message, ok := s.routerConfigComplaint(*request.Body); !ok {
+	if message, ok := s.routerConfigComplaint(request.Body); !ok {
 		return nil, invalidRequest(message)
 	}
 
-	config := storedRouterConfig(*request.Body, customerID)
+	config := storedRouterConfig(request.Body, customerID)
 	if err := s.store.RouterConfigs.Insert(ctx, &config); err != nil {
 		return nil, storeFailure(err, errRouterNameTaken)
 	}
@@ -108,10 +105,7 @@ func (s *Server) updateRouterConfig(ctx context.Context, request *updateRouterCo
 	if s.store == nil {
 		return nil, errNoRouterConfigs
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if message, ok := s.routerConfigComplaint(*request.Body); !ok {
+	if message, ok := s.routerConfigComplaint(request.Body); !ok {
 		return nil, invalidRequest(message)
 	}
 
@@ -120,7 +114,7 @@ func (s *Server) updateRouterConfig(ctx context.Context, request *updateRouterCo
 		return nil, unknownOr(err, store.ErrNoRouterConfig, errUnknownRouterConfig)
 	}
 
-	config := storedRouterConfig(*request.Body, customerID)
+	config := storedRouterConfig(request.Body, customerID)
 	// A sync of the file last synced onto the config, which nothing has written since: every
 	// other write clears the hash. The content is compared too, so a body that differs under
 	// the same hash is written rather than dropped.
@@ -463,7 +457,7 @@ func recordedTarget(languages []string) string {
 
 // registerRouterconfigs declares the operations served in routerconfigs.go.
 func (s *Server) registerRouterconfigs(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listRouterConfigs",
 		Method:      http.MethodGet,
 		Path:        "/v1/router/configs",
@@ -477,7 +471,7 @@ func (s *Server) registerRouterconfigs(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listRouterConfigs)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createRouterConfig",
 		Method:      http.MethodPost,
 		Path:        "/v1/router/configs",
@@ -493,7 +487,7 @@ func (s *Server) registerRouterconfigs(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
 	}, s.createRouterConfig)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getRouterConfig",
 		Method:      http.MethodGet,
 		Path:        "/v1/router/configs/{id}",
@@ -503,7 +497,7 @@ func (s *Server) registerRouterconfigs(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getRouterConfig)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateRouterConfig",
 		Method:      http.MethodPut,
 		Path:        "/v1/router/configs/{id}",
@@ -518,7 +512,7 @@ func (s *Server) registerRouterconfigs(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.updateRouterConfig)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "deleteRouterConfig",
 		Method:      http.MethodDelete,
 		Path:        "/v1/router/configs/{id}",
@@ -542,7 +536,7 @@ type listRouterConfigsResponse struct {
 }
 
 type createRouterConfigRequest struct {
-	Body *RouterConfigRequest `required:"true"`
+	Body RouterConfigRequest
 }
 
 type createRouterConfigResponse struct {
@@ -558,8 +552,8 @@ type getRouterConfigResponse struct {
 }
 
 type updateRouterConfigRequest struct {
-	Id   string               `path:"id" doc:"The resource, as returned when it was created."`
-	Body *RouterConfigRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body RouterConfigRequest
 }
 
 type updateRouterConfigResponse struct {

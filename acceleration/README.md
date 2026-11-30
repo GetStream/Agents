@@ -2215,7 +2215,6 @@ offered custom voices and the router routes around it for calls that want one.
 | ---------------------------------------- | -------------------------------------------------- |
 | `requests`                               | Unit of work: a turn, a synthesis, a completion, a memory call, a number bought |
 | `stats_hourly`, `stats_daily`            | Bucket, modality, customer, provider and model      |
-| `stats_tags_hourly`, `stats_tags_daily`  | Bucket, modality, customer and one cost label       |
 | `turn_stats_hourly`                      | Hour, customer and agent: turns, interruptions, audio |
 | `turn_latency_hourly`                    | Hour, customer, agent, leg and latency bin           |
 | `customer_activity`                      | App, area of the API, client and UTC day: requests, refusals, first and last |
@@ -2230,12 +2229,12 @@ offered custom voices and the router routes around it for calls that want one.
 Four things fall out of this that are worth stating.
 
 **Cost tags are the customer's own labels.** Any keys they like, up to sixteen per request,
-carried onto every row a session produces. They get their own rollup tables rather than more
-columns on `stats_hourly`, because a request carries a set of labels rather than one more
-dimension: a request tagged `{project, environment}` is unrolled into both breakdowns. Ask
-what drives spend with `GET /v1/{modality}/stats/tags?key=project`, or narrow the ordinary
-stats with a repeatable `tag=project:support`. Filtering reads the raw request rows, since a
-rollup bucket has already forgotten which labels its requests carried.
+carried onto every row a session produces. The breakdown is summed from the request rows (with
+shards, from the copies each shard ships). A request carries a set of labels, so a request
+tagged `{project, environment}` is unrolled into both breakdowns. Ask what drives spend with
+`GET /v1/{modality}/stats/tags?key=project`, or narrow the ordinary stats with a repeatable
+`tag=project:support`. Filtering reads the raw request rows, since a rollup bucket has already
+forgotten which labels its requests carried.
 
 A session's `project_id` is also its `project` tag when a backend sent it. An end user's device
 may send one too, which groups and filters its sessions and is no tag.

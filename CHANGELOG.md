@@ -718,8 +718,20 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 
 ## Breaking Changes
 
+- Dart SDK: `AgentEventKind` gains `reasoningDelta`, so a `switch` over it with no `default` needs the new case (#2200).
+- Swift SDK: `Session.State`, `Session.Modality`, `Response.Status`, `ResponseItem.Kind`, `ScheduledTask.State`, `ScheduledTask.CreatedBy`, `ScheduledTaskRun.Trigger` and `ScheduledTaskRun.State` are `RawRepresentable` structs that keep a value the router added, not enums: `.unknown` is gone, `init(rawValue:)` no longer fails, a `switch` over one needs a `default`, and a session in a state this SDK does not know is no longer `.ended` (#2786).
 - Python SDK: `MCPBaseServer` now implements `connect()`, `disconnect()`, `__aenter__`, and `__aexit__` directly, adds the `connection_state` property (`MCPConnectionState`), and requires custom subclasses to implement `_open_session`, `_server_description`, and `_supervisor_name` (#2655).
 - Dart SDK: members an app has no use for are no longer public. `AgentSession.rewind` is gone (call `session.responses.rewind`), and so are `AgentSession.interim` (with nothing in its place) and `ResponseItem.sessionId` (read items through `session.responses`, whose `sessionId` names the session). The constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`, and `Backend`'s `headers`, `requestUri`, `give`, `shared`, `disconnectStream` and `anonymous`, are `@internal`, and `Backend.token` and `Sessions.agent` are private (the token provider is still passed as `token:`; `streamCredentials()` hands over a token; `Sessions.agent` is the name passed to `agents.agent(name)`): open sessions with `sessions.create`, `chat`, `voice` and `attach`, and hand Stream clients over with `useChat` and `useVideo`.
+- Dart SDK: `VoiceCallView`, `AgentVideoView`, `VoiceState.isJoining` and `isEnded` are removed; draw the call's controls over `voice.state`, call `voice.join()` yourself, and render its video with `stream_video_flutter` (#2732).
+- Swift SDK: `SessionSocket`, `Command` and `Backend.socketURL` are internal. The headers the socket needs were only ever built inside the SDK, so an app had to assemble them by hand; follow a session with `AgentSession` (#2781).
+- Kotlin SDK: `SessionFilter.Text` is removed. Search words with `sessions.search(text, filter)`, which sets the text itself and sorts by relevance (#2779).
+- Kotlin SDK: `SessionSortField.Relevance` is removed: it only sorts a text search, which only `sessions.search` makes, and that is already in order of relevance (#2779).
+- Kotlin SDK: `SessionSocket` and `Command` are internal. `SessionSocket` had no public constructor and nothing returned one; `Command`'s cases and `encode()` were public, so code that built or encoded a frame no longer compiles. `AgentSession`'s `say`, `interrupt`, `decide`, `declineLogin` and `close` send the same frames (#2775).
+- Kotlin SDK: `StreamAgents.attach` takes `start` (default `true`). Source compatible, but code compiled against the old signature must be recompiled (#2776).
+- Swift SDK: `AgentEvent.Kind` is a `RawRepresentable` struct, not an enum, and names every frame the router writes (`said`, `speaking`, `blocked` and nine more). `AgentEvent.kind` is never nil, `Kind.allCases` is gone, and a `switch` over it needs a `default` (#2787).
+- Kotlin SDK: `Session.State`, `Session.Modality`, `AgentResponse.Status`, `ResponseItem.Kind`, `ScheduledTask.State`, `ScheduledTask.CreatedBy`, `ScheduledTaskRun.Trigger` and `ScheduledTaskRun.State` are value classes over the router's string, not enums: a value the router added later keeps its name in `wire` instead of reading as `Unknown`, and a session in a state this SDK does not know is no longer `Ended`. `Unknown`, `entries` and `name` are gone, a `when` over one needs an `else`, `AgentResponse.Status.Refused` is new, and `ScheduledTaskQuery` sends any state rather than throwing for `Unknown` (#2799).
+- Kotlin SDK: `AgentEvent.Kind` is a value class over the router's name for an event, not an enum, and names every frame the router writes (`said`, `speaking`, `model_call`, `tool_approval_ignored`, `tool_result_ignored`, `connector_unavailable` and `resumed` are new). `AgentEvent.kind` is never null, `AgentSession.on` subscribes to any kind, including one the router added later, `Kind.entries` is gone, and a `when` over it needs an `else` (#2799).
+- Kotlin SDK: `AgentEvent.ToolCallState.Status` is a value class over the router's string, not an enum: a status the router added later keeps its name in `wire` and is not `isFinished`, instead of reading as `Unknown`. `Unknown` and `entries` are gone, and a `when` over it needs an `else` (#2799).
 
 ### `CustomConnectorRequest`'s endpoint is optional in the Go, Rust, PHP and Python SDKs
 
@@ -1923,6 +1935,9 @@ A call's transcript, its timeline and a campaign's outcome read every line marke
 When the router cannot read or change a row because the database failed, it now sends a 500 and logs the error. Before, it sent a 404, for example "no such session" or "no such agent config". A client then dropped a session that was still there, or a delete that failed looked done. A 404 now means only that the row does not exist. A session that names its agent by name gets a 500 for a database failure, not a 400 with the text of the database error. The voice socket sends "something went wrong" in its error frame when it cannot read the agent config, not the text of the error (AI-3491).
 
 ## Breaking Changes
+- Swift SDK: `agents.chat` and `agents.voice` open as `sessions.create` does, watched by the time they return, and `agents.voice` returns a `VoiceSession` rather than an `AgentSession` (its `.session`). `VoiceSession.start(agents:_:)` takes `SessionOptions` (#2788).
+
+- Swift SDK: `setUser(_:token:)` takes Stream Chat's `TokenProvider`, the closure a `ChatClient` connects with, and the SDK's own `TokenProvider` is gone; naming `Token` needs `import StreamChat` (#2790).
 
 ### The Dart SDK has no views of its own
 

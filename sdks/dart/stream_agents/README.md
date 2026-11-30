@@ -170,8 +170,6 @@ await channel.watch();
 
 Import `stream_chat` with a prefix: it exports a `TokenProvider` of its own.
 
-Asking an incognito session for its channel throws a `StateError`, since it keeps none.
-
 The channel opens on the app's own client when it hands one over, connected as the same user:
 
 ```dart
@@ -181,6 +179,20 @@ agents.useChat(yourChatClient);
 Otherwise the SDK connects a `StreamChatClient` with the agents' API key, user and token the
 first time a session asks, and reuses it for that user's sessions on the same `StreamAgents`.
 `agents.disconnect()` closes the client the SDK connected and leaves the app's own alone.
+
+Asking an incognito session for its channel throws a `StateError`, since it keeps none.
+
+Show an incognito session from its socket instead: `session.turnMessages` is the conversation in
+the channel's shape. Read it again whenever `conversation`, `approvals` or `connection` changes:
+
+```dart
+final session = await agents.agent('support').chat(const SessionOptions(incognito: true));
+
+for (final message in session.turnMessages) {
+  final parts = AIMessagePart.parseAll(message.steps); // stream_chat_flutter_ai
+  // For each part with a reasoning step, message.reasoning[part.id] is its whole thinking.
+}
+```
 
 ### Following the agent's reasoning
 
@@ -207,15 +219,9 @@ final voice = await VoiceSession.start(agents, agent: 'support');
 await voice.join();
 ```
 
-`VoiceCallView` is the call's controls (mute, camera and hang up), and joins the call when it
-is first built, so an app can show it instead of calling `join` itself:
-
-```dart
-VoiceCallView(voice: voice)
-```
-
 `voice.state` is a `LiveValue<VoiceState>`: whether the device is muted, whether the camera is
-on, and why joining failed. `voice.session` is the `AgentSession`, with the same transcript as a
+on, and why joining failed. The app draws the call's controls over it, with `setMuted`,
+`setCameraEnabled` and `end`. `voice.session` is the `AgentSession`, with the same transcript as a
 written conversation. To show the agent while it talks, use `AIVoiceGlowView` or
 `AIVoiceWaveView` from `stream_chat_flutter_ai`.
 
@@ -230,8 +236,8 @@ await voice.join(camera: true); // or later: await voice.setCameraEnabled(true);
 
 With the camera on, when the agent's vision skill asks what the camera shows, the session
 answers with pictures of the call's own video, taken then, as JPEGs. Nothing is taken until the
-agent asks. `AgentVideoView(voice: voice)` shows the device camera with the agent's video inset
-beside it.
+agent asks. To show the video, render the participants of `voice.state.value.call` with
+`stream_video_flutter`.
 
 ### The Stream Video client
 
@@ -257,7 +263,7 @@ time a session joins, and reuses it for that user's calls on the same `StreamAge
 - `Sessions`, `Responses` - past conversations and their turns
 - `SessionOptions` - tools, memory, time zone, incognito and the other settings for a session
 - `LiveReasoning` - an agent's reasoning, put back together from the channel's live updates
-- `VoiceSession`, `VoiceCallView`, `AgentVideoView` - the call, its controls and its video
+- `VoiceSession`, `VoiceState` - the call and its state
 - `AgentsException` - what a failed call throws: `RouterException`, `TransportException` and
   the others
 

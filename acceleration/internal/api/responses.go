@@ -28,19 +28,67 @@ var errNoStore = notConfigured("this deployment does not record what sessions sa
 // inside the hundred images the strictest vision provider takes in one request.
 const maxVideos = 2
 
-// sizeOfResponse is the bytes of the text, images and videos a response carries.
-func sizeOfResponse(body *CreateResponseRequest) int {
-	size := len(body.Text)
-	for _, image := range value(body.Images) {
+// size is the bytes of the text, images and videos a response carries, and of its files but
+// the first when that is inline: an inline file is held to its own limit (fetchDocument), which
+// the route's body limit makes room for, and the rest of the request to the usual one.
+func (r CreateResponseRequest) size() int {
+	size := len(r.Text)
+	for _, image := range value(r.Images) {
 		size += len(image.Url)
 	}
-	for _, clip := range value(body.Videos) {
+	for _, clip := range value(r.Videos) {
 		size += len(clip.Url)
 	}
-	for _, file := range value(body.Files) {
+	files := value(r.Files)
+	for _, file := range files {
 		size += len(file.Url)
 	}
+	if len(files) > 0 && strings.HasPrefix(files[0].Url, "data:") {
+		size -= len(files[0].Url)
+	}
 	return size
+}
+
+// Resolve refuses a response request that asks nothing, mixes what cannot go together or is
+// over the limit a body with no voice note is held to, before the session is looked for.
+func (r *CreateResponseRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	files := value(r.Files)
+	if len(files) > 0 && r.Audio != nil {
+		// Keeps a request within its body limit: a file and a voice note as data URIs would
+		// not fit together.
+		return problems(invalid(prefix, "files", "a file and a voice note go in separate responses", nil))
+	}
+	if err := refuseOversizeWithoutAudio(r.Audio, r.size()); err != nil {
+		return []error{err}
+	}
+	if r.Replaces != nil {
+		return r.replacesProblems(prefix)
+	}
+	var question, action *huma.ErrorDetail
+	if r.Text == "" && r.Audio == nil && len(value(r.Images)) == 0 && len(files) == 0 {
+		question = invalid(prefix, "text", "there is nothing to answer", nil)
+	}
+	if !conversation.ValidUIAction(value(r.UiAction)) {
+		action = invalid(prefix, "ui_action",
+			fmt.Sprintf("a ui_action names message_id, format and name, in at most %d bytes", conversation.MaxUIAction), nil)
+	}
+	return problems(question, action)
+}
+
+// replacesProblems is what is wrong with a request that regenerates or edits a response, which
+// takes text alone and says which turn and which request.
+func (r *CreateResponseRequest) replacesProblems(prefix *huma.PathBuffer) []error {
+	var replaces, requestID, text *huma.ErrorDetail
+	if *r.Replaces == "" {
+		replaces = invalid(prefix, "replaces", "names the response to regenerate or edit", nil)
+	}
+	if value(r.RequestId) == "" {
+		requestID = invalid(prefix, "request_id", "is required with replaces", nil)
+	}
+	if r.Audio != nil || len(value(r.Images)) > 0 || len(value(r.Videos)) > 0 || len(value(r.Files)) > 0 || r.UiAction != nil {
+		text = invalid(prefix, "replaces", "a regenerate or an edit takes text alone: images, audio, videos, files and ui_action cannot go with replaces", nil)
+	}
+	return problems(replaces, requestID, text)
 }
 
 // createResponse asks the agent something and names the turn it answers as.
@@ -52,25 +100,8 @@ func (s *Server) createResponse(ctx context.Context, request *createResponseRequ
 	// A response is asked of a running session rather than a stored one: a call that ended
 	// can be read and forked, but not talked to. A chat that ended is reopened.
 	leaveUncosted(ctx)
-	var files []FileSource
-	if request.Body != nil {
-		files = value(request.Body.Files)
-	}
-	if request.Body != nil {
-		if len(files) > 0 && request.Body.Audio != nil {
-			return nil, errDocumentWithVoiceNote
-		}
-		// An inline file is held to its own limit (fetchDocument), which the route's body limit
-		// makes room for; the rest of the request is held to the usual one.
-		size := sizeOfResponse(request.Body)
-		if len(files) > 0 && strings.HasPrefix(files[0].Url, "data:") {
-			size -= len(files[0].Url)
-		}
-		if err := refuseOversizeWithoutAudio(request.Body.Audio, size); err != nil {
-			return nil, err
-		}
-	}
-	if request.Body != nil && request.Body.Replaces != nil {
+	files := value(request.Body.Files)
+	if request.Body.Replaces != nil {
 		return s.branchResponse(ctx, request.Id, request.Body)
 	}
 	found, sent, failure := s.sessionToAnswer(ctx, request.Id)
@@ -78,9 +109,6 @@ func (s *Server) createResponse(ctx context.Context, request *createResponseRequ
 		return nil, failure
 	}
 	defer sent()
-	if request.Body == nil || (request.Body.Text == "" && request.Body.Audio == nil && len(value(request.Body.Images)) == 0 && len(files) == 0) {
-		return nil, invalidRequest("there is nothing to answer")
-	}
 
 	images := make([]wireImage, 0, len(value(request.Body.Images)))
 	for _, sent := range value(request.Body.Images) {
@@ -91,9 +119,6 @@ func (s *Server) createResponse(ctx context.Context, request *createResponseRequ
 		return nil, invalidContent(err)
 	}
 	action := value(request.Body.UiAction)
-	if !conversation.ValidUIAction(action) {
-		return nil, invalidRequest(fmt.Sprintf("a ui_action names message_id, format and name, in at most %d bytes", conversation.MaxUIAction))
-	}
 	// The file is read once the request is otherwise known to be good, and before anything
 	// else is fetched: screening it may be billed, and a request refused after it would be.
 	var document *sentDocument
@@ -209,16 +234,8 @@ func (s *Server) createResponse(ctx context.Context, request *createResponseRequ
 
 // branchResponse is createResponse with replaces: a regenerate of the replaced response's
 // reply without text, an edit of its question with it.
-func (s *Server) branchResponse(ctx context.Context, id string, body *CreateResponseRequest) (*createResponseResponse, error) {
+func (s *Server) branchResponse(ctx context.Context, id string, body CreateResponseRequest) (*createResponseResponse, error) {
 	replaces, commandID := *body.Replaces, value(body.RequestId)
-	switch {
-	case replaces == "":
-		return nil, invalidRequest("replaces names the response to regenerate or edit")
-	case commandID == "":
-		return nil, invalidRequest("a request_id is required with replaces")
-	case body.Audio != nil || len(value(body.Images)) > 0 || len(value(body.Videos)) > 0 || len(value(body.Files)) > 0 || body.UiAction != nil:
-		return nil, invalidRequest("a regenerate or an edit takes text alone: images, audio, videos, files and ui_action cannot go with replaces")
-	}
 	found, sent, failure := s.sessionToAnswer(ctx, id)
 	if failure != nil {
 		return nil, failure
@@ -404,7 +421,7 @@ func itemOf(row store.AgentResponseItem) AgentResponseItem {
 
 // registerResponses declares the operations served in responses.go.
 func (s *Server) registerResponses(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listResponses",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}/responses",
@@ -418,7 +435,7 @@ func (s *Server) registerResponses(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.listResponses)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:     "createResponse",
 		Method:          http.MethodPost,
 		Path:            "/v1/agents/sessions/{id}/responses",
@@ -451,7 +468,7 @@ func (s *Server) registerResponses(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.createResponse)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listResponseItems",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}/responses/items",
@@ -482,8 +499,8 @@ type listResponsesResponse struct {
 }
 
 type createResponseRequest struct {
-	Id   string                 `path:"id" doc:"The session, as returned when it was created."`
-	Body *CreateResponseRequest `required:"true"`
+	Id   string `path:"id" doc:"The session, as returned when it was created."`
+	Body CreateResponseRequest
 }
 
 type createResponseResponse struct {
