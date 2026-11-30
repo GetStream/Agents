@@ -6,8 +6,13 @@ import StreamCore
 /// between attempts, the ones Stream Chat and Video wait, and the network monitor that cuts a
 /// wait short. Tests shorten the waits and stand in for the network.
 struct Reconnection: Sendable {
-    var retries: any RetryStrategy = DefaultRetryStrategy()
+    /// A strategy for each reconnect, starting again from no failures: StreamCore's counts them
+    /// in a class, so a copy of one would carry the last reconnect's count on.
+    var retries: @Sendable () -> any RetryStrategy = { DefaultRetryStrategy() }
     var network: @Sendable () -> any InternetConnectionMonitor = { InternetConnection.Monitor() }
+    /// How long after it was asked a question the router interrupted is still asked again: one
+    /// asked longer ago, such as before the phone was put away, is no longer waited on.
+    var askAgainWithin: TimeInterval = 5 * 60
 }
 
 /// Cuts a wait between two attempts to reconnect short when another is likely to get through:
@@ -29,12 +34,16 @@ final class Wake {
         app.startListeningForAppStateUpdates(onEnteringBackground: { @Sendable in }, onEnteringForeground: wake)
     }
 
-    /// Calls `wake` each time the network comes back. Nonisolated, so none of its closures is
-    /// isolated to the main actor: the monitor reports on a queue of its own.
+    /// Calls `wake` each time the network comes back after it was gone, not when the monitor
+    /// first says what it is. Nonisolated, so none of its closures is isolated to the main actor:
+    /// the monitor reports on a queue of its own.
     private nonisolated static func watch(
         _ internet: InternetConnection, waking wake: @escaping @Sendable () -> Void
     ) -> AnyCancellable {
-        internet.$status.map(\.isAvailable).removeDuplicates().dropFirst().filter { $0 }.sink { _ in wake() }
+        internet.$status
+            .scan((InternetConnectionStatus.unknown, InternetConnectionStatus.unknown)) { ($0.1, $1) }
+            .filter { $0.0 == .unavailable && $0.1.isAvailable }
+            .sink { _ in wake() }
     }
 
     /// Waits `delay`, or until woken, or cancelled.

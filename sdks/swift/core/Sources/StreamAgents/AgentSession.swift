@@ -57,7 +57,7 @@ public final class AgentSession: ObservableObject {
             backend: backend, sessionID: session.id,
             asked: { [weak self] text in self?.conversation.asked(text) },
             takeBack: { [weak self] id in self?.conversation.takeBack(id) },
-            asking: { [weak self] requestID, again in self?.awaiting = (requestID, again) })
+            asking: { [weak self] requestID, again in self?.awaiting = (requestID, Date(), again) })
     }
 
     /// Where the session lives and who is asking, for the chat channel to connect as.
@@ -102,8 +102,11 @@ public final class AgentSession: ObservableObject {
     /// be resumed: what one that dropped carries on from.
     private var cursor = ""
     /// The question asked last through `responses`, by the request it was sent as, which a
-    /// socket carrying on asks the router about, and how to ask it again until it has been.
-    private var awaiting: (requestID: String, again: (@Sendable () -> CreateResponseRequest)?)?
+    /// socket carrying on asks the router about, when, and how to ask it again until it has been.
+    private var awaiting: (requestID: String, at: Date, again: (@Sendable () -> CreateResponseRequest)?)?
+    /// The question being asked again, which closing waits for before it stops the session: the
+    /// router carries an ended conversation on when it is asked something.
+    private var askingAgain: Task<Void, Never>?
     /// Results of this session's tools that could not be sent because the socket dropped, sent
     /// once it carries on: the router waits for them whichever socket they come on.
     private var unsent: [Command] = []
@@ -232,8 +235,11 @@ public final class AgentSession: ObservableObject {
                     // keeping itself alive through its own read loop, and only while this
                     // attempt is the current one, so nothing is answered once it is closed.
                     guard let self, self.isCurrent(attempt) else { return }
+                    // A reconnected socket's `resumed` names the newest frame, and the ones the
+                    // socket missed follow it: its cursor is taken only when they are not coming,
+                    // so a drop before they are read asks for them again.
                     let at = event.string("cursor")
-                    if !at.isEmpty {
+                    if !at.isEmpty, event.kind != .resumed || !reconnected || event["complete"].boolValue == false {
                         self.cursor = at
                     }
                     guard event.kind != .resumed || reconnected else { continue }
@@ -266,7 +272,7 @@ public final class AgentSession: ObservableObject {
         let reconnection = reconnection
         // Isolated to the main actor as this is, so it runs only once `lifecycle` names it.
         let retrying = Task { [weak self] in
-            var retries = reconnection.retries
+            var retries = reconnection.retries()
             let wake = Wake(network: reconnection.network())
             defer { wake.stop() }
             var renewed = false
@@ -342,23 +348,27 @@ public final class AgentSession: ObservableObject {
 
     /// Asks the question waited on once more when the router says it stopped answering it on
     /// its way down, which it never answers again, under a request of its own. Asked once: one
-    /// interrupted again is left as the router left it. Not shown again, since it still is.
+    /// interrupted again is left as the router left it, and so is one asked too long ago to be
+    /// waited on still. `turns` does not show it again; a conversation kept in Stream Chat shows
+    /// the person's message once more, as the router writes one for each request.
     private func askAgain(after resumed: AgentEvent) async {
         let receipt = resumed["command"].dictionaryValue ?? [:]
         guard resumed["complete"].boolValue == false, receipt["state"]?.stringValue == "interrupted",
-            let awaiting, receipt["request_id"]?.stringValue == awaiting.requestID, let again = awaiting.again
+            let awaiting, receipt["request_id"]?.stringValue == awaiting.requestID, let again = awaiting.again,
+            Date().timeIntervalSince(awaiting.at) < reconnection.askAgainWithin
         else { return }
         let body = again()
-        self.awaiting = body.requestId.map { ($0, nil) }
+        self.awaiting = body.requestId.map { ($0, Date(), nil) }
         let id = session.id
-        do {
-            _ = try await backend.call { @Sendable in try await $0.createResponse(id: id, createResponseRequest: body) }
-        } catch {
-            // The reply stays as the router left it, interrupted, and the person is told why,
-            // unless the session was closed meanwhile.
-            guard isFollowing, let reason = Self.reason(error) else { return }
-            conversation.failure = reason.localizedDescription
+        let backend = backend
+        let asking = Task {
+            // Asked on nobody's behalf, so nobody to throw to: if it fails, the reply stays as the
+            // router left it, interrupted, which the transcript shows.
+            _ = try? await backend.call { @Sendable in try await $0.createResponse(id: id, createResponseRequest: body) }
         }
+        askingAgain = asking
+        await asking.value
+        askingAgain = nil
     }
 
     /// Every event as it arrives, for a caller building on more than `conversation` holds:
@@ -572,7 +582,7 @@ public final class AgentSession: ObservableObject {
         // Cancelled while the answer was on its way: the router has answered it itself.
         guard !cancelled.contains(call.id) else { return }
         guard allowed else {
-            return try await socket.send(
+            return await deliver(
                 .toolResult(
                     id: call.id, output: nil, error: "The person declined this call.",
                     requestID: call.requestID, turnID: call.turnID))
@@ -616,7 +626,7 @@ public final class AgentSession: ObservableObject {
         if allowed {
             run(call, with: request.tool)
         } else {
-            try await socket.send(
+            await deliver(
                 .toolResult(
                     id: call.id, output: nil, error: "The person declined this call.",
                     requestID: call.requestID, turnID: call.turnID))
@@ -666,6 +676,8 @@ public final class AgentSession: ObservableObject {
         lifecycle = .closed
         approvals = []
         unsent = []
+        // Asked before the session is stopped, so the router does not carry it on after.
+        await askingAgain?.value
         conversation.state = .ended
         finishSubscribers()
         for call in running.values {
@@ -745,8 +757,8 @@ public final class AgentSession: ObservableObject {
         }
     }
 
-    /// Sends what a call of this session's tools returned. Not sent because the socket dropped,
-    /// it is kept for the socket that carries on, if one does.
+    /// Sends a call's result. Not sent because the socket dropped, it is kept for the socket that
+    /// carries on, if one does: the router waits for it.
     private func deliver(_ result: Command) async {
         do {
             try await socket.send(result)
@@ -801,6 +813,12 @@ public final class AgentSession: ObservableObject {
     }
 
     private func apply(_ event: AgentEvent) {
+        if event.kind == .resumed, event["complete"].boolValue == false {
+            // The router may have restarted, and then has none of the calls these ask about:
+            // allowing one would run it for nothing. The ones it still waits on it asks about
+            // again after this, and they wait here again.
+            approvals = []
+        }
         conversation.apply(event)
         if let state = event.toolCallState {
             toolCalls[state.id] = state

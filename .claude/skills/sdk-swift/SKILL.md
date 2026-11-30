@@ -160,19 +160,24 @@ control frames yourself.
 **A text session's socket is resumed** (`AgentSession.reconnect`), as the [sdk](../sdk/SKILL.md)
 skill's paragraph on resuming `watchSession` describes; a call's is not, since the call ends with
 the router. It opens with `resumable=true`, keeps the last `cursor` a frame carried (not every
-frame carries one), and skips the `resumed` its first socket starts with. On any close but 1000
+frame carries one, and a reconnected socket's `resumed` names the newest frame before the missed
+ones follow, so its cursor is taken only when `complete` is false), and skips the `resumed` its
+first socket starts with. On any close but 1000
 or 1005, or a connection lost without one, it opens again with the cursor and the `request_id` of
 the last question asked through `responses`, until it opens, a 4xx refuses it (a 401 is tried once
 more with a fresh token, a 429 is not a refusal), or the session is closed. Nothing is resent:
 a command is not idempotent, and what the router missed it resends itself. Meanwhile readers of
 `events()` read on, approvals wait and tools keep running; a result that could not be sent waits
-for the socket that carries on. A reconnected socket's `resumed` reaches `events()`: when
-`complete` is false and the receipt says the question is settled, or there is none, the reply in
-flight is finished in `Conversation` rather than left streaming, and one `interrupted` is asked
-once more under a new request id. Missed turns are not read back into `turns`.
+for the socket that carries on. A reconnected socket's `resumed` reaches `events()`. When
+`complete` is false the router may have restarted and lost the calls waiting for approval, so
+`approvals` is emptied and the ones it still waits on are asked again after it; the reply in
+flight is finished in `Conversation` when the receipt says the question is settled, or there is
+none, rather than left streaming; and one `interrupted` is asked once more under a new request id,
+if it was asked within `Reconnection.askAgainWithin`, and closing waits for that request before
+stopping the session. Missed turns are not read back into `turns`.
 
 The waits are StreamCore's, the ones Stream Chat and Video reconnect with: `DefaultRetryStrategy`
-for the backoff, `InternetConnection` and `IOSBackgroundTaskScheduler` to cut a wait short when
+for the backoff, a new one for each reconnect since its count lives in a class every copy shares, `InternetConnection` and `IOSBackgroundTaskScheduler` to cut a wait short when
 the network or the app comes back (`Reconnection.swift`). StreamCore's `WebSocketClient` is not
 used: it counts a socket connected only after Stream's own health-check event, which the router
 never sends, and then drops it unless another comes every 25 seconds; it retries a refused upgrade

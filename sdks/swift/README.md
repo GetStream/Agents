@@ -125,8 +125,10 @@ this phone's tools. `agents.chat(...)` opens one the same way, held in writing, 
 A text session's socket that drops, because the network went, the app was in the background or
 the router restarted, is opened again by itself and carries on after the last event it read:
 `isConnected` is false meanwhile, and `events()` reads on. A question the router stopped
-answering on its way down is asked once more. It stops for good only when the router refuses it
-back, which `failure` says. A call's socket is not reopened; attach to the session again.
+answering on its way down is asked once more, which a conversation kept in Stream Chat shows as
+the person's message a second time. It stops when the session ends, or for good when the router
+refuses it back, which `failure` says. A call's socket is not reopened; attach to the session
+again.
 
 An incognito session has no channel, so `chat()` throws. Show it from its socket instead:
 `session.turnMessages` is the conversation in the same shape, one reply per question with its

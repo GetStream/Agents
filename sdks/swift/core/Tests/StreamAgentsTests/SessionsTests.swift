@@ -764,7 +764,7 @@ import os
         defer { server.listener.cancel() }
         let session = AgentSession(
             backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
-        session.reconnection.retries = Waits([0, 0.01])
+        session.reconnection.retries = { Waits([0, 0.01]) }
 
         await session.start()
         defer { Task { await session.close() } }
@@ -791,7 +791,7 @@ import os
             "tok-\(fetched.withLock { count in count += 1; return count })"
         }
         let session = AgentSession(backend: backend, session: Self.s1, tools: [])
-        session.reconnection.retries = Waits([0, 0.01])
+        session.reconnection.retries = { Waits([0, 0.01]) }
 
         await session.start()
         var requests = server.requests.makeAsyncIterator()
@@ -833,7 +833,7 @@ import os
             backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1,
             tools: [lookup])
         // Long enough for the tool to finish while nothing is open.
-        session.reconnection.retries = Waits([0, 0.3])
+        session.reconnection.retries = { Waits([0, 0.3]) }
 
         await session.start()
         defer { Task { await session.close() } }
@@ -854,9 +854,11 @@ import os
 
     /// A question the router stopped answering on its way down, which it never answers again, is
     /// asked once more under a request of its own once the socket carries on, and is not shown
-    /// twice. Interrupted again, it is left as the router left it.
+    /// twice. Interrupted again, it is left as the router left it, and so is one asked too long
+    /// ago to be waited on still.
     @MainActor
-    @Test func aQuestionTheRouterInterruptedIsAskedOnceMore() async throws {
+    @Test(arguments: [(TimeInterval(300), true), (0, false)])
+    func aQuestionTheRouterInterruptedIsAskedOnceMore(within: TimeInterval, askedAgain: Bool) async throws {
         let server = try RouterServer(upgrades: [
             .frames([#"{"type":"resumed","cursor":"a.0","complete":true}"#], then: .close(1012, "router restarting")),
             .interrupted(then: .close(1012, "router restarting")),
@@ -865,7 +867,8 @@ import os
         defer { server.listener.cancel() }
         let session = AgentSession(
             backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
-        session.reconnection.retries = Waits([0])
+        session.reconnection.retries = { Waits([0]) }
+        session.reconnection.askAgainWithin = within
         var requests = server.requests.makeAsyncIterator()
         var events = session.events().makeAsyncIterator()
 
@@ -886,15 +889,103 @@ import os
         let interrupted = try #require(try await requests.next())
         #expect(interrupted.query["request_id"] == first)
         #expect(interrupted.query["cursor"] == "a.0")
-        let again = try #require(try await requests.next())
-        #expect(again.path == "/v1/agents/sessions/s1/responses")
-        #expect(again.body["text"]?.stringValue == "Where is order 1042?")
-        let second = try #require(again.body["request_id"]?.stringValue)
-        #expect(second != first)
+        var waitedOn = first
+        if askedAgain {
+            let again = try #require(try await requests.next())
+            #expect(again.path == "/v1/agents/sessions/s1/responses")
+            #expect(again.body["text"]?.stringValue == "Where is order 1042?")
+            waitedOn = try #require(again.body["request_id"]?.stringValue)
+            #expect(waitedOn != first)
+        }
         let interruptedAgain = try #require(try await requests.next())
-        #expect(interruptedAgain.query["request_id"] == second)
-        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/stop", "asked once more, not twice")
+        #expect(interruptedAgain.path == "/v1/agents/sessions/s1/events")
+        #expect(interruptedAgain.query["request_id"] == waitedOn)
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/stop", "asked once more at most")
         #expect(session.turns.filter { $0.text == "Where is order 1042?" }.count == 1)
+    }
+
+    /// Each reconnect starts again from no failures, so the first attempt of every one is at once
+    /// however many came before it.
+    @MainActor
+    @Test(.timeLimit(.minutes(1))) func everyReconnectStartsAtOnce() async throws {
+        let server = try RouterServer(upgrades: [
+            .close(1012, "router restarting"), .close(1012, "router restarting"), .close(1012, "router restarting"),
+        ])
+        defer { server.listener.cancel() }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+        session.reconnection.retries = { Waits([0, 3600]) }
+
+        await session.start()
+        defer { Task { await session.close() } }
+
+        var requests = server.requests.makeAsyncIterator()
+        for _ in 0..<4 {
+            #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
+        }
+        try await waitUntil { session.isConnected }
+    }
+
+    /// A reconnected socket's `resumed` names the newest frame, and the frames it missed follow it.
+    /// Dropped before they come, the next reconnect asks for them again rather than past them; one
+    /// whose missed frames are gone anyway carries on from where it says.
+    @MainActor
+    @Test(arguments: [(true, "e.1"), (false, "f.4")])
+    func aDropBeforeTheMissedFramesComeAsksForThemAgain(complete: Bool, cursor: String) async throws {
+        let server = try RouterServer(upgrades: [
+            .frames(
+                [
+                    #"{"type":"resumed","cursor":"e.0","complete":true}"#,
+                    #"{"type":"responding","turn_id":"t1","prompt":"hi","cursor":"e.1"}"#,
+                ], then: .close(1012, "router restarting")),
+            .frames(
+                [#"{"type":"resumed","cursor":"\#(complete ? "e.4" : "f.4")","complete":\#(complete)}"#],
+                then: .close(1012, "router restarting")),
+        ])
+        defer { server.listener.cancel() }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+        session.reconnection.retries = { Waits([0]) }
+
+        await session.start()
+        defer { Task { await session.close() } }
+
+        var requests = server.requests.makeAsyncIterator()
+        _ = try await requests.next()
+        #expect(try await requests.next()?.query["cursor"] == "e.1")
+        #expect(try await requests.next()?.query["cursor"] == cursor)
+    }
+
+    /// A reconnected socket that missed frames may be talking to a router that restarted and has
+    /// none of the calls waiting for the person, so they stop waiting here, and the ones it still
+    /// waits on it asks about again. One that missed nothing keeps them waiting.
+    @MainActor
+    @Test(arguments: [(true, false, ["c7"]), (false, false, []), (false, true, ["c7"])])
+    func callsWaitingForThePersonOutliveAReconnectOnlyIfTheRouterStillHasThem(
+        complete: Bool, askedAgain: Bool, waiting: [String]
+    ) async throws {
+        let call =
+            #"{"type":"tool_call","id":"c7","name":"issue_refund","arguments":"{}","request_id":"m1","turn_id":"t1","cursor":"e.1"}"#
+        let server = try RouterServer(upgrades: [
+            .frames([#"{"type":"resumed","cursor":"e.0","complete":true}"#, call], then: .close(1012, "router restarting")),
+            .frames(
+                [#"{"type":"resumed","cursor":"e.1","complete":\#(complete)}"#] + (askedAgain ? [call] : [])
+                    + [#"{"type":"marker"}"#],
+                then: .open),
+        ])
+        defer { server.listener.cancel() }
+        let refund = AgentTool(
+            name: "issue_refund", description: "Refund an order", approval: .init(title: "Refund the order?")
+        ) { (_: [String: RawJSON]) -> String in "Refunded" }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [refund])
+        var events = session.events().makeAsyncIterator()
+
+        await session.start()
+        defer { Task { await session.close() } }
+        while let event = await events.next(), event.type != "marker" {}
+
+        #expect(session.approvals.map(\.id) == waiting)
     }
 
     /// A reconnect waiting out its wait goes at once when the network comes back, or the app comes
@@ -907,7 +998,7 @@ import os
         let network = Connectivity()
         let session = AgentSession(
             backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
-        session.reconnection.retries = Waits([0, 3600])
+        session.reconnection.retries = { Waits([0, 3600]) }
         session.reconnection.network = { network }
 
         await session.start()
@@ -937,7 +1028,7 @@ import os
         let session = AgentSession(
             backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
         let waits = Waits([0, 3600])
-        session.reconnection.retries = waits
+        session.reconnection.retries = { waits }
         session.reconnection.network = { network }
         var events = session.events().makeAsyncIterator()
 
@@ -1559,7 +1650,9 @@ struct RouterServer {
 /// take seconds, or an hour where a test cuts the wait short itself.
 struct Waits: RetryStrategy {
     let delays: [TimeInterval]
-    var consecutiveFailuresCount = 0
+    /// Counted where every copy counts, as StreamCore's `DefaultRetryStrategy` counts in a class,
+    /// so one strategy carried from one reconnect to the next would carry its count on.
+    private let failures = OSAllocatedUnfairLock(initialState: 0)
     /// Every wait handed out, shared by every copy.
     let given = OSAllocatedUnfairLock<[TimeInterval]>(initialState: [])
 
@@ -1567,8 +1660,9 @@ struct Waits: RetryStrategy {
         self.delays = delays
     }
 
-    mutating func incrementConsecutiveFailures() { consecutiveFailuresCount += 1 }
-    mutating func resetConsecutiveFailures() { consecutiveFailuresCount = 0 }
+    var consecutiveFailuresCount: Int { failures.withLock { $0 } }
+    mutating func incrementConsecutiveFailures() { failures.withLock { $0 += 1 } }
+    mutating func resetConsecutiveFailures() { failures.withLock { $0 = 0 } }
     func nextRetryDelay() -> TimeInterval {
         let delay = delays[min(consecutiveFailuresCount, delays.count - 1)]
         given.withLock { $0.append(delay) }
