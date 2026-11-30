@@ -225,21 +225,63 @@ void main() {
       keyed.close();
     });
 
-    test('joins nothing after hanging up', () async {
+    for (final (how, over) in [
+      ('leaving', (VoiceSession voice) => voice.leave()),
+      ('hanging up', (VoiceSession voice) => voice.end()),
+    ]) {
+      test('a join after $how joins nothing, and says why', () async {
+        var asked = 0;
+        final keyed = StreamAgents(
+          url: router.url,
+          customerId: 'acme',
+          apiKey: 'stream-key',
+          userId: 'ada',
+          token: () async {
+            asked++;
+            throw const HttpException('backend unavailable');
+          },
+        );
+        final voice = await VoiceSession.attach(keyed, 'voice-1');
+        await over(voice);
+
+        await voice.join();
+
+        expect(asked, 0, reason: 'nothing was asked for to join with');
+        expect(voice.call, isNull);
+        expect(voice.state.value.isJoining, isFalse);
+        expect(
+          voice.state.value.failure,
+          isA<StateError>(),
+          reason: 'a join after $how said nothing',
+        );
+        keyed.close();
+      });
+    }
+
+    test('a second join while one is under way says nothing', () async {
+      final asked = Completer<void>();
+      final token = Completer<String>();
       final keyed = StreamAgents(
         url: router.url,
         customerId: 'acme',
         apiKey: 'stream-key',
         userId: 'ada',
-        token: () async => throw const HttpException('backend unavailable'),
+        token: () {
+          asked.complete();
+          return token.future;
+        },
       );
       final voice = await VoiceSession.attach(keyed, 'voice-1');
-      await voice.end();
+      final joining = voice.join();
+      await asked.future;
 
       await voice.join();
 
+      expect(voice.state.value.isJoining, isTrue);
       expect(voice.state.value.failure, isNull);
-      expect(voice.state.value.isJoining, isFalse);
+      await voice.end();
+      token.completeError(const HttpException('backend unavailable'));
+      await joining;
       keyed.close();
     });
 

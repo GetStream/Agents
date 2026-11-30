@@ -144,10 +144,22 @@ final class VoiceSession {
   /// agents' key, user and token, which every voice session then shares. Without a key, user
   /// and token there is nothing to join with, which is an [ArgumentError].
   ///
-  /// Leaving while it is under way wins: the call it joined is left again.
+  /// A join while one is under way, or after the call is joined, does nothing. One after
+  /// [leave] or [end], which are for good, joins nothing either, and says so in
+  /// [VoiceState.failure]. Leaving while it is under way wins: the call it joined is left again.
   Future<void> join({bool camera = false}) async {
     final state = _state.value;
-    if (state.isJoining || state.isJoined || state.isEnded) {
+    if (state.isJoining || state.isJoined) {
+      return;
+    }
+    if (state.isEnded) {
+      // Not a silent no-op: a screen that left when it went away and joins again when it comes
+      // back would otherwise show nothing happening, and never why.
+      _state.value = state._with(
+        failure: StateError(
+          'this voice session has left its call; start or attach a voice session again',
+        ),
+      );
       return;
     }
     final left = _left;
@@ -210,7 +222,15 @@ final class VoiceSession {
       return;
     }
     final result = await call.setMicrophoneEnabled(enabled: !muted);
-    if (!identical(this.call, call) || _failed(result)) {
+    if (!identical(this.call, call)) {
+      // Left meanwhile: there is no call to be muted on, and one unmuted as it was left is not
+      // left listening.
+      if (!muted && result is! video.Failure) {
+        await call.setMicrophoneEnabled(enabled: false);
+      }
+      return;
+    }
+    if (_failed(result)) {
       return;
     }
     _state.value = _state.value._with(isMuted: muted, failure: null);
