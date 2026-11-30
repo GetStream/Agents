@@ -296,6 +296,11 @@ the token goes in `Authorization` and never in a URL.
 server's default". A schema default copied into the client is how a caller silently loses the
 model their config named.
 
+`@discardableResult` goes on a call made for what it does that also hands back the result:
+an update or a change of state (`update`, `pin`, `unpin`, `startVoice`, `stopVoice`, `pause`,
+`resume`) and asking (`responses.create`). Never on one made for what it returns: a read, a
+list, opening, attaching or forking a session, minting a guest.
+
 Async/await only. No completion handlers, no `.shared` singleton, no configuration read from
 `Info.plist` or the environment.
 

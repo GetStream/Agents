@@ -228,7 +228,7 @@ let next = try await sessions.query(
 let found = try await sessions.search("pricing", filter: .projectID("a"))
 
 try await session.update(title: "Pricing questions")      // nil leaves a field as it is
-_ = try await sessions.update(page.items[0].id, title: "Old pricing")
+try await sessions.update(page.items[0].id, title: "Old pricing")
 
 try await session.pin()                                     // session.session.pinnedAt says when
 try await sessions.unpin(page.items[0].id)                  // by id, for one read back from a query
@@ -287,8 +287,8 @@ is told when it comes due, is the backend's:
 
 ```swift
 let page = try await agents.scheduledTasks.list()
-_ = try await agents.scheduledTasks.update(page.items[0].id, next: .in("PT15M"))   // snooze
-_ = try await agents.scheduledTasks.pause(page.items[0].id)
+try await agents.scheduledTasks.update(page.items[0].id, next: .in("PT15M"))   // snooze
+try await agents.scheduledTasks.pause(page.items[0].id)
 ```
 
 A task runs on the user's clock. A session is opened in the device's zone, `TimeZone.current`,

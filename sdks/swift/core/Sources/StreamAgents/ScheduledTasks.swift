@@ -41,6 +41,7 @@ public struct ScheduledTasks: Sendable {
     /// lands 15 minutes from now at the soonest, unless it is no earlier than the current next
     /// occurrence. `deliverTo` empty is the conversation alone, and `quietHours` with both ends
     /// empty clears the hold.
+    @discardableResult
     public func update(
         _ id: String, title: String? = nil, schedule: ScheduledTask.Schedule? = nil,
         next: ScheduledTask.Next? = nil, deliverTo: [String]? = nil,
@@ -55,6 +56,7 @@ public struct ScheduledTasks: Sendable {
 
     /// Holds a task: nothing comes due while it is paused, and what it slept through is never
     /// replayed.
+    @discardableResult
     public func pause(_ id: String) async throws -> ScheduledTask {
         try ScheduledTask(try await backend.call { try await $0.pauseScheduledTask(id: id) })
     }
@@ -62,6 +64,7 @@ public struct ScheduledTasks: Sendable {
     /// Starts a paused or failed task again, counting its next occurrence from now. A one-shot
     /// whose time came while it was paused is completed instead, and a task with no occurrence
     /// left needs a new schedule first.
+    @discardableResult
     public func resume(_ id: String) async throws -> ScheduledTask {
         try ScheduledTask(try await backend.call { try await $0.resumeScheduledTask(id: id) })
     }

@@ -435,6 +435,7 @@ public struct Sessions: Sendable {
 
     /// Renames, relabels, pins or unpins a conversation, running or ended. Nil leaves a field
     /// as it is, `custom` replaces the labels whole, and `pinned` true pins it and false unpins.
+    @discardableResult
     public func update(
         _ id: String, title: String? = nil, description: String? = nil,
         custom: [String: RawJSON]? = nil, pinned: Bool? = nil
@@ -461,6 +462,7 @@ public struct Sessions: Sendable {
 
     /// Has the agent join a session's call, `agent:<session id>`, and carry the conversation on
     /// there. Starting voice that is already on does nothing.
+    @discardableResult
     public func startVoice(_ id: String) async throws -> Session {
         Session(
             try await agents.backend.call {
@@ -470,6 +472,7 @@ public struct Sessions: Sendable {
 
     /// Takes the agent off a session's call and carries the conversation on in writing.
     /// Stopping voice that is off does nothing.
+    @discardableResult
     public func stopVoice(_ id: String) async throws -> Session {
         Session(try await agents.backend.call { try await $0.stopSessionVoice(id: id) })
     }
