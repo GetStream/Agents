@@ -86,6 +86,18 @@ func (*LimitGrantInput) TransformSchema(_ huma.Registry, schema *huma.Schema) *h
 	return closed(schema, "A one-time grant to one subject, which names the subject's own ids, never a default's.")
 }
 
+// Resolve refuses ids that are not the subject's own, and an expiry that is past or too far.
+func (i *LimitGrantInput) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if found := limitTargetProblems(targetAt{prefix: prefix, keyField: "api_key"}, i.LimitTarget, subjectLevel(i.Subject)); len(found) > 0 {
+		return found
+	}
+	if now := time.Now(); i.ExpiresAt != nil && (!i.ExpiresAt.After(now) || i.ExpiresAt.Sub(now) > longestGrant) {
+		return []error{APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidExpiry,
+			Message: "expires_at is in the future and at most 366 days away"}}
+	}
+	return nil
+}
+
 // ManageLimitGrantInput is a grant staff make for an organization.
 type ManageLimitGrantInput struct {
 	LimitGrantInput
@@ -94,6 +106,11 @@ type ManageLimitGrantInput struct {
 
 func (*ManageLimitGrantInput) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	return closed(schema, "A one-time grant staff make for an organization, for support. It is the customer's like any other.")
+}
+
+// Resolve is LimitGrantInput's, and refuses an organization named in spaces.
+func (i *ManageLimitGrantInput) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
+	return append(i.LimitGrantInput.Resolve(ctx, prefix), problems(manageOrganizationProblem(prefix, i.OrganizationId))...)
 }
 
 // LimitGrantRevocation says why a grant ends.
@@ -208,9 +225,6 @@ func (s *Server) registerLimitGrants(api huma.API) {
 			return nil, errNoLimits
 		}
 		organization := strings.TrimSpace(request.Body.OrganizationId)
-		if organization == "" {
-			return nil, errManageOrganization
-		}
 		return s.createGrant(ctx, organization, true, request.Body.LimitGrantInput, s.manageAudit(ctx, organization))
 	})
 
@@ -293,15 +307,8 @@ func grantOf(grant store.LimitGrant, now time.Time) LimitGrant {
 }
 
 func (s *Server) createGrant(ctx context.Context, organization string, billed bool, sent LimitGrantInput, audit store.LimitAudit) (*createdGrantResponse, error) {
-	ref, err := usageTarget(sent.LimitTarget, organization, "api_key")
-	if err != nil {
-		return nil, err
-	}
+	ref := refOf(sent.LimitTarget, organization)
 	now := time.Now()
-	if sent.ExpiresAt != nil && (!sent.ExpiresAt.After(now) || sent.ExpiresAt.Sub(now) > longestGrant) {
-		return nil, APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidExpiry,
-			Message: "expires_at is in the future and at most 366 days away"}
-	}
 	if err := s.checkLimitApps(ctx, organization, billed, ref); err != nil {
 		return nil, err
 	}

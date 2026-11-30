@@ -30,7 +30,9 @@ var opsSecurity = []map[string][]string{{"OpsKey": {}}}
 // maxReportBytes caps a registrar's report, which is a few hundred bytes of JSON.
 const maxReportBytes = 64 << 10
 
-// dlcError answers a 10DLC failure with the status it deserves.
+// dlcError answers a 10DLC failure with the status it deserves. Its sentinels' messages are
+// sentences internal/dlc and the store write for the caller (naming a number, field or status
+// it can see); a vendor's or the database's text never rides on one.
 func dlcError(err error) error {
 	switch {
 	case errors.Is(err, dlc.ErrInvalid):
@@ -372,7 +374,7 @@ func (s *Server) reviewUseCase(ctx context.Context, request *reviewUseCaseReques
 		return nil, errNoDLC
 	}
 	body := request.Body
-	useCase, err := s.dlc.Review(ctx, request.Id, string(body.Decision), body.Notes, body.Reviewer)
+	useCase, err := s.dlc.Review(ctx, request.Id, string(body.Decision), value(body.Notes), value(body.Reviewer))
 	if err != nil {
 		return nil, dlcError(err)
 	}
@@ -781,14 +783,14 @@ func (ReviewDecision) Schema(registry huma.Registry) *huma.Schema {
 // ReviewUseCaseRequest is a reviewer's decision.
 type ReviewUseCaseRequest struct {
 	Decision ReviewDecision `json:"decision"`
-	Notes    string         `json:"notes,omitempty" maxLength:"4096" doc:"What the app should change, or why it was rejected. Required unless approving."`
-	Reviewer string         `json:"reviewer,omitempty" maxLength:"255" doc:"Who decided, as the app's timeline shows it."`
+	Notes    *string        `json:"notes,omitempty" maxLength:"4096" doc:"What the app should change, or why it was rejected. Required unless approving."`
+	Reviewer *string        `json:"reviewer,omitempty" maxLength:"255" doc:"Who decided, as the app's timeline shows it."`
 }
 
 // Resolve requires notes unless the use case is approved, since the app reads them to fix it.
 func (r *ReviewUseCaseRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
-	if r.Decision != dlc.Approve {
-		return problems(blankProblem(prefix, "notes", r.Notes, "say what is wrong in notes: the app reads them to fix it"))
+	if r.Decision == dlc.Reject || r.Decision == dlc.RequestChanges {
+		return problems(blankProblem(prefix, "notes", value(r.Notes), "say what is wrong in notes: the app reads them to fix it"))
 	}
 	return nil
 }

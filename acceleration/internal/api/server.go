@@ -2437,9 +2437,6 @@ func share(part, whole int64) *float64 {
 // runRollup aggregates every customer's request rows into a rollup table. It is a
 // maintenance job over the whole deployment, so it takes the ops key and no customer.
 func (s *Server) runRollup(ctx context.Context, request *runRollupRequest) (*runRollupResponse, error) {
-	if !request.Body.To.After(request.Body.From) {
-		return nil, invalidRequest("to must be after from")
-	}
 	if s.store == nil {
 		return nil, invalidRequest("rollups are not available: no database configured")
 	}
@@ -3054,6 +3051,14 @@ type RollupRequest struct {
 	From        time.Time    `json:"from"`
 	Granularity *Granularity `json:"granularity,omitempty"`
 	To          time.Time    `json:"to"`
+}
+
+// Resolve refuses a window that is empty or runs backwards.
+func (r *RollupRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if r.To.After(r.From) {
+		return nil
+	}
+	return problems(invalid(prefix, "to", "to must be after from", nil))
 }
 
 // RollupResult is the RollupResult schema.

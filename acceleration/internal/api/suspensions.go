@@ -32,6 +32,14 @@ type SuspendTelephonyRequest struct {
 	SuspendedBy string `json:"suspended_by" minLength:"1" maxLength:"255" doc:"Who is suspending it."`
 }
 
+// Resolve refuses a reason or actor of only spaces, which minLength counts as there.
+func (r *SuspendTelephonyRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	return problems(
+		blankProblem(prefix, "reason", r.Reason, "say why the app is suspended"),
+		blankProblem(prefix, "suspended_by", r.SuspendedBy, "say who is suspending the app"),
+	)
+}
+
 type telephonySuspensionRequest struct {
 	CustomerID string `path:"customer_id" doc:"The app."`
 }
@@ -69,9 +77,6 @@ func (s *Server) suspendTelephony(ctx context.Context, request *suspendTelephony
 		CustomerID:  request.CustomerID,
 		Reason:      strings.TrimSpace(request.Body.Reason),
 		SuspendedBy: strings.TrimSpace(request.Body.SuspendedBy),
-	}
-	if suspension.Reason == "" || suspension.SuspendedBy == "" {
-		return nil, invalidRequest("say why the app is suspended and who is suspending it")
 	}
 	if err := s.store.TelephonySuspensions.Upsert(ctx, &suspension); err != nil {
 		return nil, err

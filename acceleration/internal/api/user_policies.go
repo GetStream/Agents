@@ -13,13 +13,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/transitional"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
-
-// errUserPolicyQuotaOnly answers a user's policy that sets anything but a quota.
-var errUserPolicyQuotaOnly = invalidRequest("a user's policy holds a quota only: data_policy, prompt_injection, " +
-	"prompt_injection_fail_closed, allowed_models, tags, require_own_stream_app and balance_warning_micros are set on " +
-	"the app or the organization")
 
 // customerPolicyPath is the route of a customer's policy, whose {id} of a user's policy is
 // <app>/<user id>.
@@ -113,9 +107,19 @@ type userIDRequest struct {
 	UserId string `path:"user_id" doc:"The end user, by the id the app's tokens name them with."`
 }
 
+// Resolve holds the user id to Stream Chat's rule, as a spend limit's is.
+func (r *userIDRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	return problems(userIDProblem(prefix, "path.user_id", r.UserId))
+}
+
 type updateUserPolicyRequest struct {
 	UserId string `path:"user_id" doc:"The end user, by the id the app's tokens name them with."`
 	Body   UserPolicyInput
+}
+
+// Resolve holds the user id to Stream Chat's rule, as a spend limit's is.
+func (r *updateUserPolicyRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	return problems(userIDProblem(prefix, "path.user_id", r.UserId))
 }
 
 type userPolicyResponse struct{ Body UserPolicy }
@@ -136,11 +140,42 @@ type customerPolicyRequest struct {
 	Id             string          `path:"id" doc:"The organization id, the app id, or <app id>/<user id> for a user, URL-encoded."`
 }
 
+// Resolve refuses an id the scope cannot name.
+func (r *customerPolicyRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	return customerScopeProblems(prefix, r.OrganizationId, r.Scope, r.Id)
+}
+
 type updateCustomerPolicyRequest struct {
 	OrganizationId string          `path:"organization_id"`
 	Scope          PolicyScopeName `path:"scope"`
 	Id             string          `path:"id" doc:"The organization id, the app id, or <app id>/<user id> for a user, URL-encoded."`
 	Body           Policy
+}
+
+// Resolve refuses an id the scope cannot name, and a user's policy that sets more than a quota.
+func (r *updateCustomerPolicyRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if found := customerScopeProblems(prefix, r.OrganizationId, r.Scope, r.Id); len(found) > 0 || store.PolicyScope(r.Scope) != store.ScopeUser {
+		return found
+	}
+	var found []*huma.ErrorDetail
+	for _, field := range []struct {
+		name string
+		sent bool
+	}{
+		{"data_policy", r.Body.DataPolicy != nil},
+		{"prompt_injection", r.Body.PromptInjection != nil},
+		{"prompt_injection_fail_closed", r.Body.PromptInjectionFailClosed != nil},
+		{"allowed_models", r.Body.AllowedModels != nil},
+		{"tags", r.Body.Tags != nil},
+		{"require_own_stream_app", r.Body.RequireOwnStreamApp != nil},
+		{"balance_warning_micros", r.Body.BalanceWarningMicros != nil},
+	} {
+		if field.sent {
+			found = append(found, invalid(prefix, "body."+field.name,
+				"a user's policy holds a quota only: set it on the app or the organization", nil))
+		}
+	}
+	return problems(found...)
 }
 
 func (s *Server) registerUserPolicies(api huma.API) {
@@ -305,12 +340,12 @@ func reservedIDsApply(ctx context.Context, endpoint string) bool {
 	return reservedIDsSwitch.Applies(customer, endpoint)
 }
 
-// checkUserID holds a user id to Stream Chat's rule, as a spend limit's is.
-func checkUserID(userID string) error {
-	if !limitUserID.MatchString(userID) || usage.IDProblem(userID) != "" {
-		return invalidRequest("user_id is 1 to 255 characters of A-Z, a-z, 0-9, @, _, ., - and space, as Stream Chat's user ids are")
+// userIDProblem refuses a user id, named at field, that Stream Chat would not accept.
+func userIDProblem(prefix *huma.PathBuffer, field, userID string) *huma.ErrorDetail {
+	if validUserID(userID) {
+		return nil
 	}
-	return nil
+	return invalid(prefix, field, userIDMessage, nil)
 }
 
 func (s *Server) listUserPolicies(ctx context.Context, request *ListUserPoliciesParams) (*userPolicyPageResponse, error) {
@@ -351,9 +386,6 @@ func (s *Server) getUserPolicy(ctx context.Context, request *userIDRequest) (*us
 	if err != nil {
 		return nil, err
 	}
-	if err := checkUserID(request.UserId); err != nil {
-		return nil, err
-	}
 	answer, err := s.userPolicyOf(ctx, appID, request.UserId)
 	if err != nil {
 		return nil, err
@@ -364,9 +396,6 @@ func (s *Server) getUserPolicy(ctx context.Context, request *userIDRequest) (*us
 func (s *Server) updateUserPolicy(ctx context.Context, request *updateUserPolicyRequest) (*userPolicyResponse, error) {
 	appID, err := s.userPolicyCaller(ctx)
 	if err != nil {
-		return nil, err
-	}
-	if err := checkUserID(request.UserId); err != nil {
 		return nil, err
 	}
 	if err := s.saveUserPolicy(ctx, appID, request.UserId, request.Body.Quota, appID); err != nil {
@@ -382,9 +411,6 @@ func (s *Server) updateUserPolicy(ctx context.Context, request *updateUserPolicy
 func (s *Server) deleteUserPolicy(ctx context.Context, request *userIDRequest) (*struct{}, error) {
 	appID, err := s.userPolicyCaller(ctx)
 	if err != nil {
-		return nil, err
-	}
-	if err := checkUserID(request.UserId); err != nil {
 		return nil, err
 	}
 	return nil, s.saveUserPolicy(ctx, appID, request.UserId, nil, appID)
@@ -448,29 +474,42 @@ func quotaLevel(by quota.Setter) QuotaLevel {
 	return QuotaLevelDefault
 }
 
-// customerScope is the scope and id a staff call names, once the id is known to be the
-// organization's: the organization itself, one of its apps, or a user of one.
-func (s *Server) customerScope(ctx context.Context, organizationID string, scope PolicyScopeName, id string) (store.PolicyScope, string, error) {
-	unknown := notFound(fmt.Sprintf("organization %s has no %s %q", organizationID, scope, id))
+// noSuchPolicyScope answers an organization, app or user that is not the path's organization's.
+func noSuchPolicyScope(organizationID string, scope PolicyScopeName, id string) APIError {
+	return notFound(fmt.Sprintf("organization %s has no %s %q", organizationID, scope, id))
+}
+
+// customerScopeProblems is what is wrong with the scope and the id a staff call names: an id the
+// scope cannot take. Whether the app is the organization's is stored state, left to customerScope.
+func customerScopeProblems(prefix *huma.PathBuffer, organizationID string, scope PolicyScopeName, id string) []error {
 	switch store.PolicyScope(scope) {
 	case store.ScopeOrganization:
 		if id != organizationID {
-			return "", "", unknown
+			return []error{noSuchPolicyScope(organizationID, scope, id)}
 		}
+	case store.ScopeUser:
+		_, userID, ok := store.SplitUserScopeID(id)
+		if !ok {
+			return problems(invalid(prefix, "path.id", "a user's policy is named <app id>/<user id>", nil))
+		}
+		return problems(userIDProblem(prefix, "path.id", userID))
+	}
+	return nil
+}
+
+// customerScope is the scope and id a staff call names, once the id is known to be the
+// organization's: the organization itself, one of its apps, or a user of one. The scope is one
+// of the three, by its enum.
+func (s *Server) customerScope(ctx context.Context, organizationID string, scope PolicyScopeName, id string) (store.PolicyScope, string, error) {
+	unknown := noSuchPolicyScope(organizationID, scope, id)
+	switch store.PolicyScope(scope) {
+	case store.ScopeOrganization:
 		return store.ScopeOrganization, id, nil
 	case store.ScopeApp:
 		return store.ScopeApp, id, s.checkOrganizationApp(ctx, organizationID, id, unknown)
-	case store.ScopeUser:
-		appID, userID, ok := store.SplitUserScopeID(id)
-		if !ok {
-			return "", "", invalidRequest("a user's policy is named <app id>/<user id>")
-		}
-		if err := checkUserID(userID); err != nil {
-			return "", "", err
-		}
-		return store.ScopeUser, id, s.checkOrganizationApp(ctx, organizationID, appID, unknown)
 	}
-	return "", "", invalidRequest(fmt.Sprintf("scope %q is not organization, app or user", scope))
+	appID, _, _ := store.SplitUserScopeID(id)
+	return store.ScopeUser, id, s.checkOrganizationApp(ctx, organizationID, appID, unknown)
 }
 
 // checkOrganizationApp answers unknown for an app that is not the organization's.
@@ -509,17 +548,10 @@ func (s *Server) updateCustomerPolicy(ctx context.Context, request *updateCustom
 		return nil, err
 	}
 	sent := request.Body
-	if sent.Budget != nil {
-		return nil, errBudgetMoved
-	}
 	// The audit log keeps an app's and its users' under the app, and an organization's under it.
 	auditedAs := id
 	if scope == store.ScopeUser {
 		appID, userID, _ := store.SplitUserScopeID(id)
-		if sent.DataPolicy != nil || sent.PromptInjection != nil || sent.PromptInjectionFailClosed != nil ||
-			sent.AllowedModels != nil || sent.Tags != nil || sent.RequireOwnStreamApp != nil || sent.BalanceWarningMicros != nil {
-			return nil, errUserPolicyQuotaOnly
-		}
 		if err := s.saveUserPolicy(ctx, appID, userID, sent.Quota, appID); err != nil {
 			return nil, err
 		}

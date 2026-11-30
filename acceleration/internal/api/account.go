@@ -29,11 +29,10 @@ const defaultCredits = 50
 var (
 	errBillingNotEnabled = APIError{Type: ErrorTypeNotFound, Code: codeBillingNotEnabled,
 		Message: "billing is not enabled here: this deployment has no usage service, or the app is in no organization it bills"}
-	errUsageUnavailable     = unavailable("the usage service did not answer; try again shortly")
-	errPageCursor           = invalidRequest("cursor is not one this list answered")
-	errOtherApp             = invalidRequest("app_id names another app: with scope=app the app is the caller's; read another app of the organization with scope=organization")
-	errUserWithoutApp       = invalidRequest("user_id needs app_id with scope=organization: a user id is only unique within its app")
-	errTeamAndCategory      = invalidRequest("team is the category team:<name>: give team or category, not both")
+	errUsageUnavailable = unavailable("the usage service did not answer; try again shortly")
+	errPageCursor       = invalidRequest("cursor is not one this list answered")
+
+	// The renamed parameters, answered by getSpend, which no longer declares them.
 	errOriginRenamed        = invalidRequest("api_key_id is now named origin: send the key or origin as origin")
 	errGroupByOriginRenamed = invalidRequest("group_by who:api_key is now named who:origin")
 )
@@ -174,6 +173,36 @@ type listUsageEventsRequest struct {
 }
 
 type usageEventPageResponse struct{ Body UsageEventPage }
+
+// Resolve refuses filters that contradict each other or the caller's scope.
+func (r *listUsageEventsRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
+	var renamed, otherApp, userWithoutApp, teamAndCategory, window *huma.ErrorDetail
+	if r.ApiKeyId != "" {
+		renamed = invalid(prefix, "query.api_key_id", errOriginRenamed.Message, nil)
+	}
+	if scope := r.Scope.ptr(); scope != nil && *scope == spendScopeOrganization {
+		if r.UserId != "" && r.AppId == "" {
+			userWithoutApp = invalid(prefix, "query.user_id", "user_id needs app_id with scope=organization: a user id is only unique within its app", nil)
+		}
+	} else if app, _ := CustomerFrom(ctx.Context()); r.AppId != "" && r.AppId != app {
+		otherApp = invalid(prefix, "query.app_id",
+			"app_id names another app: with scope=app the app is the caller's; read another app of the organization with scope=organization", nil)
+	}
+	if r.Team != "" && r.Category != "" {
+		teamAndCategory = invalid(prefix, "query.team", "team is the category team:<name>: give team or category, not both", nil)
+	}
+	if from, to := r.From.ptr(), r.To.ptr(); from != nil && to != nil && !from.IsZero() && !to.IsZero() && !to.After(*from) {
+		window = invalid(prefix, "query.to", "must be after from", nil)
+	}
+	if found := problems(renamed, otherApp, userWithoutApp, teamAndCategory, window); len(found) > 0 || r.Category == "" {
+		return found
+	}
+	if err := usage.CheckCategories([]string{r.Category}); err != nil {
+		return []error{APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidUsageCategories,
+			Message: strings.TrimPrefix(err.Error(), "usage: ")}}
+	}
+	return nil
+}
 
 // ListTeamsParams narrow a list of teams to one app.
 type ListTeamsParams struct {
@@ -337,9 +366,6 @@ func (s *Server) listUsageEvents(ctx context.Context, request *listUsageEventsRe
 	if err != nil {
 		return nil, err
 	}
-	if request.ApiKeyId != "" {
-		return nil, errOriginRenamed
-	}
 	app, _ := CustomerFrom(ctx)
 	query := usage.UsageQuery{
 		AppID: app, Meter: request.Meter, Origin: request.Origin, UserID: request.UserId, Team: request.Team,
@@ -347,28 +373,12 @@ func (s *Server) listUsageEvents(ctx context.Context, request *listUsageEventsRe
 	}
 	if scope := request.Scope.ptr(); scope != nil && *scope == spendScopeOrganization {
 		query.AppID = request.AppId
-	} else if request.AppId != "" && request.AppId != app {
-		return nil, errOtherApp
 	}
 	if from := request.From.ptr(); from != nil {
 		query.From = *from
 	}
 	if to := request.To.ptr(); to != nil {
 		query.To = *to
-	}
-	switch {
-	case query.UserID != "" && query.AppID == "":
-		return nil, errUserWithoutApp
-	case query.Team != "" && query.Category != "":
-		return nil, errTeamAndCategory
-	case !query.From.IsZero() && !query.To.IsZero() && !query.To.After(query.From):
-		return nil, invalidRequest("to must be after from")
-	}
-	if query.Category != "" {
-		if err := usage.CheckCategories([]string{query.Category}); err != nil {
-			return nil, APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidUsageCategories,
-				Message: strings.TrimPrefix(err.Error(), "usage: ")}
-		}
 	}
 	read, ok, err := s.policies.Usage(ctx, organization, query)
 	var refused *usage.StatusError

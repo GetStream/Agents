@@ -345,7 +345,7 @@ func (s *dlcRegistration) submitted() UseCase {
 func (s *dlcRegistration) review(id string, decision ReviewDecision, notes string) (int, UseCaseForReview) {
 	var reviewed UseCaseForReview
 	status := s.staff.do(http.MethodPost, "/v1/ops/use-cases/"+id+"/review",
-		ReviewUseCaseRequest{Decision: decision, Notes: notes, Reviewer: "reviewer@getstream.io"}, &reviewed)
+		ReviewUseCaseRequest{Decision: decision, Notes: &notes, Reviewer: optional("reviewer@getstream.io")}, &reviewed)
 	return status, reviewed
 }
 

@@ -27,10 +27,7 @@ const latestSessions = 20
 // steady user rather than one trying it out. A judgement, not a measurement.
 const steadyDays = 3
 
-var (
-	errNoActivity      = notConfigured("activity is not available: this deployment has no database")
-	errActivityHorizon = invalidRequest("since may be at most 90 days ago")
-)
+var errNoActivity = notConfigured("activity is not available: this deployment has no database")
 
 // ActivityStep is how far an organization has got with Agents.
 type ActivityStep string
@@ -141,6 +138,14 @@ type organizationActivityRequest struct {
 	Since optionalParam[time.Time] `query:"since" doc:"Read from this on, at most 90 days ago. Omitted is 30 days ago."`
 }
 
+// Resolve refuses a since further back than the horizon, which bounds what one read scans.
+func (r *organizationActivityRequest) Resolve(_ huma.Context) []error {
+	if since := r.Since.ptr(); since != nil && since.Before(time.Now().Add(-activityHorizon)) {
+		return problems(invalid(&huma.PathBuffer{}, "query.since", "since may be at most 90 days ago", nil))
+	}
+	return nil
+}
+
 type organizationActivityResponse struct {
 	Body OrganizationActivity
 }
@@ -155,9 +160,6 @@ func (s *Server) getOrganizationActivity(ctx context.Context, request *organizat
 	since := now.Add(-activityWindow)
 	if named := request.Since.ptr(); named != nil {
 		since = *named
-	}
-	if since.Before(now.Add(-activityHorizon)) {
-		return nil, errActivityHorizon
 	}
 	apps, err := s.store.AppOrganizations.ActivityApps(ctx, request.OrgID)
 	if err != nil {
