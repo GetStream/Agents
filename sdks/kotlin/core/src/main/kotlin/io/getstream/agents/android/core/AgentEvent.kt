@@ -88,8 +88,7 @@ public data class AgentEvent(
                 id = id,
                 tool = string("tool"),
                 turnId = turnId,
-                status = ToolCallState.Status.entries.firstOrNull { it.wire == string("status") }
-                    ?: ToolCallState.Status.Unknown,
+                status = ToolCallState.Status(string("status")),
                 progress = string("progress"),
                 startedAt = timestamp("started_at"),
                 durationMs = (this["duration_ms"] as? JsonPrimitive)?.longOrNull ?: 0,
@@ -316,19 +315,27 @@ public data class AgentEvent(
                 else -> displayTitle.ifEmpty { tool }
             }
 
-        /** Where a call stands. [Unknown] is a status the router added after this SDK shipped. */
-        public enum class Status(public val wire: String) {
-            InProgress("in_progress"),
-            /** Held for a person's approval. */
-            Waiting("waiting"),
-            Success("success"),
-            Failed("failed"),
-            Cancelled("cancelled"),
-            Unknown(""),
-            ;
-
-            /** Whether the call is over. */
+        /**
+         * Where a call stands. A status the router added after this SDK shipped keeps its name in
+         * [wire] and is none of the constants here, so a `when` over it needs an `else`.
+         */
+        @JvmInline
+        public value class Status(public val wire: String) {
+            /** Whether the call is over. A status this SDK does not know is not. */
             public val isFinished: Boolean get() = this == Success || this == Failed || this == Cancelled
+
+            public companion object {
+                public val InProgress: Status = Status("in_progress")
+
+                /** Held for a person's approval. */
+                public val Waiting: Status = Status("waiting")
+
+                public val Success: Status = Status("success")
+
+                public val Failed: Status = Status("failed")
+
+                public val Cancelled: Status = Status("cancelled")
+            }
         }
     }
 

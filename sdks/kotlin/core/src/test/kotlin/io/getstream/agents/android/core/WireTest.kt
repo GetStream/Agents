@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.time.Instant
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -289,5 +290,33 @@ class WireTest {
         assertEquals(3, phases.size, "tool_call_state.go's phases were not read: $phases")
         val unnamed = written - named
         assertTrue(unnamed.isEmpty(), "the router writes frames AgentEvent.Kind does not name: ${unnamed.sorted()}")
+    }
+
+    @Test
+    fun `a tool call status the router added later keeps its name and is not finished`() {
+        val event = assertNotNull(
+            AgentEvent.decode("""{"type":"tool_call.progress","tool_call_id":"c1","tool":"pay","status":"paused","duration_ms":0}"""),
+        )
+
+        val state = assertNotNull(event.toolCallState)
+
+        assertEquals("paused", state.status.wire)
+        assertEquals(AgentEvent.ToolCallState.Status("paused"), state.status)
+        assertFalse(state.status.isFinished)
+    }
+
+    /** Every status the router's `tool_call_state.go` declares has a constant spelled as it is. */
+    @Test
+    fun `every tool call status the router declares is named here`() {
+        val declared = Regex("""ToolCallStatus = "([a-z_]+)"""")
+            .findAll(java.io.File("../../../acceleration/internal/session/tool_call_state.go").readText())
+            .map { it.groupValues[1] }
+            .toSet()
+        val named = with(AgentEvent.ToolCallState.Status) { listOf(InProgress, Waiting, Success, Failed, Cancelled) }
+            .map { it.wire }
+            .toSet()
+
+        assertTrue(declared.size >= 5, "tool_call_state.go was not read: $declared")
+        assertEquals(declared, named)
     }
 }
