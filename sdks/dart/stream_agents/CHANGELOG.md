@@ -37,6 +37,8 @@
 
 - `StreamUser` - the user's id, name and image. Stream Chat and Stream Video show the name and
   picture.
+- `setUser`, `setGuest` and `clearUser` - change who one `StreamAgents` acts for while the app
+  runs, such as on sign-in and sign-out.
 
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go
   through `responses.create`, and `say`, `interrupt`, `events` and `addTools` throw a
@@ -59,6 +61,10 @@
   token. `setGuest` now renews the token through the store when the router refuses it, a guest
   from a store asks for guests anonymously with the refresh secret, and two renewals at once
   spend the secret once.
+- A guest signed out with `forgetGuest`, or replaced by a fresh guest, while their token was
+  being renewed was written back to the store, so the next launch signed them in again. The
+  renewal now leaves the store as it is, and the request or `guestUser` call it was for throws a
+  `StateError`.
 
 ## 0.7.0
 

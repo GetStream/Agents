@@ -349,9 +349,10 @@ final class GuestOptions {
   final String? name;
   final Map<String, Object?>? custom;
 
-  /// Mint a new guest even if one is remembered. For a "not me" button: the person holding the
-  /// phone is somebody else, and the remembered guest would hand them the last one's
-  /// conversations.
+  /// Mint a new guest even if one is remembered.
+  ///
+  /// For a "not me" button: the person holding the phone is somebody else, and the remembered
+  /// guest would hand them the last one's conversations.
   final bool fresh;
 }
 
@@ -450,8 +451,10 @@ final class SessionOptions {
   final bool watch;
 }
 
-/// What a session remembers about the user [Backend.setUser] names. It is always theirs: a
-/// device recalls nobody else's. With no user set, nothing is recalled or kept.
+/// What a session remembers about the user [Backend.setUser] names.
+///
+/// It is always theirs: a device recalls nobody else's. With no user set, nothing is recalled
+/// or kept.
 final class SessionMemory {
   const SessionMemory({this.filter = const {}, this.appId});
 

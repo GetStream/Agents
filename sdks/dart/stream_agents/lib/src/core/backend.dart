@@ -170,10 +170,11 @@ final class Backend {
 
   bool get _byCustomer => customerId.isNotEmpty;
 
-  /// Whether this holds the app's key and nobody to act for yet, or acts for a guest it has a
-  /// store for, which is how a guest is asked for: `Stream-Auth-Type: anonymous` and no token.
-  /// A guest's own token is not sent, since renewing it is what the request is for once it has
-  /// expired, and the refresh secret is the proof.
+  /// Whether a guest is asked for anonymously: `Stream-Auth-Type: anonymous` and no token.
+  ///
+  /// It is, while this holds the app's key and nobody to act for yet, or acts for a guest it
+  /// has a store for. A guest's own token is not sent, since renewing it is what the request is
+  /// for once it has expired, and the refresh secret is the proof.
   @internal
   bool get anonymous {
     if (_byCustomer) {
@@ -307,6 +308,7 @@ final class Backend {
   }
 
   /// Uses [client], the app's own Stream client of this [kind], rather than building one.
+  ///
   /// It is never disconnected here, and it stays across [setUser].
   ///
   /// For chat and rtc, whose `useChat` and `useVideo` are what an app calls.
@@ -315,11 +317,12 @@ final class Backend {
     _given[kind] = client;
   }
 
-  /// The Stream client of this [kind]: the one the app gave, or the one for this key and the
-  /// current user, already built or built now by [open]. Sessions asking at once share one
-  /// opening, and one that fails to open is opened again by the next to ask. None is opened
-  /// while the last user's are still being disconnected, and a session waiting on one that the
-  /// user signed out of or changed from is not handed it.
+  /// The Stream client of this [kind]: the one the app gave, or the current user's.
+  ///
+  /// The current user's is the one for this key, already built or built now by [open].
+  /// Sessions asking at once share one opening, and one that fails to open is opened again by
+  /// the next to ask. None is opened while the last user's are still being disconnected, and a
+  /// session waiting on one that the user signed out of or changed from is not handed it.
   ///
   /// For chat and rtc.
   @internal
@@ -450,9 +453,11 @@ final class Backend {
     }
   }
 
-  bool _expireToken(Map<String, String> refused) {
+  bool _expireToken(Map<String, String> refused, {required String? sentFor}) {
     final authorization = refused['Authorization'];
-    if (_byCustomer || _identity == null || authorization == null) {
+    // A request written for somebody signed out or replaced since is not theirs to send again
+    // as whoever is set now. The same user set again is still them, with a new token.
+    if (_byCustomer || _identity?.user.id != sentFor || authorization == null) {
       return false;
     }
     // One fetched since, or still being fetched, is kept: it is what the refused request is
@@ -483,6 +488,8 @@ final class Backend {
   /// its expiry says, and one holding another was renewed since, so it is handed back.
   @internal
   Future<Guest> guest(GuestOptions options, {GuestStore? store, String? refused}) async {
+    // Taken before the store is read, so a sign-out at any point after it is seen.
+    final generation = store == null ? 0 : guests.generationOf(store);
     final held = store == null || options.fresh ? null : await readGuest(store);
     final expires = held?.guest.expiresAt;
     if (held != null &&
@@ -506,6 +513,12 @@ final class Backend {
     final answer = secret == null ? await mint() : await guests.renewing(secret, mint);
     final minted = guestOf(answer);
     if (store != null) {
+      if (secret == null) {
+        // Somebody new: a renewal of whoever the store held, still running, writes nothing back.
+        guests.replaced(store);
+      } else if (guests.generationOf(store) != generation) {
+        throw StateError('guest ${held!.guest.id} was signed out while their token was renewed');
+      }
       await writeGuest(store, minted, refreshSecret: answer.refreshSecret);
       guests.remember(store, minted.id);
     }
@@ -582,11 +595,13 @@ final class _Built {
 }
 
 /// Drops the held token if it is the one a request sent with [refused] headers was refused
-/// for, so the next request asks the provider again. A token fetched since, or still being
-/// fetched, is kept. Returns false, so the 401 is final, when requests go by customer id, when
-/// there is no token provider, or when the refused request carried no `Authorization`.
-bool expireBackendToken(Backend backend, Map<String, String> refused) =>
-    backend._expireToken(refused);
+/// for, so the next request asks the provider again.
+///
+/// A token fetched since, or still being fetched, is kept. Returns false, so the 401 is final,
+/// when requests go by customer id, when the user is no longer the one the request was
+/// [sentFor], or when the refused request carried no `Authorization`.
+bool expireBackendToken(Backend backend, Map<String, String> refused, {required String? sentFor}) =>
+    backend._expireToken(refused, sentFor: sentFor);
 
 /// What a session waiting on a client that was let go or disconnected is told.
 StateError _letGo() => StateError(

@@ -8,9 +8,10 @@ const _kind = 'video';
 
 /// The app's own Stream Video client.
 extension VideoClients on StreamAgents {
-  /// Hands over the app's own Stream Video client, so every call is joined on it rather than
-  /// on a second one. It is kept whoever [setUser] names next. It must be connected as the
-  /// user [setUser] names, and [disconnect] leaves it alone.
+  /// Hands over the app's own Stream Video client, so every call is joined on it.
+  ///
+  /// It is kept whoever [setUser] names next. It must be connected as the user [setUser]
+  /// names, and [disconnect] leaves it alone.
   void useVideo(video.StreamVideo client) => backend.give(_kind, client);
 }
 

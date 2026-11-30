@@ -7,9 +7,10 @@ const _kind = 'chat';
 
 /// The app's own Stream Chat client.
 extension ChatClients on StreamAgents {
-  /// Hands over the app's own Stream Chat client, so every conversation opens on it rather
-  /// than on a second one. It is kept whoever [setUser] names next. Connecting it, as the user
-  /// [setUser] names, stays the app's job, and [disconnect] leaves it alone.
+  /// Hands over the app's own Stream Chat client, so every conversation opens on it.
+  ///
+  /// It is kept whoever [setUser] names next. Connecting it, as the user [setUser] names, stays
+  /// the app's job, and [disconnect] leaves it alone.
   void useChat(stream.StreamChatClient client) => backend.give(_kind, client);
 }
 

@@ -141,17 +141,23 @@ void main() {
       expect(socket.queryParameters['user_id'], 'bob');
     });
 
-    test('closing ends the HTTP client it made, and leaves one the app passed alone', () async {
+    test('closing ends the HTTP client it made', () async {
       router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
       final own = StreamAgents(url: router.url, customerId: 'acme');
+
+      own.close();
+
+      await expectLater(own.sessions.get('s1'), throwsA(isA<TransportException>()));
+    });
+
+    test('closing leaves an HTTP client the app passed open', () async {
+      router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
       final appsClient = http.Client();
       addTearDown(appsClient.close);
       final shared = StreamAgents(url: router.url, customerId: 'acme', httpClient: appsClient);
 
-      own.close();
       shared.close();
 
-      await expectLater(own.sessions.get('s1'), throwsA(isA<TransportException>()));
       expect((await shared.sessions.get('s1')).id, 's1');
     });
 
@@ -242,6 +248,59 @@ void main() {
       expect(router.last('GET /v1/agents/sessions/s1').header('Authorization'), 'Bearer token-2');
     });
 
+    test('a request refused after setUser named another user is not sent again as them', () async {
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => 'token-for-ada');
+      addTearDown(keyed.close);
+      final refused = Completer<void>();
+      router
+        ..hold('POST /v1/agents/sessions', refused.future)
+        ..answerInTurn('POST /v1/agents/sessions', [
+          Answer(401, errorJson('authentication', 'token_expired', 'expired')),
+          Answer(201, sessionJson()),
+        ]);
+
+      // Ada's conversation is on its way when the app signs Bob in.
+      final opening = keyed.sessions.create(
+        const SessionOptions(title: "Ada's notes", watch: false),
+      );
+      await until(() => router.arrived.isNotEmpty);
+      keyed.setUser(const StreamUser(id: 'bob'), token: () async => 'token-for-bob');
+      refused.complete();
+
+      await expectLater(
+        opening,
+        throwsA(isA<RouterException>().having((e) => e.status, 'status', 401)),
+      );
+      expect(router.arrived.map((request) => request.header('Authorization')), [
+        'Bearer token-for-ada',
+      ]);
+    });
+
+    test(
+      'a request refused after setUser named the same user again goes with their new token',
+      () async {
+        final keyed = StreamAgents(url: router.url, apiKey: 'key')
+          ..setUser(const StreamUser(id: 'ada'), token: () async => 'token-1');
+        addTearDown(keyed.close);
+        final refused = Completer<void>();
+        router
+          ..hold('GET /v1/agents/sessions/s1', refused.future)
+          ..answerInTurn('GET /v1/agents/sessions/s1', [
+            Answer(401, errorJson('authentication', 'token_expired', 'expired')),
+            Answer(200, sessionJson()),
+          ]);
+
+        final reading = keyed.sessions.get('s1');
+        await until(() => router.arrived.isNotEmpty);
+        keyed.setUser(const StreamUser(id: 'ada'), token: () async => 'token-2');
+        refused.complete();
+        await reading;
+
+        expect(router.last('GET /v1/agents/sessions/s1').header('Authorization'), 'Bearer token-2');
+      },
+    );
+
     test('requests refused together fetch one new token between them', () async {
       var asked = 0;
       final fetching = Completer<void>();
@@ -257,10 +316,10 @@ void main() {
       final first = await backend.headers();
 
       // The second refusal of token-1 arrives while the first one's new token is on its way.
-      expect(expireBackendToken(backend, first), isTrue);
+      expect(expireBackendToken(backend, first, sentFor: 'ada'), isTrue);
       final retried = backend.headers();
       await until(() => asked == 2);
-      expect(expireBackendToken(backend, first), isTrue);
+      expect(expireBackendToken(backend, first, sentFor: 'ada'), isTrue);
       fetching.complete();
       final retry = await retried;
       final again = await backend.headers();
@@ -1802,7 +1861,17 @@ void main() {
       expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), 'guest-1');
     });
 
-    test('a signed-out guest is forgotten, and nobody is asked as afterwards', () async {
+    test('a signed-out guest is forgotten by their store', () async {
+      router.answer('POST /v1/agents/guests', Answer(201, guest('guest-1')));
+      final store = MemoryGuestStore();
+      agents.setGuest(await agents.guestUser(store: store));
+
+      await agents.forgetGuest(store);
+
+      expect(await store.read(), isNull);
+    });
+
+    test('after a guest signs out nobody is asked as', () async {
       router
         ..answer('POST /v1/agents/guests', Answer(201, guest('guest-1')))
         ..answer('POST /v1/agents/sessions/query', Answer(200, pageJson([])));
@@ -1812,7 +1881,6 @@ void main() {
       await agents.forgetGuest(store);
       await agents.sessions.query();
 
-      expect(await store.read(), isNull);
       expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), isNull);
     });
 
@@ -1824,6 +1892,99 @@ void main() {
       await agents.sessions.query();
 
       expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), 'guest-1');
+    });
+
+    group('signing out while a guest is renewed', () {
+      final later = DateTime.utc(2999).toIso8601String();
+      late Completer<void> renewal;
+      late StreamAgents keyed;
+      late MemoryGuestStore store;
+
+      setUp(() async {
+        renewal = Completer<void>();
+        router
+          ..answer(
+            'POST /v1/agents/guests',
+            Answer(201, {...guest('guest-1', token: 'new'), 'refresh_secret': 's2'}),
+          )
+          ..hold('POST /v1/agents/guests', renewal.future)
+          ..answerInTurn('GET /v1/agents/sessions/s1', [
+            Answer(401, errorJson('authentication', 'unauthenticated', 'the token has expired')),
+          ])
+          ..answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
+        keyed = StreamAgents(url: router.url, apiKey: 'key');
+        addTearDown(keyed.close);
+        store = MemoryGuestStore();
+        await store.write(
+          '{"id":"guest-1","token":"old","refresh_secret":"s1","expires_at":"$later"}',
+        );
+        keyed.setGuest(await keyed.guestUser(store: store));
+      });
+
+      /// Signs out once the renewal a refused request started has reached the router, then
+      /// lets the router answer it.
+      Future<Object?> signOutDuringRenewal() async {
+        final request = keyed.sessions.get('s1').then<Object?>((s) => s, onError: (Object e) => e);
+        await until(() => router.arrived.any((r) => r.path == '/v1/agents/guests'));
+        await keyed.forgetGuest(store);
+        renewal.complete();
+        return request;
+      }
+
+      test('the guest is not written back to the store', () async {
+        await signOutDuringRenewal();
+
+        expect(await store.read(), isNull);
+      });
+
+      test('the request the renewal was for fails', () async {
+        final answered = await signOutDuringRenewal();
+
+        expect(answered, isA<StateError>());
+        expect(router.arrived.where((r) => r.header('Authorization') == 'Bearer new'), isEmpty);
+      });
+
+      test('a renewal the app asked for is not written back either', () async {
+        await store.write(
+          '{"id":"guest-1","token":"old","refresh_secret":"s1",'
+          '"expires_at":"2020-01-01T00:00:00Z"}',
+        );
+        final renewed = keyed.guestUser(store: store);
+        await until(() => router.arrived.isNotEmpty);
+        await keyed.forgetGuest(store);
+        renewal.complete();
+
+        await expectLater(renewed, throwsStateError);
+        expect(await store.read(), isNull);
+      });
+
+      test('a fresh guest minted meanwhile is the one the store keeps', () async {
+        await store.write(
+          '{"id":"guest-1","token":"old","refresh_secret":"s1",'
+          '"expires_at":"2020-01-01T00:00:00Z"}',
+        );
+        // The held renewal is answered after the fresh guest, so it takes the second answer.
+        router.answerInTurn('POST /v1/agents/guests', [
+          Answer(201, {...guest('guest-2', token: 'other'), 'refresh_secret': 's9'}),
+          Answer(201, {...guest('guest-1', token: 'new'), 'refresh_secret': 's2'}),
+        ]);
+        final renewed = keyed.guestUser(store: store);
+        await until(() => router.arrived.isNotEmpty);
+        await keyed.guestUser(options: const GuestOptions(fresh: true), store: store);
+        renewal.complete();
+
+        await expectLater(renewed, throwsStateError);
+        expect((jsonDecode((await store.read())!) as Map)['id'], 'guest-2');
+      });
+
+      test('a guest asked for once signed out is remembered', () async {
+        await keyed.forgetGuest(store);
+        renewal.complete();
+
+        await keyed.guestUser(store: store);
+
+        expect((jsonDecode((await store.read())!) as Map)['refresh_secret'], 's2');
+      });
     });
 
     test('after signing out a device with the app key asks for a guest anonymously', () async {

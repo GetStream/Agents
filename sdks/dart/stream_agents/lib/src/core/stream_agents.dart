@@ -33,7 +33,9 @@ import 'tools.dart';
 ///
 /// The constructor does no I/O.
 final class StreamAgents {
-  /// An injected [httpClient] is the caller's and is never closed here. See [Backend].
+  /// An injected [httpClient] is the caller's and is never closed here.
+  ///
+  /// See [Backend].
   StreamAgents({Uri? url, String customerId = '', String apiKey = '', http.Client? httpClient})
     : this.withBackend(
         Backend(url: url, customerId: customerId, apiKey: apiKey, httpClient: httpClient),
@@ -58,14 +60,17 @@ final class StreamAgents {
   /// One agent, by the name its config was stored under.
   Agent agent(String name) => Agent._(this, name);
 
-  /// Says who this device is acting for, and how to prove it. See [Backend.setUser]: another
-  /// user than the one set disconnects the Stream clients built for the last one.
+  /// Says who this device is acting for, and how to prove it.
+  ///
+  /// See [Backend.setUser]: another user than the one set disconnects the Stream clients built
+  /// for the last one.
   void setUser(StreamUser user, {required TokenProvider token}) =>
       backend.setUser(user, token: token);
 
-  /// Acts as [guest] from here on. On a router verifying tokens, the guest's own token is the
-  /// credential, renewed through the store it came from once the router refuses it. See
-  /// [Backend.setGuest].
+  /// Acts as [guest] from here on.
+  ///
+  /// On a router verifying tokens, the guest's own token is the credential, renewed through the
+  /// store it came from once the router refuses it. See [Backend.setGuest].
   void setGuest(Guest guest) => backend.setGuest(guest);
 
   /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
@@ -120,7 +125,8 @@ final class StreamAgents {
   /// new one. Whatever comes back replaces what was remembered, its next secret included, and a
   /// secret is spent once however many ask at the same time. [GuestOptions.fresh] mints a new
   /// guest whatever is remembered, for a "not me" button: reusing the remembered one would hand
-  /// the person at the keyboard somebody else's conversations.
+  /// the person at the keyboard somebody else's conversations. A renewal that [forgetGuest] or
+  /// a fresh guest overtook throws a [StateError] and leaves the store as they left it.
   ///
   /// Pass it to [setGuest] to act as them. With an api key and no user set, or acting for a
   /// guest from a store, it is asked for anonymously, which a router must admit; one that does
@@ -134,10 +140,15 @@ final class StreamAgents {
       backend.guest(options, store: store);
 
   /// Forgets the remembered guest without minting another, and the user, which is what
-  /// signing a guest out is, and disconnects the Stream clients built for them, as [clearUser]
-  /// does.
-  /// A store that fails to clear leaves the user as they were.
+  /// signing a guest out is.
+  ///
+  /// It disconnects the Stream clients built for them, as [clearUser] does. A renewal of their
+  /// token still running is not written back, and what it was for throws a [StateError]. A
+  /// store that fails to clear leaves the user as they were.
   Future<void> forgetGuest(GuestStore store) async {
+    // Counted before the store is cleared, so a renewal answered meanwhile is not written.
+    // ignore: invalid_use_of_internal_member
+    backend.guests.replaced(store);
     await store.clear();
     backend.clearUser();
   }
