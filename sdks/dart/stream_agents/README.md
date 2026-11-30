@@ -207,15 +207,9 @@ final voice = await VoiceSession.start(agents, agent: 'support');
 await voice.join();
 ```
 
-`VoiceCallView` is the call's controls (mute, camera and hang up), and joins the call when it
-is first built, so an app can show it instead of calling `join` itself:
-
-```dart
-VoiceCallView(voice: voice)
-```
-
 `voice.state` is a `LiveValue<VoiceState>`: whether the device is muted, whether the camera is
-on, and why joining failed. `voice.session` is the `AgentSession`, with the same transcript as a
+on, and why joining failed. The app draws the call's controls over it, with `setMuted`,
+`setCameraEnabled` and `end`. `voice.session` is the `AgentSession`, with the same transcript as a
 written conversation. To show the agent while it talks, use `AIVoiceGlowView` or
 `AIVoiceWaveView` from `stream_chat_flutter_ai`.
 
@@ -230,8 +224,8 @@ await voice.join(camera: true); // or later: await voice.setCameraEnabled(true);
 
 With the camera on, when the agent's vision skill asks what the camera shows, the session
 answers with pictures of the call's own video, taken then, as JPEGs. Nothing is taken until the
-agent asks. `AgentVideoView(voice: voice)` shows the device camera with the agent's video inset
-beside it.
+agent asks. To show the video, render the participants of `voice.state.value.call` with
+`stream_video_flutter`.
 
 ### The Stream Video client
 
@@ -257,7 +251,7 @@ time a session joins, and reuses it for that user's calls on the same `StreamAge
 - `Sessions`, `Responses` - past conversations and their turns
 - `SessionOptions` - tools, memory, time zone, incognito and the other settings for a session
 - `LiveReasoning` - an agent's reasoning, put back together from the channel's live updates
-- `VoiceSession`, `VoiceCallView`, `AgentVideoView` - the call, its controls and its video
+- `VoiceSession`, `VoiceState` - the call and its state
 - `AgentsException` - what a failed call throws: `RouterException`, `TransportException` and
   the others
 
