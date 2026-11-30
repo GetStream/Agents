@@ -8,7 +8,7 @@
   out. `withUser` and `withGuest` are removed. `StreamCredentials.userId` is now `user.id`, and
   `Backend.userId` is `backend.user?.id`.
 - `forgetGuest` also clears the user, so signing a guest out is one call. It also disconnects the
-  Stream Chat and Video clients the SDK connected for them, which ends a call they are on.
+  Stream Chat and Video clients the SDK connected for them.
 - The HTTP client is the `Backend`'s: `Backend(httpClient:)` takes it, `StreamAgents(httpClient:)`
   hands it on, and `StreamAgents.withBackend(backend)` no longer takes one. `close()` closes it
   when the SDK made it.
@@ -53,8 +53,8 @@
 - `setUser`, `setGuest` and `clearUser` - change who one `StreamAgents` (or `Backend`) acts for
   while the app runs, such as on sign-in and sign-out. `Backend.user` is who it acts for.
   Signing out with `clearUser`, or `setUser` with another user, disconnects the Stream Chat and
-  Video clients the SDK connected for the last user, which ends a call they are on; a new token
-  for the same user keeps them.
+  Video clients the SDK connected for the last user, and `session.chat()` or `voice.join()` still
+  waiting on one throws a `StateError`; a new token for the same user keeps them.
 - `GuestOptions` - a new guest's name and custom data, and `fresh` to mint one whatever is
   remembered.
 - `Backend.close()` - closes the HTTP client, if the `Backend` made it.
