@@ -290,7 +290,7 @@ public class VoiceSession private constructor(
         // The provider is what the SDK calls when the token expires, an hour in. Asking the
         // agents' token provider again is what keeps a long call from dropping.
         val refresh = object : TokenProvider {
-            override suspend fun loadToken(): String = backend.streamCredentials(refresh = true).token
+            override suspend fun loadToken(): String = backend.refreshedStreamToken()
         }
         return StreamVideoBuilder(
             context = context.applicationContext,

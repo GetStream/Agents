@@ -215,6 +215,21 @@ public class Backend(
         return StreamCredentials(apiKey, who.user, token)
     }
 
+    /**
+     * A fresh token for a Stream Chat or Video client whose token expired, or the empty string
+     * when none can be had, such as offline or with the app's provider throwing. Both take a
+     * provider that never throws, and read an empty token as none: the request that needed it
+     * fails, rather than the exception reaching the thread that asked, which can be one of
+     * OkHttp's.
+     */
+    internal suspend fun refreshedStreamToken(): String = try {
+        streamCredentials(refresh = true).token
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        ""
+    }
+
     /** Records a Stream client the app owns, so it is used rather than another being built. */
     internal fun give(kind: String, client: Any) {
         given[kind] = client
