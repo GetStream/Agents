@@ -10,7 +10,6 @@ import {
   Client,
   ConfigurationError,
   Edge,
-  USER_KEY,
   daytona,
   userIdOf,
   type ConnectorDeclaration,
@@ -21,6 +20,7 @@ import {
 import { loadFolder } from "../src/node.js";
 import { inPage } from "./device.js";
 import { TestRouter } from "./router.js";
+import { USER_KEY } from "../src/agent.js";
 
 // The sync body of a connector entry with neither sandbox nor require_approval, probed on
 // 8e132bd37, before agent.yaml read either.

@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import {
   Client,
   ConfigurationError,
-  GUEST_STORAGE_KEY,
   NoCallError,
   RouterError,
   Session,
@@ -18,7 +17,7 @@ import {
   Tools,
   UnnamedTurnError,
 } from "../src/index.js";
-import { guestStorageKey } from "../src/guests.js";
+import { GUEST_STORAGE_KEY, guestStorageKey } from "../src/guests.js";
 import { inPage, offPage } from "./device.js";
 import { TestRouter, type Connection } from "./router.js";
 

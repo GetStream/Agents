@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { CallNotHeldError, ConfigurationError, ToolCallContext, ToolOutput, Tools, render } from "../src/index.js";
+import { CallNotHeldError, ConfigurationError, ToolCallContext, ToolOutput, Tools } from "../src/index.js";
+import { render } from "../src/tools.js";
 
 describe("Tools", () => {
   const nothing = new AbortController().signal;

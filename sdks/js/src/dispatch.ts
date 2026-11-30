@@ -104,8 +104,7 @@ export class Dispatch {
   readonly client: Client;
   readonly capacity: number;
 
-  /** What the router calls this connection, for matching a log line here against one there. */
-  workerId = "";
+  private worker = "";
 
   private readonly reportEveryMs: number;
   private readonly maxReconnects: number;
@@ -152,6 +151,11 @@ export class Dispatch {
     }
     this.client =
       options.client instanceof Client ? options.client : new Client(options.client ?? {});
+  }
+
+  /** What the router calls this connection, for matching a log line here against one there. */
+  get workerId(): string {
+    return this.worker;
   }
 
   /** How much work is being handled right now. */
@@ -427,7 +431,7 @@ export class Dispatch {
             break;
           case "ready":
             ready = true;
-            this.workerId = typeof message["worker_id"] === "string" ? message["worker_id"] : "";
+            this.worker = typeof message["worker_id"] === "string" ? message["worker_id"] : "";
             this.declare();
             break;
           case "tool_call":

@@ -517,6 +517,8 @@ export class Backend {
    * is the only one there is, nor when requests carry no user token at all: a router
    * reached by customer id is never shown it, and a backend holding the secret mints its
    * own. The client calls this when the router answers 401, and retries once if it says so.
+   *
+   * @internal
    */
   expireToken(refused?: string): boolean {
     if (typeof this.token !== "function" || !this.presentsUserToken) {
@@ -664,6 +666,8 @@ export class Backend {
    * client left idle longer than a token lasts does not wake up holding an expired one. A token function's answer is kept instead, and
    * asked for again after a 401 (see `userToken`). `anonymously` sends the key alone, for a
    * guest asked for by nobody yet.
+   *
+   * @internal
    */
   async headers(anonymously = false): Promise<Record<string, string>> {
     return { ...clientHeaders(), ...(await this.credentials(anonymously)) };
@@ -764,6 +768,8 @@ export class Backend {
    * `Stream-Auth-Type: server` tells the router the caller is a backend, and a router reached
    * directly serves `/v1/dispatch` and the server-side sockets only to a backend. A page has no
    * secret and cannot send headers, so its user's token stays in the query.
+   *
+   * @internal
    */
   async socketHeaders(): Promise<Record<string, string> | undefined> {
     if (!this.socketCarriesHeaders) {
@@ -820,6 +826,8 @@ export class Backend {
   /**
    * Opens a socket with the runtime's WebSocket, or the one that was passed in, sending
    * `headers` where there are any.
+   *
+   * @internal
    */
   openSocket(url: string, headers?: Record<string, string>): WebSocketLike {
     if (!this.webSocketImpl) {
@@ -850,6 +858,8 @@ export class Backend {
    * a server, but a page cannot send one the router's CORS does not admit, and the query is
    * read the same way. A page says `stream-auth-type=jwt` there too, for the reason `isPage`
    * gives.
+   *
+   * @internal
    */
   query(): Record<string, string> {
     if (!this.byCustomer || !this.userId) {
@@ -858,7 +868,9 @@ export class Backend {
     return this.isPage ? { user_id: this.userId, "stream-auth-type": "jwt" } : { user_id: this.userId };
   }
 
-  /** Sends one request. Exposed so the client and the sockets share one fetch. */
+  /** Sends one request. Exposed so the client and the sockets share one fetch. *
+   * @internal
+   */
   request(url: string, init: RequestInit): Promise<Response> {
     return this.fetchImpl(url, init);
   }

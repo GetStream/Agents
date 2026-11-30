@@ -20,7 +20,6 @@ registerChat(installed.StreamChat, installed.version);
 
 export { LiveUI } from "./live-ui.js";
 export {
-  AGENT_CHAT_PAGE_SIZE,
   AgentChat,
   AgentChatStore,
   ConversationClosedError,

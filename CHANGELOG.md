@@ -718,6 +718,16 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 
 ## Breaking Changes
 
+### The JavaScript SDK exports less
+
+Plumbing the docs never used is no longer exported, and members tagged `@internal` are left out of the published types (`stripInternal`):
+
+- `@stream-io/stream-agents`: `number`, `nested`, `eventOf`, `callOf`, `messageOf`, `render`, `signToken`, `regionUrl`, `USAGE_CATEGORIES_HEADER`, `API_KEY_ENV`, `API_SECRET_ENV`, `AUTHENTICATE_ENV`, `CUSTOMER_ENV`, `REGION_ENV`, `URL_ENV`, `USER_KEY`, `GUEST_STORAGE_KEY`, `DEFAULT_CHARS_PER_MS`, `SPEECH_GRACE_MS`, the generated `components`, `paths` and `operations` (use `Schemas`), and `LiveUI`, which stays in `@stream-io/stream-agents/chat`.
+- `@stream-io/stream-agents/chat`: `AGENT_CHAT_PAGE_SIZE`.
+- `@stream-io/stream-agents/node`: the `parse*` functions and the file-name constants; `loadFolder` stays.
+- Out of the types: `Backend`'s `headers`, `socketHeaders`, `openSocket`, `request`, `query` and `expireToken` (`socketURL` stays); `SpendLimits.update` (use `setAmount` or `setNote`); `Client.peers`; `Session.stopWatching` (use `detach`), `Session.startWatching` and `Session.cameraFrames`; `Tools.of` and `Tools.failure`; `offerTool` from `/react`; and the stores' feeders (`Conversation.observe`, `ConversationState.observe` and `end`, `ToolCalls.observe`, `LiveUI.observeTurns`). `Dispatch.workerId` is read-only.
+- `AgentChatStore`'s `getLatestValue` and `subscribe`, and `Speech`'s `get` and `subscribe`, are bound properties, so they can be handed to `useSyncExternalStore` as they are; a subclass overriding them as methods no longer compiles.
+
 ### The JavaScript SDK lets go of a chat on close and says when an events reader fell behind
 
 - `AgentChat.close()` now lets go of a conversation kept in Stream Chat (`session.detach()`) instead of ending it for every page and device watching it; the router ends it once nobody has watched it for a few minutes. A new conversation nothing was asked in is still deleted, and an incognito conversation, or one with voice on, is still ended. Call `session.close()` to end one at once.
