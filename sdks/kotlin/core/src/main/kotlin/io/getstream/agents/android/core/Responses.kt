@@ -6,6 +6,9 @@ import io.getstream.agents.android.core.generated.AgentResponsePage
 import io.getstream.agents.android.core.generated.CreateResponseRequest
 import io.getstream.agents.android.core.generated.RewindSessionRequest
 import io.ktor.http.HttpMethod
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -28,18 +31,28 @@ private const val ITEM_PAGE = 200
 public class Responses internal constructor(
     private val backend: Backend,
     public val sessionId: String,
-    /** Shows what was asked in a live transcript, before the router has started on it. */
-    private val asked: (String) -> Unit = {},
+    /**
+     * Shows what was asked in a live transcript, before the router has started on it, and names
+     * the turn it is shown as.
+     */
+    private val asked: (String) -> String? = { null },
+    /** Takes the turn [asked] showed back out, once it is certain it started nothing. */
+    private val takeBack: (String) -> Unit = {},
 ) {
     /**
      * Asks the agent something and names the turn it answers as.
      *
      * It returns as soon as the agent has started answering rather than when it has finished,
      * so the result is a handle on an answer in progress: [items] with its id reads what has
-     * been written down so far. From [AgentSession.responses] the question shows in
-     * [AgentSession.conversation] at once. Every question carries a fresh request id, so a
-     * retry of the same request starts no second turn. In a conversation kept in Stream Chat,
-     * [images] are data URIs, which the router shows on the person's message.
+     * been written down so far. The question carries a request id of its own, so the request
+     * sent again after a refused token starts no second turn; calling this again asks again. In a
+     * conversation kept in Stream Chat, [images] are data URIs, which the router shows on the
+     * person's message.
+     *
+     * From [AgentSession.responses] the question shows in [AgentSession.conversation] at once. If
+     * this throws because the router refused it (a 4xx), or it never left the device, it is taken
+     * back out; a gateway's 5xx or a connection lost midway may come after the turn started, so
+     * then it stays.
      *
      * [maxOutputTokens] caps this answer, reasoning included, and [reasoningEffort] is how long
      * the model may think first, one of the efforts the session's model accepts. Both cover the
@@ -64,13 +77,18 @@ public class Responses internal constructor(
             requestId = UUID.randomUUID().toString(),
             uiAction = uiAction?.mapValues { (_, value) -> value.toJsonElement() },
         )
-        asked(text)
-        val created = backend.post(
-            path(),
-            CreateResponseRequest.serializer(),
-            request,
-            ResponseSchema.serializer(),
-        )
+        val shown = asked(text)
+        val created = try {
+            backend.post(
+                path(),
+                CreateResponseRequest.serializer(),
+                request,
+                ResponseSchema.serializer(),
+            )
+        } catch (e: Exception) {
+            if (shown != null && startedNothing(e)) takeBack(shown)
+            throw e
+        }
         return AgentResponse.of(created)
     }
 
@@ -144,6 +162,20 @@ public class Responses internal constructor(
     public suspend fun rewind(to: ResponseItem): Unit = rewind(to.responseId)
 
     private fun path(vararg rest: String) = listOf("v1", "agents", "sessions", sessionId, "responses") + rest
+}
+
+/**
+ * Whether a question that failed certainly started no turn: the router refused it, or it never
+ * left the device. A 5xx can come from a gateway after the router started the turn, and a
+ * connection lost midway may have carried the request there.
+ */
+internal fun startedNothing(error: Throwable): Boolean = when (error) {
+    is AgentsException.Http -> error.status in 400..499
+    is AgentsException.Configuration -> true
+    is AgentsException.Transport -> error.cause.let {
+        it is ConnectException || it is UnknownHostException || it is NoRouteToHostException
+    }
+    else -> false
 }
 
 /** Plain values (maps, lists, strings, numbers, booleans) as JSON, for a [Responses.create] ui action. */

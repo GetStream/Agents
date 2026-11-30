@@ -2,6 +2,7 @@ package io.getstream.agents.android.core
 
 import io.getstream.agents.android.core.generated.AddSessionToolsRequest
 import io.ktor.http.HttpMethod
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.CoroutineContext
 import kotlin.io.encoding.Base64
@@ -160,12 +161,14 @@ public class AgentSession internal constructor(
 
     /**
      * The session's turns: asking, reading back and rewinding. What is asked here shows in
-     * [conversation] at once, and the reply streams into it.
+     * [conversation] at once, and the reply streams into it; a question the router refused, or
+     * one that never left the device, is taken back out.
      */
     public val responses: Responses = Responses(
         backend,
         session.id,
-        asked = { text -> state.update { it.said(text) } },
+        asked = { text -> UUID.randomUUID().toString().also { id -> state.update { it.asked(id, text) } } },
+        takeBack = { id -> state.update { it.takenBack(id) } },
     )
 
     /**

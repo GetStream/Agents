@@ -81,6 +81,37 @@ class ConversationTest {
     }
 
     @Test
+    fun `a line said twice on a call is shown twice`() {
+        val conversation = Conversation().after(
+            """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"yes"}""",
+            """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"yes"}""",
+        )
+
+        assertEquals(listOf("yes", "yes"), conversation.turns.map { it.text })
+    }
+
+    @Test
+    fun `a typed question is heard back once, and saying it again is shown`() {
+        val conversation = Conversation()
+            .said("yes")
+            .after(
+                """{"type":"heard","participant":{},"text":"yes"}""",
+                """{"type":"heard","participant":{},"text":"yes"}""",
+            )
+
+        assertEquals(listOf("yes", "yes"), conversation.turns.map { it.text })
+    }
+
+    @Test
+    fun `a question asked is not shown twice when the router echoes it, and one taken back is gone`() {
+        val asked = Conversation().asked("q1", "what are your hours")
+
+        assertEquals(1, asked.after("""{"type":"heard","participant":{},"text":"what are your hours"}""").turns.size)
+        assertEquals(emptyList(), asked.takenBack("q1").turns)
+        assertEquals(Conversation(), asked.takenBack("q1"))
+    }
+
+    @Test
     fun `a delegated skill is named while it runs`() {
         var conversation = Conversation().after("""{"type":"delegated","task_id":"k1","skill":"lookup_order","prompt":"","turn_id":"t1"}""")
         assertEquals(Conversation.State.Working(listOf("lookup_order")), conversation.state)

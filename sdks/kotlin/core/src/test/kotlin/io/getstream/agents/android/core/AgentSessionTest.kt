@@ -122,6 +122,39 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a question the router refused is taken back, and one that may have started a turn stays`() = runBlocking {
+        val refused = Reply(400, envelope("invalid_request", "validation_failed", "text is too long"))
+        val gateway = Reply(502, "<html>bad gateway</html>")
+        val dropped = Reply(202, ASKED, hangUp = true)
+        for ((reply, kept) in listOf(refused to false, gateway to true, dropped to true)) {
+            router.answer = { if (it.path.endsWith("/responses")) reply else Reply(201, SESSION) }
+            val chat = AgentSession(agents.backend, agents.sessions.get("s1"), emptyList())
+
+            assertFailsWith<AgentsException> { chat.responses.create("Where is order 1042?") }
+
+            assertEquals("/v1/agents/sessions/s1/responses", router.requests.last().path)
+            assertEquals(if (kept) listOf("Where is order 1042?") else emptyList(), chat.conversation.value.turns.map { it.text }, "${reply.status}")
+            chat.close()
+        }
+    }
+
+    @Test
+    fun `a question that never left the device is taken back`() = runBlocking {
+        val session = agents.sessions.get("s1")
+        val nobodyThere = Backend("http://127.0.0.1:1", customerId = "acme")
+        val nobodySignedIn = Backend("http://127.0.0.1:1", apiKey = "key")
+        for (backend in listOf(nobodyThere, nobodySignedIn)) {
+            val chat = AgentSession(backend, session, emptyList())
+
+            assertFailsWith<AgentsException> { chat.responses.create("Where is order 1042?") }
+
+            assertEquals(emptyList(), chat.conversation.value.turns)
+            chat.close()
+            backend.close()
+        }
+    }
+
+    @Test
     fun `every question carries a fresh request id, one showing the agent something too`() = runBlocking {
         val chat = agents.chat()
 
