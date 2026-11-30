@@ -27,6 +27,10 @@ export interface AgentTransportActivity {
 
 /** Where the transport tells the conversation what it holds. */
 export interface AgentTransportFeed<Message> {
+  /**
+   * The controller's own. The transport feeds it from `connect` until what `connect` returned is
+   * called, rather than by this, which a controller may only set once `connect` has returned.
+   */
   readonly isConnected: boolean;
   updateMessages(messages: readonly Message[]): void;
   updateHasOlderMessages(hasOlderMessages: boolean): void;
@@ -407,11 +411,8 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
         fed = next;
         feed.updateMessages(made);
       };
-      const again = () => {
-        if (feed.isConnected) {
-          render(chat.state.getLatestValue().messages);
-        }
-      };
+      // Told until it is disconnected, which takes it out of `refreshes`.
+      const again = () => render(chat.state.getLatestValue().messages);
       sources.add(lookup);
       refreshes.add(again);
       // A rewind of the channel, from any device, shows the channel's own version again.
@@ -445,8 +446,11 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
       let previous:
         | { messages: readonly M[]; reasoningVersion: number; activity: AgentActivity | undefined; hasOlderMessages: boolean }
         | undefined;
+      // Fed from the first value on, whatever `feed.isConnected` says yet: a controller that says
+      // it is connected only once `connect` returns would otherwise miss the conversation as it
+      // stood, and nothing would tell it again until the conversation next changed.
       const stop = chat.state.subscribe((state) => {
-        if (!feed.isConnected) {
+        if (disconnected) {
           return;
         }
         follow(state.session);
