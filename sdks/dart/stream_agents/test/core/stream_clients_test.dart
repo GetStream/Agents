@@ -236,47 +236,65 @@ void main() {
       expect(opened, ['john', 'bob']);
     });
 
+    test('a goodbye that throws an Error is reported as uncaught', () async {
+      final peers = _Peers();
+      final reported = <Object>[];
+      final backend = _signedIn('john');
+      await backend.shared(
+        'chat',
+        open: peers.open,
+        disconnect: (_) async => throw StateError('bye failed'),
+      );
+      // Only the sign-in runs in the zone, so the disconnect it starts reports there, and a
+      // failed expectation below still fails the test rather than vanishing into it.
+      runZonedGuarded(
+        () => backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane'),
+        (error, _) => reported.add(error),
+      );
+      await backend.disconnectStream();
+
+      expect(reported, [isA<StateError>()]);
+    });
+
     test(
-      "a goodbye that throws an Error is reported, and the next user's client still opens",
+      "the next user's client opens even when the last user's goodbye throws an Error",
       () async {
         final peers = _Peers();
-        final reported = <Object>[];
         final backend = _signedIn('john');
         await backend.shared(
           'chat',
           open: peers.open,
           disconnect: (_) async => throw StateError('bye failed'),
         );
-        // Only the sign-in runs in the zone, so the disconnect it starts reports there, and a
-        // failed expectation below still fails the test rather than vanishing into it.
         runZonedGuarded(
           () => backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane'),
-          (error, _) => reported.add(error),
+          (_, _) {},
         );
         final jane = await backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
-        await backend.disconnectStream();
 
-        expect(jane.connected, isFalse);
-        expect(reported, [isA<StateError>()]);
+        expect(jane.user, 'jane');
       },
       // An Error that stalled the disconnect would stall the next opening for good.
       timeout: const Timeout(Duration(seconds: 5)),
     );
 
-    test("the next user's client opens even when the last user's goodbye failed", () async {
-      final peers = _Peers();
-      final backend = _signedIn('john');
+    test(
+      "the next user's client opens even when the last user's goodbye throws an Exception",
+      () async {
+        final peers = _Peers();
+        final backend = _signedIn('john');
 
-      await backend.shared(
-        'chat',
-        open: peers.open,
-        disconnect: (_) async => throw const SocketClosedException(1006, 'gone'),
-      );
-      backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane');
-      final jane = await backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
+        await backend.shared(
+          'chat',
+          open: peers.open,
+          disconnect: (_) async => throw const SocketClosedException(1006, 'gone'),
+        );
+        backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane');
+        final jane = await backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
 
-      expect(jane.user, 'jane');
-    });
+        expect(jane.user, 'jane');
+      },
+    );
 
     test("the app's own client is used, kept, and left connected", () async {
       final peers = _Peers();
@@ -315,27 +333,44 @@ void main() {
       expect(peers.built, isEmpty);
     });
 
-    test('a client opening as the user changes opens for the user it was asked for, and is '
-        'then disconnected rather than handed over', () async {
+    test('a client opening as the user changes opens for the user it was asked for', () async {
       final opened = <StreamCredentials>[];
-      final peers = <_Peer>[];
       final backend = _signedIn('john');
 
-      final john = backend.shared(
-        'chat',
-        open: (credentials) async {
-          opened.add(credentials);
-          final peer = _Peer(credentials.user.id);
-          peers.add(peer);
-          return peer;
-        },
-        disconnect: (peer) async => peer.connected = false,
-      );
+      backend
+          .shared(
+            'chat',
+            open: (credentials) async {
+              opened.add(credentials);
+              return _Peer(credentials.user.id);
+            },
+            disconnect: (_) async {},
+          )
+          .ignore();
       backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane');
 
-      await expectLater(john, throwsStateError);
+      await _until(() => opened.isNotEmpty);
       expect([for (final c in opened) (c.user.id, c.token)], [('john', 'token-for-john')]);
-      await _until(() => !peers.single.connected);
+    });
+
+    test('a session waiting while the user changes is not handed the client', () async {
+      final peers = _Peers();
+      final backend = _signedIn('john');
+
+      final waiting = backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
+      backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane');
+
+      await expectLater(waiting, throwsStateError);
+    });
+
+    test('a client opening as the user changes is disconnected once it opens', () async {
+      final peers = _Peers();
+      final backend = _signedIn('john');
+
+      backend.shared('chat', open: peers.open, disconnect: peers.disconnect).ignore();
+      backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane');
+
+      await _until(() => peers.built.length == 1 && !peers.built.single.connected);
     });
 
     test('a session waiting while the user signs out is not handed the client', () async {
@@ -346,6 +381,15 @@ void main() {
       backend.clearUser();
 
       await expectLater(waiting, throwsStateError);
+    });
+
+    test('a client opening as the user signs out is disconnected once it opens', () async {
+      final peers = _Peers();
+      final backend = _signedIn('john');
+
+      backend.shared('chat', open: peers.open, disconnect: peers.disconnect).ignore();
+      backend.clearUser();
+
       await _until(() => peers.built.length == 1 && !peers.built.single.connected);
     });
   });

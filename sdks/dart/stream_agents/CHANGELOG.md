@@ -38,7 +38,9 @@
 - `StreamUser` - the user's id, name and image. Stream Chat and Stream Video show the name and
   picture.
 - `setUser`, `setGuest` and `clearUser` - change who one `StreamAgents` acts for while the app
-  runs, such as on sign-in and sign-out.
+  runs, such as on sign-in and sign-out. Signing out (`clearUser` or `forgetGuest`), or
+  `setUser` with another user, disconnects the Stream Chat and Video clients the SDK connected
+  for the last user, which ends a call they are on; a new token for the same user keeps them.
 
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go
   through `responses.create`, and `say`, `interrupt`, `events` and `addTools` throw a

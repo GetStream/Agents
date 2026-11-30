@@ -210,7 +210,9 @@ final class Backend {
   );
 
   /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
-  /// clients built for them. The ones the app gave with `useChat` and `useVideo` stay connected.
+  /// clients built for them.
+  ///
+  /// The ones the app gave with `useChat` and `useVideo` stay connected.
   void clearUser() {
     _identity = null;
     _dropToken();

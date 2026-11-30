@@ -74,7 +74,9 @@ final class StreamAgents {
   void setGuest(Guest guest) => backend.setGuest(guest);
 
   /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
-  /// clients built for them. The ones the app gave with `useChat` and `useVideo` stay connected.
+  /// clients built for them.
+  ///
+  /// The ones the app gave with `useChat` and `useVideo` stay connected.
   void clearUser() => backend.clearUser();
 
   /// Holds a conversation in writing: no call is joined, nothing is transcribed or spoken.
@@ -154,8 +156,9 @@ final class StreamAgents {
   }
 
   /// Disconnects the Stream Chat and Video clients built for sessions, once those a sign-out or
-  /// another user let go are, and none the app handed over. Leaving a call or closing a session
-  /// disconnects nothing.
+  /// another user let go are, and none the app handed over.
+  ///
+  /// Leaving a call or closing a session disconnects nothing.
   Future<void> disconnect() => backend.disconnectStream();
 
   /// Closes the HTTP client, if this created it. Sessions close on their own.
