@@ -285,13 +285,24 @@ void main() {
       );
     });
 
-    test('a user with no id is refused, and whoever was set stays', () {
+    test('a user with no id is refused', () {
       final backend = _signedIn('john');
 
       expect(
         () => backend.setUser(const StreamUser(id: ''), token: () async => 'token'),
         throwsArgumentError,
       );
+    });
+
+    test('a user refused for no id leaves whoever was set', () {
+      final backend = _signedIn('john');
+
+      try {
+        backend.setUser(const StreamUser(id: ''), token: () async => 'token');
+      } on ArgumentError {
+        // Refused, as the test above checks.
+      }
+
       expect(backend.user, const StreamUser(id: 'john'));
     });
 
