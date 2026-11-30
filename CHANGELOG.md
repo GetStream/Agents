@@ -719,7 +719,7 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 ## Breaking Changes
 
 - Python SDK: `MCPBaseServer` now implements `connect()`, `disconnect()`, `__aenter__`, and `__aexit__` directly, adds the `connection_state` property (`MCPConnectionState`), and requires custom subclasses to implement `_open_session`, `_server_description`, and `_supervisor_name` (#2655).
-- Swift SDK: `SessionSocket`, `Command` and `Backend.socketURL` are internal. Nothing public could authenticate the socket they open; follow a session with `AgentSession` (#2781).
+- Swift SDK: `SessionSocket`, `Command` and `Backend.socketURL` are internal. The headers the socket needs were only ever built inside the SDK, so an app had to assemble them by hand; follow a session with `AgentSession` (#2781).
 
 ### `CustomConnectorRequest`'s endpoint is optional in the Go, Rust, PHP and Python SDKs
 
