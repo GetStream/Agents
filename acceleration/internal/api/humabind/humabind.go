@@ -43,28 +43,29 @@ func (a *API) UseValidator(validators ...ValidateFunc) {
 	a.validators = append(a.validators, validators...)
 }
 
-// Registered is set by the tests that check every operation's request, and nil otherwise.
-var Registered func(operation huma.Operation, input reflect.Type)
+// InputType is the key of an operation's Metadata that holds the type of its request.
+const InputType = "inputType"
 
-// Validated runs the validators in order before handler. The first error is the answer.
-func Validated[Input, Output any](operation huma.Operation, validators []ValidateFunc, handler func(context.Context, *Input) (*Output, error)) func(context.Context, *Input) (*Output, error) {
-	if Registered != nil {
-		Registered(operation, reflect.TypeFor[Input]())
+// RegisterOperation registers handler on api. The validators run in order before it, and the
+// first error is the answer.
+func RegisterOperation[Input, Output any](api huma.API, operation huma.Operation, validators []ValidateFunc, handler func(context.Context, *Input) (*Output, error)) {
+	if operation.Metadata == nil {
+		operation.Metadata = map[string]any{}
 	}
-	return func(ctx context.Context, input *Input) (*Output, error) {
+	operation.Metadata[InputType] = reflect.TypeFor[Input]()
+	huma.Register(api, operation, func(ctx context.Context, input *Input) (*Output, error) {
 		for _, validate := range validators {
 			if err := validate(ctx, input); err != nil {
 				return nil, err
 			}
 		}
 		return handler(ctx, input)
-	}
+	})
 }
 
 // register binds a controller onto api at method and path.
 func register[Input, Output any](api *API, method, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
-	op := operation(method, path, c.Spec(), opts...)
-	huma.Register(api.API, op, Validated(op, api.validators, c.Handle))
+	RegisterOperation(api.API, operation(method, path, c.Spec(), opts...), api.validators, c.Handle)
 }
 
 // Get registers a GET controller.

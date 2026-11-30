@@ -151,16 +151,20 @@ func TestAQueryIsRefusedForAKeyOrALimitItDoesNotTake(t *testing.T) {
 // it reads every operation the router registers.
 func TestRequestsFollowTheValidationRules(t *testing.T) {
 	type operationInput struct {
-		operation huma.Operation
+		operation *huma.Operation
 		input     reflect.Type
 	}
 	var operations []operationInput
-	humabind.Registered = func(operation huma.Operation, input reflect.Type) {
-		operations = append(operations, operationInput{operation, input})
+	for _, item := range (&Server{}).newAPI(chi.NewRouter()).OpenAPI().Paths {
+		for _, operation := range []*huma.Operation{item.Get, item.Post, item.Put, item.Patch, item.Delete} {
+			if operation == nil {
+				continue
+			}
+			if input, ok := operation.Metadata[humabind.InputType].(reflect.Type); ok {
+				operations = append(operations, operationInput{operation, input})
+			}
+		}
 	}
-	t.Cleanup(func() { humabind.Registered = nil })
-	(&Server{}).newAPI(chi.NewRouter())
-	humabind.Registered = nil
 	require.Greater(t, len(operations), 200, "every operation is registered through register")
 
 	for _, one := range operations {
