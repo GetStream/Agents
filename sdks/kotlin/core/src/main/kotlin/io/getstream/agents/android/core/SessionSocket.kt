@@ -108,13 +108,20 @@ internal class SessionSocket(
         }
     }
 
-    /** Sends one command. Fails if the socket is not open. */
+    /**
+     * Sends one command. Fails with [AgentsException.SocketClosed] if the socket is not open,
+     * including one the network dropped.
+     */
     suspend fun send(command: Command) {
         val ws = connection ?: throw AgentsException.SocketClosed(0, "the socket is not open")
         try {
             ws.send(Frame.Text(command.encode()))
         } catch (_: ClosedSendChannelException) {
             throw AgentsException.SocketClosed(0, "the socket is closed")
+        } catch (e: IOException) {
+            // A connection that failed closes its sending side with what failed it, which is
+            // then what sending throws: the same drop the events end with.
+            throw AgentsException.SocketClosed(1006, e.message.orEmpty())
         }
     }
 
