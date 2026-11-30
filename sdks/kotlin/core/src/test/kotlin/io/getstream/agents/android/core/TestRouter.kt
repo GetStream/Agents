@@ -72,6 +72,9 @@ sealed interface Script {
 
     /** Drops the connection with no close frame, as a network that goes away does. */
     data object HangUp : Script
+
+    /** Closes with a close frame that carries no status code, which the far end reads as 1005. */
+    data object CloseWithoutCode : Script
 }
 
 /**
@@ -147,6 +150,14 @@ class TestRouter : AutoCloseable {
                         }
                         Script.HangUp -> {
                             passed.remove(call.request.local.remotePort)?.close()
+                            break
+                        }
+                        Script.CloseWithoutCode -> {
+                            // Written to the wire as it is: the server's own close always names a code.
+                            passed[call.request.local.remotePort]?.getOutputStream()?.run {
+                                write(byteArrayOf(0x88.toByte(), 0))
+                                flush()
+                            }
                             break
                         }
                     }

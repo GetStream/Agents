@@ -102,7 +102,7 @@ internal class SessionSocket(
                 throw AgentsException.SocketClosed(1006, e.message.orEmpty())
             }
             val reason = ws.closeReason.await()
-            if (phase.get() != Phase.Closed && reason != null && reason.code != CloseReason.Codes.NORMAL.code) {
+            if (phase.get() != Phase.Closed && reason != null && reason.code !in normalCloses) {
                 throw AgentsException.SocketClosed(reason.code.toInt(), reason.message)
             }
         }
@@ -132,6 +132,14 @@ internal class SessionSocket(
     }
 
     private enum class Phase { Idle, Connecting, Connected, Closed }
+
+    private companion object {
+        /**
+         * The closes that end a conversation normally: 1000, and 1005, which RFC 6455 reserves for a
+         * close frame that carried no status code at all.
+         */
+        val normalCloses = setOf(CloseReason.Codes.NORMAL.code, 1005.toShort())
+    }
 }
 
 /**

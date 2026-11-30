@@ -1173,6 +1173,17 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a socket closed with no status code ends the session without a failure`() = runBlocking {
+        val chat = agents.chat()
+
+        router.script.send(Script.CloseWithoutCode)
+
+        until { !chat.isConnected.value }
+        assertNull(chat.failure.value)
+        assertEquals(Conversation.State.Ended, chat.conversation.value.state)
+    }
+
+    @Test
     fun `a socket that closes for any other reason says why`() = runBlocking {
         val chat = agents.chat()
 
