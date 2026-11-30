@@ -39,7 +39,7 @@ func (s *Server) readPage(ctx context.Context, request *readPageRequest) (*readP
 		return nil, errNoOCR
 	}
 	body := request.Body
-	page := ocr.Request{Image: body.Image}
+	page := body.resolved
 	tags := tagsSent(body.Tags)
 
 	sent := value(body.Options)
@@ -139,12 +139,15 @@ type OcrRequest struct {
 
 	// Model is never accepted: it is read only to refuse it (topLevelModelProblem).
 	Model any `json:"model,omitempty" hidden:"true"`
+
+	// resolved is checked and given its MediaType by Resolve.
+	resolved ocr.Request
 }
 
 // Resolve refuses what a reading request may not hold, before the page is read.
 func (r *OcrRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
-	page := ocr.Request{Image: r.Image}
-	return problems(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", page.Validate()), tagsProblem(prefix, r.Tags))
+	r.resolved = ocr.Request{Image: r.Image}
+	return problems(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", r.resolved.Validate()), tagsProblem(prefix, r.Tags))
 }
 
 // OcrOptions is the OcrOptions schema.

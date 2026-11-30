@@ -37,7 +37,7 @@ func (s *Server) detect(ctx context.Context, request *detectRequest) (*detectRes
 	}
 	body := request.Body
 	sent := value(body.Options)
-	looking := body.looking()
+	looking := body.resolved
 	tags := tagsSent(body.Tags)
 
 	ctx, cancel := context.WithTimeout(ctx, detectionDeadline)
@@ -151,6 +151,9 @@ type DetectionRequest struct {
 
 	// Model is never accepted: it is read only to refuse it (topLevelModelProblem).
 	Model any `json:"model,omitempty" hidden:"true"`
+
+	// resolved is built and measured (MediaType, Width, Height) by Resolve.
+	resolved detection.Request
 }
 
 // looking is what the request asks a detection model to find.
@@ -166,8 +169,8 @@ func (r DetectionRequest) looking() detection.Request {
 
 // Resolve refuses what a detection request may not hold, before the model is asked.
 func (r *DetectionRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
-	looking := r.looking()
-	return problems(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", looking.Validate()), tagsProblem(prefix, r.Tags))
+	r.resolved = r.looking()
+	return problems(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", r.resolved.Validate()), tagsProblem(prefix, r.Tags))
 }
 
 // DetectionOptions is the DetectionOptions schema.
