@@ -102,13 +102,30 @@ func (s *OpenWeightsSuite) TestOnlyDeepSeekProCarriesAReasoningEffort() {
 		map[string]any{"thinking": map[string]any{"type": "enabled"}},
 		s.fields("zai-org/GLM-5.3", true, "high"),
 	)
-	s.Empty(Efforts("zai-org/GLM-5.3"))
+	s.Equal([]string{"low", "medium", "high"}, Efforts("zai-org/GLM-5.3"), "a switch takes any rung as on")
+	s.Empty(Efforts("nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B"), "no switch, nothing to ask for")
+}
+
+func (s *OpenWeightsSuite) TestAnEffortTurnsThinkingOnForThatRequest() {
+	quiet := Capabilities("moonshotai/Kimi-K3", false, "")
+	s.True(quiet.ThinksOnlyWhenAsked)
+	s.False(Capabilities("moonshotai/Kimi-K3", true, "").ThinksOnlyWhenAsked)
+	s.False(Capabilities("nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B", false, "").ThinksOnlyWhenAsked, "no switch to ask for")
+	s.NoError(quiet.Validate(llm.ResponseParams{Reasoning: llm.ReasoningParams{Effort: "high"}}))
+	s.Empty(quiet.Effort(llm.ResponseParams{}), "no effort asked, none resolved")
+
+	s.Equal(map[string]any{"chat_template_kwargs": map[string]any{"thinking": true}},
+		s.fields("moonshotai/Kimi-K3", false, "high"))
+	s.Equal(map[string]any{"chat_template_kwargs": map[string]any{"thinking": false}},
+		s.fields("moonshotai/Kimi-K3", false, ""))
+	s.Equal(map[string]any{"thinking": map[string]any{"type": "enabled"}},
+		s.fields("zai-org/GLM-5.3", false, "medium"))
 }
 
 func (s *OpenWeightsSuite) TestCapabilitiesFollowWhetherTheModelIsThinking() {
-	quiet := Capabilities("zai-org/GLM-5.3-Flash", false, "")
+	quiet := Capabilities("zai-org/GLM-5.3-Flash", false, "medium")
 	s.False(quiet.StreamsReasoning)
-	s.Empty(quiet.ReasoningEfforts)
+	s.Empty(quiet.DefaultEffort, "the entry's effort applies only once the entry thinks")
 
 	loud := Capabilities("deepseek-ai/DeepSeek-V4-Pro-0813", true, "medium")
 	s.True(loud.StreamsReasoning)
