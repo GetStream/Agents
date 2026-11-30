@@ -8,19 +8,9 @@ const _kind = 'chat';
 /// The app's own Stream Chat client.
 extension ChatClients on StreamAgents {
   /// Hands over the app's own Stream Chat client, so every conversation opens on it rather
-  /// than on a second one. Connecting it, as the agents' `userId`, stays the app's job, and
-  /// [disconnect] leaves it alone.
-  void useChat(stream.StreamChatClient client) {
-    final connected = client.state.currentUser?.id;
-    if (connected != null && connected != backend.userId) {
-      throw ArgumentError(
-        'the chat client is connected as $connected but these agents are for '
-        '${backend.userId}: connect it as the same user, or the conversation is somebody '
-        'else\'s',
-      );
-    }
-    backend.give(_kind, client);
-  }
+  /// than on a second one. It is kept whoever [setUser] names next. Connecting it, as the user
+  /// [setUser] names, stays the app's job, and [disconnect] leaves it alone.
+  void useChat(stream.StreamChatClient client) => backend.give(_kind, client);
 }
 
 /// The Stream Chat channel a conversation is kept in.
@@ -30,7 +20,8 @@ extension SessionChat on AgentSession {
   /// It opens on the client handed over with `useChat`, or else on one built here and
   /// connected with the agents' key, user and token, which every session then shares. A text
   /// or voice session keeps one unless it is incognito; asking an incognito one is a
-  /// [StateError].
+  /// [StateError]. A client connected as somebody other than the user `setUser` named is an
+  /// [ArgumentError]: the conversation is not theirs.
   Future<stream.Channel> chat() async {
     final cid = session.conversationId;
     final colon = cid.indexOf(':');
@@ -45,6 +36,14 @@ extension SessionChat on AgentSession {
       open: (credentials) => _connect(backend, credentials),
       disconnect: (client) => client.dispose(),
     );
+    final connected = client.state.currentUser?.id;
+    final user = backend.user;
+    if (connected != null && user != null && connected != user.id) {
+      throw ArgumentError(
+        'the chat client is connected as $connected but setUser named ${user.id}: connect it '
+        'as the same user, or the conversation is somebody else\'s',
+      );
+    }
     return client.channel(cid.substring(0, colon), id: cid.substring(colon + 1));
   }
 }
@@ -210,11 +209,15 @@ Future<stream.StreamChatClient> _connect(Backend backend, StreamCredentials cred
   final client = stream.StreamChatClient(credentials.apiKey);
   String? unused = credentials.token;
   try {
-    await client.connectUserWithProvider(stream.User(id: credentials.userId), (_) async {
-      final token = unused ?? (await backend.streamCredentials(refresh: true)).token;
-      unused = null;
-      return token;
-    });
+    final user = credentials.user;
+    await client.connectUserWithProvider(
+      stream.User(id: user.id, name: user.name, image: user.image),
+      (_) async {
+        final token = unused ?? (await backend.streamCredentials(refresh: true)).token;
+        unused = null;
+        return token;
+      },
+    );
   } catch (_) {
     await client.dispose();
     rethrow;

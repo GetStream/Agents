@@ -429,8 +429,8 @@ final class SessionOptions {
   final bool watch;
 }
 
-/// What a session remembers about the user [Backend.userId] names. It is always theirs: a
-/// device recalls nobody else's. With no user id, nothing is recalled or kept.
+/// What a session remembers about the user [Backend.setUser] names. It is always theirs: a
+/// device recalls nobody else's. With no user set, nothing is recalled or kept.
 final class SessionMemory {
   const SessionMemory({this.filter = const {}, this.appId});
 

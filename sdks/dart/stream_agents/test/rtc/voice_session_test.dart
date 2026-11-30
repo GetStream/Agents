@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
 /// A router on loopback that answers what a voice session does before joining a call:
 /// creating and reading a session, and its events socket. Every request, body and command
@@ -88,7 +89,8 @@ void main() {
 
   setUp(() async {
     router = await _Router.start();
-    agents = StreamAgents(url: router.url, customerId: 'acme', userId: 'ada');
+    agents = StreamAgents(url: router.url, customerId: 'acme')
+      ..setUser(StreamUser(id: 'ada'), token: () async => 'token');
   });
 
   tearDown(() async {
@@ -120,13 +122,11 @@ void main() {
     });
 
     test('keeps why joining failed when the token could not be had', () async {
-      final keyed = StreamAgents(
-        url: router.url,
-        customerId: 'acme',
-        apiKey: 'stream-key',
-        userId: 'ada',
-        token: () async => throw const HttpException('backend unavailable'),
-      );
+      final keyed = StreamAgents(url: router.url, customerId: 'acme', apiKey: 'stream-key')
+        ..setUser(
+          StreamUser(id: 'ada'),
+          token: () async => throw const HttpException('backend unavailable'),
+        );
       final voice = await VoiceSession.attach(keyed, 'voice-1');
 
       await voice.join();
@@ -144,6 +144,27 @@ void main() {
 
       expect(voice.call, isNull);
       await voice.end();
+    });
+
+    test('a video client connected as somebody else joins no call of theirs', () async {
+      final keyed = StreamAgents(url: router.url, customerId: 'acme', apiKey: 'stream-key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+      final bobs = video.StreamVideo.create(
+        'stream-key',
+        user: video.User.regular(userId: 'bob'),
+        // A token shaped as one, unsigned: nothing here reaches Stream.
+        userToken: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyX2lkIjoiYm9iIn0.c2ln',
+        options: video.StreamVideoOptions(autoConnect: false),
+      );
+      keyed.useVideo(bobs);
+      final voice = await VoiceSession.attach(keyed, 'voice-1');
+
+      await expectLater(voice.join(), throwsArgumentError);
+
+      expect(voice.call, isNull);
+      await voice.end();
+      await bobs.dispose();
+      keyed.close();
     });
 
     test('leaves the microphone and camera alone before joining', () async {
@@ -200,16 +221,14 @@ void main() {
     test('says it is joining while it is, and over once it has left', () async {
       final asked = Completer<void>();
       final token = Completer<String>();
-      final keyed = StreamAgents(
-        url: router.url,
-        customerId: 'acme',
-        apiKey: 'stream-key',
-        userId: 'ada',
-        token: () {
-          asked.complete();
-          return token.future;
-        },
-      );
+      final keyed = StreamAgents(url: router.url, customerId: 'acme', apiKey: 'stream-key')
+        ..setUser(
+          StreamUser(id: 'ada'),
+          token: () {
+            asked.complete();
+            return token.future;
+          },
+        );
       final voice = await VoiceSession.attach(keyed, 'voice-1');
 
       final joining = voice.join();
@@ -226,13 +245,11 @@ void main() {
     });
 
     test('joins nothing after hanging up', () async {
-      final keyed = StreamAgents(
-        url: router.url,
-        customerId: 'acme',
-        apiKey: 'stream-key',
-        userId: 'ada',
-        token: () async => throw const HttpException('backend unavailable'),
-      );
+      final keyed = StreamAgents(url: router.url, customerId: 'acme', apiKey: 'stream-key')
+        ..setUser(
+          StreamUser(id: 'ada'),
+          token: () async => throw const HttpException('backend unavailable'),
+        );
       final voice = await VoiceSession.attach(keyed, 'voice-1');
       await voice.end();
 
@@ -264,13 +281,8 @@ void main() {
 
   group('VoiceCallView', () {
     testWidgets('says the call ended once hung up, not that it is still joining', (tester) async {
-      final keyed = StreamAgents(
-        url: router.url,
-        customerId: 'acme',
-        apiKey: 'stream-key',
-        userId: 'ada',
-        token: () => Completer<String>().future,
-      );
+      final keyed = StreamAgents(url: router.url, customerId: 'acme', apiKey: 'stream-key')
+        ..setUser(StreamUser(id: 'ada'), token: () => Completer<String>().future);
       final voice = (await tester.runAsync(() => VoiceSession.attach(keyed, 'voice-1')))!;
       await tester.pumpWidget(
         MaterialApp(

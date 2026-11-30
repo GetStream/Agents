@@ -33,13 +33,8 @@ class _ExampleState extends State<Example> {
     const String.fromEnvironment('BACKEND_URL', defaultValue: 'http://localhost:8099'),
   );
 
-  final _agents = StreamAgents(
-    url: _routerUrl,
-    customerId: 'examples',
-    apiKey: _apiKey,
-    userId: _userId,
-    token: _streamToken,
-  );
+  final _agents = StreamAgents(url: _routerUrl, customerId: 'examples', apiKey: _apiKey)
+    ..setUser(const StreamUser(id: _userId), token: _streamToken);
   AgentSession? _chat;
   VoiceSession? _voice;
   bool _busy = false;

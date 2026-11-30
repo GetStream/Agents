@@ -1,5 +1,7 @@
 import 'package:meta/meta.dart';
 
+import 'models.dart';
+
 /// The release this is: the `version` in pubspec.yaml, which a package cannot read when it runs.
 const sdkVersion = '0.7.0';
 
@@ -21,13 +23,37 @@ const String? userAgent = bool.fromEnvironment('dart.library.js_interop')
 /// one held has expired.
 typedef TokenProvider = Future<String> Function();
 
+/// Somebody a device is acting for, as Stream knows them.
+///
+/// Only the [id] reaches the router; the token is what proves it. The [name] and [image] are
+/// carried so Stream Chat and Stream Video have something to show without a second lookup.
+final class StreamUser {
+  const StreamUser({required this.id, this.name, this.image});
+
+  final String id;
+  final String? name;
+
+  /// A picture of them, as a URL.
+  final String? image;
+
+  @override
+  bool operator ==(Object other) =>
+      other is StreamUser && other.id == id && other.name == name && other.image == image;
+
+  @override
+  int get hashCode => Object.hash(id, name, image);
+
+  @override
+  String toString() => 'StreamUser(id: $id, name: $name, image: $image)';
+}
+
 /// What Stream's own Chat and Video clients connect with: the app's key, the user and their
 /// token.
 final class StreamCredentials {
-  const StreamCredentials({required this.apiKey, required this.userId, required this.token});
+  const StreamCredentials({required this.apiKey, required this.user, required this.token});
 
   final String apiKey;
-  final String userId;
+  final StreamUser user;
   final String token;
 }
 
@@ -37,34 +63,21 @@ final class StreamCredentials {
 /// to be let in, and which one a deployment takes is its `ROUTER_AUTH_MODE`, not a choice
 /// made per request:
 ///
-/// * `customerId`, for a router in `noauth` mode, which believes the header. `userId` names
-///   the end user, since there is no token to name them.
-/// * `apiKey` with a `token` a backend minted for this user, or a guest's token, for a router
-///   verifying tokens. With no token yet, the one thing it may do is ask for a guest.
+/// * `customerId`, for a router in `noauth` mode, which believes the header. The user
+///   [setUser] names is the end user, since there is no token to name them.
+/// * `apiKey` with the token [setUser] is given, which a backend minted for this user, or a
+///   guest's token, for a router verifying tokens. With nobody set yet, the one thing it may
+///   do is ask for a guest.
 ///
 /// The key, the user and the token are also what Stream Chat and Stream Video connect with,
-/// so Stream is set up once. Beside a `customerId` the key is Stream's alone, and the router
-/// is still reached by customer id.
+/// so Stream is set up once. Nothing connects when the user is set: each Stream client is
+/// built the first time a session asks for it, once per key and user. Beside a `customerId`
+/// the key is Stream's alone, and the router is still reached by customer id.
 ///
 /// Every request and handshake is sent as a device's: `Stream-Auth-Type: jwt` on requests,
 /// and `stream-auth-type=jwt` in a socket's query.
 final class Backend {
-  Backend({
-    Uri? url,
-    String customerId = '',
-    String apiKey = '',
-    String userId = '',
-    TokenProvider? token,
-  }) : this._(url ?? defaultUrl, customerId, apiKey, userId, token, _StreamClients());
-
-  Backend._(
-    this.url,
-    this.customerId,
-    this.apiKey,
-    this.userId,
-    this._tokenProvider,
-    this._clients,
-  ) {
+  Backend({Uri? url, this.customerId = '', this.apiKey = ''}) : url = url ?? defaultUrl {
     if (customerId.isEmpty && apiKey.isEmpty) {
       throw ArgumentError('a backend needs a customerId or an apiKey');
     }
@@ -99,13 +112,13 @@ final class Backend {
   /// The public half of a credential, for a router verifying tokens, and the Stream app's key.
   final String apiKey;
 
-  /// Who is asking. A router verifying tokens reads it from the token, but Stream Chat and
-  /// Stream Video need it named.
-  final String userId;
+  _Identity? _identity;
 
-  final TokenProvider? _tokenProvider;
+  /// The app's own clients by kind, kept whoever signs in.
+  final _given = <String, Object>{};
 
-  final _StreamClients _clients;
+  /// The clients built here, by kind, key and user.
+  final _built = <String, _Built>{};
 
   Future<String>? _pendingToken;
 
@@ -115,21 +128,40 @@ final class Backend {
 
   bool get _byCustomer => customerId.isNotEmpty;
 
-  /// Whether this holds the app's key and no token yet, which is how a guest is asked for
-  /// before there is one: `Stream-Auth-Type: anonymous` and no token.
+  /// Whether this holds the app's key and nobody to act for yet, which is how a guest is
+  /// asked for before there is one: `Stream-Auth-Type: anonymous` and no token.
   @internal
-  bool get anonymous => !_byCustomer && _tokenProvider == null;
+  bool get anonymous => !_byCustomer && _identity == null;
 
-  /// The same router, asked by somebody else. Shares this one's Stream clients, which are
-  /// kept per user.
-  Backend withUser(String userId, {TokenProvider? token}) {
-    final next = Backend._(url, customerId, apiKey, userId, token ?? _tokenProvider, _clients);
-    if (token == null && userId == this.userId) {
-      next
-        .._pendingToken = _pendingToken
-        .._fetchedToken = _fetchedToken;
+  /// Who this is acting for, or null until [setUser].
+  StreamUser? get user => _identity?.user;
+
+  /// Says who this device is acting for, and how to prove it.
+  ///
+  /// Against a router reached by customer id the token is not read, and the user's id is what
+  /// names the end user; behind a verifying deployment the token is the whole of it. The token
+  /// held for whoever was set before is dropped, and one still being fetched for them is never
+  /// kept. Stream clients already built stay connected until they are disconnected.
+  ///
+  /// Throws an [ArgumentError] for a user with an empty id.
+  void setUser(StreamUser user, {required TokenProvider token}) {
+    if (user.id.isEmpty) {
+      throw ArgumentError.value(user.id, 'user.id', 'a user needs an id');
     }
-    return next;
+    _identity = _Identity(user, token);
+    _dropToken();
+  }
+
+  /// Acts as [guest] from here on, under the guest's name, or none when it has none.
+  void setGuest(GuestUser guest) => setUser(
+    StreamUser(id: guest.id, name: guest.name.isEmpty ? null : guest.name),
+    token: () async => guest.token,
+  );
+
+  /// Forgets the user, which is what signing out is.
+  void clearUser() {
+    _identity = null;
+    _dropToken();
   }
 
   /// What every request carries.
@@ -149,7 +181,7 @@ final class Backend {
         'Stream-Auth-Type': 'jwt',
         'X-Stream-Client': streamClient,
         'User-Agent': ?userAgent,
-        if (userId.isNotEmpty) 'X-Stream-User-Id': userId,
+        if (user case final user?) 'X-Stream-User-Id': user.id,
       };
     }
     return {
@@ -189,7 +221,7 @@ final class Backend {
     if (_byCustomer) {
       credentials = {
         'customer_id': customerId,
-        if (userId.isNotEmpty) 'user_id': userId,
+        if (user case final user?) 'user_id': user.id,
         'stream-auth-type': 'jwt',
       };
     } else {
@@ -214,27 +246,25 @@ final class Backend {
   /// the provider asked again, unless a fresh one is already on its way, so two clients
   /// refreshing at once fetch one token.
   Future<StreamCredentials> streamCredentials({bool refresh = false}) async {
-    _requireStreamIdentity();
+    final who = _requireStreamIdentity();
     if (refresh && _fetchedToken != null) {
-      _pendingToken = null;
-      _fetchedToken = null;
+      _dropToken();
     }
-    return StreamCredentials(apiKey: apiKey, userId: userId, token: await _token());
+    return StreamCredentials(apiKey: apiKey, user: who.user, token: await _token());
   }
 
   /// Uses [client], the app's own Stream client of this [kind], rather than building one.
-  /// It is never disconnected here.
+  /// It is never disconnected here, and it stays across [setUser].
   ///
   /// For chat and rtc, whose `useChat` and `useVideo` are what an app calls.
   @internal
   void give(String kind, Object client) {
-    _requireStreamIdentity();
-    _clients.given[_key(kind)] = client;
+    _given[kind] = client;
   }
 
-  /// The one Stream client of this [kind] for this key and user: the one the app gave, the
-  /// one already built, or one [open] builds now. Sessions asking at once share one opening,
-  /// and one that fails to open is opened again by the next to ask.
+  /// The Stream client of this [kind]: the one the app gave, or the one for this key and the
+  /// current user, already built or built now by [open]. Sessions asking at once share one
+  /// opening, and one that fails to open is opened again by the next to ask.
   ///
   /// For chat and rtc.
   @internal
@@ -243,15 +273,16 @@ final class Backend {
     required Future<T> Function(StreamCredentials credentials) open,
     required Future<void> Function(T client) disconnect,
   }) async {
-    _requireStreamIdentity();
-    final key = _key(kind);
-    if (_clients.given[key] case final T client) {
+    if (_given[kind] case final T client) {
       return client;
     }
-    final entry = _clients.built.putIfAbsent(
+    final who = _requireStreamIdentity();
+    final key = '$kind:$apiKey:${who.user.id}';
+    final entry = _built.putIfAbsent(
       key,
+      // Started now rather than on a later turn, so it opens as the user it is kept under.
       () => _Built(
-        Future(() async => open(await streamCredentials())),
+        (() async => open(await streamCredentials()))(),
         (client) => disconnect(client as T),
       ),
     );
@@ -259,8 +290,8 @@ final class Backend {
     try {
       client = await entry.opening as T;
     } catch (_) {
-      if (identical(_clients.built[key], entry)) {
-        _clients.built.remove(key);
+      if (identical(_built[key], entry)) {
+        _built.remove(key);
       }
       rethrow;
     }
@@ -273,8 +304,8 @@ final class Backend {
   /// Disconnects every Stream client built here, for every user, and none the app gave.
   @internal
   Future<void> disconnectStream() async {
-    final built = [..._clients.built.values];
-    _clients.built.clear();
+    final built = [..._built.values];
+    _built.clear();
     for (final entry in built) {
       entry.disconnected = true;
     }
@@ -290,19 +321,15 @@ final class Backend {
     }
   }
 
-  String _key(String kind) => '$kind:$apiKey:$userId';
-
   Future<String> _token() async {
     if (_pendingToken case final pending?) {
       return pending;
     }
-    final provider = _tokenProvider;
-    if (provider == null) {
-      throw ArgumentError(
-        'an apiKey needs a token to go with it: pass token, or use withUser or withGuest',
-      );
+    final who = _identity;
+    if (who == null) {
+      throw ArgumentError('an apiKey needs a user token to go with it: call setUser first');
     }
-    final pending = Future<String>(provider);
+    final pending = Future<String>(who.token);
     _pendingToken = pending;
     _fetchedToken = null;
     try {
@@ -322,34 +349,40 @@ final class Backend {
 
   bool _expireToken(Map<String, String> refused) {
     final authorization = refused['Authorization'];
-    if (_byCustomer || _tokenProvider == null || authorization == null) {
+    if (_byCustomer || _identity == null || authorization == null) {
       return false;
     }
     // One fetched since, or still being fetched, is kept: it is what the refused request is
     // tried again with.
     if (_fetchedToken != null && authorization == 'Bearer $_fetchedToken') {
-      _pendingToken = null;
-      _fetchedToken = null;
+      _dropToken();
     }
     return true;
   }
 
-  void _requireStreamIdentity() {
+  /// Forgets the token held, and any being fetched, so the next request asks again.
+  void _dropToken() {
+    _pendingToken = null;
+    _fetchedToken = null;
+  }
+
+  _Identity _requireStreamIdentity() {
     if (apiKey.isEmpty) {
       throw ArgumentError('Stream Chat and Video need the Stream app\'s key: pass apiKey');
     }
-    if (userId.isEmpty) {
-      throw ArgumentError('Stream Chat and Video need to know who is connecting: pass userId');
+    if (_identity case final who?) {
+      return who;
     }
-    if (_tokenProvider == null) {
-      throw ArgumentError('Stream Chat and Video need the user\'s token: pass token');
-    }
+    throw ArgumentError('Stream Chat and Video need to know who is connecting: call setUser');
   }
 }
 
-final class _StreamClients {
-  final given = <String, Object>{};
-  final built = <String, _Built>{};
+/// Who [Backend] acts for and how to prove it, replaced whole by [Backend.setUser].
+final class _Identity {
+  _Identity(this.user, this.token);
+
+  final StreamUser user;
+  final TokenProvider token;
 }
 
 final class _Built {

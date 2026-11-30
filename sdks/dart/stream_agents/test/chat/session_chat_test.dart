@@ -14,12 +14,8 @@ void main() {
       );
 
   setUp(() {
-    agents = StreamAgents(
-      url: Uri.parse('http://127.0.0.1:9'),
-      apiKey: 'stream-key',
-      userId: 'ada',
-      token: () async => 't',
-    );
+    agents = StreamAgents(url: Uri.parse('http://127.0.0.1:9'), apiKey: 'stream-key')
+      ..setUser(StreamUser(id: 'ada'), token: () async => 't');
   });
 
   tearDown(() => agents.close());
@@ -47,6 +43,23 @@ void main() {
       final second = await sessionOf(agents, conversationId: 'messaging:s2').chat();
 
       expect(second.client, same(first.client));
+      await client.dispose();
+    });
+
+    test('a client connected as somebody else opens no conversation of theirs', () async {
+      final client = stream.StreamChatClient('stream-key');
+      await client.connectUser(
+        stream.User(id: 'bob'),
+        client.devToken('bob').rawValue,
+        connectWebSocket: false,
+      );
+      agents.useChat(client);
+
+      await expectLater(sessionOf(agents).chat(), throwsArgumentError);
+      agents.setUser(const StreamUser(id: 'bob'), token: () async => 't');
+      final channel = await sessionOf(agents).chat();
+
+      expect(channel.client, same(client));
       await client.dispose();
     });
 

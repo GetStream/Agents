@@ -35,7 +35,8 @@ void main() {
   }
 
   setUp(() {
-    agents = StreamAgents(url: Uri.parse(_url!), customerId: _customerId).withUser(_user);
+    agents = StreamAgents(url: Uri.parse(_url!), customerId: _customerId)
+      ..setUser(StreamUser(id: _user), token: () async => '');
   });
 
   tearDown(() async {
@@ -255,7 +256,8 @@ void main() {
         expect(guest.token, isNotEmpty);
         expect(await agents.guestUser(store: store), guest);
 
-        final asGuest = agents.withGuest(guest);
+        final asGuest = StreamAgents(url: Uri.parse(_url!), customerId: _customerId)
+          ..setGuest(guest);
         final session = await asGuest.agent(_agent).chat();
         opened.add(session);
 

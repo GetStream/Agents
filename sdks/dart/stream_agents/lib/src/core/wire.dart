@@ -147,7 +147,7 @@ Future<Uint8List> _bodyOf(http.StreamedResponse response, String operation) asyn
 /// in front of it, admits no anonymous callers.
 const _anonymousGuestRefused =
     'this router admits no anonymous callers, so a device cannot mint its own guest: mint it '
-    "on your backend with the server SDK's guestUser and pass it to withGuest";
+    "on your backend with the server SDK's guestUser and pass it to setGuest";
 
 /// The most of a body that is not the router's kept as a message: a proxy's error page can
 /// run to pages, and a message is for a log line.

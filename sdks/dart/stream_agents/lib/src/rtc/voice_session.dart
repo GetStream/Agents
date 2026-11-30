@@ -9,17 +9,9 @@ const _kind = 'video';
 /// The app's own Stream Video client.
 extension VideoClients on StreamAgents {
   /// Hands over the app's own Stream Video client, so every call is joined on it rather than
-  /// on a second one. It must be connected as the agents' `userId`, and [disconnect] leaves it
-  /// alone.
-  void useVideo(video.StreamVideo client) {
-    if (client.currentUser.id != backend.userId) {
-      throw ArgumentError(
-        'the video client is for ${client.currentUser.id} but these agents are for '
-        '${backend.userId}: hand over a client for the same user',
-      );
-    }
-    backend.give(_kind, client);
-  }
+  /// on a second one. It is kept whoever [setUser] names next. It must be connected as the
+  /// user [setUser] names, and [disconnect] leaves it alone.
+  void useVideo(video.StreamVideo client) => backend.give(_kind, client);
 }
 
 /// Where a spoken conversation is: joining, joined or over, microphone, camera, and why it
@@ -141,8 +133,9 @@ final class VoiceSession {
   /// says.
   ///
   /// It joins on the client handed over with `useVideo`, or else on one built from the
-  /// agents' key, user and token, which every voice session then shares. Without a key, user
-  /// and token there is nothing to join with, which is an [ArgumentError].
+  /// agents' key, user and token, which every voice session then shares. Without a key and a
+  /// user there is nothing to join with, which is an [ArgumentError], as is a client connected
+  /// as somebody other than the user `setUser` named: the call is not theirs.
   ///
   /// Leaving while it is under way wins: the call it joined is left again.
   Future<void> join({bool camera = false}) async {
@@ -275,15 +268,19 @@ final class VoiceSession {
     }
   }
 
-  Future<video.StreamVideo> _client() {
+  Future<video.StreamVideo> _client() async {
     final backend = session.backend;
-    return backend.shared<video.StreamVideo>(
+    final client = await backend.shared<video.StreamVideo>(
       _kind,
       // `create` rather than the singleton constructor: a library installing Stream Video's
       // singleton would collide with a host that has its own.
       open: (credentials) async => video.StreamVideo.create(
         credentials.apiKey,
-        user: video.User.regular(userId: credentials.userId),
+        user: video.User.regular(
+          userId: credentials.user.id,
+          name: credentials.user.name,
+          image: credentials.user.image,
+        ),
         userToken: credentials.token,
         // Asked when the token expires, which it does an hour in. Asking the agents' token
         // provider again is what keeps a long call from dropping.
@@ -291,6 +288,14 @@ final class VoiceSession {
       ),
       disconnect: (client) => client.dispose(),
     );
+    final user = backend.user;
+    if (user != null && client.currentUser.id != user.id) {
+      throw ArgumentError(
+        'the video client is connected as ${client.currentUser.id} but setUser named '
+        '${user.id}: connect it as the same user, or the call is somebody else\'s',
+      );
+    }
+    return client;
   }
 
   /// Lets [session] answer the agent with pictures from the call's camera.

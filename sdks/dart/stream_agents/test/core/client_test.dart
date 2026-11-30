@@ -76,7 +76,8 @@ void main() {
         'GET /v1/agents/sessions/s1',
         Answer(302, null, {'Location': '${elsewhere.url}/v1/agents/sessions/s1'}),
       );
-      final keyed = StreamAgents(url: router.url, apiKey: 'key', token: () async => 'secret');
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(StreamUser(id: 'ada'), token: () async => 'secret');
       addTearDown(keyed.close);
 
       await expectLater(
@@ -98,7 +99,8 @@ void main() {
     test('declares a device on every request, even to a router that believes the header', () async {
       router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
 
-      await agents.withUser('ada').sessions.get('s1');
+      agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+      await agents.sessions.get('s1');
 
       final request = router.last('GET /v1/agents/sessions/s1');
       expect(request.header('X-Customer-Id'), 'acme');
@@ -107,6 +109,35 @@ void main() {
       expect(request.header('X-Stream-Client'), 'stream-agents-dart-v$sdkVersion');
       expect(request.header('User-Agent'), 'stream-agents-dart/$sdkVersion');
       expect(request.header('Authorization'), isNull);
+    });
+
+    test("after setUser a request carries the new user's token, never the last one's", () async {
+      router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => 'token-for-ada');
+      addTearDown(keyed.close);
+      await keyed.sessions.get('s1');
+
+      keyed.setUser(const StreamUser(id: 'bob'), token: () async => 'token-for-bob');
+      await keyed.sessions.get('s1');
+
+      expect(
+        router.last('GET /v1/agents/sessions/s1').header('Authorization'),
+        'Bearer token-for-bob',
+      );
+    });
+
+    test('after setUser a router reached by customer id is told the new user', () async {
+      router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
+      agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+      await agents.sessions.get('s1');
+
+      agents.setUser(const StreamUser(id: 'bob'), token: () async => 'token');
+      await agents.sessions.get('s1');
+      final socket = await agents.backend.socketUri('/v1/agents/sessions/s1/events');
+
+      expect(router.last('GET /v1/agents/sessions/s1').header('X-Stream-User-Id'), 'bob');
+      expect(socket.queryParameters['user_id'], 'bob');
     });
 
     test('names the release pubspec.yaml publishes', () {
@@ -120,15 +151,15 @@ void main() {
         ..answer('POST /v1/agents/sessions', Answer(201, sessionJson()))
         ..answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
       var asked = 0;
-      final keyed = StreamAgents(
-        url: router.url,
-        apiKey: 'key',
-        token: () async {
-          final count = ++asked;
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-          return 'token-$count';
-        },
-      );
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(
+          StreamUser(id: 'ada'),
+          token: () async {
+            final count = ++asked;
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            return 'token-$count';
+          },
+        );
       addTearDown(keyed.close);
 
       // Concurrent requests and a socket handshake share one fetch.
@@ -150,11 +181,8 @@ void main() {
 
     test('asks for a fresh token once after a 401, and stops on a second 401', () async {
       var asked = 0;
-      final keyed = StreamAgents(
-        url: router.url,
-        apiKey: 'key',
-        token: () async => 'token-${++asked}',
-      );
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(StreamUser(id: 'ada'), token: () async => 'token-${++asked}');
       addTearDown(keyed.close);
 
       router.answerInTurn('GET /v1/agents/sessions/s1', [
@@ -178,11 +206,8 @@ void main() {
 
     test('a late 401 for an older token keeps the one fetched since', () async {
       var asked = 0;
-      final keyed = StreamAgents(
-        url: router.url,
-        apiKey: 'key',
-        token: () async => 'token-${++asked}',
-      );
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(StreamUser(id: 'ada'), token: () async => 'token-${++asked}');
       addTearDown(keyed.close);
       final late = Completer<void>();
       final expired = Answer(401, errorJson('authentication', 'token_expired', 'expired'));
@@ -205,14 +230,15 @@ void main() {
     test('requests refused together fetch one new token between them', () async {
       var asked = 0;
       final fetching = Completer<void>();
-      final backend = Backend(
-        apiKey: 'key',
-        token: () async {
-          final count = ++asked;
-          if (count == 2) await fetching.future;
-          return 'token-$count';
-        },
-      );
+      final backend = Backend(apiKey: 'key')
+        ..setUser(
+          StreamUser(id: 'ada'),
+          token: () async {
+            final count = ++asked;
+            if (count == 2) await fetching.future;
+            return 'token-$count';
+          },
+        );
       final first = await backend.headers();
 
       // The second refusal of token-1 arrives while the first one's new token is on its way.
@@ -232,11 +258,11 @@ void main() {
     test('a token provider that throws is asked again next time', () async {
       router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
       var tries = 0;
-      final keyed = StreamAgents(
-        url: router.url,
-        apiKey: 'key',
-        token: () async => ++tries == 1 ? throw StateError('offline') : 'token-2',
-      );
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(
+          StreamUser(id: 'ada'),
+          token: () async => ++tries == 1 ? throw StateError('offline') : 'token-2',
+        );
       addTearDown(keyed.close);
 
       await expectLater(keyed.sessions.get('s1'), throwsStateError);
@@ -251,13 +277,8 @@ void main() {
       () async {
         router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
         var asked = 0;
-        final local = StreamAgents(
-          url: router.url,
-          customerId: 'acme',
-          apiKey: 'stream-key',
-          userId: 'jlahey',
-          token: () async => 'token-${++asked}',
-        );
+        final local = StreamAgents(url: router.url, customerId: 'acme', apiKey: 'stream-key')
+          ..setUser(StreamUser(id: 'jlahey'), token: () async => 'token-${++asked}');
         addTearDown(local.close);
 
         await local.sessions.get('s1');
@@ -274,7 +295,8 @@ void main() {
     );
 
     test('goes to the hosted router when no url is named', () {
-      final backend = Backend(apiKey: 'key', token: () async => 'token');
+      final backend = Backend(apiKey: 'key')
+        ..setUser(StreamUser(id: 'ada'), token: () async => 'token');
 
       expect(backend.url, Backend.defaultUrl);
       expect(backend.url.toString(), 'https://accelerate.gcp.stream-io-api.com');
@@ -316,10 +338,8 @@ void main() {
     });
 
     test('puts credentials and a device\'s auth type in a socket url by customer id', () async {
-      final backend = Backend(
-        url: Uri.parse('https://router.example/base'),
-        customerId: 'acme',
-      ).withUser('ada');
+      final backend = Backend(url: Uri.parse('https://router.example/base'), customerId: 'acme')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
 
       final url = await backend.socketUri('/v1/agents/sessions/s1/events', {'decisions': 'false'});
 
@@ -339,7 +359,8 @@ void main() {
         Backend.defaultUrl,
         Backend.regionUrl('europe-west4'),
       ]) {
-        final backend = Backend(url: url, apiKey: 'key', token: () async => 'token');
+        final backend = Backend(url: url, apiKey: 'key')
+          ..setUser(StreamUser(id: 'ada'), token: () async => 'token');
 
         final socket = await backend.socketUri('/v1/agents/sessions/s1/events');
 
@@ -468,16 +489,16 @@ void main() {
 
     test("memory is the signed-in user's, narrowed by the labels asked for", () async {
       router.answer('POST /v1/agents/sessions', Answer(201, sessionJson()));
-      final ada = agents.withUser('ada');
+      agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
 
-      await ada.sessions.create(
+      await agents.sessions.create(
         const SessionOptions(
           memory: SessionMemory(filter: {'topic': 'billing'}, appId: 'web'),
           timezone: 'Europe/Amsterdam',
         ),
       );
       final narrowed = router.last('POST /v1/agents/sessions').json;
-      await ada
+      await agents
           .agent('docs')
           .sessions
           .create(const SessionOptions(memory: SessionMemory(), incognito: true));
@@ -504,7 +525,8 @@ void main() {
 
       await agents.sessions.create(const SessionOptions(memory: SessionMemory()));
       final remembering = router.last('POST /v1/agents/sessions').json;
-      await agents.withUser('ada').sessions.create(const SessionOptions(timezone: ''));
+      agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+      await agents.sessions.create(const SessionOptions(timezone: ''));
 
       expect(remembering, {'memory': <String, Object?>{}});
       expect(router.last('POST /v1/agents/sessions').json, <String, Object?>{});
@@ -1526,7 +1548,7 @@ void main() {
 
       await expectLater(
         keyed.guestUser(),
-        throwsA(isA<StateError>().having((e) => e.message, 'message', contains('withGuest'))),
+        throwsA(isA<StateError>().having((e) => e.message, 'message', contains('setGuest'))),
       );
       keyed.close();
     });
@@ -1571,9 +1593,38 @@ void main() {
         ..answer('POST /v1/agents/sessions/query', Answer(200, pageJson([])));
 
       final minted = await agents.guestUser();
-      await agents.withGuest(minted).sessions.query();
+      agents.setGuest(minted);
+      await agents.sessions.query();
 
       expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), 'guest-1');
+    });
+
+    test('a signed-out guest is forgotten, and nobody is asked as afterwards', () async {
+      router
+        ..answer('POST /v1/agents/guests', Answer(201, guest('guest-1')))
+        ..answer('POST /v1/agents/sessions/query', Answer(200, pageJson([])));
+      final store = MemoryGuestStore();
+      agents.setGuest(await agents.guestUser(store: store));
+
+      await agents.forgetGuest(store);
+      await agents.sessions.query();
+
+      expect(await store.read(), isNull);
+      expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), isNull);
+    });
+
+    test('after signing out a device with the app key asks for a guest anonymously', () async {
+      router.answer('POST /v1/agents/guests', Answer(201, guest('guest-2')));
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => 'token-for-ada');
+
+      keyed.clearUser();
+      await keyed.guestUser();
+      keyed.close();
+
+      final request = router.last('POST /v1/agents/guests');
+      expect(request.header('Stream-Auth-Type'), 'anonymous');
+      expect(request.header('Authorization'), isNull);
     });
   });
 

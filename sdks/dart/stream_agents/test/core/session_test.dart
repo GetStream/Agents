@@ -25,7 +25,8 @@ void main() {
 
   group('AgentSession', () {
     test('opens the socket as a device, with decisions off, before it returns', () async {
-      final chat = await agents.withUser('ada').chat();
+      agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+      final chat = await agents.chat();
 
       expect(chat.isConnected, isTrue);
       final upgrade = router.upgrades.single;
@@ -40,7 +41,8 @@ void main() {
     });
 
     test('opens the socket with a key as the proxy reads a device\'s credential', () async {
-      final keyed = StreamAgents(url: router.url, apiKey: 'key', token: () async => 'tok');
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(StreamUser(id: 'ada'), token: () async => 'tok');
       final chat = await keyed.chat();
 
       expect(router.upgrades.single.query, {
@@ -1915,7 +1917,8 @@ void main() {
 
       test('detached while asking for its token opens no socket once it has one', () async {
         final token = Completer<String>();
-        final keyed = StreamAgents(url: router.url, apiKey: 'key', token: () => token.future);
+        final keyed = StreamAgents(url: router.url, apiKey: 'key')
+          ..setUser(StreamUser(id: 'ada'), token: () => token.future);
         addTearDown(keyed.close);
         final held = AgentSession(
           Session(id: 's1', createdAt: DateTime.utc(2026)),
@@ -1960,7 +1963,8 @@ void main() {
       router
         ..answer('POST /v1/agents/sessions/s1/stop', const Answer(204))
         ..refuseSockets = true;
-      final keyed = StreamAgents(url: router.url, apiKey: 'key', token: () async => 'secret-tok');
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(StreamUser(id: 'ada'), token: () async => 'secret-tok');
       addTearDown(keyed.close);
 
       final error = await keyed.chat().then<Object>(
