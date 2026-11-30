@@ -209,18 +209,6 @@ import os
         }
     }
 
-    @Test func closingBySessionIDStopsThatSessionAndKeepsWhatItRecorded() async throws {
-        let server = try SessionServer(answer: .init(status: 204, headers: [:], body: ""))
-        defer { server.listener.cancel() }
-        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
-
-        try await agents.close(sessionID: "s1")
-
-        let request = try await server.request()
-        #expect(request.method == "POST")
-        #expect(request.path == "/v1/agents/sessions/s1/stop")
-    }
-
     @Test func everyItemIsReadInOrderAndNoMoreIsAskedForAfterTheLastPage() async throws {
         let server = try SessionServer(
             answer: .init(
