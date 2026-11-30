@@ -309,7 +309,8 @@ agents.setUser(guest)
 
 A remembered guest whose token has expired comes back as the same guest with the refresh secret
 the store keeps beside it. It works once, so the store keeps what each answer hands back; one
-lost or already spent gets a new guest.
+lost or already spent gets a new guest. A guest passed to `setUser` is renewed the same way once
+the router refuses their token, so an app left running past the day a token lasts carries on.
 `GuestOptions(fresh: true)` is a "not me" button, and `forgetGuest(store:)` is signing out.
 With no user set the guest is asked for anonymously; a router that admits no anonymous callers,
 Stream's hosted one for now, throws `.configuration`, and your backend mints the guest instead.

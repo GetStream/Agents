@@ -675,7 +675,8 @@ public final class AgentSession: ObservableObject {
     private func show(_ frames: CameraFrames, for call: AgentEvent.ToolCall) {
         let arguments = call.argumentValues
         let at = Date(timeIntervalSince1970: (arguments["at_ms"]?.numberValue ?? Date().timeIntervalSince1970 * 1000) / 1000)
-        let limit = Int(arguments["limit"]?.numberValue ?? 1)
+        // Written by a model, so a number past what an Int holds is read as none, not converted.
+        let limit = arguments["limit"]?.numberValue.flatMap { Int(exactly: $0.rounded(.towardZero)) } ?? 1
         let answer: Command
         do {
             let selected = try frames.select(at: at, limit: limit)
