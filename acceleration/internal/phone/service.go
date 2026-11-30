@@ -460,10 +460,6 @@ func (s *Service) pointCallHook(ctx context.Context, stream *Stream, app int64) 
 	return nil
 }
 
-// notVerifiedKYC is what the proxy names an organization that has not passed identity
-// verification (auth.KYCHeader).
-const notVerifiedKYC = "not-verified"
-
 // Buy buys a number and records that the customer now holds it.
 //
 // The vendor is the side that costs money, so it goes before the number's row: a row without a
@@ -491,7 +487,9 @@ func (s *Service) Buy(ctx context.Context, purchase Purchase) (store.PhoneNumber
 	if err := s.Suspended(ctx, purchase.Owner.CustomerID); err != nil {
 		return store.PhoneNumber{}, err
 	}
-	if purchase.Owner.OrganizationKYC == notVerifiedKYC {
+	// A KYC value other than "verified" is refused, so a later state or another spelling does
+	// not buy. An empty one is a router with no gateway in front (auth.KYCHeader).
+	if kyc := purchase.Owner.OrganizationKYC; kyc != "" && kyc != auth.KYCVerified {
 		return store.PhoneNumber{}, stack.Wrap(ErrVerificationRequired)
 	}
 	// A number is charged every month from the day it is bought, so an organization that may

@@ -56,6 +56,34 @@ func TestTheProxyNamesTheKeyTierAndCategories(t *testing.T) {
 	require.Equal(t, []string{"project:onboarding", "team:finance"}, principal.UsageCategories)
 }
 
+// A gateway that declares kinds and sends no KYC header is one too old to send it, so the
+// organization is taken as not verified. A router with no gateway in front declares none.
+func TestTheProxyNamesKYC(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		declares bool
+		header   string
+		want     string
+	}{
+		{"declares kinds, header missing", true, "", "not-verified"},
+		{"declares kinds, verified", true, "verified", "verified"},
+		{"declares no kinds, header missing", false, "", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := proxiedRequest("")
+			r.Header.Del(KYCHeader)
+			if row.header != "" {
+				r.Header.Set(KYCHeader, row.header)
+			}
+
+			principal, err := NewProxy(ProxyOptions{DeclaresKind: row.declares}).Authenticate(context.Background(), r)
+
+			require.NoError(t, err)
+			require.Equal(t, row.want, principal.OrganizationKYC)
+		})
+	}
+}
+
 func TestAProxyNamingNoCategoriesNamesNone(t *testing.T) {
 	principal, err := NewProxy(ProxyOptions{DeclaresKind: true}).Authenticate(context.Background(), proxiedRequest(""))
 
@@ -64,7 +92,10 @@ func TestAProxyNamingNoCategoriesNamesNone(t *testing.T) {
 }
 
 func TestAKeyedRequestNamesItsKey(t *testing.T) {
-	principal, err := keyedForUsage(t).Authenticate(context.Background(), keyedRequest(t, jwt.MapClaims{"user_id": "user-1"}))
+	r := keyedRequest(t, jwt.MapClaims{"user_id": "user-1"})
+	r.Header.Set(KYCHeader, KYCVerified)
+
+	principal, err := keyedForUsage(t).Authenticate(context.Background(), r)
 
 	require.NoError(t, err)
 	require.Equal(t, usageKey, principal.APIKey)
@@ -111,16 +142,30 @@ func TestABackendNamesItsCategoriesInTheHeader(t *testing.T) {
 	require.Equal(t, []string{"project:onboarding", "team:finance"}, principal.UsageCategories)
 }
 
+func TestABackendCannotNameItsKYC(t *testing.T) {
+	r := keyedRequest(t, jwt.MapClaims{"server": true})
+	r.Header.Set(AuthTypeHeader, AuthTypeServer)
+	r.Header.Set(KYCHeader, KYCVerified)
+
+	principal, err := keyedForUsage(t).Authenticate(context.Background(), r)
+
+	require.NoError(t, err)
+	require.True(t, principal.ServerSide)
+	require.Empty(t, principal.OrganizationKYC, "only the proxy names KYC")
+}
+
 func TestNoauthNamesItself(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
 	r.Header.Set(CustomerHeader, "examples")
 	r.Header.Set(UsageCategoriesHeader, "project:local")
+	r.Header.Set(KYCHeader, KYCVerified)
 
 	principal, err := open{}.Authenticate(context.Background(), r)
 
 	require.NoError(t, err)
 	require.Equal(t, NoAuthKey, principal.APIKey)
 	require.Equal(t, []string{"project:local"}, principal.UsageCategories)
+	require.Empty(t, principal.OrganizationKYC, "only the proxy names KYC")
 }
 
 func TestInvalidCategoriesAreRefused(t *testing.T) {
