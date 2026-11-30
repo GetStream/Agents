@@ -33,7 +33,7 @@ import okio.ByteString
  * duplicate turns and tool results. A socket that drops ends the flow with
  * [AgentsException.SocketClosed] and the caller decides.
  */
-public class SessionSocket internal constructor(
+internal class SessionSocket(
     private val backend: Backend,
     private val sessionId: String,
     private val query: List<Pair<String, String>>,
@@ -57,7 +57,7 @@ public class SessionSocket internal constructor(
      * connects included, and throws [AgentsException.SocketClosed] when the socket goes away for
      * any other reason. A socket that failed to connect can be opened again.
      */
-    public suspend fun open(): Flow<AgentEvent> {
+    suspend fun open(): Flow<AgentEvent> {
         if (!phase.compareAndSet(Phase.Idle, Phase.Connecting)) {
             throw AgentsException.Configuration("a session socket is opened once")
         }
@@ -109,7 +109,7 @@ public class SessionSocket internal constructor(
     }
 
     /** Sends one command. Fails if the socket is not open. */
-    public suspend fun send(command: Command) {
+    suspend fun send(command: Command) {
         val ws = connection ?: throw AgentsException.SocketClosed(0, "the socket is not open")
         try {
             ws.send(Frame.Text(command.encode()))
@@ -119,7 +119,7 @@ public class SessionSocket internal constructor(
     }
 
     /** Closes the socket with a normal closure. Safe to call more than once, and while it opens. */
-    public suspend fun close() {
+    suspend fun close() {
         if (phase.getAndSet(Phase.Closed) == Phase.Closed) return
         connection?.close(CloseReason(CloseReason.Codes.NORMAL, ""))
     }
