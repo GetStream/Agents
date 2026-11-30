@@ -69,6 +69,9 @@ sealed interface Script {
     data class Send(val frame: String) : Script
 
     data class Close(val code: Short, val reason: String) : Script
+
+    /** Closes with a close frame that carries no status code, which the far end reads as 1005. */
+    data object CloseWithoutCode : Script
 }
 
 /**
@@ -140,6 +143,14 @@ class TestRouter : AutoCloseable {
                         is Script.Send -> outgoing.send(Frame.Text(step.frame))
                         is Script.Close -> {
                             close(CloseReason(step.code, step.reason))
+                            break
+                        }
+                        Script.CloseWithoutCode -> {
+                            // Written to the wire as it is: the server's own close always names a code.
+                            passed[call.request.local.remotePort]?.getOutputStream()?.run {
+                                write(byteArrayOf(0x88.toByte(), 0))
+                                flush()
+                            }
                             break
                         }
                     }
