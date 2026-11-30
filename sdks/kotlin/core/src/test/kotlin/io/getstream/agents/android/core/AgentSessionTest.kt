@@ -1241,6 +1241,20 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a session whose opening is cancelled while its socket connects is stopped, not left running`() = runBlocking {
+        router.holdHandshake = CompletableDeferred()
+        val opening = launch { agents.voice() }
+        until { router.handshakes.isNotEmpty() }
+
+        opening.cancelAndJoin()
+
+        assertEquals(
+            listOf("POST /v1/agents/sessions", "POST /v1/agents/sessions/s1/stop"),
+            router.requests.map { "${it.method} ${it.path}" },
+        )
+    }
+
+    @Test
     fun `closing tells the router to end the session and is safe twice`() = runBlocking {
         val chat = agents.chat()
 
