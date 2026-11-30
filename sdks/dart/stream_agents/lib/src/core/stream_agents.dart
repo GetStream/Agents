@@ -180,8 +180,7 @@ const _leeway = Duration(minutes: 1);
 
 /// One agent: its conversations, and holding a new one.
 ///
-/// The JavaScript SDK's `client.agent("docs")`: every session opened or listed here is this
-/// agent's, unless the options name another config.
+/// Every session opened or listed here is this agent's, unless the options name another config.
 final class Agent {
   Agent._(StreamAgents agents, this.name)
     : sessions = Sessions(agents._operations, agents.backend, agent: name);

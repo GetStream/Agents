@@ -640,7 +640,7 @@ final class AgentSession {
     }
     switch (event.kind) {
       case AgentEventKind.toolCall:
-        _answer(event.toolCall!, run: event['run'] != false);
+        _answer(event.toolCall!);
       case AgentEventKind.toolCancel:
         final id = event['id'];
         if (id is String) {
@@ -667,17 +667,17 @@ final class AgentSession {
   /// Runs a tool the model asked for, or holds the call for the person when the tool asks
   /// first.
   ///
-  /// [run] is false when the router says another watcher runs this call.
-  void _answer(ToolCall call, {required bool run}) {
+  /// [ToolCall.run] is false when the router says another watcher runs this call.
+  void _answer(ToolCall call) {
     // The request for frames is this device's only while its camera is on; otherwise a video
     // worker in the backend may own it.
     if (camera case final camera? when call.name == _cameraTool) {
-      if (run) {
+      if (call.run) {
         _show(camera, call);
       }
       return;
     }
-    if (!run) {
+    if (!call.run) {
       return;
     }
     // Session events go to observers as well as to whoever owns the tool. A worker elsewhere

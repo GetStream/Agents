@@ -343,9 +343,12 @@ final class AgentImage {
   /// An absolute HTTP(S) URL or a base64 data URI.
   final String url;
 
-  /// `auto`, `low` or `high`.
-  final String? detail;
+  /// How closely the model looks. Null lets the model decide.
+  final ImageDetail? detail;
 }
+
+/// How closely the model looks at an [AgentImage].
+enum ImageDetail { auto, low, high }
 
 /// What a session should be, for the cases the shorthands do not cover.
 ///

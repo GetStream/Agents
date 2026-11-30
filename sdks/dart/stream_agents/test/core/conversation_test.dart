@@ -607,6 +607,16 @@ void main() {
       expect(call.turnId, 't1');
     });
 
+    test('a tool call says whether this device is the one to run it', () {
+      ToolCall call(String run) => frame(
+        '{"type":"tool_call","id":"c1","name":"lookup_order","arguments":"{}"$run}',
+      ).toolCall!;
+
+      expect(call(',"run":false').run, isFalse);
+      expect(call(',"run":true').run, isTrue);
+      expect(call('').run, isTrue);
+    });
+
     test('a step-up frame reads as the step-up', () {
       final asked = frame(
         '{"type":"connector_scope_required","name":"crm","connector_id":"custom_crm",'

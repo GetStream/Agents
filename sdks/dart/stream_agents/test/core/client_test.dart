@@ -1217,7 +1217,7 @@ void main() {
           .responses('s1')
           .create(
             'What is my name?',
-            images: [const AgentImage('https://x/cat.png', detail: 'low')],
+            images: [const AgentImage('https://x/cat.png', detail: ImageDetail.low)],
           );
 
       expect(response.id, 'r1');

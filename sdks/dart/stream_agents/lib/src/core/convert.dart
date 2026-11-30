@@ -146,7 +146,7 @@ api.SessionTool sessionToolOf(AgentTool tool) => api.SessionTool(
 
 List<api.ImageSource>? imagesOf(List<AgentImage> images) => images.isEmpty
     ? null
-    : [for (final image in images) api.ImageSource(url: image.url, detail: image.detail)];
+    : [for (final image in images) api.ImageSource(url: image.url, detail: image.detail?.name)];
 
 /// A name the caller left empty, which means the same as leaving it out.
 String? _set(String? value) => value == null || value.isEmpty ? null : value;

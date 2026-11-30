@@ -316,7 +316,7 @@ void main() {
               run: (_) async => const ToolOutput(
                 text: 'the room',
                 images: [
-                  AgentImage('data:image/jpeg;base64,AAAA', detail: 'low'),
+                  AgentImage('data:image/jpeg;base64,AAAA', detail: ImageDetail.low),
                   AgentImage('https://example.com/room.jpg'),
                 ],
               ),

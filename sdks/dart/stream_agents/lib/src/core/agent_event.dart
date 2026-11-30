@@ -141,6 +141,7 @@ final class AgentEvent {
           arguments: _text(fields['arguments']),
           requestId: _text(fields['request_id']),
           turnId: turnId,
+          run: fields['run'] != false,
           approved: fields['approved'] == true,
         )
       : null;
@@ -236,11 +237,16 @@ final class ToolCall {
     required this.arguments,
     this.requestId = '',
     this.turnId = '',
+    this.run = true,
     this.approved = false,
   });
 
   final String id;
   final String name;
+
+  /// Whether this device is the one to run it. Every watcher of the session is sent every call,
+  /// and only the one the router names answers it.
+  final bool run;
 
   /// Whether the person already said yes to it, on a voice call, so nobody asks again.
   final bool approved;

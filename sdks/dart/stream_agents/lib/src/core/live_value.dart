@@ -1,6 +1,6 @@
 import 'dart:async';
 
-/// A value that changes, readable now and watchable: Dart's answer to Kotlin's `StateFlow`.
+/// A value that changes, readable now and watchable.
 ///
 /// [value] is what it is now. [stream] hands every listener the current value first and then
 /// each change, so a widget built from it never shows a blank frame and never misses the
