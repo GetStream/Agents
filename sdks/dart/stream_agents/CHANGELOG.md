@@ -20,9 +20,6 @@
   as somebody other than the user set is refused by `session.chat()` and `VoiceSession.join()`
   rather than when it is handed over.
 
-- `AgentSession.rewind` is removed: call `session.responses.rewind`. `AgentSession.interim` and
-  `ResponseItem.sessionId` are removed too; items are read through `session.responses`, which
-  names the session.
 - `AgentSession.rewind` is removed: call `session.responses.rewind`.
 - `AgentSession.interim` is removed, with nothing in its place: no session asks for
   `hearing` events while somebody is part way through saying something.
