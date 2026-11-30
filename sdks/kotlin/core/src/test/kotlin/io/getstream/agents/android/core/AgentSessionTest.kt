@@ -174,6 +174,44 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a question whose connection timed out or whose TLS handshake failed is taken back`() = runBlocking {
+        val session = agents.sessions.get("s1")
+        val failures = listOf(
+            // What OkHttp throws when connecting takes longer than its connect timeout.
+            java.net.SocketTimeoutException("connect timed out"),
+            javax.net.ssl.SSLHandshakeException("PKIX path building failed"),
+            javax.net.ssl.SSLPeerUnverifiedException("Hostname router.example not verified"),
+        )
+        for (failure in failures) {
+            val failing = okhttp3.OkHttpClient.Builder().addInterceptor { throw failure }.build()
+            val backend = Backend(router.url, customerId = "acme", okHttpClient = failing)
+            val chat = AgentSession(backend, session, emptyList())
+
+            assertFailsWith<AgentsException.Transport> { chat.responses.create("Where is order 1042?") }
+
+            assertEquals(emptyList(), chat.conversation.value.turns, "$failure")
+            chat.close()
+            backend.close()
+        }
+    }
+
+    @Test
+    fun `a question whose answer timed out after it was sent is kept`() = runBlocking {
+        val session = agents.sessions.get("s1")
+        val failing = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { throw java.net.SocketTimeoutException("timeout") }
+            .build()
+        val backend = Backend(router.url, customerId = "acme", okHttpClient = failing)
+        val chat = AgentSession(backend, session, emptyList())
+
+        assertFailsWith<AgentsException.Transport> { chat.responses.create("Where is order 1042?") }
+
+        assertEquals(listOf("Where is order 1042?"), chat.conversation.value.turns.map { it.text })
+        chat.close()
+        backend.close()
+    }
+
+    @Test
     fun `a question whose connection drops before the answer is sent once and kept`() = runBlocking {
         router.answer = { if (it.path.endsWith("/responses")) Reply(202, ASKED, hangUp = true) else Reply(201, SESSION) }
         val chat = AgentSession(agents.backend, agents.sessions.get("s1"), emptyList())

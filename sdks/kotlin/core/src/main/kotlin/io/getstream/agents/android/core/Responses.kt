@@ -9,6 +9,8 @@ import io.ktor.http.HttpMethod
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.UnknownHostException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -178,12 +180,17 @@ public class Responses internal constructor(
  * Whether a question that failed certainly started no turn: the router refused it, or it never
  * left the device. A 5xx can come from a gateway after the router started the turn, and a
  * connection lost midway may have carried the request there.
+ *
+ * Never leaving covers a connection refused, timed out ([ConnectException], which Ktor's connect
+ * timeout is too) or never found, and a TLS handshake that failed or a certificate that did not
+ * match, since a request goes out only over a connection that is through both.
  */
 internal fun startedNothing(error: Throwable): Boolean = when (error) {
     is AgentsException.Http -> error.status in 400..499
     is AgentsException.Configuration -> true
     is AgentsException.Transport -> error.cause.let {
-        it is ConnectException || it is UnknownHostException || it is NoRouteToHostException
+        it is ConnectException || it is UnknownHostException || it is NoRouteToHostException ||
+            it is SSLHandshakeException || it is SSLPeerUnverifiedException
     }
     else -> false
 }
