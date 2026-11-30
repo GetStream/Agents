@@ -50,9 +50,11 @@ public class Responses internal constructor(
      * person's message.
      *
      * From [AgentSession.responses] the question shows in [AgentSession.conversation] at once. If
-     * this throws because the router refused it (a 4xx), or it never left the device, it is taken
-     * back out; a gateway's 5xx or a connection lost midway may come after the turn started, so
-     * then it stays.
+     * this throws because the router refused it (a 4xx), or before it left the device (the app's
+     * token provider failing, no connection to be had, or the caller cancelled while its token was
+     * fetched), it is taken back out; a gateway's 5xx, a connection lost midway or a cancellation
+     * once it was sent may come after the turn started, so then it stays. It is sent once: OkHttp
+     * does not send it again on a connection that drops before the answer.
      *
      * [maxOutputTokens] caps this answer, reasoning included, and [reasoningEffort] is how long
      * the model may think first, one of the efforts the session's model accepts. Both cover the
@@ -78,15 +80,22 @@ public class Responses internal constructor(
             uiAction = uiAction?.mapValues { (_, value) -> value.toJsonElement() },
         )
         val shown = asked(text)
+        // Whether the question may have reached the router: until it goes out, any failure,
+        // the app's token provider throwing or the caller going away included, started nothing.
+        var left = false
         val created = try {
-            backend.post(
+            backend.send(
+                HttpMethod.Post,
                 path(),
-                CreateResponseRequest.serializer(),
-                request,
                 ResponseSchema.serializer(),
-            )
-        } catch (e: Exception) {
-            if (shown != null && startedNothing(e)) takeBack(shown)
+                body = wire.encodeToString(CreateResponseRequest.serializer(), request),
+                // Never sent again by OkHttp on a dropped connection, so a failure to connect is
+                // one that never reached the router, rather than a resend's after it did.
+                once = true,
+                leaving = { left = it },
+            )!!
+        } catch (e: Throwable) {
+            if (shown != null && (!left || startedNothing(e))) takeBack(shown)
             throw e
         }
         return AgentResponse.of(created)
