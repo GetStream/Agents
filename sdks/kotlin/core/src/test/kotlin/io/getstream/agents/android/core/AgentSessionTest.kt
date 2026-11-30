@@ -12,6 +12,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -1251,6 +1252,42 @@ class AgentSessionTest {
         assertFalse(chat.isConnected.value)
         assertNull(chat.failure.value)
         assertEquals(Conversation.State.Ended, chat.conversation.value.state)
+    }
+
+    @Test
+    fun `detaching lets go of the session without ending it`() = runBlocking {
+        val chat = agents.chat()
+
+        chat.detach()
+        chat.detach()
+
+        until { router.socketsClosed.isNotEmpty() }
+        assertEquals(CloseReason.Codes.NORMAL.code, router.socketsClosed.single()?.code)
+        assertTrue(router.sent.tryReceive().isFailure, "no frame, so no close, reaches the router")
+        assertEquals(listOf("POST /v1/agents/sessions"), router.requests.map { "${it.method} ${it.path}" })
+        assertFalse(chat.isConnected.value)
+        assertNull(chat.failure.value)
+        assertNotEquals(Conversation.State.Ended, chat.conversation.value.state)
+        chat.start()
+        assertEquals(1, router.handshakes.size)
+    }
+
+    @Test
+    fun `a session detached while its socket opens never connects`() = runBlocking {
+        val upgrade = CompletableDeferred<Unit>()
+        router.holdHandshake = upgrade
+        val chat = AgentSession(agents.backend, agents.sessions.get("s1"), emptyList())
+        val starting = async { chat.start() }
+        until { router.handshakes.isNotEmpty() }
+
+        chat.detach()
+        upgrade.complete(Unit)
+        starting.await()
+
+        assertFalse(chat.isConnected.value)
+        until { router.socketsClosed.isNotEmpty() }
+        assertTrue(router.sent.tryReceive().isFailure)
+        assertTrue(router.requests.none { it.path.endsWith("/stop") })
     }
 
     @Test

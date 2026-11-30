@@ -433,7 +433,7 @@ public class AgentSession internal constructor(
 
     /**
      * Stops the session and closes the socket. Safe to call more than once. What it recorded and
-     * remembered is kept; [delete] takes it away.
+     * remembered is kept; [delete] takes it away, and [detach] lets go of it without stopping it.
      */
     public suspend fun close() {
         // Before anything is awaited, so that a start under way does not go on to connect.
@@ -453,6 +453,22 @@ public class AgentSession internal constructor(
             }
         }
         end()
+    }
+
+    /**
+     * Stops following the conversation and closes the socket, leaving the session running for
+     * whoever else follows it, such as a call's screen following a conversation a chat holds.
+     * Calls of this session's tools still running here are stopped, as nothing could answer them.
+     * Safe to call more than once, and after [close].
+     *
+     * Nothing here follows it again: [StreamAgents.attach] it to. [conversation] keeps the state
+     * it last had rather than [Conversation.State.Ended], because the conversation goes on; the
+     * router ends it once nobody has watched it for a while.
+     */
+    public suspend fun detach() {
+        // Before anything is awaited, so that a start under way does not go on to connect.
+        synchronized(lifecycle) { if (phase != Phase.Closed) phase = Phase.Closing }
+        release()
     }
 
     /** Deletes this conversation and closes the socket. See [Sessions.delete]. */
@@ -494,6 +510,12 @@ public class AgentSession internal constructor(
     )
 
     private suspend fun end() {
+        release()
+        state.update { it.copy(state = Conversation.State.Ended) }
+    }
+
+    /** Lets go of the socket and of everything running here, leaving the conversation as it was. */
+    private suspend fun release() {
         synchronized(lifecycle) {
             phase = Phase.Closed
             connected.value = false
@@ -501,7 +523,6 @@ public class AgentSession internal constructor(
         socket?.close()
         scope.cancel()
         held.value = emptyList()
-        state.update { it.copy(state = Conversation.State.Ended) }
     }
 
     private fun apply(event: AgentEvent) {
