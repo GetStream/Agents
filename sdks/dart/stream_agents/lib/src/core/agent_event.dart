@@ -244,8 +244,9 @@ final class ToolCall {
   final String id;
   final String name;
 
-  /// Whether this device is the one to run it. Every watcher of the session is sent every call,
-  /// and only the one the router names answers it.
+  /// Whether this device is the one to run it.
+  ///
+  /// Every watcher of the session is sent every call, and only one of them runs it.
   final bool run;
 
   /// Whether the person already said yes to it, on a voice call, so nobody asks again.

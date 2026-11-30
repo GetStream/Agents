@@ -719,7 +719,7 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 ## Breaking Changes
 
 - Python SDK: `MCPBaseServer` now implements `connect()`, `disconnect()`, `__aenter__`, and `__aexit__` directly, adds the `connection_state` property (`MCPConnectionState`), and requires custom subclasses to implement `_open_session`, `_server_description`, and `_supervisor_name` (#2655).
-- Dart SDK: `AgentImage.detail` is an `ImageDetail` (`auto`, `low`, `high`) rather than a string: `detail: 'high'` is now `detail: ImageDetail.high`.
+- Dart SDK: `AgentImage.detail` is an `ImageDetail` (`auto`, `low`, `high`) rather than a string: `detail: 'high'` is now `detail: ImageDetail.high` (#2744).
 
 ### `CustomConnectorRequest`'s endpoint is optional in the Go, Rust, PHP and Python SDKs
 

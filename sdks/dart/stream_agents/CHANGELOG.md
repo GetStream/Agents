@@ -13,6 +13,7 @@
 
 - `ToolCall.run` - whether this device is the one to run a tool call; every watcher of a session
   is sent every call.
+- `ImageDetail` - how closely the model looks at an `AgentImage`: `auto`, `low` or `high`.
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go
   through `responses.create`, and `say`, `interrupt`, `events` and `addTools` throw a
   `StateError` saying so.

@@ -607,14 +607,28 @@ void main() {
       expect(call.turnId, 't1');
     });
 
-    test('a tool call says whether this device is the one to run it', () {
-      ToolCall call(String run) => frame(
-        '{"type":"tool_call","id":"c1","name":"lookup_order","arguments":"{}"$run}',
+    test('a tool call marked run false is not this device\'s to run', () {
+      final call = frame(
+        '{"type":"tool_call","id":"c1","name":"lookup_order","arguments":"{}","run":false}',
       ).toolCall!;
 
-      expect(call(',"run":false').run, isFalse);
-      expect(call(',"run":true').run, isTrue);
-      expect(call('').run, isTrue);
+      expect(call.run, isFalse);
+    });
+
+    test('a tool call marked run true is this device\'s to run', () {
+      final call = frame(
+        '{"type":"tool_call","id":"c1","name":"lookup_order","arguments":"{}","run":true}',
+      ).toolCall!;
+
+      expect(call.run, isTrue);
+    });
+
+    test('a tool call with no run flag is this device\'s to run', () {
+      final call = frame(
+        '{"type":"tool_call","id":"c1","name":"lookup_order","arguments":"{}"}',
+      ).toolCall!;
+
+      expect(call.run, isTrue);
     });
 
     test('a step-up frame reads as the step-up', () {
