@@ -88,8 +88,13 @@ talks to and is handed the user's token by its own backend.
 
 `AgentSession` owns a coroutine scope and `close()` ends it, so the usual home is a `ViewModel`
 that closes it in `onCleared`. Closing stops the session and keeps what it recorded and
-remembered; `delete()` (or `agents.sessions.delete(id)`) deletes it, turns and memories
-included. The channel from `chat(context)` is what Stream Chat's AI components show: the reply
+remembered; `detach()` lets go of it without stopping it, for a screen that only follows a
+conversation others are watching too; `delete()` (or `agents.sessions.delete(id)`) deletes it,
+turns and memories included. Always do one of the three: nothing ends a session for you, and
+one that is dropped keeps its socket open and stays a watcher on the router until the socket
+drops or the process ends.
+
+The channel from `chat(context)` is what Stream Chat's AI components show: the reply
 streaming in, its reasoning and tool calls, and the approvals waiting on the person. On a call,
 `voice.call` is the Stream `Call` that Stream Video's Compose views render.
 

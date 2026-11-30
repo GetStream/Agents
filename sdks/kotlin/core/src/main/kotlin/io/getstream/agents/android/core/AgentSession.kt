@@ -51,6 +51,11 @@ private const val EVENT_BUFFER = 256
  * The session owns a scope, and [close] ends it. It is not tied to a screen: an `AndroidX`
  * `ViewModel` that holds one and closes it in `onCleared` is the usual home.
  *
+ * Always end one with [close], or let go of it with [detach] to leave the conversation running
+ * for its other watchers. Nothing ends it for you: one that is dropped without either keeps its
+ * socket open and its scope running, and the router counts it as watching the conversation,
+ * until the socket drops or the process ends.
+ *
  * One opened with [SessionOptions.watch] false has no socket: its turns go in through
  * [responses] and come back out of [Responses.items], and what needs the socket throws
  * [AgentsException.Configuration].
