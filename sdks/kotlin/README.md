@@ -353,11 +353,18 @@ is told when it comes due, is your backend's:
 
 ```kotlin
 val tasks = agents.scheduledTasks
-val page = tasks.list(ScheduledTaskQuery(state = ScheduledTask.State.Active))
-tasks.update(page.items[0].id, next = ScheduledTask.Next.After("PT15M"))   // snooze
-tasks.pause(page.items[0].id)
-val runs = tasks.runs(page.items[0].id)
+val task = tasks.list(ScheduledTaskQuery(state = ScheduledTask.State.Active)).items[0]
+task.nextRunAt?.let { due ->
+    // Snooze: 15 minutes past the run still to come.
+    tasks.update(task.id, next = ScheduledTask.Next.After((due - Clock.System.now() + 15.minutes).toIsoString()))
+}
+tasks.pause(task.id)
+val runs = tasks.runs(task.id)
 ```
+
+A device moves a run only later: `next`, or a new `schedule`, that lands before the run still to
+come is refused with a 400 whose code is `interval_too_short`, and so is `next` on a task with no
+run to come. So a snooze is counted from when the run is due, not from now.
 
 `update` also replaces the schedule, the title, where an occurrence is delivered (`deliverTo`,
 empty for the conversation alone) and the quiet hours (both ends empty clears them); `resume`
