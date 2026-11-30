@@ -165,8 +165,10 @@ Distinct types per direction: `AgentEvent` in, `Command` out. Never one bidirect
 with invalid combinations.
 
 Decoding is forward compatible by keeping the whole frame as `RawJSON` and exposing `type`
-plus a `kind` that is nil for anything unknown. An event added to the router after this SDK
-shipped still reaches the caller whole. A frame that cannot be decoded at all is skipped rather
+plus a `kind`, a `RawRepresentable` struct with a constant for every frame the router's
+`frameOf` writes (`WireTests` reads `sessionws.go` and fails on one it does not name). An event
+added to the router after this SDK shipped still reaches the caller whole, its `kind` carrying
+its name. A frame that cannot be decoded at all is skipped rather
 than closing the socket, which is what the router does with a command it cannot read.
 
 Never `[String: Any]`: not `Codable`, not `Sendable`, and it loses the type guarantees.

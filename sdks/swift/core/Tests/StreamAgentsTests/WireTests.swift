@@ -11,9 +11,39 @@ import Testing
             from: Data(#"{"type":"overheard","who":"nobody","confidence":0.5}"#.utf8))
 
         #expect(event.type == "overheard")
-        #expect(event.kind == nil)
+        #expect(event.kind.rawValue == "overheard")
+        #expect(event.kind != .heard)
         #expect(event["who"].stringValue == "nobody")
         #expect(event["confidence"].numberValue == 0.5)
+    }
+
+    /// Every frame the router's `frameOf` writes has a constant here with the same name, so an
+    /// event added there, or one spelled differently on either side, fails this.
+    @Test func everyFrameTheRouterWritesIsAKindNamedHere() throws {
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().appendingPathComponent("../../../../..").standardized
+        let router = try String(
+            contentsOf: repo.appendingPathComponent("acceleration/internal/api/sessionws.go"), encoding: .utf8)
+        // `"tool_call." + phase` is written whole as its three phases.
+        let written = Set(router.matches(of: /"type":\s*"([a-z_.]+)"/).map { String($0.output.1) })
+            .subtracting(["tool_call."])
+            .union(["tool_call.started", "tool_call.progress", "tool_call.finished"])
+        let named: [AgentEvent.Kind] = [
+            .joined, .participantJoined, .participantLeft, .hearing, .heard, .decision, .responding,
+            .responseDelta, .reasoningDelta, .uiDelta, .uiCompleted, .responded, .spoke, .turn,
+            .delegated, .taskSettled, .taskCancelled, .toolCall, .toolCancel, .toolHeld, .toolStarted,
+            .toolUpdated, .toolRan, .toolCallStarted, .toolCallProgress, .toolCallFinished,
+            .transferred, .pressed, .lookedUp, .backchannel, .interrupted, .overlapDecided,
+            .conversationCompacted, .connectorScopeRequired, .error, .left, .said, .speaking, .blocked,
+            .modelCall, .modelsChanged, .toolApprovalIgnored, .toolResultIgnored, .connectorUnavailable,
+            .conversationUpdated, .commandAccepted, .commandStopped, .resumed,
+        ]
+
+        #expect(written.count > 40, "frameOf was not read: \(written.sorted())")
+        let unnamed = written.subtracting(named.map(\.rawValue))
+        #expect(unnamed.isEmpty, "the router writes frames AgentEvent.Kind does not name: \(unnamed.sorted())")
+        let gone = Set(named.map(\.rawValue)).subtracting(written)
+        #expect(gone.isEmpty, "AgentEvent.Kind names frames the router no longer writes: \(gone.sorted())")
     }
 
     @Test func anEventWithoutATypeIsRefused() {

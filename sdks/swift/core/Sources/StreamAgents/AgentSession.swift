@@ -631,10 +631,8 @@ public final class AgentSession: ObservableObject {
         if let state = event.toolCallState {
             toolCalls[state.id] = state
         }
-        if let kind = event.kind {
-            for handler in handlers.withLock({ $0.values.filter { $0.kind == kind }.map(\.handle) }) {
-                handler(event)
-            }
+        for handler in handlers.withLock({ $0.values.filter { $0.kind == event.kind }.map(\.handle) }) {
+            handler(event)
         }
         for (id, continuation) in subscribers ?? [:] {
             switch continuation.yield(event) {
