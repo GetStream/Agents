@@ -13,6 +13,17 @@ extension StreamAgents {
     public func use(_ video: StreamVideo) {
         backend.give(kind, video)
     }
+
+    /// Puts an agent on a new session's own call, `agent:<session id>`, and follows it, which is
+    /// `VoiceSession.start`. `join()` puts this device on the same call.
+    public func voice(agent: String? = nil, tools: [AgentTool] = []) async throws -> VoiceSession {
+        try await VoiceSession.start(agents: self, agent: agent, tools: tools)
+    }
+
+    /// Puts an agent on a new session's own call, configured in full.
+    public func voice(_ options: SessionOptions) async throws -> VoiceSession {
+        try await VoiceSession.start(agents: self, options)
+    }
 }
 
 /// A spoken conversation: the agent on a call, and this device on the same call.
@@ -65,14 +76,20 @@ public final class VoiceSession: ObservableObject {
     private var phase = CallPhase()
 
     /// Starts an agent on the new session's own call, `agent:<session id>`, follows it, and
-    /// prepares to join it.
+    /// prepares to join it. It opens as `sessions.create` does: watched by the time it returns.
     public static func start(
         agents: StreamAgents,
         agent: String? = nil,
         tools: [AgentTool] = []
     ) async throws -> VoiceSession {
-        var options = SessionOptions(agent: agent)
-        options.tools = tools
+        try await start(agents: agents, SessionOptions(agent: agent, tools: tools))
+    }
+
+    /// Starts an agent on a new session's own call, configured in full: its title, where a
+    /// sign-in goes back to, whether it is incognito, what it remembers. `startVoice` is always
+    /// on, since the call is what this is for.
+    public static func start(agents: StreamAgents, _ options: SessionOptions) async throws -> VoiceSession {
+        var options = options
         options.startVoice = true
         let session = try await agents.sessions.create(options)
         return VoiceSession(agents: agents, session: session, createdLocally: true)

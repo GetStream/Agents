@@ -285,22 +285,60 @@ import os
         #expect(stopped.path == "/v1/agents/sessions/s1/stop")
     }
 
-    /// `chat` opens a session whose socket waits for `start`, which then answers its tools.
+    /// `chat` opens as `sessions.create` does: held in writing, and watched by the time it
+    /// returns, so its tools are answered without anybody starting it.
     @MainActor
-    @Test func aChatAnswersItsToolsOnceStarted() async throws {
+    @Test func aChatIsWatchedWhenItReturnsAndAnswersItsTools() async throws {
         let server = try RouterServer()
         defer { server.listener.cancel() }
         let agents = StreamAgents(url: try await server.url(), customerID: "acme")
 
         let session = try await agents.chat(agent: "myagent", tools: [Self.lookup])
         defer { Task { await session.close() } }
-        #expect(!session.isConnected)
-        await session.start()
 
+        #expect(session.isConnected)
+        var requests = server.requests.makeAsyncIterator()
+        let created = try #require(try await requests.next())
+        #expect(created.body["start_voice"] == nil)
         let answer = try JSONDecoder().decode(
             [String: RawJSON].self, from: try #require(try await server.commands.first { @Sendable _ in true }))
         #expect(answer["tool_call_id"] == .string("c1"))
         #expect(answer["output"] == .string("local result"))
+    }
+
+    /// `agents.voice` and `VoiceSession.start` take the whole of `SessionOptions`, put the agent
+    /// on the call whatever `startVoice` said, and return a voice session watched as
+    /// `sessions.create` returns one.
+    @MainActor
+    @Test(arguments: [true, false])
+    func aVoiceSessionOpensWithEveryOptionAndIsWatchedWhenItReturns(throughAgents: Bool) async throws {
+        let server = try RouterServer()
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        agents.setUser(User(id: "jlahey"), token: "unread")
+        var options = SessionOptions(agent: "myagent", tools: [Self.lookup])
+        options.title = "Trip to Lisbon"
+        options.incognito = true
+        options.returnURL = URL(string: "com.example.app:/connected")
+        options.memory = SessionOptions.Memory()
+        options.startVoice = false
+
+        let voice =
+            throughAgents
+            ? try await agents.voice(options) : try await VoiceSession.start(agents: agents, options)
+        defer { Task { await voice.end() } }
+
+        #expect(voice.session.isConnected)
+        #expect(voice.call == nil, "this device joins only on join()")
+        var requests = server.requests.makeAsyncIterator()
+        let created = try #require(try await requests.next())
+        #expect(created.body["agent"] == .string("myagent"))
+        #expect(created.body["start_voice"] == .bool(true))
+        #expect(created.body["title"] == .string("Trip to Lisbon"))
+        #expect(created.body["incognito"] == .bool(true))
+        #expect(created.body["return_url"] == .string("com.example.app:/connected"))
+        #expect(created.body["memory"]?["user_id"] == .string("jlahey"))
+        #expect(created.body["tools"]?.arrayValue?.first?["name"] == .string("local_lookup"))
     }
 
     /// The session `s1` as the router opened it, held in writing.
