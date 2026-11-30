@@ -35,7 +35,10 @@ void main() {
   }
 
   setUp(() {
-    agents = StreamAgents(url: Uri.parse(_url!), customerId: _customerId).withUser(_user);
+    agents = StreamAgents(
+      url: Uri.parse(_url!),
+      customerId: _customerId,
+    ).withUser(StreamUser(id: _user));
   });
 
   tearDown(() async {

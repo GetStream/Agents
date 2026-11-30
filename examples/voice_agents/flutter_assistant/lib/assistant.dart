@@ -60,11 +60,14 @@ abstract final class Assistant {
   static const userId = 'juno-owner';
   static const userName = 'Alex';
 
+  /// That person as chat and the call show them.
+  static const user = StreamUser(id: userId, name: userName);
+
   static final agents = StreamAgents(
     url: routerUrl,
     customerId: customerId,
     apiKey: streamApiKey,
-    userId: userId,
+    user: user,
     token: _streamToken,
   );
 

@@ -26,10 +26,11 @@ import 'wire.dart';
 /// agent is configured as and a token to join a call with are server-side only: they belong
 /// to the app's backend, which hands down what the app needs.
 ///
-/// Stream is set up once: the key, `userId` and token are the one identity for the router,
-/// Stream Chat and Stream Video. `session.chat()` and `VoiceSession` build one client of each
-/// per user however many sessions ask, or use the app's own, and [disconnect] closes the ones
-/// built.
+/// Stream is set up once: the key, the user and the token are the one identity for the router,
+/// Stream Chat and Stream Video. The user is named by `userId` alone, or in full as `user`, a
+/// [StreamUser] whose name and image chat and the call show; naming both is an [ArgumentError].
+/// `session.chat()` and `VoiceSession` build one client of each per user however many sessions
+/// ask, or use the app's own, and [disconnect] closes the ones built.
 ///
 /// The constructor does no I/O.
 final class StreamAgents {
@@ -38,10 +39,18 @@ final class StreamAgents {
     String customerId = '',
     String apiKey = '',
     String userId = '',
+    StreamUser? user,
     TokenProvider? token,
     http.Client? httpClient,
   }) : this.withBackend(
-         Backend(url: url, customerId: customerId, apiKey: apiKey, userId: userId, token: token),
+         Backend(
+           url: url,
+           customerId: customerId,
+           apiKey: apiKey,
+           userId: userId,
+           user: user,
+           token: token,
+         ),
          httpClient: httpClient,
        );
 
@@ -68,14 +77,16 @@ final class StreamAgents {
   /// One agent, by the name its config was stored under.
   Agent agent(String name) => Agent._(this, name);
 
-  /// The same router, asked by somebody else. Shares this one's HTTP client.
-  StreamAgents withUser(String userId, {TokenProvider? token}) =>
-      StreamAgents.withBackend(backend.withUser(userId, token: token), httpClient: _client);
+  /// The same router, asked by [user]. Shares this one's HTTP client.
+  StreamAgents withUser(StreamUser user, {TokenProvider? token}) =>
+      StreamAgents.withBackend(backend.withUser(user, token: token), httpClient: _client);
 
-  /// The same router, asked by a guest. On a router verifying tokens, the guest's own token is
-  /// the credential.
-  StreamAgents withGuest(GuestUser guest) =>
-      withUser(guest.id, token: backend.apiKey.isEmpty ? null : () async => guest.token);
+  /// The same router, asked by a guest, who chat and the call show under the guest's name. On a
+  /// router verifying tokens, the guest's own token is the credential.
+  StreamAgents withGuest(GuestUser guest) => withUser(
+    StreamUser(id: guest.id, name: guest.name.isEmpty ? null : guest.name),
+    token: backend.apiKey.isEmpty ? null : () async => guest.token,
+  );
 
   /// Holds a conversation in writing: no call is joined, nothing is transcribed or spoken.
   /// [Sessions.create] with [SessionOptions.startVoice] false.

@@ -30,7 +30,11 @@ dependencies:
 ## Using it
 
 ```dart
-final agents = StreamAgents(apiKey: 'your_api_key', userId: 'jlahey', token: yourBackend.agentToken);
+final agents = StreamAgents(
+  apiKey: 'your_api_key',
+  user: const StreamUser(id: 'jlahey', name: 'Jim Lahey'),
+  token: yourBackend.agentToken,
+);
 
 // In writing. No call is joined, nothing is transcribed or spoken.
 final session = await agents.agent('support').sessions.create();
@@ -53,7 +57,7 @@ await agents.disconnect();
 region, pass `url: Backend.regionUrl('europe-west4')`. A router
 running locally with nothing in front of it is reached by customer id instead:
 `StreamAgents(url: Uri.parse('http://localhost:8080'), customerId: 'acme')`. Pass `apiKey`,
-`userId` and `token` beside it and the key is Stream's alone, so chat and video connect on a
+`user` (or `userId`) and `token` beside it and the key is Stream's alone, so chat and video connect on a
 local router too.
 
 Stream is set up once. The key, the user and the token are what the router, Stream Chat and

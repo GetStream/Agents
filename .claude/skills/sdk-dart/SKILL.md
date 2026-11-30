@@ -62,7 +62,12 @@ installs a process-wide instance and collides with a host that has its own.
 
 ## Stream is set up once
 
-The key, `userId` and token are the one identity for the router, Stream Chat and Stream Video.
+The key, the user and the token are the one identity for the router, Stream Chat and Stream
+Video. The user is a `StreamUser`: its `id`, and the `name` and `image` Stream Chat and Stream
+Video show (the router reads only the id). The constructor takes it as `user:`, or as `userId:`
+for one with no name or image; naming both is an `ArgumentError`. A `StreamAgents` acts for one
+user for its whole life: `withUser(StreamUser, token:)` and `withGuest` return another, so an
+open session never starts sending somebody else's token.
 `Backend` fetches the token single-flighted once and reuses it across router requests, socket
 handshakes and Stream clients, refreshing only on an HTTP 401 (with a single retry) or
 `streamCredentials(refresh: true)`. `Backend.shared(kind, open:, disconnect:)` holds one client
@@ -167,7 +172,8 @@ The constructor does no I/O. Advanced forms take an options value (`SessionOptio
 `ForkOptions`, `ScheduledTaskQuery`), not thirty named parameters.
 
 Names chosen to not collide with what a Flutter app imports: `SearchRouter` (not `Router`),
-`AgentImage` (not `ImageSource`), commands suffixed `Command`. Stream Chat also exports a
+`AgentImage` (not `ImageSource`), `StreamUser` (not `User`, which Stream Chat and Stream Video
+both export), commands suffixed `Command`. Stream Chat also exports a
 `Command`; a host importing both hides one.
 
 Guests: `guestUser` reuses what the `GuestStore` holds until a minute before it expires, then

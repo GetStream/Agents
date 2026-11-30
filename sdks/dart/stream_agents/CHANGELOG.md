@@ -11,6 +11,8 @@
   still passed as `token:` and never read back (`streamCredentials()` hands over a token).
   Open sessions with `sessions.create`, `chat`, `voice` and `attach`, and hand Stream clients
   over with `useChat` and `useVideo`.
+- `withUser` takes a `StreamUser` rather than an id: `withUser('jlahey', token: t)` is now
+  `withUser(StreamUser(id: 'jlahey'), token: t)`.
 - `sessions.create` opens the session and follows it, as `chat` and `voice` do: it returns an
   `AgentSession` once the socket is open, and answers the device's tools. It returned a `Session`
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with
@@ -18,6 +20,10 @@
 
 ✅ Added
 
+- `StreamUser` - who the device acts for: an id, and the name and image Stream Chat and Stream
+  Video show. Pass it to `StreamAgents(user:)` instead of `userId:` (naming both, or an empty
+  id, is an `ArgumentError`) or to `withUser`; `withGuest` shows the guest under its name.
+  `StreamCredentials.user` and `Backend.user` hand it back.
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go
   through `responses.create`, and `say`, `interrupt`, `events` and `addTools` throw a
   `StateError` saying so.

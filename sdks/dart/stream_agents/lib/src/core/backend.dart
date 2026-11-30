@@ -21,14 +21,51 @@ const String? userAgent = bool.fromEnvironment('dart.library.js_interop')
 /// one held has expired.
 typedef TokenProvider = Future<String> Function();
 
+/// Who a device acts for, as Stream knows them.
+///
+/// Only the [id] reaches the router; the token is what proves it. The [name] and [image] are
+/// what Stream Chat and Stream Video show for the user, so they have something to show without
+/// a second lookup.
+final class StreamUser {
+  const StreamUser({required this.id, this.name, this.image});
+
+  final String id;
+
+  /// The name chat and the call show, or null for none.
+  final String? name;
+
+  /// The URL of the picture chat and the call show, or null for none.
+  final String? image;
+
+  @override
+  bool operator ==(Object other) =>
+      other is StreamUser && other.id == id && other.name == name && other.image == image;
+
+  @override
+  int get hashCode => Object.hash(id, name, image);
+
+  @override
+  String toString() => 'StreamUser($id)';
+}
+
 /// What Stream's own Chat and Video clients connect with: the app's key, the user and their
 /// token.
 final class StreamCredentials {
-  const StreamCredentials({required this.apiKey, required this.userId, required this.token});
+  const StreamCredentials({
+    required this.apiKey,
+    required this.userId,
+    required this.token,
+    this._user,
+  });
 
   final String apiKey;
   final String userId;
   final String token;
+
+  final StreamUser? _user;
+
+  /// The user [userId] names, with the name and image to show for them.
+  StreamUser get user => StreamUser(id: userId, name: _user?.name, image: _user?.image);
 }
 
 /// Where the router is and who is asking.
@@ -37,8 +74,8 @@ final class StreamCredentials {
 /// to be let in, and which one a deployment takes is its `ROUTER_AUTH_MODE`, not a choice
 /// made per request:
 ///
-/// * `customerId`, for a router in `noauth` mode, which believes the header. `userId` names
-///   the end user, since there is no token to name them.
+/// * `customerId`, for a router in `noauth` mode, which believes the header. The user's id
+///   names the end user, since there is no token to name them.
 /// * `apiKey` with a `token` a backend minted for this user, or a guest's token, for a router
 ///   verifying tokens. With no token yet, the one thing it may do is ask for a guest.
 ///
@@ -54,20 +91,32 @@ final class Backend {
     String customerId = '',
     String apiKey = '',
     String userId = '',
+    StreamUser? user,
     TokenProvider? token,
-  }) : this._(url ?? defaultUrl, customerId, apiKey, userId, token, _StreamClients());
+  }) : this._(
+         url ?? defaultUrl,
+         customerId,
+         apiKey,
+         _userOf(userId, user),
+         token,
+         _StreamClients(),
+       );
 
-  Backend._(
-    this.url,
-    this.customerId,
-    this.apiKey,
-    this.userId,
-    this._tokenProvider,
-    this._clients,
-  ) {
+  Backend._(this.url, this.customerId, this.apiKey, this.user, this._tokenProvider, this._clients) {
     if (customerId.isEmpty && apiKey.isEmpty) {
       throw ArgumentError('a backend needs a customerId or an apiKey');
     }
+    if (user case StreamUser(id: '')) {
+      throw ArgumentError.value(user, 'user', 'needs an id');
+    }
+  }
+
+  /// The user a constructor names: by [userId] alone, in full as [user], or nobody.
+  static StreamUser? _userOf(String userId, StreamUser? user) {
+    if (user != null && userId.isNotEmpty) {
+      throw ArgumentError('name the user once: userId or user, not both');
+    }
+    return user ?? (userId.isEmpty ? null : StreamUser(id: userId));
   }
 
   /// Stream's hosted router in the nearest healthy region, which is where a client goes when
@@ -99,9 +148,12 @@ final class Backend {
   /// The public half of a credential, for a router verifying tokens, and the Stream app's key.
   final String apiKey;
 
-  /// Who is asking. A router verifying tokens reads it from the token, but Stream Chat and
-  /// Stream Video need it named.
-  final String userId;
+  /// Who is asking, or null for nobody yet. A router verifying tokens reads who from the token,
+  /// but Stream Chat and Stream Video need them named.
+  final StreamUser? user;
+
+  /// The id of [user], or empty for nobody.
+  String get userId => user?.id ?? '';
 
   final TokenProvider? _tokenProvider;
 
@@ -120,11 +172,12 @@ final class Backend {
   @internal
   bool get anonymous => !_byCustomer && _tokenProvider == null;
 
-  /// The same router, asked by somebody else. Shares this one's Stream clients, which are
-  /// kept per user.
-  Backend withUser(String userId, {TokenProvider? token}) {
-    final next = Backend._(url, customerId, apiKey, userId, token ?? _tokenProvider, _clients);
-    if (token == null && userId == this.userId) {
+  /// The same router, asked by [user]. Shares this one's Stream clients, which are kept per
+  /// user id: a client already connected for the id keeps the name and image it was connected
+  /// with until it is disconnected.
+  Backend withUser(StreamUser user, {TokenProvider? token}) {
+    final next = Backend._(url, customerId, apiKey, user, token ?? _tokenProvider, _clients);
+    if (token == null && user.id == userId) {
       next
         .._pendingToken = _pendingToken
         .._fetchedToken = _fetchedToken;
@@ -219,7 +272,7 @@ final class Backend {
       _pendingToken = null;
       _fetchedToken = null;
     }
-    return StreamCredentials(apiKey: apiKey, userId: userId, token: await _token());
+    return StreamCredentials(apiKey: apiKey, userId: userId, user: user, token: await _token());
   }
 
   /// Uses [client], the app's own Stream client of this [kind], rather than building one.
@@ -339,7 +392,9 @@ final class Backend {
       throw ArgumentError('Stream Chat and Video need the Stream app\'s key: pass apiKey');
     }
     if (userId.isEmpty) {
-      throw ArgumentError('Stream Chat and Video need to know who is connecting: pass userId');
+      throw ArgumentError(
+        'Stream Chat and Video need to know who is connecting: pass user or userId',
+      );
     }
     if (_tokenProvider == null) {
       throw ArgumentError('Stream Chat and Video need the user\'s token: pass token');

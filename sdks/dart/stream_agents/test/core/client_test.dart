@@ -98,7 +98,7 @@ void main() {
     test('declares a device on every request, even to a router that believes the header', () async {
       router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
 
-      await agents.withUser('ada').sessions.get('s1');
+      await agents.withUser(const StreamUser(id: 'ada')).sessions.get('s1');
 
       final request = router.last('GET /v1/agents/sessions/s1');
       expect(request.header('X-Customer-Id'), 'acme');
@@ -319,7 +319,7 @@ void main() {
       final backend = Backend(
         url: Uri.parse('https://router.example/base'),
         customerId: 'acme',
-      ).withUser('ada');
+      ).withUser(const StreamUser(id: 'ada'));
 
       final url = await backend.socketUri('/v1/agents/sessions/s1/events', {'decisions': 'false'});
 
@@ -468,7 +468,7 @@ void main() {
 
     test("memory is the signed-in user's, narrowed by the labels asked for", () async {
       router.answer('POST /v1/agents/sessions', Answer(201, sessionJson()));
-      final ada = agents.withUser('ada');
+      final ada = agents.withUser(const StreamUser(id: 'ada'));
 
       await ada.sessions.create(
         const SessionOptions(
@@ -504,7 +504,10 @@ void main() {
 
       await agents.sessions.create(const SessionOptions(memory: SessionMemory()));
       final remembering = router.last('POST /v1/agents/sessions').json;
-      await agents.withUser('ada').sessions.create(const SessionOptions(timezone: ''));
+      await agents
+          .withUser(const StreamUser(id: 'ada'))
+          .sessions
+          .create(const SessionOptions(timezone: ''));
 
       expect(remembering, {'memory': <String, Object?>{}});
       expect(router.last('POST /v1/agents/sessions').json, <String, Object?>{});
@@ -1574,6 +1577,23 @@ void main() {
       await agents.withGuest(minted).sessions.query();
 
       expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), 'guest-1');
+    });
+
+    test('a guest is shown under its name, and one with none under none', () async {
+      final app = StreamAgents(url: router.url, apiKey: 'stream-key');
+
+      final named = await app
+          .withGuest(const GuestUser(id: 'guest-1', token: 't1', name: 'Guest'))
+          .backend
+          .streamCredentials();
+      final nameless = await app
+          .withGuest(const GuestUser(id: 'guest-2', token: 't2'))
+          .backend
+          .streamCredentials();
+
+      expect([named.user, named.token], [const StreamUser(id: 'guest-1', name: 'Guest'), 't1']);
+      expect(nameless.user, const StreamUser(id: 'guest-2'));
+      app.close();
     });
   });
 

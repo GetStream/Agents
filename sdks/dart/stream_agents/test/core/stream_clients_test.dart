@@ -33,6 +33,84 @@ Backend _signedIn(String user) => Backend(
 
 void main() {
   group('Stream clients', () {
+    test(
+      "the credentials carry the user's name and image, for chat and the call to show",
+      () async {
+        const ada = StreamUser(id: 'ada', name: 'Ada Lovelace', image: 'https://x/ada.png');
+        final backend = Backend(apiKey: 'key', user: ada, token: () async => 'token-for-ada');
+
+        final credentials = await backend.streamCredentials();
+
+        expect(credentials.user, ada);
+        expect(credentials.userId, 'ada');
+        expect(backend.userId, 'ada');
+      },
+    );
+
+    test('a user named by id alone has no name or image', () async {
+      final credentials = await _signedIn('john').streamCredentials();
+
+      expect(credentials.user, const StreamUser(id: 'john'));
+    });
+
+    test('a user is named one way, by id or in full, and never with an empty id', () {
+      Future<String> token() async => 't';
+
+      expect(
+        () => Backend(
+          apiKey: 'key',
+          userId: 'ada',
+          user: const StreamUser(id: 'ada'),
+          token: token,
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => StreamAgents(
+          apiKey: 'key',
+          userId: 'ada',
+          user: const StreamUser(id: 'ada'),
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => Backend(
+          apiKey: 'key',
+          user: const StreamUser(id: ''),
+          token: token,
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => _signedIn('john').withUser(const StreamUser(id: ''), token: token),
+        throwsArgumentError,
+      );
+    });
+
+    test("another user's credentials are theirs, name and token, never the last user's", () async {
+      final ada = Backend(
+        apiKey: 'key',
+        user: const StreamUser(id: 'ada', name: 'Ada'),
+        token: () async => 'token-for-ada',
+      );
+      final bob = ada.withUser(
+        const StreamUser(id: 'bob', name: 'Bob'),
+        token: () async => 'token-for-bob',
+      );
+
+      final asBob = await bob.streamCredentials();
+      final asAda = await ada.streamCredentials();
+
+      expect(
+        [asBob.user, asBob.token],
+        [const StreamUser(id: 'bob', name: 'Bob'), 'token-for-bob'],
+      );
+      expect(
+        [asAda.user, asAda.token],
+        [const StreamUser(id: 'ada', name: 'Ada'), 'token-for-ada'],
+      );
+    });
+
     test('the token is asked for once, and again only on a refresh', () async {
       var asked = 0;
       final backend = Backend(apiKey: 'key', userId: 'john', token: () async => 'token-${++asked}');
@@ -154,7 +232,7 @@ void main() {
 
       final john = await backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
       final jane = await backend
-          .withUser('jane', token: () async => 'token-for-jane')
+          .withUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane')
           .shared('chat', open: peers.open, disconnect: peers.disconnect);
 
       expect([john.user, jane.user], ['john', 'jane']);
@@ -190,7 +268,7 @@ void main() {
       backend.give('chat', _Peer('john'));
 
       final jane = await backend
-          .withUser('jane', token: () async => 'token-for-jane')
+          .withUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane')
           .shared('chat', open: peers.open, disconnect: peers.disconnect);
 
       expect(jane.user, 'jane');

@@ -283,7 +283,11 @@ final class VoiceSession {
       // singleton would collide with a host that has its own.
       open: (credentials) async => video.StreamVideo.create(
         credentials.apiKey,
-        user: video.User.regular(userId: credentials.userId),
+        user: video.User.regular(
+          userId: credentials.user.id,
+          name: credentials.user.name,
+          image: credentials.user.image,
+        ),
         userToken: credentials.token,
         // Asked when the token expires, which it does an hour in. Asking the agents' token
         // provider again is what keeps a long call from dropping.

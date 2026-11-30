@@ -51,11 +51,14 @@ abstract final class Demo {
   /// The user this device talks as, to whom a call waiting for approval is addressed.
   static const userId = 'demo-caller';
 
+  /// That user as chat and the call show them.
+  static const user = StreamUser(id: userId, name: 'Demo caller');
+
   static final agents = StreamAgents(
     url: routerUrl,
     customerId: customerId,
     apiKey: streamApiKey,
-    userId: userId,
+    user: user,
     token: _streamToken,
   );
 

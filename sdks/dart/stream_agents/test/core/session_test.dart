@@ -25,7 +25,7 @@ void main() {
 
   group('AgentSession', () {
     test('opens the socket as a device, with decisions off, before it returns', () async {
-      final chat = await agents.withUser('ada').chat();
+      final chat = await agents.withUser(const StreamUser(id: 'ada')).chat();
 
       expect(chat.isConnected, isTrue);
       final upgrade = router.upgrades.single;

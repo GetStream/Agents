@@ -75,10 +75,13 @@ import 'package:stream_agents/stream_agents.dart';
 
 final agents = StreamAgents(
   apiKey: 'your_api_key',
-  userId: 'jlahey',
+  user: const StreamUser(id: 'jlahey', name: 'Jim Lahey'),
   token: () => yourBackend.agentToken(),
 );
 ```
+
+`user` is who chat and the call show, with its `name` and `image`. `userId: 'jlahey'` is the same
+user with neither.
 
 ### Start a conversation
 
@@ -249,6 +252,7 @@ time a session joins, and reuses it for that user's calls on the same `StreamAge
 
 - `StreamAgents` - the client: `agent(name)`, `sessions`, `guestUser`, `withUser`, `useChat`,
   `useVideo`, `disconnect`
+- `StreamUser` - who the client acts for: an id, and the name and image chat and video show
 - `AgentSession` - one conversation: `responses`, `conversation`, `events()`, `decide`,
   `addTools`, `removeTool`, `fork`, `update`, `chat`, `close`, `delete`
 - `Conversation`, `Turn`, `ConversationState` - the transcript and what the agent is doing

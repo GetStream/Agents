@@ -210,11 +210,15 @@ Future<stream.StreamChatClient> _connect(Backend backend, StreamCredentials cred
   final client = stream.StreamChatClient(credentials.apiKey);
   String? unused = credentials.token;
   try {
-    await client.connectUserWithProvider(stream.User(id: credentials.userId), (_) async {
-      final token = unused ?? (await backend.streamCredentials(refresh: true)).token;
-      unused = null;
-      return token;
-    });
+    final user = credentials.user;
+    await client.connectUserWithProvider(
+      stream.User(id: user.id, name: user.name, image: user.image),
+      (_) async {
+        final token = unused ?? (await backend.streamCredentials(refresh: true)).token;
+        unused = null;
+        return token;
+      },
+    );
   } catch (_) {
     await client.dispose();
     rethrow;
