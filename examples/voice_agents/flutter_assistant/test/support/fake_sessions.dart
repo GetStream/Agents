@@ -32,6 +32,9 @@ class FakeSessions extends AgentSessions {
   /// What starting a session fails with, or null.
   Object? startFailure;
 
+  /// Holds each channel's read back until it completes.
+  Future<void>? channelHeld;
+
   /// What opening a session's channel fails with, or null.
   Object? channelFailure;
 
@@ -61,6 +64,9 @@ class FakeSessions extends AgentSessions {
 
   /// Whether the router refuses each session's socket.
   set refuseSockets(bool refuse) => _router.refuseSockets = refuse;
+
+  /// How many sockets the router refused.
+  int get refused => _router.refused;
 
   /// Holds back the router's answer to the next question in session [id] until [until].
   void holdQuestion(String id, Future<void> until) =>
@@ -96,6 +102,7 @@ class FakeSessions extends AgentSessions {
 
   @override
   Future<stream.Channel> channel(AgentSession session, {required int pageSize}) async {
+    await channelHeld;
     if (channelFailure case final failure?) throw failure;
     final channel = _channel = _client.channel('messaging', id: session.id);
     channel.state = stream.ChannelClientState(channel, stream.ChannelState(messages: history));

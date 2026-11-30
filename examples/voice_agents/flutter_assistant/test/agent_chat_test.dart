@@ -276,6 +276,9 @@ void main() {
 
       expect(chat.isReading.value, isFalse);
       expect(chat.takesQuestions, isFalse);
+      // What arrives meanwhile, such as from another device, shows too.
+      sessions.receive(_question('q1'));
+      await until(() => conversation.messages.length == 3);
       socketOpens.complete();
       await opening;
       expect(chat.session!.isConnected, isTrue);
@@ -306,6 +309,21 @@ void main() {
         expect(sessions.routes, isNot(contains('POST /v1/agents/sessions/s1/stop')));
       },
     );
+
+    test('a socket refused while what was said is read fails the open, and nothing else', () async {
+      final channelRead = Completer<void>();
+      sessions
+        ..refuseSockets = true
+        ..channelHeld = channelRead.future;
+      final chat = closing(AgentChat('s1', sessions: sessions));
+
+      final opening = chat.open();
+      await until(() => sessions.refused == 1);
+      await pumpEventQueue();
+      channelRead.complete();
+
+      await expectLater(opening, throwsA(isA<AgentsException>()));
+    });
 
     test('a new conversation is not read: it greets at once', () {
       final chat = closing(AgentChat(null, sessions: sessions));

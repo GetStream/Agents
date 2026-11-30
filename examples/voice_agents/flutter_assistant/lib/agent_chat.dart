@@ -144,6 +144,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   AIConversationFeed<AgentMessage>? _feed;
   stream.Channel? _channel;
   final _subscriptions = <StreamSubscription<Object?>>[];
+  final _channelSubscriptions = <StreamSubscription<Object?>>[];
 
   /// The session being opened, so asking while it opens waits for it rather than opening a
   /// second one.
@@ -245,23 +246,24 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   Future<AgentSession> _start() async {
     try {
       final session = await _sessions.start(sessionId);
-      final watching = sessionId != null ? session.start() : null;
+      // Awaited once the channel is read; a socket refused before then is not uncaught.
+      final watching = sessionId != null ? (session.start()..ignore()) : null;
       final stream.Channel channel;
       try {
         channel = await _sessions.channel(session, pageSize: _pageSize);
       } on Object {
         // A session that opened but whose channel did not is let go of, and a new one deleted,
         // so asking again does not leave another socket open and another conversation listed.
-        watching?.ignore();
         unawaited(_discard(session));
         rethrow;
       }
       _channel = channel;
       _hasOlderMessages = (channel.state?.messages.length ?? 0) >= _pageSize;
+      _read(channel);
       _publish();
       _isReading.value = false;
       await watching;
-      _follow(session, channel);
+      _follow(session);
       _session = session;
       _publish();
       // A card shown while the socket opened brings its tool now.
@@ -287,8 +289,14 @@ class AgentChat with AIConversationTransport<AgentMessage> {
     }
   }
 
-  void _follow(AgentSession session, stream.Channel channel) {
-    _subscriptions
+  /// Follows what arrives in [channel], from the moment it is read: also while the socket
+  /// opens, and after it could not. Reading it again, as opening again does, follows it once.
+  void _read(stream.Channel channel) {
+    for (final subscription in _channelSubscriptions) {
+      unawaited(subscription.cancel());
+    }
+    _channelSubscriptions
+      ..clear()
       ..add(channel.state!.messagesStream.listen((_) => _publish()))
       // The client's events rather than the channel's list: the list can fold several live
       // updates into one, and each update carries its own window of the reply's thinking.
@@ -298,7 +306,11 @@ class AgentChat with AIConversationTransport<AgentMessage> {
           final message = event.message;
           if (event.cid == channel.cid && message != null && _readReasoning(message)) _publish();
         }),
-      )
+      );
+  }
+
+  void _follow(AgentSession session) {
+    _subscriptions
       ..add(session.conversation.stream.listen((_) => _sessionChanged(session)))
       ..add(session.connection.stream.listen((_) => _sessionChanged(session)))
       // A reply that fails ends with nothing written in the channel: only the socket says so.
@@ -682,7 +694,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
         // Let go of already.
       }
     }
-    for (final subscription in _subscriptions) {
+    for (final subscription in [..._subscriptions, ..._channelSubscriptions]) {
       unawaited(subscription.cancel());
     }
     // Let go of before the session closes, which can take seconds: the client keeps a watched

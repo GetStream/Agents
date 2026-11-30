@@ -38,6 +38,9 @@ final class FakeRouter {
   /// Answers each socket upgrade with a 404, as a router that cannot carry the session on does.
   bool refuseSockets = false;
 
+  /// How many socket upgrades were refused.
+  var refused = 0;
+
   /// The socket of the session opened [index]th, from the router's end, once it is open.
   Future<WebSocket> socket([int index = 0]) async {
     await until(() => _sockets.length > index);
@@ -57,6 +60,7 @@ final class FakeRouter {
       if (refuseSockets) {
         request.response.statusCode = 404;
         await request.response.close();
+        refused++;
         return;
       }
       final socket = await WebSocketTransformer.upgrade(request);

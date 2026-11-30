@@ -468,10 +468,7 @@ class CalendarCheck extends StatefulWidget {
 class _CalendarCheckState extends State<CalendarCheck> {
   /// A row of one line for each day from the start, so the card keeps its height as their
   /// events are read.
-  late List<CalendarDay> _days = [
-    for (final date in DeviceTools.calendarDates(widget.start, widget.end))
-      (date: date, events: const []),
-  ];
+  late List<CalendarDay> _days = _unread();
   var _isRead = false;
   String? _failure;
 
@@ -484,8 +481,19 @@ class _CalendarCheckState extends State<CalendarCheck> {
   @override
   void didUpdateWidget(CalendarCheck oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.start != widget.start || oldWidget.end != widget.end) _load();
+    if (oldWidget.start != widget.start || oldWidget.end != widget.end) {
+      // The last range's days are not these.
+      _days = _unread();
+      _isRead = false;
+      _failure = null;
+      _load();
+    }
   }
+
+  List<CalendarDay> _unread() => [
+    for (final date in DeviceTools.calendarDates(widget.start, widget.end))
+      (date: date, events: const []),
+  ];
 
   Future<void> _load() async {
     final (start, end) = (widget.start, widget.end);
