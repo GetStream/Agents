@@ -67,13 +67,15 @@ func TestTheProxyNamesKYC(t *testing.T) {
 	}{
 		{"declares kinds, header missing", true, "", "not-verified"},
 		{"declares kinds, verified", true, "verified", "verified"},
+		{"declares kinds, not-verified with spaces", true, " not-verified ", "not-verified"},
 		{"declares no kinds, header missing", false, "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := proxiedRequest("")
 			r.Header.Del(KYCHeader)
 			if row.header != "" {
-				r.Header.Set(KYCHeader, row.header)
+				// The name the gateway sends, not KYCHeader, so a renamed constant fails here.
+				r.Header.Set("X-Stream-Organization-KYC", row.header)
 			}
 
 			principal, err := NewProxy(ProxyOptions{DeclaresKind: row.declares}).Authenticate(context.Background(), r)
