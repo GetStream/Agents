@@ -594,6 +594,41 @@ func (s *StreamsSuite) TestAnotherCustomersModelIsNotOneThisCustomerCanName() {
 	s.Contains(refused["error"], "not one of this customer's models")
 }
 
+// brokenKeyModel stores a custom model whose key was sealed for another row, so opening it fails.
+func (s *StreamsSuite) brokenKeyModel() string {
+	name := "broken-" + s.utils.uuid()
+	sealed, err := s.sealer.SealWithAAD("sk-own", []byte(s.utils.uuid()))
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.CustomModels.Insert(context.Background(), &store.CustomModel{
+		CustomerID: s.customerID(), Name: name, BaseURL: "https://8.8.8.8/v1", Model: "acme/tuned-27b",
+		APIKeySealed: sealed, KEKVersion: s.sealer.CurrentVersion(),
+	}))
+	return name
+}
+
+func (s *StreamsSuite) TestAPriorityListWhoseModelKeyFailsToOpenAnswersSomethingWentWrong() {
+	broken := s.brokenKeyModel()
+
+	answering := s.start("/v1/llm/stream", frame{"target": "custom/" + broken, "llm": frame{"providers": []string{
+		"custom/" + broken, "custom/not-there-" + s.utils.uuid()}}})
+
+	failed := s.nextFrame(answering)
+	s.Equal("error", failed["type"])
+	s.Equal(somethingWentWrong, failed["error"], "the key's failure is the router's, and a refused entry beside it does not make it the caller's")
+}
+
+func (s *StreamsSuite) TestAPriorityListOfModelsTheCustomerDoesNotHoldIsRefusedWithTheirNames() {
+	first, second := "not-there-"+s.utils.uuid(), "gone-"+s.utils.uuid()
+
+	answering := s.start("/v1/llm/stream", frame{"target": "custom/" + first,
+		"llm": frame{"providers": []string{"custom/" + first, "custom/" + second}}})
+
+	refused := s.nextFrame(answering)
+	s.Equal("error", refused["type"])
+	s.Contains(refused["error"], "custom/"+first+`" is not one of this customer's models`)
+	s.Contains(refused["error"], "custom/"+second+`" is not one of this customer's models`)
+}
+
 func (s *StreamsSuite) TestAPictureAModelCannotSeeIsRefusedRatherThanSentAnyway() {
 	answering := s.start("/v1/llm/stream", frame{"target": "llm-flow"})
 	s.Equal("started", s.nextFrame(answering)["type"])

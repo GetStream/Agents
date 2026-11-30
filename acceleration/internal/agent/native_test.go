@@ -856,7 +856,7 @@ func (s *AgentSuite) TestANativeCallOfAToolTheModelIsNotOfferedIsNotRun() {
 	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"refund_order","arguments":"{}"}`)
 
 	ran := s.awaitToolRan()
-	s.ErrorContains(ran.Err, "not one of the model's tools")
+	s.ErrorContains(ran.Err, "not one of your tools")
 	s.Empty(runner.asked(), "a tool the model is not offered, and so asks no approval for, was run")
 }
 
@@ -907,7 +907,7 @@ func (s *AgentSuite) TestNativeToolCancellationBeforeExecution() {
 	stopped := newPipeline(s.ctx, true)
 	stopped.running.Add(1)
 	s.agent.receiveSTS(stopped, source, make(chan sts.Event, 1))
-	s.agent.executeTool(ctx, cancel, requested)
+	s.agent.executeTool(ctx, cancel, requested, nil)
 	s.Eventually(func() bool { return countOf[ToolRan](s.reported()) == 1 }, time.Second, time.Millisecond)
 	result, _ := firstOf[ToolRan](s.reported())
 	s.ErrorIs(result.Err, context.Canceled)
@@ -1415,6 +1415,48 @@ func (s *AgentSuite) TestAStopHeardDuringANativeReplyIsNotTheNextReplysWait() {
 	)
 	_, measured := turnFor(events, "next")
 	s.False(measured, "nobody was waiting on the next reply")
+}
+
+// A session that ends closes the agent once Finish returns, and a reply reported after that
+// is dropped, so the turn it answered would be recorded as cancelled. A reader that is behind
+// keeps the native reply's Responded waiting to be sent, and Finish waits for it.
+func (s *AgentSuite) TestFinishWaitsForAFinishedNativeReplyToBeReported() {
+	agent, err := New(Options{CustomerID: "acme", Edge: newLoopbackEdge(), STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+	s.Require().NoError(err)
+	agent.ctx, agent.cancel = context.WithCancel(s.ctx)
+	seen := collect(agent)
+	ordered := make(chan sts.Event, 8)
+	agent.pipe = newPipeline(agent.ctx, true)
+	agent.pipe.running.Add(1)
+	go agent.consumeSTS(agent.pipe, nil, ordered)
+	ordered <- sts.ResponseStarted{ResponseID: "r1", Generation: 1, At: time.Now()}
+	ordered <- sts.AudioChunk{ResponseID: "r1", Generation: 1, Audio: nativePCM}
+	s.eventually(func() bool { return countOf[Speaking](seen.seen()) == 1 }, "the reply was never heard")
+
+	// The reader stops, and the queue in front of it fills up.
+	seen.mu.Lock()
+	held := true
+	defer func() {
+		if held {
+			seen.mu.Unlock()
+		}
+	}()
+	for agent.emitter.SendWithin(Left{At: time.Now()}, 50*time.Millisecond) {
+	}
+	ordered <- sts.ResponseComplete{ResponseID: "r1", Generation: 1}
+	s.eventually(func() bool { return !agent.Busy() }, "the reply never finished")
+
+	ctx, cancel := context.WithTimeout(s.ctx, 300*time.Millisecond)
+	defer cancel()
+	s.Error(agent.Finish(ctx), "the reply is not reported while the reader is behind, so finishing waits")
+
+	seen.mu.Unlock()
+	held = false
+	s.NoError(agent.Finish(s.ctx))
+	close(ordered)
+	s.Require().NoError(agent.Close())
+	<-seen.done
+	s.Equal(1, countOf[Responded](seen.seen()), "the native reply was dropped when the agent closed")
 }
 
 func (s *AgentSuite) TestANativeAgentHangsUpAfterTheGoodbyeItSpeaksAfterTheTool() {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -21,7 +23,10 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/credentialstores/pgsealed"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/resolver"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/none"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -54,6 +59,11 @@ var errStaleRevision = conflict("the connection's credentials changed since expe
 
 // providerUnreachable is a validate's error when the provider did not answer.
 const providerUnreachable = "the provider could not be reached; validate again later"
+
+// connectionFault is a validate's error when the router failed to get the connection's credential
+// for a reason the caller cannot correct, such as a store error. The request log has the cause.
+const connectionFault = "The router could not validate this connection because of an internal error. " +
+	"The connection is unchanged. Try again in a few minutes."
 
 // ConnectionCredentials is what a credentials write sends. Values never come back: no
 // response carries them.
@@ -416,7 +426,7 @@ func (s *Server) validateConnection(ctx context.Context, request *validateConnec
 	var response *validationResponse
 	moved := false
 	if err != nil {
-		response, err = s.validationAfter(ctx, connection, err)
+		response, err = s.validationAfter(ctx, connection, err, nil)
 	} else {
 		revision = credential.Revision
 		response, err = s.checkConnection(ctx, connection, credential, request.Body, answered)
@@ -514,7 +524,7 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 					return nil, moveErr
 				}
 			}
-			return s.validationAfter(ctx, connection, err)
+			return s.validationAfter(ctx, connection, err, answered)
 		}
 		specs = append(specs, listed...)
 		if says {
@@ -644,10 +654,12 @@ func missingScopes(specs []core.ToolSpec, names, granted []string, policy core.S
 // session is left out: a source sends it when it closes the session after the failure, and a
 // server «MAY respond to this request with HTTP 405 Method Not Allowed» (MCP 2025-11-25,
 // Transports, «Session Management»).
+// It also notes an answer whose body broke off before its end.
 type lastAnswer struct {
 	base   http.RoundTripper
 	mu     sync.Mutex
 	answer int
+	broken atomic.Bool
 }
 
 func (a *lastAnswer) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -658,7 +670,27 @@ func (a *lastAnswer) RoundTrip(request *http.Request) (*http.Response, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.answer = response.StatusCode
+	response.Body = answerBody{ReadCloser: response.Body, broken: &a.broken}
 	return response, err
+}
+
+// brokeOff says whether the body of an answer failed to read to its end.
+func (a *lastAnswer) brokeOff() bool {
+	return a.broken.Load()
+}
+
+// answerBody is an answer's body that notes a read that failed before its end.
+type answerBody struct {
+	io.ReadCloser
+	broken *atomic.Bool
+}
+
+func (b answerBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.broken.Store(true)
+	}
+	return n, err
 }
 
 func (a *lastAnswer) status() int {
@@ -757,8 +789,11 @@ func refusedStatic(schemes map[string]core.Scheme, scheme string, status int) bo
 
 // validationAfter is what a validate reports after the resolver or a source failed: the
 // connection's status when the failure moved it off connected (a refused credential, which
-// the transport invalidated), and failed with why otherwise.
-func (s *Server) validationAfter(ctx context.Context, connection store.ConnectorConnection, cause error) (*validationResponse, error) {
+// the transport invalidated), and failed with why otherwise. answered is what the provider
+// answered the source's requests, nil when the cause came from getting the credential before
+// any request.
+func (s *Server) validationAfter(ctx context.Context, connection store.ConnectorConnection, cause error,
+	answered *lastAnswer) (*validationResponse, error) {
 	// A key that cannot be used says nothing about the connection, so nothing is recorded:
 	// the last validation stays as it was.
 	if errors.Is(cause, pgsealed.ErrKeyUnavailable) {
@@ -798,15 +833,47 @@ func (s *Server) validationAfter(ctx context.Context, connection store.Connector
 		}
 		return &validationResponse{Body: validation}, nil
 	}
+	// A fault of the router's own, such as a store error, is nothing the caller can act on, and its
+	// text names tables and keys, so the answer is a fixed sentence and the request log has the cause.
+	if routerFault(cause, answered == nil) {
+		recordFailure(ctx, cause, stack.Trace(cause))
+		return failed(now, connectionFault), nil
+	}
 	// A provider the router could not reach is kept as a fixed reason, since the error names
-	// hosts and addresses, the router's own among them; the request log has it.
-	if _, unreached := errors.AsType[net.Error](cause); unreached {
+	// hosts and addresses, the router's own among them; the request log has it. So is an answer
+	// whose body broke off, such as a connection reset: go-sdk v1.8.0 keeps only the text of that
+	// read error (mcp/streamable.go handleJSON, "failed to read body: %v"), so it is no net.Error.
+	if _, unreached := errors.AsType[net.Error](cause); unreached || answered != nil && answered.brokeOff() {
 		recordFailure(ctx, cause, stack.Trace(cause))
 		return failed(now, providerUnreachable), nil
 	}
 	// The error says what failed and where, never a credential: the transport applies those
 	// below everything that writes an error (core AGENTS.md, «Secrets never print»).
 	return failed(now, cause.Error()), nil
+}
+
+// routerFault says whether cause is a resolver's error the caller cannot act on. fromResolver
+// says it came from getting the credential before any request. The transport also gets the
+// credential of each request a source sends, and the request's error wraps that error in a
+// *url.Error, which is a net.Error; so the core.ResolveError inside is judged as a resolver's.
+// A resolver's net.Error, such as a store that could not be reached, is not one.
+func routerFault(cause error, fromResolver bool) bool {
+	if resolved, ok := errors.AsType[*core.ResolveError](cause); ok {
+		cause, fromResolver = resolved.Err, true
+	}
+	_, unreached := errors.AsType[net.Error](cause)
+	return fromResolver && !unreached && !credentialAdvice(cause)
+}
+
+// credentialAdvice says whether a resolver's error tells the caller something to act on: the
+// connection needs a reconnect, the provider could not renew the credential just now, or the
+// router refused an endpoint the connector names, which the app can correct in a custom one, or
+// the connector's manifest, OAuth client or token lifetime cannot be used as configured.
+func credentialAdvice(err error) bool {
+	_, refused := errors.AsType[*core.EndpointError](err)
+	_, manifest := errors.AsType[*oauth2code.ManifestError](err)
+	_, client := errors.AsType[*oauth2code.ClientError](err)
+	return refused || manifest || client || errors.Is(err, oauth2cc.ErrNoLifetime) || errors.Is(err, resolver.ErrNotConnected) || errors.Is(err, resolver.ErrTemporarilyUnavailable)
 }
 
 // listConnectionTools reads back the tools a validate stored.

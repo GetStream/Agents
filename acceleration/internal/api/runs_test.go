@@ -218,6 +218,16 @@ func (s *RunsSuite) TestARunWhoseInputTheScreenRefusedIsARefusalNotAModelFailure
 	s.Equal(codePromptInjection, failure.Code)
 }
 
+func (s *RunsSuite) TestARunWithAnImageTheScreenCannotReadIsRefusedAndSaysWhy() {
+	status, failure := s.runFails(CreateRunRequest{ConfigId: s.config("unreadable/unreadable-model"), Input: "hello"})
+
+	s.Equal(http.StatusBadRequest, status, "the same image is refused again, so a retry does not help")
+	s.Equal(ErrorTypeInvalidRequest, failure.Type)
+	s.Equal(codePromptInjection, failure.Code)
+	s.Equal("The agent did not answer: the run's input or a tool result has an image, and the prompt_injection screen can't read images. "+
+		"Send the run without images, or turn off prompt_injection in your policy.", failure.Message)
+}
+
 func (s *RunsSuite) TestARunTheScreenCouldNotCheckIsARetryableUnavailableNotARefusal() {
 	status, failure := s.runFails(CreateRunRequest{ConfigId: s.config("unchecked/unchecked-model"), Input: "hello"})
 

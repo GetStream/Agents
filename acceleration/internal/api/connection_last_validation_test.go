@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -608,6 +610,75 @@ func (s *ConnectionToolsSuite) TestAValidateAnswerCutsACredentialTheProviderEcho
 			s.True(validation.Error == connection.LastValidation.Error && validation.Error == listed, "answer, get and list")
 		})
 	}
+}
+
+// TestAnAnswerThatBreaksOffKeepsNoTextOfTheConnection: a provider that resets the connection in
+// the middle of its answer's body did not answer, so the validate says the provider could not be
+// reached. Base d734ca0bb kept the read error, which names the addresses at both ends of the
+// connection (probe: this test on that base). The request log keeps the cause.
+func (s *ConnectionToolsSuite) TestAnAnswerThatBreaksOffKeepsNoTextOfTheConnection() {
+	reset := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", "4000")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{`)
+		w.(http.Flusher).Flush()
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		// The TCP connection under TLS is closed with a linger of 0, which sends a reset (RST)
+		// rather than an orderly end of the stream.
+		raw := conn.(*tls.Conn).NetConn().(*net.TCPConn)
+		_ = raw.SetLinger(0)
+		_ = raw.Close()
+	}))
+	s.T().Cleanup(reset.Close)
+	id := s.connectionTo(s.connectorAt(reset.URL + "/mcp"))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+
+	response := s.serverClient.raw(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+	read, err := io.ReadAll(response.Body)
+	s.Require().NoError(err)
+	var validation ConnectionValidation
+	s.Require().NoError(json.Unmarshal(read, &validation), string(read))
+
+	s.Equal(validationFailed, string(validation.Status))
+	s.Equal(providerUnreachable, validation.Error)
+	s.NotContains(string(read), "127.0.0.1")
+	got := s.get(id)
+	s.Require().NotNil(got.LastValidation)
+	s.Equal(providerUnreachable, got.LastValidation.Error)
+	requestID := response.Header.Get(RequestIDHeader)
+	served := func() string { return lineWith(s.logged, `msg="served a request"`, " request_id="+requestID) }
+	s.Require().Eventually(func() bool { return served() != "" }, 5*time.Second, 20*time.Millisecond)
+	s.Contains(served(), "connection reset by peer", "the log keeps the cause")
+}
+
+// TestAJSONRPCErrorKeepsTheProvidersWords is the control for an answer that breaks off: a
+// server that answers initialize with a JSON-RPC error, whole, gave its answer, so the validate
+// keeps its words as base d734ca0bb did (probe: this test on that base).
+func (s *ConnectionToolsSuite) TestAJSONRPCErrorKeepsTheProvidersWords() {
+	refusing := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var call struct {
+			ID json.RawMessage `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&call)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(call.ID)+`,"error":{"code":-32603,"message":"the workspace is archived"}}`)
+	}))
+	s.T().Cleanup(refusing.Close)
+	connector := s.connectorAt(refusing.URL + "/mcp")
+	id := s.connectionTo(connector)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+
+	validation := s.validate(id)
+
+	s.Equal(validationFailed, string(validation.Status))
+	said := "mcp: connect to " + connector + `: calling "initialize": the workspace is archived`
+	s.Equal(said, validation.Error)
+	s.Equal(said, s.get(id).LastValidation.Error)
 }
 
 // echoCredential validates a connection of scheme whose provider answers status with a body

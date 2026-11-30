@@ -1568,11 +1568,140 @@ func (s *ExtractSuite) TestAPartNestedPastTheLimitIsRefusedBeforeItIsDecoded() {
 		runtime.ReadMemStats(&after)
 
 		s.requireReason(err, TooLarge)
-		s.Contains(err.Error(), "nested", name)
+		s.Contains(err.Error(), "deeper than a spreadsheet program writes them", name)
 		// The refused read allocates for the levels it reads up to the limit, a few KiB, and
 		// reading every level allocates more than a hundred bytes for each. The length of the part
 		// is far between the two.
 		s.Less(after.TotalAlloc-before.TotalAlloc, uint64(len(part.xml)), name)
+	}
+}
+
+const (
+	wordNS = `xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"`
+	odfNS  = `xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"`
+)
+
+// wordPart is a Word document with a part of it replaced.
+func (s *ExtractSuite) wordPart(name, xml string) []byte {
+	return s.rezip(s.fixture("handbook.docx"), map[string][]byte{name: []byte(xml)})
+}
+
+// openDocumentPart is an OpenDocument text with a part of it replaced.
+func (s *ExtractSuite) openDocumentPart(name, xml string) []byte {
+	return s.rezip(s.fixture("handbook.odt"), map[string][]byte{name: []byte(xml)})
+}
+
+// An element nested far deeper than the limit makes a small Word or OpenDocument file, and
+// encoding/xml keeps every level that is still open as it reads it. Each part the reader decodes is
+// refused when it is too deep, whichever of them holds the elements.
+func (s *ExtractSuite) TestAWordOrOpenDocumentPartNestedPastTheLimitIsRefusedBeforeItIsDecoded() {
+	nested := s.deep(1 << 18)
+	for name, test := range map[string]struct {
+		file string
+		data []byte
+	}{
+		"the Word body":           {"a.docx", s.wordPart("word/document.xml", `<w:document `+wordNS+`><w:body>`+nested+`</w:body></w:document>`)},
+		"the Word styles":         {"a.docx", s.wordPart("word/styles.xml", `<w:styles `+wordNS+`>`+nested+`</w:styles>`)},
+		"the Word numbering":      {"a.docx", s.wordPart("word/numbering.xml", `<w:numbering `+wordNS+`>`+nested+`</w:numbering>`)},
+		"the Word relationships":  {"a.docx", s.wordPart("word/_rels/document.xml.rels", `<Relationships>`+nested+`</Relationships>`)},
+		"the OpenDocument body":   {"a.odt", s.openDocumentPart("content.xml", `<office:document-content `+odfNS+`><office:body><office:text>`+nested+`</office:text></office:body></office:document-content>`)},
+		"the OpenDocument styles": {"a.odt", s.openDocumentPart("styles.xml", `<office:document-styles `+odfNS+`>`+nested+`</office:document-styles>`)},
+	} {
+		s.Less(len(test.data), 128<<10, "%s: the file is small", name)
+
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		_, err := s.extractor.Extract(context.Background(), test.file, test.data)
+		runtime.ReadMemStats(&after)
+
+		s.requireReason(err, TooLarge)
+		s.Contains(err.Error(), "deeper than a word processor writes them", name)
+		// Reading the part out of the archive and the rest of the file allocates two to three times the
+		// part's length. Reading every level of it allocates more than a hundred bytes for each, which
+		// is over fourteen times it.
+		s.Less(after.TotalAlloc-before.TotalAlloc, uint64(6*len(nested)), name)
+	}
+}
+
+// The body of an OpenDocument text is counted by its own reader, whatever the list styles read
+// of it before. A reader that went on without its cap would hold every level that is open.
+func (s *ExtractSuite) TestTheOpenDocumentBodyReaderRefusesABodyNestedPastTheLimit() {
+	body := `<office:document-content ` + odfNS + `><office:body><office:text>` + s.deep(1<<18) + `</office:text></office:body></office:document-content>`
+
+	err := (&odtReader{}).read(context.Background(), []byte(body))
+
+	var over overLimit
+	s.Require().ErrorAs(err, &over)
+	s.Contains(err.Error(), "nested")
+}
+
+// A reader that went on after the limit was passed would read the rest of the part as if the
+// elements that follow were within it.
+func (s *ExtractSuite) TestAPartStaysRefusedOnceItIsNestedPastTheLimit() {
+	tokens := &depthTokens{raw: xml.NewDecoder(strings.NewReader(strings.Repeat("<x>", maxXMLDepth+1) + "</x>")), nesting: nesting{what: "document", writer: "a word processor"}}
+	var first error
+	for first == nil {
+		_, first = tokens.Token()
+	}
+
+	for range 3 {
+		_, err := tokens.Token()
+
+		s.Equal(first, err)
+	}
+}
+
+// A part that is broken, and not nested too deep, is a corrupt file: only nesting is too large.
+func (s *ExtractSuite) TestABrokenWordOrOpenDocumentPartIsRefusedAsCorrupt() {
+	for name, test := range map[string]struct {
+		file string
+		data []byte
+	}{
+		"a Word body closed by the wrong tag": {"a.docx", s.wordPart("word/document.xml", `<w:document `+wordNS+`><w:body><w:p></w:body></w:document>`)},
+		"a Word body that ends open":          {"a.docx", s.wordPart("word/document.xml", `<w:document `+wordNS+`><w:body><w:p>`)},
+		"Word styles":                         {"a.docx", s.wordPart("word/styles.xml", `<w:styles `+wordNS+`><w:style></w:styles>`)},
+		"Word numbering":                      {"a.docx", s.wordPart("word/numbering.xml", `<w:numbering `+wordNS+`><w:abstractNum>`)},
+		"Word relationships":                  {"a.docx", s.wordPart("word/_rels/document.xml.rels", `<Relationships><Relationship></Relationships>`)},
+		"an OpenDocument body":                {"a.odt", s.openDocumentPart("content.xml", `<office:document-content `+odfNS+`><office:body><office:text><text:p></office:text></office:body></office:document-content>`)},
+		"OpenDocument styles":                 {"a.odt", s.openDocumentPart("styles.xml", `<office:document-styles `+odfNS+`><office:styles>`)},
+	} {
+		_, err := s.extractor.Extract(context.Background(), test.file, test.data)
+
+		s.requireReason(err, Corrupt)
+		s.NotContains(err.Error(), "nested", name)
+	}
+}
+
+// An element of a Word or OpenDocument part may be nested as deep as the limit, counted from the
+// part's root, and no deeper.
+func (s *ExtractSuite) TestAWordOrOpenDocumentElementMayBeNestedAsDeepAsTheLimit() {
+	// Elements that follow one another are not nested, however many there are.
+	siblings := strings.Repeat("<x></x>", 2*maxXMLDepth)
+	for _, test := range []struct {
+		file string
+		data func(levels int) []byte
+		// root is how many elements enclose the nested ones, and inner how many hold the text.
+		root, inner int
+	}{
+		{"a.docx", func(levels int) []byte {
+			return s.wordPart("word/document.xml", `<w:document `+wordNS+`><w:body>`+strings.Repeat("<x>", levels)+`<w:p><w:r><w:t>Deep text</w:t></w:r></w:p>`+strings.Repeat("</x>", levels)+siblings+`</w:body></w:document>`)
+		}, 2, 3},
+		{"a.odt", func(levels int) []byte {
+			return s.openDocumentPart("content.xml", `<office:document-content `+odfNS+`><office:body><office:text>`+strings.Repeat("<x>", levels)+`<text:p>Deep text</text:p>`+strings.Repeat("</x>", levels)+siblings+`</office:text></office:body></office:document-content>`)
+		}, 3, 1},
+	} {
+		for _, past := range []bool{false, true} {
+			levels := maxXMLDepth - test.root - test.inner + btoi(past)
+			read, err := s.extractor.Extract(context.Background(), test.file, test.data(levels))
+
+			if past {
+				s.requireReason(err, TooLarge)
+				continue
+			}
+			s.Require().NoError(err, test.file)
+			s.Contains(read.Pages[0].Text, "Deep text", test.file)
+		}
 	}
 }
 

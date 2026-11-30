@@ -109,11 +109,14 @@ func (r refused) Unwrap() []error { return []error{r.err, ErrRequest} }
 func Refused(err error) error { return refused{err: err} }
 
 // Join joins the errors of the candidates a request was tried on. Once one of them failed
-// on its own account, the request is not the caller's mistake for another one refusing it:
-// the join says every error but is only the ones that are not refusals.
+// on its own account, the request is not the caller's mistake for another one refusing it,
+// or for the customer's policies not allowing another one: the join says every error but is
+// only the ones that are neither.
 func Join(errs ...error) error {
 	joined := errors.Join(errs...)
-	failures := slices.DeleteFunc(slices.Clone(errs), func(err error) bool { return errors.Is(err, ErrRequest) })
+	failures := slices.DeleteFunc(slices.Clone(errs), func(err error) bool {
+		return errors.Is(err, ErrRequest) || errors.Is(err, ErrModelNotAllowed)
+	})
 	if len(failures) == 0 || len(failures) == len(errs) {
 		return joined
 	}

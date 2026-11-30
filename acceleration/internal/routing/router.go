@@ -1097,7 +1097,7 @@ func (r *Router[P]) resolveChain(ctx context.Context, request Request) ([]Candid
 		if len(refusals) == 0 {
 			return nil, stack.Wrap(errors.New(message))
 		}
-		return nil, stack.Wrap(fmt.Errorf("%s: %w", message, errors.Join(refusals...)))
+		return nil, stack.Wrap(fmt.Errorf("%s: %w", message, Join(refusals...)))
 	}
 
 	demote(chain)
@@ -1122,6 +1122,11 @@ func (r *Router[P]) resolveEntry(ctx context.Context, customerID, target string,
 		named = append(named, provider)
 	}
 	if len(named) == 0 {
+		// An empty entry, or a model of the customer's own on a router that has none, is the
+		// caller's to correct, as a name nothing answers to is.
+		if _, own := CustomName(target); target == "" || (own && r.models == nil) {
+			return nil, Refused(err)
+		}
 		return nil, err
 	}
 	return r.candidates(ctx, named), nil

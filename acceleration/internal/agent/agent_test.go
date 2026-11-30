@@ -196,6 +196,10 @@ type stubSTT struct {
 	// holdClose, if set, is waited on by Close, as a provider that flushes a final transcript
 	// before it lets go of its socket.
 	holdClose <-chan struct{}
+	// holdRetune, if set, is waited on by SetKeyterms once the terms are kept. The agent
+	// retunes after the model has finished a reply and before it reports it, so this holds
+	// a finished reply unreported.
+	holdRetune <-chan struct{}
 	// closes counts the times it was closed.
 	closes atomic.Int64
 	// panics, if set, is the value that a goroutine from Start panics with. It is like a bug
@@ -207,8 +211,12 @@ func newStubSTT() *stubSTT { return &stubSTT{emitter: stt.NewEmitter(64)} }
 
 func (s *stubSTT) SetKeyterms(terms []string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.terms = append([]string(nil), terms...)
+	hold := s.holdRetune
+	s.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
 	return nil
 }
 
@@ -1028,6 +1036,8 @@ type AgentSuite struct {
 	// base, and namespace is which one it reads.
 	knows     *stubKnowledge
 	namespace string
+	// screensKnowledge is the agent's ScreenKnowledge. Nil screens nothing.
+	screensKnowledge func(ctx context.Context, owner routing.Owner, passage string) error
 	// finds is what the agent may find out about now, when a test gives it a search
 	// provider.
 	finds *stubSearch
@@ -1101,6 +1111,7 @@ func (s *AgentSuite) SetupTest() {
 	s.incognito = false
 	s.knows = nil
 	s.namespace = ""
+	s.screensKnowledge = nil
 	s.finds = nil
 	s.drawings = nil
 	s.attribution = routing.Attribution{}
@@ -1258,6 +1269,7 @@ func (s *AgentSuite) joinText() {
 		LLMTarget:          "en-low-latency",
 		Knowledge:          reading,
 		KnowledgeNamespace: s.namespace,
+		ScreenKnowledge:    s.screensKnowledge,
 		Guardrail:          s.screening(),
 		Logger:             logger,
 
@@ -1451,6 +1463,7 @@ func (s *AgentSuite) joinWithVoice(streamingVoice bool, wrapVoice func(*stubTTS)
 		Memory:             remembering,
 		Knowledge:          reading,
 		KnowledgeNamespace: s.namespace,
+		ScreenKnowledge:    s.screensKnowledge,
 		Search:             finding,
 		SearchTarget:       searchTarget,
 		Guardrail:          s.screening(),
@@ -2814,6 +2827,81 @@ func (s *AgentSuite) TestANameBothSidesHaveSaidIsExpectedFromThenOn() {
 	s.NotContains(terms, "Mia", "a name only the agent said is not reinforced")
 	s.NotContains(terms, "Three", "a word that only opens a sentence is not a name")
 	s.NotContains(terms, "I", "nor is a contraction")
+}
+
+func (s *AgentSuite) TestFinishWaitsForAFinishedReplyToBeReported() {
+	// A session that ends closes the agent once Finish returns, and a reply reported after
+	// that is dropped, so the turn it answered would be recorded as cancelled.
+	s.join(true)
+	release := make(chan struct{})
+	s.ears.mu.Lock()
+	s.ears.holdRetune = release
+	s.ears.mu.Unlock()
+	s.T().Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	s.model.reply = []string{"Three at 6:15 for Moreau."}
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "a table for three at six fifteen, name Moreau")
+	s.eventually(func() bool { return len(s.ears.keyterms()) > 0 && !s.agent.Busy() },
+		"the reply was never finished")
+
+	ctx, cancel := context.WithTimeout(s.ctx, 50*time.Millisecond)
+	defer cancel()
+	s.Error(s.agent.Finish(ctx), "the reply has not been reported yet, so finishing waits")
+	s.Zero(countOf[Responded](s.reported()))
+
+	close(release)
+	s.NoError(s.agent.Finish(s.ctx))
+	s.Require().NoError(s.agent.Close())
+	s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 },
+		"the reply was dropped when the agent closed")
+}
+
+func (s *AgentSuite) TestFinishWaitsForAReplyWhoseReportIsHeldUpByASlowReader() {
+	// A reader that stopped reading keeps the Responded send waiting, and the reply still
+	// counts as being reported until it goes out.
+	s.join(true)
+	release := make(chan struct{})
+	s.ears.mu.Lock()
+	s.ears.holdRetune = release
+	s.ears.mu.Unlock()
+	s.model.reply = []string{"Three at 6:15 for Moreau."}
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "a table for three at six fifteen, name Moreau")
+	s.eventually(func() bool { return len(s.ears.keyterms()) > 0 && !s.agent.Busy() },
+		"the reply was never finished")
+
+	// The reader stops, and the queue in front of it fills up.
+	s.events.mu.Lock()
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			s.events.mu.Unlock()
+		}
+	}()
+	for s.agent.emitter.SendWithin(Left{At: time.Now()}, 50*time.Millisecond) {
+	}
+	close(release)
+
+	ctx, cancel := context.WithTimeout(s.ctx, 300*time.Millisecond)
+	defer cancel()
+	s.Error(s.agent.Finish(ctx), "the reply is not reported while the reader is behind, so finishing waits")
+
+	s.events.mu.Unlock()
+	unlocked = true
+	s.NoError(s.agent.Finish(s.ctx))
+	s.Require().NoError(s.agent.Close())
+	s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 },
+		"the reply was dropped when the agent closed")
 }
 
 func (s *AgentSuite) TestADirectionIsTakenOutOfWhatAVoiceCannotAct() {

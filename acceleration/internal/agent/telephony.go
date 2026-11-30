@@ -341,7 +341,7 @@ type pressArguments struct {
 // it instead of waiting for a caller who is no longer being handed anywhere.
 func (a *Agent) runTool(requested harness.ToolRequested) {
 	ctx, cancel := a.prepareTool(requested)
-	a.executeTool(ctx, cancel, requested)
+	a.executeTool(ctx, cancel, requested, nil)
 }
 
 // alreadyCalled opens the result a repeated call is given instead of being run again.
@@ -645,7 +645,10 @@ func (a *Agent) prepareTool(requested harness.ToolRequested) (context.Context, c
 	return ctx, cancel
 }
 
-func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requested harness.ToolRequested) {
+// executeTool runs one call and answers the model with its result. A refusal that is not nil
+// is the answer instead, and the tool does not run. Each call carries its own refusal, since
+// two calls in one reply can share an id.
+func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requested harness.ToolRequested, refusal error) {
 	defer func() {
 		cancel()
 		a.mu.Lock()
@@ -676,12 +679,16 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	// looked up as the tools are now.
 	tool := requested.Tool
 	if tool.Name == "" {
-		tool, _ = a.offeredTool(requested.Call.Name)
+		// A call for a tool that is not offered now is refused. It has no approval to ask without
+		// its tool, so it must not run.
+		var offered bool
+		if tool, offered = a.offeredTool(requested.Call.Name); !offered && refusal == nil {
+			refusal = notOffered(requested.Call.Name)
+		}
 	}
-	a.mu.Lock()
-	refusal := a.refusedCalls[requested.Call.ID]
-	delete(a.refusedCalls, requested.Call.ID)
-	a.mu.Unlock()
+	// A refused call gets a reply even when it is a press or a transfer. Those normally wait
+	// for the phone menu or the handover, and a refused one never reaches either.
+	follows := refusal != nil || a.followsTool(requested)
 	// ran is whether the tool was called: the router refuses some calls itself, before it.
 	// asked is whether it was answered with its approval question instead.
 	var ran, asked, confirmed bool
@@ -756,7 +763,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		hold = a.toolHolds[requested.Call.ID]
 	}
 	a.resolveToolLocked(requested.Call, parts, hold, ctx.Err() != nil)
-	if !left && !a.native() && ctx.Err() == nil && a.followsTool(requested) {
+	if !left && !a.native() && ctx.Err() == nil && follows {
 		a.toolReply = true
 	}
 	outcome := toolOutcome(ctx.Err() != nil, err != nil, !ran, hold != nil && hold.answered)
@@ -836,7 +843,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		// A tool result is not something the caller can hear. Whether it worked or not,
 		// somebody asked a question and is waiting on the answer, so the agent says it
 		// rather than sitting on it until they happen to speak again.
-		if a.followsTool(requested) {
+		if follows {
 			a.queueToolReply()
 		}
 		return
@@ -1020,15 +1027,10 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 	return result, false, err
 }
 
-// refuseCallLocked has the native call id answered with why it was not run (executeTool),
-// rather than run. A speech-to-speech model can ask for a tool it is not offered, which would
-// otherwise run with no approval to ask; the harness drops such a call in a cascade. The
-// caller holds a.mu.
-func (a *Agent) refuseCallLocked(id string, why error) {
-	if a.refusedCalls == nil {
-		a.refusedCalls = map[string]error{}
-	}
-	a.refusedCalls[id] = why
+// notOffered is the refusal of a call for a tool the model was not offered. It names only the
+// tool the model asked for, since a tool the session hides must not be described to it.
+func notOffered(name string) error {
+	return harness.Correctable(fmt.Errorf("%s is not one of your tools. Use only the tools you were given", name))
 }
 
 // refusedTransfer reports whether a transfer to this number must be refused. When it must,

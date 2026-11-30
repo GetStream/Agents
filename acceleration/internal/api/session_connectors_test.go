@@ -322,7 +322,7 @@ func (s *SessionConnectorsSuite) TestAFixedAliasCannotBeGivenAConnection() {
 	mine, _ := s.connection(s.client, connector)
 	config := s.config(s.binding("crm", connector, "fixed", app, echo))
 
-	status, failure := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": mine}))
+	status, failure := s.serverClient.actingFor(s.client).failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": mine}))
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `connector "crm" has the agent config's fixed connection, which a session cannot replace`)
@@ -337,12 +337,18 @@ func (s *SessionConnectorsSuite) TestAliceCannotOpenASessionThroughBobsConnectio
 	config := s.config(s.binding("crm", connector, "session", "", echo, true))
 	before := s.provider.Hits(fakeprovider.PathMCP)
 
-	status, failure := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": bobs}))
-	_, missing := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": "no-such-connection"}))
+	asAlice := s.serverClient.actingFor(s.client)
+	status, failure := asAlice.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": bobs}))
+	_, missing := asAlice.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": "no-such-connection"}))
+	deviceStatus, device := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": bobs}))
+	_, deviceMissing := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": "no-such-connection"}))
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `required connector "crm" cannot be used: connection_unavailable`)
 	s.Equal(missing, failure)
+	s.Equal(http.StatusBadRequest, deviceStatus)
+	s.Equal(deviceSetupRefusal, device)
+	s.Equal(deviceMissing, device)
 	s.Equal(before, s.provider.Hits(fakeprovider.PathMCP))
 }
 

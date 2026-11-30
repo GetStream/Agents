@@ -313,19 +313,66 @@ func (s *MoneySuite) TestAStreamThatStartedOnTheCustomersOwnKeyAndFailedOverToAP
 func (s *MoneySuite) TestTheRenewalAfterTheAudioSpentTheCreditIsRefused() {
 	leaseRenew = 2 * time.Second
 	money := policytest.Start(s.T(), "sttrouter_reserve")
-	owner := money.Owner(s.T(), 50_000)
+	// A credit that pays for forty seconds of audio.
+	owner := money.Owner(s.T(), 11_111)
 	provider := &lastWordsSTT{emitter: stt.NewEmitter(64)}
 	session := s.on(money, owner, paidModel, provider, nil, routing.ProviderConfig{})
 	opened := s.renewals.asked.Load()
 
-	// More than the credit pays for, before the first renewal.
-	for range 200 {
+	// More than the credit pays for, but less than the minute that would renew the lease early.
+	for range 50 {
 		s.Require().NoError(session.ProcessAudio(speech(1_000), stt.Participant{}))
 	}
 	s.Require().Equal(opened, s.renewals.asked.Load(), "the audio was taken before the first renewal")
 	s.Require().Eventually(func() bool { return session.lease.Err() != nil }, 10*time.Second, time.Millisecond)
 	s.Require().ErrorIs(session.lease.Err(), policy.ErrNoCredits)
 	s.Equal(opened+1, s.renewals.asked.Load(), "the first renewal counts the audio, not the one after")
+}
+
+func (s *MoneySuite) TestAStreamSentFasterThanRealTimeEndsNearWhatTheCreditPaysFor() {
+	// No renewal on the clock, so only the audio asks for them.
+	leaseRenew = time.Hour
+	money := policytest.Start(s.T(), "sttrouter_reserve")
+	// Three minutes of audio.
+	owner := money.Owner(s.T(), 50_000)
+	provider := &lastWordsSTT{emitter: stt.NewEmitter(64)}
+	session := listening(s.T(), money, owner, provider)
+
+	// A second of audio every 5 ms is 200 times real time, up to ten times what the credit pays for.
+	var refused error
+	for sent := 0; refused == nil && sent < 1_800; sent++ {
+		refused = session.ProcessAudio(speech(1_000), stt.Participant{})
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.Require().ErrorIs(refused, policy.ErrNoCredits)
+	// The bound is the credit, the minute of audio until the second refused renewal, and one more
+	// minute for the frames that arrive while a renewal is under way.
+	s.LessOrEqual(provider.frames(), 3*60+2*60, "seconds taken")
+	s.said(session)
+	s.EqualValues(provider.frames()*1_000, s.billed(money, owner), "every second it took is billed, once")
+}
+
+func (s *MoneySuite) TestAStreamOfTheLargestFramesEndsNearWhatTheCreditPaysFor() {
+	leaseRenew = time.Hour
+	money := policytest.Start(s.T(), "sttrouter_reserve")
+	// Three minutes of audio.
+	owner := money.Owner(s.T(), 50_000)
+	provider := &lastWordsSTT{emitter: stt.NewEmitter(64)}
+	session := listening(s.T(), money, owner, provider)
+
+	// The stream socket takes frames of up to 5 MiB, so one frame can hold almost three minutes of
+	// audio at two bytes a sample.
+	frame := stt.PcmData{Samples: make([]int16, (5<<20)/2), SampleRate: stt.SampleRate, Channels: 1}
+	var refused error
+	for sent := 0; refused == nil && sent < 20; sent++ {
+		refused = session.ProcessAudio(frame, stt.Participant{})
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.Require().ErrorIs(refused, policy.ErrNoCredits)
+	// The bound is the credit, the two minutes refused before the session ends, and the frame that
+	// was on its way while they were.
+	taken := float64(provider.frames()) * frame.DurationMs() / 1_000
+	s.LessOrEqual(taken, 3*60+2*60+frame.DurationMs()/1_000, "seconds taken")
 }
 
 func (s *MoneySuite) TestTurnsSettledBetweenRenewalsAreBilledAsTheyWere() {

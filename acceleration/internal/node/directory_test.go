@@ -337,8 +337,13 @@ func (s *DirectorySuite) lapsed() {
 	fields, err := s.client.Do(s.ctx, s.client.B().Hgetall().Key(key).Build()).AsStrMap()
 	s.Require().NoError(err)
 	for field, said := range fields {
-		_, customer, _ := strings.Cut(said, " ")
-		s.Require().NoError(s.client.Do(s.ctx, s.client.B().Hset().Key(key).FieldValue().FieldValue(field, "1 "+customer).Build()).Error())
+		until, customer, _ := strings.Cut(said, " ")
+		// A released hold keeps its minus sign, so it lapses as a released hold and not as a live one.
+		lapses := "1 "
+		if strings.HasPrefix(until, "-") {
+			lapses = "-1 "
+		}
+		s.Require().NoError(s.client.Do(s.ctx, s.client.B().Hset().Key(key).FieldValue().FieldValue(field, lapses+customer).Build()).Error())
 	}
 }
 
@@ -566,13 +571,157 @@ func (s *DirectorySuite) TestARenewalThatCannotReachRedisKeepsTheHold() {
 func (s *DirectorySuite) TestAHoldDropsWhatLapsed() {
 	s.callOf(s.directoryAt("node-a:1"), "acme")
 	s.callOf(s.directoryAt("node-b:1"), "acme")
+	s.callOf(s.directoryAt("node-d:1"), "acme")()
 	s.lapsed()
 
 	s.callOf(s.directoryAt("node-c:1"), "globex")
 
 	fields, err := s.client.Do(s.ctx, s.client.B().Hkeys().Key(s.prefix+":call:7:order-42").Build()).AsStrSlice()
 	s.Require().NoError(err)
-	s.Equal([]string{"node-c:1#1"}, fields)
+	s.Require().Len(fields, 1)
+	s.True(strings.HasPrefix(fields[0], "node-c:1#"), fields[0])
+}
+
+// A renewal that read a hold just before its session let go of the call does not say it again, so
+// another customer's session on the call is not refused for the 30 seconds the hold would last.
+func (s *DirectorySuite) TestAHoldReleasedDuringARenewalStaysReleased() {
+	hook := &beforeRenewal{roundTrips: &roundTrips{}}
+	var logged bytes.Buffer
+	directory, err := NewDirectory(DirectoryOptions{
+		Redis: rueidishook.WithHook(s.client, hook), Address: "node-a:1", Prefix: s.prefix,
+		Logger: slog.New(slog.NewTextHandler(&logged, nil)),
+	})
+	s.Require().NoError(err)
+	directory.Close()
+	release, err := directory.HoldCall(s.ctx, "acme", 7, "order-42", nil)
+	s.Require().NoError(err)
+	step := func() { release(s.ctx) }
+	hook.step.Store(&step)
+
+	directory.renewAll(s.ctx)
+
+	s.Require().Nil(hook.step.Load(), "the release ran after the renewal read the hold")
+	s.Empty(s.holder(7, "order-42"))
+	s.NotContains(logged.String(), "another customer's", "a released hold is not taken for one another customer refused")
+	_, err = s.directoryAt("node-b:1").HoldCall(s.ctx, "globex", 7, "order-42", nil)
+	s.NoError(err)
+}
+
+// A hold that timed out on its way to Redis, and runs there only after its session let go of the
+// call, does not hold the call again.
+func (s *DirectorySuite) TestAHoldThatRunsAfterItsReleaseStaysReleased() {
+	hook := &lateHold{roundTrips: &roundTrips{}, released: make(chan struct{}), landed: make(chan struct{})}
+	directory, err := NewDirectory(DirectoryOptions{Redis: rueidishook.WithHook(s.client, hook), Address: "node-a:1", Prefix: s.prefix})
+	s.Require().NoError(err)
+	directory.Close()
+	release, err := directory.HoldCall(s.ctx, "acme", 7, "order-42", nil)
+	s.Require().ErrorIs(err, context.DeadlineExceeded)
+
+	release(s.ctx)
+	close(hook.released)
+	select {
+	case <-hook.landed:
+	case <-time.After(5 * time.Second):
+		s.FailNow("the late hold never reached Redis")
+	}
+
+	s.Empty(s.holder(7, "order-42"))
+	ttl, err := s.client.Do(s.ctx, s.client.B().Pttl().Key(s.prefix+":call:7:order-42").Build()).AsInt64()
+	s.Require().NoError(err)
+	s.InDelta(30000, ttl, 5000, "what the release leaves behind lapses with the hold")
+}
+
+// A released hold stays marked for as long as the hold would have lasted, and every script keeps
+// the mark until then.
+func (s *DirectorySuite) TestAReleasedHoldStaysMarkedUntilItWouldHaveLapsed() {
+	s.callOf(s.directoryAt("node-a:1"), "acme")()
+	key := s.prefix + ":call:7:order-42"
+	fields, err := s.client.Do(s.ctx, s.client.B().Hgetall().Key(key).Build()).AsStrMap()
+	s.Require().NoError(err)
+	s.Require().Len(fields, 1)
+	for field, said := range fields {
+		until, customer, _ := strings.Cut(said, " ")
+		at, err := strconv.ParseInt(until, 10, 64)
+		s.Require().NoError(err)
+		s.InDelta(-time.Now().Add(30*time.Second).UnixMilli(), at, 2000)
+		s.Equal("acme", customer)
+		// A mark 25 seconds old still refuses a late hold.
+		soon := strconv.FormatInt(-time.Now().Add(5*time.Second).UnixMilli(), 10)
+		s.Require().NoError(s.client.Do(s.ctx, s.client.B().Hset().Key(key).FieldValue().FieldValue(field, soon+" acme").Build()).Error())
+		s.Empty(s.holder(7, "order-42"))
+		held, err := s.client.Do(s.ctx, s.client.B().Eval().Script(holdCallScript).Numkeys(1).Key(key).Arg(field, "acme", "30000").Build()).AsInt64()
+		s.Require().NoError(err)
+		s.Equal(int64(-1), held)
+		s.Empty(s.holder(7, "order-42"))
+	}
+}
+
+// A late renewal of a released hold is told it was released, also after another customer took the
+// call, so it is not logged as a refusal by another customer.
+func (s *DirectorySuite) TestALateRenewalOfAReleasedHoldIsToldItWasReleasedWhenAnotherCustomerHasTheCall() {
+	a := s.directoryAt("node-a:1")
+	release, err := a.HoldCall(s.ctx, "acme", 7, "order-42", nil)
+	s.Require().NoError(err)
+	var call heldCall
+	for c := range a.onCalls {
+		call = c
+	}
+	release(s.ctx)
+	s.callOf(s.directoryAt("node-b:1"), "globex")
+
+	held, err := s.client.Do(s.ctx, a.holdCall(call)).AsInt64()
+	s.Require().NoError(err)
+	s.Equal(int64(-1), held)
+	s.Equal("globex", s.holder(7, "order-42"))
+}
+
+// Releasing one session's hold leaves another session's hold on the same call renewing as it did
+// before: for 30 seconds from the renewal, under its customer. The values are those of the base.
+func (s *DirectorySuite) TestAHoldBesideAReleasedOneRenewsAsBefore() {
+	directory := s.directoryAt("node-a:1")
+	s.callOf(directory, "acme")
+	s.callOf(directory, "acme")()
+	key := s.prefix + ":call:7:order-42"
+	fields, err := s.client.Do(s.ctx, s.client.B().Hgetall().Key(key).Build()).AsStrMap()
+	s.Require().NoError(err)
+	soon := strconv.FormatInt(time.Now().Add(5*time.Second).UnixMilli(), 10)
+	for field, said := range fields {
+		if !strings.HasPrefix(said, "-") {
+			s.Require().NoError(s.client.Do(s.ctx, s.client.B().Hset().Key(key).FieldValue().FieldValue(field, soon+" acme").Build()).Error())
+		}
+	}
+	s.Require().NoError(s.client.Do(s.ctx, s.client.B().Pexpire().Key(key).Milliseconds(5000).Build()).Error())
+
+	directory.renewAll(s.ctx)
+
+	fields, err = s.client.Do(s.ctx, s.client.B().Hgetall().Key(key).Build()).AsStrMap()
+	s.Require().NoError(err)
+	var live []string
+	for _, said := range fields {
+		if !strings.HasPrefix(said, "-") {
+			live = append(live, said)
+		}
+	}
+	s.Require().Len(live, 1)
+	until, customer, _ := strings.Cut(live[0], " ")
+	at, err := strconv.ParseInt(until, 10, 64)
+	s.Require().NoError(err)
+	s.InDelta(time.Now().Add(30*time.Second).UnixMilli(), at, 2000)
+	s.Equal("acme", customer)
+	ttl, err := s.client.Do(s.ctx, s.client.B().Pttl().Key(key).Build()).AsInt64()
+	s.Require().NoError(err)
+	s.InDelta(30000, ttl, 2000)
+	s.Equal("acme", s.holder(7, "order-42"))
+}
+
+// A node that restarts at the same address can hold a call its last run released, since the new
+// hold does not reuse the released one's name.
+func (s *DirectorySuite) TestANodeThatRestartedHoldsACallItsLastRunReleased() {
+	s.callOf(s.directoryAt("node-a:1"), "acme")()
+
+	s.callOf(s.directoryAt("node-a:1"), "acme")
+
+	s.Equal("acme", s.holder(7, "order-42"))
 }
 
 // A Redis that takes most of the time there is to answer is waited for.
@@ -1086,6 +1235,37 @@ func (r *roundTrips) DoStream(client rueidis.Client, ctx context.Context, cmd ru
 func (r *roundTrips) DoMultiStream(client rueidis.Client, ctx context.Context, multi ...rueidis.Completed) rueidis.MultiRedisResultStream {
 	r.sent.Add(1)
 	return client.DoMultiStream(ctx, multi...)
+}
+
+// beforeRenewal runs a step of the test once, just before the next renewal is sent to Redis.
+type beforeRenewal struct {
+	*roundTrips
+	step atomic.Pointer[func()]
+}
+
+func (b *beforeRenewal) DoMulti(client rueidis.Client, ctx context.Context, multi ...rueidis.Completed) []rueidis.RedisResult {
+	if step := b.step.Swap(nil); step != nil {
+		(*step)()
+	}
+	return client.DoMulti(ctx, multi...)
+}
+
+// lateHold keeps the first hold of a call from Redis until released is closed, then sends it as one
+// already on the wire would run, whatever its caller's context says, and closes landed.
+type lateHold struct {
+	*roundTrips
+	held             atomic.Bool
+	released, landed chan struct{}
+}
+
+func (l *lateHold) Do(client rueidis.Client, ctx context.Context, cmd rueidis.Completed) rueidis.RedisResult {
+	args := cmd.Commands()
+	if len(args) < 2 || args[0] != "EVAL" || args[1] != holdCallScript || !l.held.CompareAndSwap(false, true) {
+		return client.Do(ctx, cmd)
+	}
+	<-l.released
+	defer close(l.landed)
+	return client.Do(context.WithoutCancel(ctx), cmd)
 }
 
 // sentCommands keeps every command sent to Redis, in order.

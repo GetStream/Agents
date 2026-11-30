@@ -278,6 +278,9 @@ type Options struct {
 	// KnowledgeLimit caps how many passages one lookup returns. Zero leaves the store's
 	// own default.
 	KnowledgeLimit int
+	// ScreenKnowledge judges each passage a lookup found before the model reads it. A passage
+	// it refuses is left out of the lookup's answer. Nil screens nothing.
+	ScreenKnowledge func(ctx context.Context, owner routing.Owner, passage string) error
 	// Search is what the agent may find out that neither it nor the handbook knows,
 	// because it depends on today. Without it, or without a target, the search tool is not
 	// offered, for the same reason the lookup is not: an agent that promises to check and
@@ -557,6 +560,10 @@ type Agent struct {
 	gaveWay string
 	// generating is true while the voice model is still writing the current reply.
 	generating bool
+	// reporting is true from the moment the model finishes a reply until the agent has told
+	// the session about it with a Responded event. Finish waits for it. A session that closes
+	// the agent in that gap never gets the reply, so it records the answered turn as cancelled.
+	reporting bool
 	// composing is true from asking for a line the agent chose to say (compose) until it
 	// is said or dropped.
 	composing bool
@@ -639,10 +646,9 @@ type Agent struct {
 	// nativeResponses are the native model's replies open as receiveSTS saw them, each true
 	// unless it opened while the tools were changing, when it may have been offered either
 	// set. toolsChanging is that change, from the turn boundary it waited for (quiesce) to its
-	// end (SetTools), and refusedCalls are the native calls refused for it, with why.
+	// end (SetTools).
 	nativeResponses map[string]bool
 	toolsChanging   bool
-	refusedCalls    map[string]error
 	// goodbye is the reply a native model owes after being told end_call ran.
 	goodbye *goodbye
 	// nativeRetries counts replacements across the call; swapping protects it.
@@ -865,10 +871,15 @@ func New(options Options) (*Agent, error) {
 	// A knowledge store without a namespace reads nothing, so the agent is treated as
 	// having none rather than being offered a search that would always fail.
 	if options.Knowledge != nil && options.KnowledgeNamespace != "" {
+		var screen func(context.Context, string) error
+		if options.ScreenKnowledge != nil {
+			screen = func(ctx context.Context, passage string) error { return options.ScreenKnowledge(ctx, owner, passage) }
+		}
 		agent.knowledge = newKnowledgeReader(
 			options.Knowledge.For(owner),
 			options.KnowledgeNamespace,
 			options.KnowledgeLimit,
+			screen,
 		)
 	}
 
@@ -1584,7 +1595,7 @@ func (a *Agent) Finish(ctx context.Context) error {
 	defer ticker.Stop()
 
 	for {
-		if !a.Busy() && !a.speechPending() {
+		if !a.Busy() && !a.speechPending() && !a.reportingReply() {
 			return nil
 		}
 
@@ -1594,6 +1605,13 @@ func (a *Agent) Finish(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
+}
+
+// reportingReply reports whether a reply the model finished has not been sent as Responded yet.
+func (a *Agent) reportingReply() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.reporting
 }
 
 // Close leaves the call and releases every session. It is safe to call more than once.
@@ -3894,21 +3912,25 @@ func (a *Agent) finish(response llm.Response) {
 	}
 	a.resetTurn()
 
-	// The reply's calls are checked against the tools it was offered, taken while it is still
-	// generating, when no change of tools can be under way (SetTools waits for a quiet turn),
-	// and counted pending under the lock that ends it, so a change waits for them to settle.
+	// A call for a tool the reply was not offered gets an error as its result. A call nobody
+	// answers keeps the follow-up request from going out, so the turn would never end.
+	//
+	// The offered tools are read while the reply is still generating, since SetTools waits for
+	// a quiet turn. The calls are counted pending under the lock that ends the reply, so a tool
+	// change waits for them.
 	offered := a.availableTools()
-	pending := 0
+	var unknown []llm.ToolCall
 	for _, call := range calls {
-		if _, known := offered.Lookup(call.Name); known {
-			pending++
+		if _, known := offered.Lookup(call.Name); !known {
+			unknown = append(unknown, call)
 		}
 	}
 	a.mu.Lock()
 	a.generating = false
+	a.reporting = true
 	currentHarness := a.harness
 	if currentHarness != nil {
-		a.pendingTools += pending
+		a.pendingTools += len(calls)
 	}
 	// What the reply was sent after the conversation, the notes it delivered and anything it
 	// was told, is what the model read before writing it, so it joins the conversation ahead
@@ -3975,10 +3997,16 @@ func (a *Agent) finish(response llm.Response) {
 		Text:               said,
 		TimeToFirstTokenMs: response.TimeToFirstTokenMs,
 	})
+	a.mu.Lock()
+	a.reporting = false
+	a.mu.Unlock()
 	// Tools are handed over rather than run here, because this is the goroutine that
 	// speaks and a transfer is several seconds of network the caller would hear as silence.
 	if currentHarness != nil && len(calls) > 0 {
 		currentHarness.Requested(response.ID, calls, offered)
+		for _, call := range unknown {
+			a.startTool(harness.ToolRequested{TurnID: response.ID, Call: call}, notOffered(call.Name))
+		}
 	}
 	if hold {
 		a.mu.Lock()
@@ -4296,18 +4324,7 @@ func (a *Agent) consumeHarness(current *harness.Harness, drained chan struct{}) 
 		case harness.ToolRequested:
 			// Flow decisions arrive on this same event stream. A tool waiting for
 			// an external result must not prevent the caller from interrupting it.
-			a.mu.Lock()
-			if a.closed {
-				a.mu.Unlock()
-				continue
-			}
-			a.running.Add(1)
-			a.mu.Unlock()
-			ctx, cancel := a.prepareTool(typed)
-			goroutine.Go(a.ctx, func() {
-				defer a.running.Done()
-				a.executeTool(ctx, cancel, typed)
-			})
+			a.startTool(typed, nil)
 
 		case harness.ToolDropped:
 			a.dropTool(typed.Name)
@@ -4495,6 +4512,23 @@ func (a *Agent) followUp() {
 	if err := a.follow(); err != nil {
 		a.fail(err, "llm")
 	}
+}
+
+// startTool runs a call on a goroutine of its own, unless the agent has closed. A refusal that
+// is not nil answers the call instead of running it (executeTool).
+func (a *Agent) startTool(requested harness.ToolRequested, refusal error) {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	a.running.Add(1)
+	a.mu.Unlock()
+	ctx, cancel := a.prepareTool(requested)
+	goroutine.Go(a.ctx, func() {
+		defer a.running.Done()
+		a.executeTool(ctx, cancel, requested, refusal)
+	})
 }
 
 // Busy reports whether the agent still has something to finish: a reply it is writing,

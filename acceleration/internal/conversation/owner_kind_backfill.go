@@ -40,7 +40,8 @@ const (
 	// maxLimitWait is the longest BackfillOwnerKinds waits on one answer of Stream's, so a reset
 	// time far ahead holds it no longer than two of Stream's one-minute rate-limit windows.
 	maxLimitWait = 2 * time.Minute
-	// maxLimitWaits is how many times it waits out a rate limit on one call before it stops.
+	// maxLimitWaits is how many times it waits out a rate limit on one channel before it stops. The
+	// read before a write and the write itself share this budget: a refusal of either counts.
 	maxLimitWaits = 5
 	// defaultLimitWait is how long it waits when Stream refuses with a rate limit and says
 	// neither Retry-After nor when the limit resets: five tries in a row would all be refused.
@@ -229,30 +230,18 @@ func (s *Service) backfillOwnerKind(ctx context.Context, held *store.Store, run 
 	if err != nil {
 		return OwnerKindFailed, "", failedOn(failedStream, err)
 	}
-	one, none := 1, 0
-	var found *getstream.StreamResponse[getstream.QueryChannelsResponse]
+	var owner string
+	var outcome OwnerKindBackfill
 	err = s.waitOutLimit(ctx, run, func() error {
 		var err error
-		found, err = client.Chat().QueryChannels(ctx, &getstream.QueryChannelsRequest{
-			FilterConditions: map[string]any{"cid": cid}, Limit: &one, MessageLimit: &none,
-		})
+		owner, outcome, err = unrecordedOwner(ctx, client, customer, cid)
 		return err
 	})
 	if err != nil {
 		return OwnerKindFailed, "", failedOn(failedStream, err)
 	}
-	if len(found.Data.Channels) == 0 || found.Data.Channels[0].Channel == nil {
-		return OwnerKindNoOwner, "", nil
-	}
-	custom := found.Data.Channels[0].Channel.Custom
-	owner, _ := custom["support_owner_id"].(string)
-	// A row may name a conversation in an app another customer shares, as an import may bring
-	// one: the channel says whose it is, as ownedBy reads it.
-	if custom[CustomerField] != customer || owner == "" {
-		return OwnerKindNoOwner, "", nil
-	}
-	if _, recorded := custom[ownerKindField]; recorded {
-		return OwnerKindRecorded, "", nil
+	if outcome != "" {
+		return outcome, "", nil
 	}
 	kinds, err := held.Sessions.CallerKinds(ctx, customer, cid, owner)
 	if err != nil {
@@ -296,8 +285,24 @@ func (s *Service) backfillOwnerKind(ctx context.Context, held *store.Store, run 
 		}
 	}
 	if run.Write {
+		// The kind was decided from what the channel said at the start, and the wait for a rate limit
+		// can last minutes. Stream's partial update has no condition on what the channel holds, so the
+		// channel is read again before every attempt to write, and a stamp or an owner that came in
+		// the meantime is kept.
+		var changed OwnerKindBackfill
 		err := s.waitOutLimit(ctx, run, func() error {
-			_, err := client.Chat().UpdateChannelPartial(ctx, channelType, id, &getstream.UpdateChannelPartialRequest{
+			now, outcome, err := unrecordedOwner(ctx, client, customer, cid)
+			switch {
+			case err != nil:
+				return err
+			case outcome != "":
+				changed = outcome
+				return nil
+			case now != owner:
+				changed = OwnerKindLeftAlone
+				return nil
+			}
+			_, err = client.Chat().UpdateChannelPartial(ctx, channelType, id, &getstream.UpdateChannelPartialRequest{
 				Set: map[string]any{ownerKindField: kind}, Unset: []string{},
 			})
 			return err
@@ -305,8 +310,39 @@ func (s *Service) backfillOwnerKind(ctx context.Context, held *store.Store, run 
 		if err != nil {
 			return OwnerKindFailed, kind, failedOn(failedStream, err)
 		}
+		if changed != "" {
+			return changed, "", nil
+		}
 	}
 	return OwnerKindStamped, kind, nil
+}
+
+// unrecordedOwner returns the owner of channel cid when the channel belongs to customer, has an
+// owner and has no kind recorded yet. Otherwise it returns an outcome that says why there is
+// nothing to write: OwnerKindNoOwner (no channel, no owner, or another customer's channel) or
+// OwnerKindRecorded (a kind is already there).
+func unrecordedOwner(ctx context.Context, client *getstream.Stream, customer, cid string) (string, OwnerKindBackfill, error) {
+	one, none := 1, 0
+	found, err := client.Chat().QueryChannels(ctx, &getstream.QueryChannelsRequest{
+		FilterConditions: map[string]any{"cid": cid}, Limit: &one, MessageLimit: &none,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	if len(found.Data.Channels) == 0 || found.Data.Channels[0].Channel == nil {
+		return "", OwnerKindNoOwner, nil
+	}
+	custom := found.Data.Channels[0].Channel.Custom
+	owner, _ := custom["support_owner_id"].(string)
+	// Two customers can share an app, and an imported row can name the other one's conversation,
+	// so the channel's own customer field decides whose it is.
+	if custom[CustomerField] != customer || owner == "" {
+		return "", OwnerKindNoOwner, nil
+	}
+	if _, recorded := custom[ownerKindField]; recorded {
+		return "", OwnerKindRecorded, nil
+	}
+	return owner, "", nil
 }
 
 // waitOutLimit runs call, and again after the wait Stream asked for while it answers with a rate

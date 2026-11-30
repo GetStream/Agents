@@ -202,8 +202,9 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			// pending, so no change starts until it settles.
 			certain, known := a.nativeResponses[typed.ResponseID]
 			unsure := a.toolsChanging || (known && !certain)
+			var refusal error
 			if unsure {
-				a.refuseCallLocked(call.ID, harness.Correctable(fmt.Errorf("agent: the model's tools were changing as it called %s; call it again", call.Name)))
+				refusal = harness.Correctable(fmt.Errorf("agent: the model's tools were changing as it called %s; call it again", call.Name))
 			}
 			a.mu.Unlock()
 			requested := harness.ToolRequested{
@@ -214,14 +215,12 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			if tool, offered := a.offeredTool(call.Name); offered && !unsure {
 				requested.Tool = tool
 			} else if !unsure {
-				a.mu.Lock()
-				a.refuseCallLocked(call.ID, harness.Correctable(fmt.Errorf("agent: %s is not one of the model's tools", call.Name)))
-				a.mu.Unlock()
+				refusal = notOffered(call.Name)
 			}
 			ctx, cancel := a.prepareTool(requested)
 			goroutine.Go(a.ctx, func() {
 				defer a.running.Done()
-				a.executeTool(ctx, cancel, requested)
+				a.executeTool(ctx, cancel, requested, refusal)
 			})
 			continue
 		case sts.ToolCancel:
@@ -722,6 +721,7 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 		a.speakingTurn = ""
 	}
 	a.generating = false
+	a.reporting = true
 	a.saying = ""
 	a.repliedLocked(complete.ResponseID, complete.Interrupted, complete.AudioDurationMs > 0)
 	// A goodbye cut short is either the caller talking, which SpeechStarted cancels, or a
@@ -772,6 +772,9 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 			TimeToFirstByteMs: complete.TimeToFirstByteMs,
 		})
 	}
+	a.mu.Lock()
+	a.reporting = false
+	a.mu.Unlock()
 	a.followUp()
 }
 

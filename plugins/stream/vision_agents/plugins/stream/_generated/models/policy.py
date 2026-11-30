@@ -41,10 +41,13 @@ class Policy:
                 only routed to a model whose declared handling meets both, and is refused rather than sent somewhere that does
                 not. It says nothing of where the work is done, which is an agent's own region (agent.yaml's region) or what a
                 direct call's own data_policy.region asks, so region is refused here, as is any other field it does not have.
-            prompt_injection (bool | Unset): Screen what every LLM response is asked for prompt injection. The newest input
-                - the user's turn and any tool results - goes to a decision model beside the model call, so it adds nothing to
-                time to first token. The end of the response is held until the verdict, and a response whose input reads as an
-                injection fails with prompt_injection before its tool calls can be acted on.
+            prompt_injection (bool | Unset): Check what each LLM response is about to read for prompt injection: the user's
+                turn and any tool results. The check runs while the model answers, so it adds nothing to time to first token. If
+                the input reads as an injection, the response fails with prompt_injection before its tool calls can be acted on.
+                The check can't read images, so a response whose newest input has an image fails with prompt_injection too. That
+                includes photos, camera and video frames, and screenshots a tool returns, so leave this off for an agent that
+                has to see. A passage a knowledge lookup finds is checked before the model reads it, and a passage that reads as
+                an injection is left out of the lookup's answer.
             quota (Quota | Unset): What one end user may spend in a UTC day. Each number is the first set of the user's own
                 (/v1/policies/users/{user_id}), the app's, the organization's and the router's default. A quota set here counts
                 everything recorded with the user: what their devices ask for and what the app's backend asks for in their name.

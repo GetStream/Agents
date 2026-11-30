@@ -102,6 +102,15 @@ func (s *SessionSuite) TestARuntimeErrorRowForATurnTheScreenCouldNotCheckDoesNot
 	}
 }
 
+func (s *SessionSuite) TestARuntimeErrorRowForAnImageTheScreenCannotReadSaysSo() {
+	sess, queue := s.logged()
+
+	sess.Report(fmt.Errorf("%w: %w", policy.ErrPromptInjection, policy.ErrScreenImages), "llm")
+
+	row := <-queue
+	s.Equal(policy.ErrScreenImages.Error(), row.Details["error_message"])
+}
+
 // statusRefusal is a refusal with the HTTP status it is answered with, as the API's are.
 type statusRefusal struct{ message string }
 

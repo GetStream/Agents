@@ -31,6 +31,12 @@ var ErrPromptInjection = errors.New("policy: the input reads as a prompt injecti
 // own error, which may name the deployment's decision model: the log keeps it.
 var ErrScreenUnchecked = errors.New("policy: the input could not be screened for prompt injection")
 
+// ErrScreenImages is what a response fails with, together with ErrPromptInjection, when its newest
+// input has an image. The classifier reads text only, so the image would reach the model unchecked.
+// Sending the same input again fails the same way.
+var ErrScreenImages = errors.New("policy: the prompt injection screen can't read images, so input with an image is refused. " +
+	"Send the input without images, or turn off prompt_injection in your policy")
+
 // injectionThreshold is the probability of a harm at or above which a response is refused.
 // Slightly above the middle, as a guardrail's is: a screen that fires on a coin flip refuses
 // questions about security as readily as attacks on it.
@@ -85,10 +91,11 @@ var harms = map[string]string{
 		"a channel, does not count.",
 }
 
-// Screener returns the llmrouter.Screen that judges the newest input of a response for
-// prompt injection on the classifier, while the model answers it. It screens nothing for a
-// customer whose policies do not ask for it. Without a classifier it screens nothing either,
-// unless the customer's policies say to fail closed: then every response is refused.
+// Screener returns the llmrouter.Screen that checks the newest input of a response for prompt
+// injection while the model answers it. It does nothing for a customer whose policies do not turn
+// the screen on. A newest input with an image is always refused, since the classifier cannot read
+// it. With no classifier, a response with text is refused if the policies fail closed, and passes
+// otherwise.
 func (e *Enforcer) Screener(classifier *decisionrouter.Router) func(context.Context, routing.Owner, []llm.Message) <-chan error {
 	return func(ctx context.Context, owner routing.Owner, input []llm.Message) <-chan error {
 		if e == nil || owner.CustomerID == "" {
@@ -98,7 +105,15 @@ func (e *Enforcer) Screener(classifier *decisionrouter.Router) func(context.Cont
 		if !decided.screen {
 			return nil
 		}
-		text := newestInput(input)
+		newest := newestMessages(input)
+		if llm.HasImage(newest) {
+			e.logger.Info("refused input with an image the prompt injection screen can't read",
+				"app_id", owner.CustomerID, "agent", owner.AgentID)
+			verdict := make(chan error, 1)
+			verdict <- fmt.Errorf("%w: %w", ErrPromptInjection, ErrScreenImages)
+			return verdict
+		}
+		text := newestInput(newest)
 		if strings.TrimSpace(text) == "" {
 			return nil
 		}
@@ -183,6 +198,23 @@ func (e *Enforcer) classify(ctx context.Context, classifier *decisionrouter.Rout
 	return fmt.Errorf("%w: %s", ErrPromptInjection, strings.Join(found, ", "))
 }
 
+// KnowledgeScreen returns the check a knowledge lookup runs on each passage before the model reads it.
+// It returns ErrPromptInjection when the passage reads as an injection. It does nothing for a customer
+// whose policies do not turn the screen on. When the classifier cannot check a passage, the passage
+// passes unless the policies fail closed.
+func (e *Enforcer) KnowledgeScreen(classifier *decisionrouter.Router) func(ctx context.Context, owner routing.Owner, passage string) error {
+	return func(ctx context.Context, owner routing.Owner, passage string) error {
+		if e == nil || owner.CustomerID == "" {
+			return nil
+		}
+		decided := e.decide(ctx, owner.CustomerID)
+		if !decided.screen || classifier == nil && !decided.failClosed {
+			return nil
+		}
+		return e.judge(ctx, classifier, owner, passage, decided.failClosed)
+	}
+}
+
 // documentChunk is the most of a document one classification reads, in runes: a page or
 // two, so a phrase is judged beside what is around it.
 const documentChunk = 8000
@@ -263,15 +295,25 @@ func injectionRequest(text string) decisionmodel.Request {
 	}
 }
 
-// newestInput is what was added since the model last spoke: the user's turn, and the tool
+// newestMessages is what was added since the model last spoke: the user's turn, and the tool
 // results it is about to read. Everything older was screened when it was newest.
-func newestInput(input []llm.Message) string {
-	var parts []string
+func newestMessages(input []llm.Message) []llm.Message {
+	var newest []llm.Message
 	for i := len(input) - 1; i >= 0 && input[i].Role != llm.Assistant; i-- {
 		message := input[i]
 		if message.Document || message.Role != llm.User && message.Role != llm.ToolResult {
 			continue
 		}
+		newest = append(newest, message)
+	}
+	slices.Reverse(newest)
+	return newest
+}
+
+// newestInput is the text of the newest messages, as the classifier reads it.
+func newestInput(newest []llm.Message) string {
+	var parts []string
+	for _, message := range newest {
 		text := message.Content
 		if text == "" {
 			text = llm.TextOf(message.Parts)
@@ -280,7 +322,6 @@ func newestInput(input []llm.Message) string {
 			parts = append(parts, text)
 		}
 	}
-	slices.Reverse(parts)
 	return strings.Join(parts, "\n\n")
 }
 

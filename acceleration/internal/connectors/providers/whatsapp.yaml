@@ -127,6 +127,11 @@ channel:
     # formats" section of https://developers.facebook.com/docs/whatsapp/cloud-api/reference/messages
     # says that without it the business number's country calling code is prepended, which can
     # misdeliver the message. The webhook's "from" is digits only, so the "+" is added here.
+    # The body has no preview_url on purpose. [text], opened November 29, 2026: preview_url is
+    # «Optional. Set to `true` to have the WhatsApp client attempt to render a link preview»,
+    # and «The WhatsApp client renders a clickable link instead if you omit `preview_url`», so
+    # a link in a reply is not fetched for a preview (AI-4360).
+    #   [text] https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/text-messages.md
     body:
       messaging_product: whatsapp
       recipient_type: individual

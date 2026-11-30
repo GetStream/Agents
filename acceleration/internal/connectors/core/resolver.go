@@ -24,6 +24,21 @@ func KeyFault(err error) error {
 	return err
 }
 
+// ResolveError is an error the Resolver returned for the credential of a request a transport
+// sends, with the same text and cause. The request's error wraps it, so a caller can tell a
+// failure to get the credential from the provider's answer.
+type ResolveError struct {
+	Err error
+}
+
+func (e *ResolveError) Error() string {
+	return e.Err.Error()
+}
+
+func (e *ResolveError) Unwrap() error {
+	return e.Err
+}
+
 // ConnectionRef names one connection within one tenant. It is all a caller passes to get a
 // credential, so no caller can choose the scheme, the stored credentials or the store.
 type ConnectionRef struct {

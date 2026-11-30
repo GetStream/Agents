@@ -826,7 +826,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	// The dispatcher goes in front, so the names it opened are its own whatever else the
 	// session offers.
 	if connectors != nil {
-		if err := connectorCollision(connectorTools, tools); err != nil {
+		if err := connectorCollision(connectorTools, tools, spec.Tools); err != nil {
 			return nil, err
 		}
 		tools = append(tools, connectorTools...)
@@ -976,6 +976,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			Memory:             remembering,
 			Knowledge:          m.options.Knowledge,
 			KnowledgeNamespace: spec.KnowledgeNamespace,
+			ScreenKnowledge:    m.options.Policies.KnowledgeScreen(m.options.Classifier),
 			Search:             m.options.Search,
 			SearchTarget:       spec.SearchTarget,
 			Draws:              m.drawer(spec, conv),

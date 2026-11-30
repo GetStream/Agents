@@ -52,7 +52,7 @@ const maxWorkbookText = 2 * maxUnzipped
 // that grows with the square of its length for each cell it is on.
 const maxFormatCode = 255
 
-// maxXMLDepth is the deepest an element of a workbook part may be nested. encoding/xml keeps every
+// maxXMLDepth is the deepest an element of a workbook, Word or OpenDocument part may be nested. encoding/xml keeps every
 // element that is still open, so a part nested deep enough holds far more memory than it is long.
 // 256 is libxml2's default limit (xmlParserMaxDepth), set for the same reason.
 const maxXMLDepth = 256
@@ -367,7 +367,7 @@ func (c *cellCount) part(file *zip.File, counts *tally, read func(*xml.Decoder) 
 		return err
 	}
 	defer r.Close()
-	tokens := &limitedTokens{guard: newTagGuard(r), counts: counts, tick: c.tick}
+	tokens := &limitedTokens{guard: newTagGuard(r), counts: counts, tick: c.tick, nesting: nesting{what: "workbook", writer: "a spreadsheet program"}}
 	tokens.raw = xml.NewDecoder(tokens.guard)
 	tokens.raw.CharsetReader = func(label string, input io.Reader) (io.Reader, error) {
 		// The decoder reads the decoded text from here on, so a new guard reads that text: a byte in
@@ -386,8 +386,9 @@ func (c *cellCount) part(file *zip.File, counts *tally, read func(*xml.Decoder) 
 	return tokens.err
 }
 
-// overLimit is a workbook past one of the limits the count checks: its size, elements, nesting,
-// runs, or the length or attributes of a tag.
+// overLimit is a document past one of the limits the count checks: its size, elements, nesting,
+// runs, or the length or attributes of a tag. Workbooks reach all of them, Word and OpenDocument
+// files only the nesting.
 type overLimit struct{ error }
 
 // limitedTokens hands a part's tokens to the decoder and stops after the first element that passes
@@ -407,7 +408,7 @@ type limitedTokens struct {
 	tick func() error
 	// counts is the count this part adds to.
 	counts *tally
-	depth  int
+	nesting
 	// rows is, for each open element, whether it is a row.
 	rows []bool
 	// inCells is the depth of the outermost element holding cells being read (a sheet's cells, the
@@ -439,7 +440,7 @@ func (l *limitedTokens) Token() (xml.Token, error) {
 	}
 	switch element := token.(type) {
 	case xml.StartElement:
-		l.depth++
+		l.err = l.enter()
 		l.counts.elements++
 		name := element.Name.Local
 		if name == "c" && len(l.rows) > 0 && l.rows[len(l.rows)-1] {
@@ -463,7 +464,9 @@ func (l *limitedTokens) Token() (xml.Token, error) {
 		case l.inString != 0 && l.depth == l.inString+1 && name == "rPh":
 			l.phonetic++
 		}
-		l.err = l.limit()
+		if l.err == nil {
+			l.err = l.limit()
+		}
 	case xml.EndElement:
 		if l.depth == l.inString {
 			l.inString = 0
@@ -472,7 +475,7 @@ func (l *limitedTokens) Token() (xml.Token, error) {
 			l.inCells = 0
 		}
 		l.rows = l.rows[:max(len(l.rows)-1, 0)]
-		l.depth--
+		l.leave()
 	}
 	return token, err
 }
@@ -480,8 +483,6 @@ func (l *limitedTokens) Token() (xml.Token, error) {
 // limit is the error of the first limit the part is past, or nil.
 func (l *limitedTokens) limit() error {
 	switch {
-	case l.depth > maxXMLDepth:
-		return overLimit{fmt.Errorf("the workbook has XML elements nested more than %d deep, deeper than a spreadsheet program writes them", maxXMLDepth)}
 	case l.counts.elements > maxWorkbookElements:
 		return overLimit{fmt.Errorf("the workbook has more than the %d XML elements allowed. Split it into smaller workbooks", maxWorkbookElements)}
 	case l.counts.rows > maxWorkbookCells || l.counts.cells > maxWorkbookCells:
