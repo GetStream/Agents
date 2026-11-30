@@ -200,7 +200,7 @@ userToken:, tokenLoader:)`, `makeCall(callType:, id:)`, `call.join(connectOption
 CallConnectOptions(microphone:, camera:, cameraFacingMode: FacingMode.environment,
 speakerDefaultOn: true))` (which creates the call too), `setMicrophoneEnabled`,
 `setCameraEnabled(constraints: CameraConstraints(...))`, `call.leave()`, `dispose()`,
-`call.state.valueStream`, `StreamVideoRenderer`, `call.getTrack(...).captureScreenshot()`.
+`call.state.value`, `call.getTrack(...).captureScreenshot()`.
 Results are `Result<T>`; a `Failure` becomes `VoiceState.failure`.
 
 - A token provider, not a token: `tokenLoader` asks the agents' token function again when the

@@ -2,12 +2,12 @@
 
 🔄 Changed
 
-- `VoiceCallView` and `AgentVideoView` are removed, so the package ships no widgets. Draw the
-  call's controls over `voice.state` (`setMuted`, `setCameraEnabled`, `end`), calling
-  `voice.join()` yourself, and its video from `VoiceState.call` with `stream_video_flutter`.
-- `VoiceState.isJoining` and `isEnded` are removed. A join under way and a session that has
-  left are the voice session's own business; `VoiceState` says what is joined, muted and
-  failed.
+- `VoiceCallView` and `AgentVideoView` are removed: the package ships no widgets. Draw the
+  call's controls over `voice.state` with `setMuted`, `setCameraEnabled` and `end`, and call
+  `voice.join()` yourself. Render the call's video from `VoiceState.call` with
+  `stream_video_flutter`, added to the app's own dependencies.
+- `VoiceState.isJoining` and `isEnded` are removed. A join is under way until `voice.join()`
+  returns, and after `leave` or `end` the voice session joins nothing.
 - `sessions.create` opens the session and follows it, as `chat` and `voice` do: it returns an
   `AgentSession` once the socket is open, and answers the device's tools. It returned a `Session`
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with

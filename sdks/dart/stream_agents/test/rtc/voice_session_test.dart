@@ -222,23 +222,23 @@ void main() {
     });
 
     test('a join that failed can be tried again', () async {
-      var asked = 0;
+      var attempt = 0;
       final keyed = StreamAgents(
         url: router.url,
         customerId: 'acme',
         apiKey: 'stream-key',
         userId: 'ada',
-        token: () async {
-          asked++;
-          throw const HttpException('backend unavailable');
-        },
+        token: () async => throw HttpException('backend unavailable (${++attempt})'),
       );
       final voice = await VoiceSession.attach(keyed, 'voice-1');
       await voice.join();
 
       await voice.join();
 
-      expect(asked, 2, reason: 'the second join was not tried');
+      expect(
+        voice.state.value.failure,
+        isA<HttpException>().having((e) => e.message, 'message', 'backend unavailable (2)'),
+      );
       await voice.end();
       keyed.close();
     });

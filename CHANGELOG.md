@@ -719,7 +719,7 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 ## Breaking Changes
 
 - Python SDK: `MCPBaseServer` now implements `connect()`, `disconnect()`, `__aenter__`, and `__aexit__` directly, adds the `connection_state` property (`MCPConnectionState`), and requires custom subclasses to implement `_open_session`, `_server_description`, and `_supervisor_name` (#2655).
-- Dart SDK: `VoiceCallView` and `AgentVideoView` are removed, and so are `VoiceState.isJoining` and `isEnded`; the app draws the call's controls over `voice.state` and calls `voice.join()` itself, as with Swift and Kotlin (#2732).
+- Dart SDK: `VoiceCallView`, `AgentVideoView`, `VoiceState.isJoining` and `isEnded` are removed; draw the call's controls over `voice.state`, call `voice.join()` yourself, and render its video with `stream_video_flutter` (#2732).
 
 ### `CustomConnectorRequest`'s endpoint is optional in the Go, Rust, PHP and Python SDKs
 
