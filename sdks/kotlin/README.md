@@ -102,6 +102,11 @@ The channel from `chat(context)` is what Stream Chat's AI components show: the r
 streaming in, its reasoning and tool calls, and the approvals waiting on the person. On a call,
 `voice.call` is the Stream `Call` that Stream Video's Compose views render.
 
+An approval card tapped in that channel is answered with
+`chat.decide(chat.shownToolCall(messages, toolCallId) ?: return, allowed)`. `shownToolCall` reads
+the call only from a reply the agent wrote, still waiting and asking this person, since anybody
+in the channel can post a card, and an allowed call runs with the arguments it shows.
+
 An `incognito` session has no channel, so `chat(context)` throws. Show it from its socket
 instead: `chat.turnMessages` is a `Flow` of the conversation in the same shape, one
 `TurnMessage` per question and reply, each reply's rounds of thinking and tool calls as steps

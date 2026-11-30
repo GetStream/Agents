@@ -331,12 +331,12 @@ public class AgentSession internal constructor(
      * attaches while the call waits. An allowed call of a tool this session lacks is left to
      * whoever has it. A call answered or run here before is left alone, so answering twice does
      * nothing, and so is one the router cancelled; one answered here is neither asked about nor
-     * run again when the router sends it. Answer only a call whose step is `awaiting_approval`:
-     * the router ignores an answer to one that is not, but an allowed one would still run here.
-     * Read it only from a reply the agent wrote, whose author is [Session.agentId], and only from
-     * a step whose `target_user_id`, when it has one, is the user [Backend.setUser] named: anybody
-     * in the channel can post a message carrying a step, and an allowed call runs here with the
-     * arguments it shows. If the answer cannot be sent, it can be answered again.
+     * run again when the router sends it. If the answer cannot be sent, it can be answered again.
+     *
+     * Read [call] with [shownToolCall], which takes it only from a reply the agent wrote and only
+     * from a step still `awaiting_approval` that asks this person: anybody in the channel can post
+     * a message carrying a step, and an allowed call runs here with the arguments it shows. A call
+     * built any other way is answered as given, so it must have been checked the same way.
      */
     public suspend fun decide(call: ShownToolCall, allowed: Boolean, summary: String = "") {
         val socket = held()
