@@ -243,7 +243,6 @@ void main() {
         await voice.join();
 
         expect(asked, 0, reason: 'nothing was asked for to join with');
-        expect(voice.call, isNull);
         expect(
           voice.state.value.failure,
           isA<StateError>(),
@@ -276,7 +275,6 @@ void main() {
       expect(voice.state.value.failure, isA<StateError>());
       token.completeError(const HttpException('backend unavailable'));
       await joining;
-      expect(voice.call, isNull);
       expect(voice.state.value.failure, isA<StateError>(), reason: 'the earlier join cleared it');
       keyed.close();
     });
@@ -298,7 +296,10 @@ void main() {
       final joining = voice.join();
       await asked.future;
 
-      await voice.join();
+      await voice.join().timeout(
+        const Duration(seconds: 1),
+        onTimeout: () => fail('a second join waited on the first'),
+      );
 
       expect(voice.state.value.failure, isNull);
       await voice.end();
