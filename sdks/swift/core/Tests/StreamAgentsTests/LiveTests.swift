@@ -35,8 +35,6 @@ struct LiveTests {
         #expect(session.session.isText)
         #expect(session.session.callID.isEmpty)
         #expect(session.session.state == .live)
-
-        await session.start()
         #expect(session.isConnected)
     }
 
@@ -44,7 +42,6 @@ struct LiveTests {
     /// a time, and the transcript ends up with both sides of it.
     @Test func askingSomethingGetsAnAnswer() async throws {
         let session = try await Live.agents.chat(agent: Live.agent)
-        await session.start()
         defer { Task { await session.close() } }
 
         _ = try await session.responses.create("What are your opening hours? Answer in one sentence.")
@@ -86,7 +83,6 @@ struct LiveTests {
     @Test func aToolAddedWhileTheConversationRunsIsCalledAndAnswered() async throws {
         let asked = Asked()
         let session = try await Live.agents.chat(agent: Live.agent)
-        await session.start()
         defer { Task { await session.close() } }
 
         try await session.add(tools: [lookupOrder(asked)])
@@ -100,7 +96,6 @@ struct LiveTests {
     @Test func aToolRemovedIsNotCalled() async throws {
         let asked = Asked()
         let session = try await Live.agents.chat(agent: Live.agent, tools: [lookupOrder(asked)])
-        await session.start()
         defer { Task { await session.close() } }
 
         try await session.remove(toolNamed: "lookup_order")
@@ -145,7 +140,6 @@ struct LiveTests {
     @Test func aForkAtAResponseBranchesOffAndLeavesTheOriginal() async throws {
         let agents = Live.agents
         let session = try await agents.chat(agent: Live.agent)
-        await session.start()
         defer { Task { await session.close() } }
 
         _ = try await session.responses.create("My name is Ada. Reply with one word.")

@@ -467,7 +467,7 @@ func (s *QuotaSuite) TestADeviceMayNotChooseHowASearchIsRun() {
 	})
 
 	s.Equal(http.StatusForbidden, status)
-	s.Contains(failure, "options are sent server-side")
+	s.Contains(failure, "field options can only be sent using server-side authentication")
 	status, failure = s.backend.failure(http.MethodPost, "/v1/search", SearchRequest{
 		Query: "how much does a call cost", Options: &SearchOptions{Results: pointerTo(2)},
 	})

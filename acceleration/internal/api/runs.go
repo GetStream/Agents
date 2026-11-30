@@ -90,10 +90,7 @@ func (s *Server) createRun(ctx context.Context, request *createRunRequest) (*cre
 	if s.sessions == nil {
 		return nil, errNoSessions
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	body := *request.Body
+	body := request.Body
 	if text, ok := body.Input.(string); body.Input == nil || ok && strings.TrimSpace(text) == "" {
 		return nil, invalidRequest("there is no input to run on")
 	}
@@ -333,7 +330,7 @@ func runInput(input any) string {
 
 // registerRuns declares the operations served in runs.go.
 func (s *Server) registerRuns(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createRun",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/runs",
@@ -377,7 +374,7 @@ func (s *Server) registerRuns(api huma.API) {
 }
 
 type createRunRequest struct {
-	Body *CreateRunRequest `required:"true"`
+	Body CreateRunRequest
 }
 
 type createRunResponse struct {

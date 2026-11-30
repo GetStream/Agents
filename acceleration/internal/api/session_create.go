@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -28,13 +30,7 @@ func (s *Server) createSession(ctx context.Context, request *createSessionReques
 	if s.sessions == nil {
 		return nil, errNoSessions
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if failure, refused := refuseSessionRequest(ctx, *request.Body); refused {
-		return nil, failure
-	}
-	if failure := s.refuseCall(ctx, customerID, *request.Body); failure != nil {
+	if failure := s.refuseCall(ctx, customerID, request.Body); failure != nil {
 		return nil, failure
 	}
 
@@ -45,11 +41,11 @@ func (s *Server) createSession(ctx context.Context, request *createSessionReques
 	if failure != nil {
 		return nil, failure
 	}
-	if failure, refused := s.sessionFloorRefusal(ctx, *request.Body); refused {
+	if failure, refused := s.sessionFloorRefusal(ctx, request.Body); refused {
 		return nil, failure
 	}
 
-	spec := specOf(*request.Body, customerID, config)
+	spec := specOf(request.Body, customerID, config)
 	keyDeviceAgent(ctx, &spec)
 	ctx = s.threadConversation(ctx, customerID, &spec)
 	// Who asked comes from the credential rather than from specOf, which merges the request
@@ -176,42 +172,6 @@ func callUnanswered(ended outcome.Outcome) APIError {
 		Message: "the call ended without an answer: " + string(ended)}
 }
 
-// errDeviceHistory refuses a history sent by an end user's device.
-var errDeviceHistory = forbidden("history is sent server-side: an assistant message in it is " +
-	"what the agent said, which a device cannot vouch for")
-
-// errDeviceInstructions refuses instructions sent by an end user's device.
-var errDeviceInstructions = forbidden("instructions are sent server-side: what the agent is " +
-	"told decides who it is, which a device may not")
-
-var errDeviceFloorControl = forbidden("floor_control is sent server-side: whether a model rules when " +
-	"the agent answers is the app's to decide, which a device may not")
-
-// errDeviceTeam refuses a team named by an end user's device.
-var errDeviceTeam = forbidden("team is sent server-side: a device's work is counted under the team its " +
-	"token was signed for, and naming another would spend that team's budget")
-
-// errDevicePhone refuses a phone line named by an end user's device.
-var errDevicePhone = forbidden("phone is sent server-side: a phone session calls, transfers and " +
-	"presses keys from the app's own numbers, which a device may not")
-
-// errDeviceModels refuses models and limits chosen by an end user's device, as updateSession
-// refuses a device changing them.
-var errDeviceModels = forbidden("llm, stt, tts, sts, search, voice, max_tokens, max_tool_rounds and " +
-	"model_overwrites are sent server-side: which models a session runs on, and how much they " +
-	"may spend, is the app's to decide, which a device may not")
-
-// errDeviceGreeting refuses a greeting sent by an end user's device.
-var errDeviceGreeting = forbidden("greeting is sent server-side: what the agent opens with is " +
-	"the agent speaking, which a device cannot vouch for")
-
-// errDeviceTags refuses cost labels sent by an end user's device.
-var errDeviceTags = forbidden("tags are sent server-side: they label whom the session's spend is " +
-	"billed to, which a device may not decide")
-
-var errDeviceResumeHistory = forbidden("resume_history is sent server-side: how much of a " +
-	"conversation the model is sent is billed to the app, which a device may not decide")
-
 // errDeviceMemoryUser refuses an end user's device naming whose memories the session reads.
 var errDeviceMemoryUser = forbidden("memory.user_id is sent server-side unless it is the caller's own " +
 	"user id: a session reads and writes the memories of the user it names")
@@ -248,96 +208,129 @@ var errDeviceAgentUserName = forbidden("user_name is sent server-side unless it 
 var errDeviceAgentID = forbidden("agent_id is sent server-side: the agent's Chat messages and the " +
 	"channel it keeps are written as it, which a device may not choose")
 
-// refuseDeviceAgentIdentity reports the failure a new session is refused with when an end
-// user's device names who the agent is. The router's own credentials act as that identity,
-// so a device may only ask for the default, or, for user_id, its own verified user id.
+// errAnonymousConversation refuses conversation_id to a caller whose user id nobody checked.
+var errAnonymousConversation = forbidden("conversation_id needs a verified caller: an anonymous caller " +
+	"carries its conversation on by its session id")
+
+// Resolve refuses a new session's request before anything is made for it, as Huma runs it
+// after the request is read and before createSession. The session socket reads the same
+// request from its first frame and refuses it with refuseSessionRequest, so both answer alike.
+func (r *CreateSessionRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
+	return r.problems(ctx.Context(), prefix)
+}
+
+// problems is what is wrong with the request, as the caller is told it. A device's request
+// that names who the agent is, or whose memories to read, in a way its credential does not
+// allow is refused alone with the 403 that says so, and a caller acting for a user Stream
+// keeps for itself is refused alone too. Otherwise it is every field that is wrong.
+func (r *CreateSessionRequest) problems(ctx context.Context, prefix *huma.PathBuffer) []error {
+	if failure, refused := refuseReservedActingFor(ctx, "CreateSession"); refused {
+		return []error{failure}
+	}
+	if failure, refused := r.refuseDeviceIdentity(ctx); refused {
+		return []error{failure}
+	}
+	var problems []error
+	// The same rules as createAuthorization's, since it is the same attempt that seals it.
+	if returnURL := value(r.ReturnUrl); returnURL != "" {
+		if err := checkReturnURL(returnURL); err != nil {
+			problems = append(problems, invalid(prefix, "return_url", err.Error(), nil))
+		}
+	}
+	if plan := r.Phone; plan != nil && plan.Voicemail != nil &&
+		plan.Voicemail.Action == VoicemailActionLeaveMessage && strings.TrimSpace(value(plan.Voicemail.Message)) == "" {
+		problems = append(problems, invalid(prefix, "phone.voicemail.message", "is required to leave a message", nil))
+	}
+	if team := r.Team; team != nil {
+		if err := usage.CheckTeam(*team); err != nil {
+			problems = append(problems, invalid(prefix, "team",
+				fmt.Sprintf("is not 1 to %d letters, digits, _ . and -", usage.MaxTeamLength), *team))
+		} else if signed := routing.AttributionFrom(ctx).Team(); signed != "" && signed != *team {
+			problems = append(problems, invalid(prefix, "team",
+				fmt.Sprintf("is not the team %q the token was signed for, which the session is counted under", signed), *team))
+		}
+	}
+	for _, named := range [][2]string{
+		{"user_id", value(r.UserId)}, {"agent_id", value(r.AgentId)}, {"memory.user_id", memoryUserID(r.Memory)},
+	} {
+		if problem := reservedUserIDProblem(prefix, named[0], named[1]); problem != nil {
+			problems = append(problems, problem)
+		}
+	}
+	if r.Memory != nil && r.Memory.Filter != nil {
+		for _, label := range slices.Sorted(maps.Keys(*r.Memory.Filter)) {
+			if memory.Reserved(label) {
+				problems = append(problems, invalid(prefix, "memory.filter", "may not name "+label+", which the router writes", nil))
+			}
+		}
+	}
+	if problem := reservedUserIDProblem(prefix, "call.id", callAgentID(*r)); problem != nil && reservedIDsApply(ctx, "CreateSession") {
+		problems = append(problems, problem)
+	}
+	// A zone nobody knows is refused where it is named, rather than at the first task
+	// that would have run in it. It has a code of its own, so it is answered as it is.
+	if zone := value(r.Timezone); zone != "" {
+		if _, err := scheduling.LoadZone(zone); err != nil {
+			return append(problems, invalidTimezone("timezone: "+err.Error()))
+		}
+	}
+	return problems
+}
+
+// refuseDeviceIdentity reports the failure a new session is refused with when an end user's
+// device names who the agent is or whose memories it reads, otherwise than its credential
+// allows. The router's own credentials act as that identity, so a device may ask for the
+// default, or, for user_id, its own verified user id.
 //
 // Why: clients generated before the schema dropped its defaults (CHA-7262) fill them in for
 // user_id and user_name, so a device sending exactly those is let through rather than refused.
-func refuseDeviceAgentIdentity(ctx context.Context, request CreateSessionRequest) (APIError, bool) {
+func (r *CreateSessionRequest) refuseDeviceIdentity(ctx context.Context) (APIError, bool) {
+	if value(r.LegacyConversationId) != "" && !KindFrom(ctx).Verified() {
+		return errAnonymousConversation, true
+	}
 	if ServerSideFrom(ctx) {
 		return APIError{}, false
 	}
-	if id := value(request.AgentId); id != "" {
+	// An empty agent_id is the schema's default, which generated clients send, so only a
+	// name is refused: a serverside tag would refuse the empty string too.
+	if value(r.AgentId) != "" {
 		return errDeviceAgentID, true
 	}
-	if user := value(request.UserId); user != "" && user != session.DefaultUserID {
+	if user := value(r.UserId); user != "" && user != session.DefaultUserID {
 		caller := CallerFrom(ctx).UserID
 		if !KindFrom(ctx).Verified() || caller == "" || user != caller {
 			return errDeviceAgentUser, true
 		}
 	}
-	if name := value(request.UserName); name != "" && name != session.DefaultUserName {
+	if name := value(r.UserName); name != "" && name != session.DefaultUserName {
 		return errDeviceAgentUserName, true
 	}
+	if r.Memory != nil && value(r.Memory.UserId) != "" {
+		if !KindFrom(ctx).Verified() {
+			return errAnonymousMemory, true
+		}
+		if *r.Memory.UserId != CallerFrom(ctx).UserID {
+			return errDeviceMemoryUser, true
+		}
+	}
 	return APIError{}, false
 }
-
-// errAnonymousConversation refuses conversation_id to a caller whose user id nobody checked.
-var errAnonymousConversation = forbidden("conversation_id needs a verified caller: an anonymous caller " +
-	"carries its conversation on by its session id")
 
 // refuseSessionRequest reports the failure a new session's request is refused with before
-// anything is made for it. createSession and the session socket both call it, so a request one
+// anything is made for it. The session socket calls it for its first frame; an HTTP request
+// is refused by Huma, from the same Resolve and the same serverside tags, so a request one
 // of them refuses the other refuses too, with the same error.
 func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (APIError, bool) {
-	if failure, refused := refuseReservedActingFor(ctx, "CreateSession"); refused {
+	if failure, refused := refuseServerSideFields(ctx, &request); refused {
 		return failure, true
 	}
-	if failure, refused := refuseServerSideFields(ctx, request); refused {
-		return failure, true
-	}
-	if failure, refused := refuseDeviceAgentIdentity(ctx, request); refused {
-		return failure, true
-	}
-	// The same rules as createAuthorization's, since it is the same attempt that seals it.
-	if returnURL := value(request.ReturnUrl); returnURL != "" {
-		if err := checkReturnURL(returnURL); err != nil {
-			return invalidRequest("return_url: " + err.Error()), true
-		}
-	}
-	if plan := request.Phone; plan != nil && plan.Voicemail != nil &&
-		plan.Voicemail.Action == VoicemailActionLeaveMessage && strings.TrimSpace(value(plan.Voicemail.Message)) == "" {
-		return invalidRequest("phone.voicemail.message is required to leave a message"), true
-	}
-	if team := request.Team; team != nil {
-		if err := usage.CheckTeam(*team); err != nil {
-			return invalidRequest(fmt.Sprintf("team %q is not 1 to %d letters, digits, _ . and -", *team, usage.MaxTeamLength)), true
-		}
-		if signed := routing.AttributionFrom(ctx).Team(); signed != "" && signed != *team {
-			return invalidRequest(fmt.Sprintf("team %q is not the team %q the token was signed for, which the session is counted under", *team, signed)), true
-		}
-	}
-	for _, named := range [][2]string{
-		{"user_id", value(request.UserId)}, {"agent_id", value(request.AgentId)}, {"memory.user_id", memoryUserID(request.Memory)},
-	} {
-		if failure, refused := refuseReservedUserID(named[0], named[1]); refused {
-			return failure, true
-		}
-	}
-	if request.Memory != nil && request.Memory.Filter != nil {
-		for label := range *request.Memory.Filter {
-			if memory.Reserved(label) {
-				return invalidRequest("memory.filter may not name " + label + ", which the router writes"), true
-			}
-		}
-	}
-	if failure, refused := refuseReservedNewly(ctx, "CreateSession", "call.id", callAgentID(request)); refused {
-		return failure, true
-	}
-	// A zone nobody knows is refused where it is named, rather than at the first task
-	// that would have run in it.
-	if zone := value(request.Timezone); zone != "" {
-		if _, err := scheduling.LoadZone(zone); err != nil {
-			return invalidTimezone("timezone: " + err.Error()), true
-		}
+	var prefix huma.PathBuffer
+	prefix.Push("body")
+	if problems := request.problems(ctx, &prefix); len(problems) > 0 {
+		return validationRefusal(problems), true
 	}
 	return APIError{}, false
 }
-
-// errDeviceCall refuses a call named by an end user's device.
-var errDeviceCall = forbidden("call is sent server-side: which call the agent joins puts it " +
-	"among the people on that call, which a device may not decide")
 
 // errCallWithoutVoice refuses a call named for a session held in writing.
 var errCallWithoutVoice = invalidRequest("call needs start_voice: a session held in writing is on no call")
@@ -399,68 +392,6 @@ func (s *Server) ownApp(customerID string, app int64) bool {
 	return streamapp.Own(customerID, app, deployment)
 }
 
-// refuseDeviceModels reports the failure a request is refused with when an end user's device
-// named models or limits in it. A new session and a fork are both held to it.
-func refuseDeviceModels(ctx context.Context, named bool) (APIError, bool) {
-	if named && !ServerSideFrom(ctx) {
-		return errDeviceModels, true
-	}
-	return APIError{}, false
-}
-
-// refuseServerSideFields reports the failure a new session is refused with when an end user's
-// device sent a field only the backend may send.
-//
-// What the model is told is the backend's to decide: an assistant message in a device's
-// history would be the agent having said it, and a device's instructions could make the
-// agent another one.
-func refuseServerSideFields(ctx context.Context, request CreateSessionRequest) (APIError, bool) {
-	if request.History != nil && !ServerSideFrom(ctx) {
-		return errDeviceHistory, true
-	}
-	if request.Instructions != nil && !ServerSideFrom(ctx) {
-		return errDeviceInstructions, true
-	}
-	if request.Call != nil && !ServerSideFrom(ctx) {
-		return errDeviceCall, true
-	}
-	if request.ResumeHistory != nil && !ServerSideFrom(ctx) {
-		return errDeviceResumeHistory, true
-	}
-	if request.FloorControl != nil && !ServerSideFrom(ctx) {
-		return errDeviceFloorControl, true
-	}
-	if request.Team != nil && !ServerSideFrom(ctx) {
-		return errDeviceTeam, true
-	}
-	if request.Phone != nil && !ServerSideFrom(ctx) {
-		return errDevicePhone, true
-	}
-	if failure, refused := refuseDeviceModels(ctx, request.Llm != nil || request.Stt != nil ||
-		request.Tts != nil || request.Sts != nil || request.Search != nil || request.Voice != nil ||
-		request.MaxTokens != nil || request.MaxToolRounds != nil || request.ModelOverwrites != nil); refused {
-		return failure, true
-	}
-	if request.Greeting != nil && !ServerSideFrom(ctx) {
-		return errDeviceGreeting, true
-	}
-	if request.Tags != nil && !ServerSideFrom(ctx) {
-		return errDeviceTags, true
-	}
-	if value(request.LegacyConversationId) != "" && !KindFrom(ctx).Verified() {
-		return errAnonymousConversation, true
-	}
-	if request.Memory != nil && value(request.Memory.UserId) != "" && !ServerSideFrom(ctx) {
-		if !KindFrom(ctx).Verified() {
-			return errAnonymousMemory, true
-		}
-		if *request.Memory.UserId != CallerFrom(ctx).UserID {
-			return errDeviceMemoryUser, true
-		}
-	}
-	return APIError{}, false
-}
-
 // callAgentID is the call id a voice session is keyed under as its agent id, when it names no
 // agent id of its own (Spec.KeyedAgentID), and empty otherwise.
 func callAgentID(request CreateSessionRequest) string {
@@ -480,7 +411,7 @@ func memoryUserID(memory *SessionMemory) string {
 
 // registerSessionCreate declares the operations served in session_create.go.
 func (s *Server) registerSessionCreate(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createSession",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions",
@@ -502,7 +433,7 @@ func (s *Server) registerSessionCreate(api huma.API) {
 }
 
 type createSessionRequest struct {
-	Body *CreateSessionRequest `required:"true"`
+	Body CreateSessionRequest
 }
 
 type createSessionResponse struct {

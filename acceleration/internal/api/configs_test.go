@@ -1650,7 +1650,7 @@ func (s *ConfigsSuite) TestAToolPatternThatCannotMatchIsRefused() {
 		map[string]any{"name": "support", "connectors": []map[string]any{binding}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(`connector binding "inbox" has a tool_patterns entry that is not a tool name or pattern`, failure)
+	s.Contains(failure, `connector binding "inbox" has a tool_patterns entry that is not a tool name or pattern`)
 }
 
 func (s *ConfigsSuite) TestMoreThan128ToolPatternsAreRefused() {
