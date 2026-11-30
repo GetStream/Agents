@@ -152,6 +152,9 @@ final class StreamAgents {
     // ignore: invalid_use_of_internal_member
     backend.guests.replaced(store);
     await store.clear();
+    // Counted again, so a renewal that began while the store was being cleared is not written.
+    // ignore: invalid_use_of_internal_member
+    backend.guests.replaced(store);
     backend.clearUser();
   }
 
