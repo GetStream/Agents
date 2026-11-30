@@ -13,6 +13,7 @@ import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -1149,6 +1150,26 @@ class AgentSessionTest {
         until { !chat.isConnected.value }
         assertNull(chat.failure.value)
         assertEquals(Conversation.State.Ended, chat.conversation.value.state)
+    }
+
+    @Test
+    fun `a frame with a timestamp it cannot read loses that time, not the conversation`() = runBlocking {
+        val chat = agents.chat()
+
+        router.script.send(
+            Script.Send(
+                """{"type":"tool_call.started","tool_call_id":"c1","tool":"lookup","status":"in_progress","started_at":"soon","turn_id":"t1"}""",
+            ),
+        )
+        router.script.send(Script.Send("""{"type":"responding","turn_id":"t1"}"""))
+
+        until { chat.conversation.value.state == Conversation.State.Responding }
+        assertTrue(chat.isConnected.value)
+        assertNull(chat.failure.value)
+        val call = assertNotNull(chat.toolCalls.value["c1"])
+        assertEquals("lookup", call.tool)
+        assertNull(call.startedAt)
+        chat.close()
     }
 
     @Test
