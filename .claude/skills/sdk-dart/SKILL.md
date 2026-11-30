@@ -172,8 +172,9 @@ stored; one lost or spent gets a new guest. The store is the host's (shared pref
 
 ## Views
 
-`rtc` has the only widgets, `AgentVideoView` and `VoiceCallView`: no theme object, no route push
-and no `Scaffold`. A conversation is shown with Stream Chat's AI components, and
+The SDK ships no widgets, as Swift and Kotlin ship no views: the call's controls and its video
+are the app's, drawn over `voice.state` and `VoiceState.call`. A conversation is shown with
+Stream Chat's AI components, and
 [`flutter_demo`](../../../examples/voice_agents/flutter_demo) is where that composition lives and
 is kept working. What the router writes is what it renders:
 
@@ -302,6 +303,5 @@ Reject it if it:
 - reconnects the socket, or replays `respond`/`tool_result`;
 - treats an unknown frame as fatal;
 - uses the `StreamVideo` singleton factory;
-- adds conversation views to the SDK rather than to Stream Chat's AI components;
-- adds a theme object, a route push or a `Scaffold` to `rtc`;
+- adds a widget to the SDK, rather than leaving it to the app or Stream Chat's AI components;
 - mocks, or asserts that a method was called.

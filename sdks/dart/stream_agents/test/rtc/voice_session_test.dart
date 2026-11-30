@@ -2,8 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents/stream_agents.dart';
 
@@ -301,78 +299,6 @@ void main() {
 
       await _until(() => router.commands.isNotEmpty);
       expect(router.commands.single['type'], 'close');
-    });
-  });
-
-  group('VoiceCallView', () {
-    testWidgets('says the call ended once hung up, not that it is still joining', (tester) async {
-      final keyed = StreamAgents(
-        url: router.url,
-        customerId: 'acme',
-        apiKey: 'stream-key',
-        userId: 'ada',
-        token: () => Completer<String>().future,
-      );
-      final voice = (await tester.runAsync(() => VoiceSession.attach(keyed, 'voice-1')))!;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(body: VoiceCallView(voice: voice)),
-        ),
-      );
-      await tester.pump();
-      expect(find.text('joining'), findsOneWidget);
-
-      await tester.runAsync(voice.end);
-      await tester.pump();
-
-      expect(find.text('joining'), findsNothing);
-      expect(find.text('call ended'), findsOneWidget);
-      expect(
-        tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.call_end)).onPressed,
-        isNull,
-      );
-      keyed.close();
-      await tester.pump(const Duration(seconds: 1));
-    });
-
-    testWidgets('shown a call already left, says it ended rather than failing to join', (
-      tester,
-    ) async {
-      final keyed = StreamAgents(
-        url: router.url,
-        customerId: 'acme',
-        apiKey: 'stream-key',
-        userId: 'ada',
-        token: () => Completer<String>().future,
-      );
-      final (first, second) = (await tester.runAsync(() async {
-        final first = await VoiceSession.attach(keyed, 'voice-1');
-        final second = await VoiceSession.attach(keyed, 'voice-1');
-        await first.leave();
-        await second.end();
-        return (first, second);
-      }))!;
-
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(body: VoiceCallView(voice: first)),
-        ),
-      );
-      await tester.pump();
-
-      expect(find.text('call ended'), findsOneWidget);
-      expect(first.state.value.failure, isNull);
-
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(body: VoiceCallView(voice: second)),
-        ),
-      );
-      await tester.pump();
-
-      expect(find.text('call ended'), findsOneWidget);
-      expect(second.state.value.failure, isNull);
-      keyed.close();
     });
   });
 }
