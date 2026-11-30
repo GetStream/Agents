@@ -1417,6 +1417,11 @@ void main() {
 
       await expectLater(agents.attach('s1'), throwsA(isA<AgentsException>()));
       expect(router.upgrades.single.path, '/v1/agents/sessions/s1/events');
+      // Left running for whoever else follows it.
+      expect(
+        router.arrived.map((request) => request.path),
+        isNot(contains('/v1/agents/sessions/s1/stop')),
+      );
     });
   });
 
