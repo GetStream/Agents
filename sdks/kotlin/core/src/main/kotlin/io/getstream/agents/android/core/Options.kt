@@ -197,9 +197,6 @@ public enum class SessionSortField {
 
     /** Pinned conversations first. Only descending, alone or followed by [LastMessageAt]. */
     Pinned,
-
-    /** Best match first, which only sorts a text search: [Sessions.search] already sorts so. Only descending. */
-    Relevance,
 }
 
 /** One key to order by: [direction] is -1 for descending, the default, or 1 for ascending. */
@@ -208,7 +205,6 @@ public data class SessionSort(val field: SessionSortField, val direction: Int = 
         field = when (field) {
             SessionSortField.LastMessageAt -> SortFieldSchema.last_message_at
             SessionSortField.Pinned -> SortFieldSchema.pinned
-            SessionSortField.Relevance -> SortFieldSchema.relevance
         },
         direction = when (direction) {
             -1 -> SortSchema.Direction.Minus1

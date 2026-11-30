@@ -180,13 +180,27 @@ public data class ResponseItem(
 ) {
     /** What the item is. */
     public enum class Kind {
+        /** What the person asked: [text] is their words. */
         Said,
+
+        /** The model's reasoning before it answered: [text] is what it thought. */
         Thought,
+
+        /** The model calling a tool: [toolName] is which, and [payload] holds its arguments. */
         ToolCall,
+
+        /** What a tool answered: [toolName] is which, and [text] is what it returned. */
         ToolResult,
+
+        /** The agent's reply: [text] is what it said. */
         Answer,
+
+        /** A guardrail stopped the turn: [payload] holds why. */
         Blocked,
+
+        /** The turn failed: [text] says how. */
         Error,
+
         /** A kind this SDK has never heard of. */
         Unknown,
     }
@@ -244,7 +258,16 @@ public data class ImageSource(
     val detail: Detail? = null,
 ) {
     /** How closely the model looks at the image. Null leaves it to the model. */
-    public enum class Detail { Auto, Low, High }
+    public enum class Detail {
+        /** The model picks how closely to look. */
+        Auto,
+
+        /** A quick, low-resolution look, which costs fewer tokens. */
+        Low,
+
+        /** A close, high-resolution look, which costs more tokens. */
+        High,
+    }
 
     internal val schema: ImageSchema
         get() = ImageSchema(

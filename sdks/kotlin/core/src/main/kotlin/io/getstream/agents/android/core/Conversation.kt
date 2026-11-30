@@ -133,8 +133,13 @@ public sealed interface TurnStep {
     ) : TurnStep {
         /** Where the call is. [wire] is the router's own name for it. */
         public enum class Status(public val wire: String) {
+            /** Started and not yet answered. */
             Running("running"),
+
+            /** Answered. */
             Completed("completed"),
+
+            /** Ended with an error. */
             Failed("failed"),
         }
     }

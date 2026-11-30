@@ -51,7 +51,9 @@ val state: StateFlow<ChannelState?> = chat.channelState(context, viewModelScope)
 val voice = VoiceSession.start(context, agents, options = SessionOptions(agent = "docs"))
 voice.join()
 
-// Signing out: closes the Stream Chat and Video clients the SDK built.
+// Signing out: forgets the user, so nothing more is done for them, and closes the Stream Chat
+// and Video clients the SDK built.
+agents.clearUser()
 agents.disconnect()
 ```
 
@@ -282,9 +284,9 @@ signed-in user's own conversations come back.
 
 A sort is a list of `SessionSort(field, direction)`, `direction` being -1 for descending (the
 default) or 1 for ascending. Leaving it out is the most recent message first. The orders the
-router takes are `LastMessageAt` either way, `Pinned` alone or followed by `LastMessageAt`, and
-`Relevance`, which only sorts a text search and so is `search`'s own order. A cursor is only good with the sort it
-came from.
+router takes are `LastMessageAt` either way, and `Pinned` alone or followed by `LastMessageAt`.
+Best match first is `search`'s own order, as it is the only one a text search takes. A cursor is
+only good with the sort it came from.
 
 `search` finds conversations by title, description, project and agent name, best match first.
 It takes the same `filter`, `limit` and `cursor` and no sort.

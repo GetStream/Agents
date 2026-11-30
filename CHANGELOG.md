@@ -720,7 +720,8 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 
 - Python SDK: `MCPBaseServer` now implements `connect()`, `disconnect()`, `__aenter__`, and `__aexit__` directly, adds the `connection_state` property (`MCPConnectionState`), and requires custom subclasses to implement `_open_session`, `_server_description`, and `_supervisor_name` (#2655).
 - Kotlin SDK: `SessionSocket` and `Command` are internal. Neither was usable from an app (`SessionSocket` had no public constructor and nothing returned one); `AgentSession`'s `say`, `interrupt`, `decide`, `declineLogin` and `close` send the same frames (AND-2082).
-- Kotlin SDK: `SessionFilter.Text` is removed. Search words with `sessions.search(text, filter)`, which sets the text itself and sorts by relevance (AND-2082).
+- Kotlin SDK: `SessionFilter.Text` is removed. Search words with `sessions.search(text, filter)`, which sets the text itself and sorts by relevance (#2779).
+- Kotlin SDK: `SessionSortField.Relevance` is removed: it only sorts a text search, which only `sessions.search` makes, and that is already in order of relevance (#2779).
 - Kotlin SDK: `SessionSocket` and `Command` are internal. `SessionSocket` had no public constructor and nothing returned one; `Command`'s cases and `encode()` were public, so code that built or encoded a frame no longer compiles. `AgentSession`'s `say`, `interrupt`, `decide`, `declineLogin` and `close` send the same frames (#2775).
 
 ### `CustomConnectorRequest`'s endpoint is optional in the Go, Rust, PHP and Python SDKs
