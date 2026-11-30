@@ -2,6 +2,8 @@
 
 🔄 Changed
 
+- `AgentImage.detail` is an `ImageDetail` (`auto`, `low`, `high`) rather than a string:
+  `detail: 'high'` is now `detail: ImageDetail.high`.
 - `sessions.create` opens the session and follows it, as `chat` and `voice` do: it returns an
   `AgentSession` once the socket is open, and answers the device's tools. It returned a `Session`
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with
@@ -9,6 +11,8 @@
 
 ✅ Added
 
+- `ToolCall.run` - whether this device is the one to run a tool call; every watcher of a session
+  is sent every call.
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go
   through `responses.create`, and `say`, `interrupt`, `events` and `addTools` throw a
   `StateError` saying so.
