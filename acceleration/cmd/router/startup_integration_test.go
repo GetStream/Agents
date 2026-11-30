@@ -179,6 +179,9 @@ func (s *RouterStartSuite) TestAStartingRouterSweepsSecretsUntilItStops() {
 	settings := s.settings
 	settings.Redis.Addr = address
 	settings.CodeSandbox.SecretPrefix = prefix
+	// The router runs its tasks in process, so no other router on this Redis can block its startup sweep.
+	// Asynq keeps a task's uniqueness lock for 55 seconds when the task fails, as a sweep stopped half-way does.
+	settings.Async.Backend = config.AsyncBackendInProcess
 
 	stop := s.start(settings)
 	select {
