@@ -33,17 +33,25 @@ public struct Session: Sendable, Hashable, Identifiable {
     /// When the conversation was pinned. Nil for one that is not pinned.
     public let pinnedAt: Date?
 
-    public enum State: String, Sendable {
-        case live
-        case ended
+    /// Whether the session is still held. A state the router added after this SDK shipped is
+    /// kept as it came.
+    public struct State: RawRepresentable, Sendable, Hashable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        public static let live = State(rawValue: "live")
+        public static let ended = State(rawValue: "ended")
     }
 
-    public enum Modality: String, Sendable {
-        case text
-        case voice
-        case video
-        /// A modality this SDK has never heard of.
-        case unknown
+    /// How the user took part. A modality the router added after this SDK shipped is kept as
+    /// it came.
+    public struct Modality: RawRepresentable, Sendable, Hashable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        public static let text = Modality(rawValue: "text")
+        public static let voice = Modality(rawValue: "voice")
+        public static let video = Modality(rawValue: "video")
     }
 
     init(_ schema: SessionPayload) {
@@ -52,8 +60,8 @@ public struct Session: Sendable, Hashable, Identifiable {
         callType = schema.callType
         agentID = schema.agentId
         isText = schema.text ?? false
-        state = State(rawValue: schema.state.rawValue) ?? .ended
-        modality = Modality(rawValue: schema.modality.rawValue) ?? .unknown
+        state = State(rawValue: schema.state.rawValue)
+        modality = Modality(rawValue: schema.modality.rawValue)
         conversationID = schema.conversationId ?? ""
         userID = schema.userId
         projectID = schema.projectId ?? ""
@@ -246,21 +254,27 @@ public struct Response: Sendable, Hashable, Identifiable {
     public let createdAt: Date
     public let finishedAt: Date?
 
-    public enum Status: String, Sendable {
-        case running
-        case completed
-        case failed
+    /// How answering a response went. A status the router added after this SDK shipped is kept
+    /// as it came.
+    public struct Status: RawRepresentable, Sendable, Hashable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        public static let running = Status(rawValue: "running")
+        public static let completed = Status(rawValue: "completed")
+        public static let failed = Status(rawValue: "failed")
         /// Interrupted by the caller, which is not a failure: what was said still counts.
-        case cancelled
-        /// A status this SDK has never heard of.
-        case unknown
+        public static let cancelled = Status(rawValue: "cancelled")
+        /// Refused by the prompt injection screen. A rewind or a fork carries what it asked
+        /// forward as withheld.
+        public static let refused = Status(rawValue: "refused")
     }
 
     init(_ schema: AgentResponse) {
         id = schema.id
         sessionID = schema.sessionId
         said = schema.said ?? ""
-        status = Status(rawValue: schema.status.rawValue) ?? .unknown
+        status = Status(rawValue: schema.status.rawValue)
         error = schema.error ?? ""
         createdAt = schema.createdAt
         finishedAt = schema.finishedAt
@@ -278,20 +292,26 @@ public struct ResponseItem: Sendable, Hashable {
     /// The tool called, for an item that records a tool call.
     public let toolName: String
 
-    public enum Kind: String, Sendable {
-        case said
-        case thought
-        case answer
-        case blocked
-        case error
-        /// A kind this SDK has never heard of.
-        case unknown
+    /// What an item records. A kind the router added after this SDK shipped is kept as it came.
+    public struct Kind: RawRepresentable, Sendable, Hashable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        public static let said = Kind(rawValue: "said")
+        public static let thought = Kind(rawValue: "thought")
+        /// A tool the agent called, with its arguments in `payload` on the wire.
+        public static let toolCall = Kind(rawValue: "tool_call")
+        /// What a tool the agent called gave back.
+        public static let toolResult = Kind(rawValue: "tool_result")
+        public static let answer = Kind(rawValue: "answer")
+        public static let blocked = Kind(rawValue: "blocked")
+        public static let error = Kind(rawValue: "error")
     }
 
     init(_ schema: AgentResponseItem) {
         responseID = schema.responseId
         ordinal = schema.ordinal
-        kind = Kind(rawValue: schema.kind.rawValue) ?? .unknown
+        kind = Kind(rawValue: schema.kind.rawValue)
         text = schema.text ?? ""
         toolName = schema.toolName ?? ""
     }

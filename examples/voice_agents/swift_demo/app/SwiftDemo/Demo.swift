@@ -1,5 +1,6 @@
 import Foundation
 import StreamAgents
+import StreamChat
 
 /// Where the router is, where this app's own backend is, and the tools it answers itself.
 ///
@@ -37,7 +38,16 @@ enum Demo {
 
     static let agents: StreamAgents = {
         let agents = StreamAgents(url: routerURL, customerID: customerID, apiKey: streamAPIKey)
-        agents.setUser(user) { try await streamToken() }
+        // Stream Chat's token provider: the same closure would connect a `ChatClient`.
+        agents.setUser(user) { completion in
+            Task {
+                do {
+                    completion(.success(try Token(rawValue: try await streamToken())))
+                } catch {
+                    completion(.failure(error))
+                }
+            }
+        }
         return agents
     }()
 

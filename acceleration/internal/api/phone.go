@@ -193,9 +193,6 @@ func (s *Server) buyPhoneNumber(ctx context.Context, request *buyPhoneNumberRequ
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	if s.phone == nil {
 		return nil, errNoTelephony
 	}
@@ -379,17 +376,11 @@ func (s *Server) placePhoneCall(ctx context.Context, request *placePhoneCallRequ
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	if s.phone == nil {
 		return nil, errNoTelephony
 	}
 
 	tags := phoneTags(request.Body.Tags)
-	if err := tags.Validate(); err != nil {
-		return nil, invalidRequest(err.Error())
-	}
 
 	call := phone.CallRequest{
 		Owner:         routing.Owner{CustomerID: customerID, Attribution: routing.AttributionFrom(ctx), Tags: tags},
@@ -398,10 +389,7 @@ func (s *Server) placePhoneCall(ctx context.Context, request *placePhoneCallRequ
 		DetectMachine: value(request.Body.DetectVoicemail),
 	}
 	if request.Body.SessionId != nil {
-		held, ok := conversation.SessionID(*request.Body.SessionId)
-		if !ok {
-			return nil, invalidRequest("session_id must be up to 64 letters, digits, - and _")
-		}
+		held, _ := conversation.SessionID(*request.Body.SessionId)
 		theirs, err := s.anotherCustomersSession(ctx, customerID, held)
 		if err != nil {
 			return nil, err
@@ -415,9 +403,6 @@ func (s *Server) placePhoneCall(ctx context.Context, request *placePhoneCallRequ
 		}
 	}
 	if request.Body.RingTimeoutSeconds != nil {
-		if *request.Body.RingTimeoutSeconds < 0 {
-			return nil, invalidRequest("a call cannot ring for less than no time")
-		}
 		call.RingTimeout = time.Duration(*request.Body.RingTimeoutSeconds) * time.Second
 	}
 	if request.Body.InitialDigits != nil {
@@ -427,10 +412,6 @@ func (s *Server) placePhoneCall(ctx context.Context, request *placePhoneCallRequ
 		call.Headers = *request.Body.Headers
 	}
 	if request.Body.Custom != nil {
-		// The call hook hands a call naming a number to the agent of whoever holds it.
-		if _, named := (*request.Body.Custom)[phone.NumberKey]; named {
-			return nil, invalidRequest("custom cannot set " + phone.NumberKey)
-		}
 		call.Custom = *request.Body.Custom
 	}
 
@@ -576,9 +557,6 @@ func (s *Server) transferPhoneCall(ctx context.Context, request *transferPhoneCa
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	if s.phone == nil {
 		return nil, errNoTelephony
 	}
@@ -636,9 +614,6 @@ func (s *Server) pressPhoneDigits(ctx context.Context, request *pressPhoneDigits
 	customerID, ok := CustomerFrom(ctx)
 	if !ok {
 		return nil, errMissingCustomer
-	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
 	}
 	if s.phone == nil {
 		return nil, errNoTelephony
@@ -1096,7 +1071,7 @@ func (s *Server) callPinApp(ctx context.Context, customerID, callType, callID st
 
 // registerPhone declares the operations served in phone.go.
 func (s *Server) registerPhone(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listPhoneVendors",
 		Method:      http.MethodGet,
 		Path:        "/v1/phone/vendors",
@@ -1108,7 +1083,7 @@ func (s *Server) registerPhone(api huma.API) {
 		},
 		Errors: []int{http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listPhoneVendors)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "searchPhoneNumbers",
 		Method:      http.MethodGet,
 		Path:        "/v1/phone/numbers/available",
@@ -1128,7 +1103,7 @@ func (s *Server) registerPhone(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.searchPhoneNumbers)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listPhoneNumbers",
 		Method:      http.MethodGet,
 		Path:        "/v1/phone/numbers",
@@ -1143,7 +1118,7 @@ func (s *Server) registerPhone(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listPhoneNumbers)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "buyPhoneNumber",
 		Method:        http.MethodPost,
 		Path:          "/v1/phone/numbers",
@@ -1155,7 +1130,7 @@ func (s *Server) registerPhone(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.buyPhoneNumber)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "releasePhoneNumber",
 		Method:      http.MethodDelete,
 		Path:        "/v1/phone/numbers/{e164}",
@@ -1170,7 +1145,7 @@ func (s *Server) registerPhone(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusConflict, http.StatusServiceUnavailable},
 	}, s.releasePhoneNumber)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "attachPhoneNumber",
 		Method:      http.MethodPost,
 		Path:        "/v1/phone/numbers/{e164}/attach",
@@ -1183,7 +1158,7 @@ func (s *Server) registerPhone(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.attachPhoneNumber)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "detachPhoneNumber",
 		Method:      http.MethodDelete,
 		Path:        "/v1/phone/numbers/{e164}/attach",
@@ -1197,7 +1172,7 @@ func (s *Server) registerPhone(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.detachPhoneNumber)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "setPhoneNumberAgent",
 		Method:      http.MethodPut,
 		Path:        "/v1/phone/numbers/{e164}/agent",
@@ -1210,7 +1185,7 @@ func (s *Server) registerPhone(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, s.setPhoneNumberAgent)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "removePhoneNumberAgent",
 		Method:      http.MethodDelete,
 		Path:        "/v1/phone/numbers/{e164}/agent",
@@ -1223,7 +1198,7 @@ func (s *Server) registerPhone(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.removePhoneNumberAgent)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "placePhoneCall",
 		Method:      http.MethodPost,
 		Path:        "/v1/phone/calls",
@@ -1236,7 +1211,7 @@ func (s *Server) registerPhone(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, s.placePhoneCall)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "transferPhoneCall",
 		Method:      http.MethodPost,
 		Path:        "/v1/phone/calls/transfer",
@@ -1251,7 +1226,7 @@ func (s *Server) registerPhone(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, s.transferPhoneCall)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "pressPhoneDigits",
 		Method:      http.MethodPost,
 		Path:        "/v1/phone/calls/{vendor_call_id}/digits",
@@ -1267,7 +1242,7 @@ func (s *Server) registerPhone(api huma.API) {
 	}, s.pressPhoneDigits)
 	sipTrunkErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 		http.StatusNotFound, http.StatusConflict}
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listSipTrunks",
 		Method:      http.MethodGet,
 		Path:        "/v1/phone/trunks",
@@ -1277,7 +1252,7 @@ func (s *Server) registerPhone(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The customer's trunks, newest first"}},
 		Errors:    sipTrunkErrors,
 	}, s.listSipTrunks)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "createSipTrunk",
 		Method:        http.MethodPost,
 		Path:          "/v1/phone/trunks",
@@ -1286,7 +1261,7 @@ func (s *Server) registerPhone(api huma.API) {
 		Responses:     map[string]*huma.Response{"201": {Description: "The trunk is stored, its password sealed"}},
 		Errors:        sipTrunkErrors,
 	}, s.createSipTrunk)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getSipTrunk",
 		Method:      http.MethodGet,
 		Path:        "/v1/phone/trunks/{id}",
@@ -1294,7 +1269,7 @@ func (s *Server) registerPhone(api huma.API) {
 		Responses:   map[string]*huma.Response{"200": {Description: "The trunk"}},
 		Errors:      sipTrunkErrors,
 	}, s.getSipTrunk)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateSipTrunk",
 		Method:      http.MethodPatch,
 		Path:        "/v1/phone/trunks/{id}",
@@ -1303,7 +1278,7 @@ func (s *Server) registerPhone(api huma.API) {
 		Responses:   map[string]*huma.Response{"200": {Description: "The trunk as it now is"}},
 		Errors:      sipTrunkErrors,
 	}, s.updateSipTrunk)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteSipTrunk",
 		Method:        http.MethodDelete,
 		Path:          "/v1/phone/trunks/{id}",
@@ -1313,7 +1288,7 @@ func (s *Server) registerPhone(api huma.API) {
 		Responses:     map[string]*huma.Response{"204": {Description: "The trunk was removed"}},
 		Errors:        sipTrunkErrors,
 	}, s.deleteSipTrunk)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "addTrunkNumber",
 		Method:      http.MethodPost,
 		Path:        "/v1/phone/trunks/{id}/numbers",
@@ -1361,7 +1336,7 @@ type listPhoneNumbersResponse struct {
 }
 
 type buyPhoneNumberRequest struct {
-	Body *BuyNumberRequest `required:"true"`
+	Body BuyNumberRequest
 }
 
 type buyPhoneNumberResponse struct {
@@ -1377,8 +1352,8 @@ type detachPhoneNumberRequest struct {
 }
 
 type setPhoneNumberAgentRequest struct {
-	E164 string                 `path:"e164" doc:"The number in +15551234567 form."`
-	Body *SetNumberAgentRequest `required:"true"`
+	E164 string `path:"e164" doc:"The number in +15551234567 form."`
+	Body SetNumberAgentRequest
 }
 
 type setPhoneNumberAgentResponse struct {
@@ -1399,7 +1374,7 @@ type attachPhoneNumberResponse struct {
 }
 
 type placePhoneCallRequest struct {
-	Body *PlaceCallRequest `required:"true"`
+	Body PlaceCallRequest
 }
 
 type placePhoneCallResponse struct {
@@ -1407,7 +1382,7 @@ type placePhoneCallResponse struct {
 }
 
 type transferPhoneCallRequest struct {
-	Body *TransferCallRequest `required:"true"`
+	Body TransferCallRequest
 }
 
 type transferPhoneCallResponse struct {
@@ -1415,8 +1390,8 @@ type transferPhoneCallResponse struct {
 }
 
 type pressPhoneDigitsRequest struct {
-	VendorCallId string              `path:"vendor_call_id"`
-	Body         *PressDigitsRequest `required:"true"`
+	VendorCallId string `path:"vendor_call_id"`
+	Body         PressDigitsRequest
 }
 
 type listSipTrunksRequest struct{}
@@ -1426,7 +1401,7 @@ type listSipTrunksResponse struct {
 }
 
 type createSipTrunkRequest struct {
-	Body *CreateSipTrunkRequest `required:"true"`
+	Body CreateSipTrunkRequest
 }
 
 type sipTrunkRequest struct {
@@ -1434,8 +1409,8 @@ type sipTrunkRequest struct {
 }
 
 type updateSipTrunkRequest struct {
-	Id   string                 `path:"id"`
-	Body *UpdateSipTrunkRequest `required:"true"`
+	Id   string `path:"id"`
+	Body UpdateSipTrunkRequest
 }
 
 type sipTrunkResponse struct {
@@ -1443,8 +1418,8 @@ type sipTrunkResponse struct {
 }
 
 type addTrunkNumberRequest struct {
-	Id   string                 `path:"id"`
-	Body *AddTrunkNumberRequest `required:"true"`
+	Id   string `path:"id"`
+	Body AddTrunkNumberRequest
 }
 
 type addTrunkNumberResponse struct {
@@ -1670,6 +1645,26 @@ type PlaceCallRequest struct {
 func (*PlaceCallRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	schema.Properties["ring_timeout_seconds"].Format = ""
 	return schema
+}
+
+// Resolve checks tags, session_id format, ring_timeout_seconds and reserved custom keys.
+func (r *PlaceCallRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	var sessionID, ringTimeout, custom *huma.ErrorDetail
+	if r.SessionId != nil {
+		if _, ok := conversation.SessionID(*r.SessionId); !ok {
+			sessionID = invalid(prefix, "session_id", "session_id must be up to 64 letters, digits, - and _", nil)
+		}
+	}
+	if r.RingTimeoutSeconds != nil && *r.RingTimeoutSeconds < 0 {
+		ringTimeout = invalid(prefix, "ring_timeout_seconds", "a call cannot ring for less than no time", *r.RingTimeoutSeconds)
+	}
+	if r.Custom != nil {
+		// The call hook hands a call naming a number to the agent of whoever holds it.
+		if _, named := (*r.Custom)[phone.NumberKey]; named {
+			custom = invalid(prefix, "custom", "custom cannot set "+phone.NumberKey, nil)
+		}
+	}
+	return problems(tagsProblem(prefix, r.Tags), sessionID, ringTimeout, custom)
 }
 
 // PlacedCall is the PlacedCall schema.

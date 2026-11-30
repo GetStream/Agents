@@ -30,7 +30,7 @@ type deleteSessionMemoriesRequest struct {
 }
 
 func (s *Server) registerMemories(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "truncateMemories",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/users/{user_id}/memories",
@@ -45,7 +45,7 @@ func (s *Server) registerMemories(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusServiceUnavailable},
 	}, s.truncateMemories)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteSessionMemories",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/sessions/{id}/memories",

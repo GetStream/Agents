@@ -140,6 +140,13 @@ func answerFailure(ctx huma.Context, status int, message string, errs ...error) 
 		failure.Code = codeValidationFailed
 		return failure
 	}
+	// A Resolve may return an APIError for a refusal that has a status or a code of its own.
+	for _, err := range errs {
+		if failure, ok := errors.AsType[APIError](err); ok {
+			recordFailure(ctx.Context(), failure, "")
+			return failure
+		}
+	}
 	if status < http.StatusInternalServerError {
 		if len(errs) > 0 {
 			// Without a secret's value, as the answer leaves it out.

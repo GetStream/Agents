@@ -286,7 +286,7 @@ func reachedSteps(first []store.ActivityAreaDay) []ActivityStepDay {
 // registerOrganizationActivity declares Stream staff's read of an organization's activity,
 // which takes the ops key.
 func (s *Server) registerOrganizationActivity(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getOrganizationActivity",
 		Method:      http.MethodGet,
 		Path:        "/v1/ops/orgs/{org_id}/activity",

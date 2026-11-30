@@ -65,7 +65,7 @@ type approvedConnectionToolsResponse struct {
 // registerToolApprovals declares the approve, server-side only like every connection
 // operation.
 func (s *Server) registerToolApprovals(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "approveConnectionTools",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/connections/{id}/tools/approve",

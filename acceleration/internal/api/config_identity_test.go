@@ -76,8 +76,8 @@ func (s *ConfigsSuite) TestAnAgentIdentityNamingAnIdStreamKeepsIsRefused() {
 			status, code, message := s.refusedWith(s.serverClient, write.method, write.path, body)
 
 			s.Equal(http.StatusBadRequest, status, "%s %s", write.method, field)
-			s.Equal("invalid_request", code, "%s %s", write.method, field)
-			s.True(strings.HasPrefix(message, field+" may not start with !"), "%s: %s", write.method, message)
+			s.Equal(codeValidationFailed, code, "%s %s", write.method, field)
+			s.Contains(message, field+" may not start with !", "%s: %s", write.method, message)
 		}
 	}
 	s.Nil(s.read(created.Id).Identity)
@@ -107,8 +107,8 @@ func (s *ConfigsSuite) TestAnAgentIdentityUserNoSessionOpensAsIsRefused() {
 			status, code, message := s.refusedWith(s.serverClient, write.method, write.path, body)
 
 			s.Equal(http.StatusBadRequest, status, "%s %q", write.method, userID)
-			s.Equal("invalid_request", code, "%s %q", write.method, userID)
-			s.True(strings.HasPrefix(message, "identity.user_id"), "%s %q: %s", write.method, userID, message)
+			s.Equal(codeValidationFailed, code, "%s %q", write.method, userID)
+			s.Contains(message, "identity.user_id", "%s %q: %s", write.method, userID, message)
 		}
 	}
 	s.Nil(s.read(created.Id).Identity)

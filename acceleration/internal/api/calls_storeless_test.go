@@ -27,7 +27,7 @@ func (s *StorelessTokenSuite) TestANamedUserInASharedAppIsRefused() {
 	}), streamapp.ClientsOptions{})}
 	ctx := context.WithValue(context.Background(), customerContextKey{}, "acme")
 
-	_, err := server.createChatToken(ctx, &createChatTokenRequest{Body: &ChatTokenRequest{
+	_, err := server.createChatToken(ctx, &createChatTokenRequest{Body: ChatTokenRequest{
 		AgentId: "support-agent", UserId: new("someone"),
 	}})
 

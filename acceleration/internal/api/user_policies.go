@@ -146,7 +146,7 @@ type updateCustomerPolicyRequest struct {
 func (s *Server) registerUserPolicies(api huma.API) {
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}
 	serverSide := "\n\nServer-side only: it needs a server-side token, so it cannot be reached from an end user's device."
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listUserPolicies",
 		Method:      http.MethodGet,
 		Path:        "/v1/policies/users",
@@ -156,7 +156,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of users"}},
 		Errors:    errs,
 	}, s.listUserPolicies)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getUserPolicy",
 		Method:      http.MethodGet,
 		Path:        "/v1/policies/users/{user_id}",
@@ -167,7 +167,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The user's quota"}},
 		Errors:    errs,
 	}, s.getUserPolicy)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateUserPolicy",
 		Method:      http.MethodPut,
 		Path:        "/v1/policies/users/{user_id}",
@@ -180,7 +180,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The user's quota as it now stands"}},
 		Errors:    errs,
 	}, s.updateUserPolicy)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteUserPolicy",
 		Method:        http.MethodDelete,
 		Path:          "/v1/policies/users/{user_id}",
@@ -195,7 +195,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		"An app or a user of an app that is not the organization's answers 404, as does an organization id " +
 		"that is not the one in the path."
 	manageErrs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound}
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCustomerPolicy",
 		Method:      http.MethodGet,
 		Path:        customerPolicyPath,
@@ -206,7 +206,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Responses:   map[string]*huma.Response{"200": {Description: "The policy"}},
 		Errors:      manageErrs,
 	}, s.getCustomerPolicy)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateCustomerPolicy",
 		Method:      http.MethodPut,
 		Path:        customerPolicyPath,
@@ -245,10 +245,25 @@ const reservedUserIDPrefix = "!"
 // storing a reserved id on its own writes, but not the token the router signs locally or the
 // call it joins, so the router checks them where they come in.
 func refuseReservedUserID(field, userID string) (APIError, bool) {
-	if strings.HasPrefix(strings.TrimSpace(userID), reservedUserIDPrefix) {
-		return invalidRequest(field + " may not start with " + reservedUserIDPrefix + ": Stream keeps those user ids for itself"), true
+	if reservedUserID(userID) {
+		return invalidRequest(field + " " + reservedUserIDMessage), true
 	}
 	return APIError{}, false
+}
+
+const reservedUserIDMessage = "may not start with " + reservedUserIDPrefix + ": Stream keeps those user ids for itself"
+
+func reservedUserID(userID string) bool {
+	return strings.HasPrefix(strings.TrimSpace(userID), reservedUserIDPrefix)
+}
+
+// reservedUserIDProblem is refuseReservedUserID for a Resolve: what is wrong with the user id
+// the request names at field, or nil.
+func reservedUserIDProblem(prefix *huma.PathBuffer, field, userID string) *huma.ErrorDetail {
+	if !reservedUserID(userID) {
+		return nil
+	}
+	return invalid(prefix, field, reservedUserIDMessage, userID)
 }
 
 // refuseReservedActingFor refuses a backend's session, run, task or connection made for a user
@@ -277,14 +292,17 @@ var reservedIDsSwitch = transitional.Switch{
 // reserved id is counted, and refused only while the switch is on.
 func refuseReservedNewly(ctx context.Context, endpoint, field, userID string) (APIError, bool) {
 	failure, refused := refuseReservedUserID(field, userID)
-	if !refused {
-		return APIError{}, false
-	}
-	customer, _ := CustomerFrom(ctx)
-	if !reservedIDsSwitch.Applies(customer, endpoint) {
+	if !refused || !reservedIDsApply(ctx, endpoint) {
 		return APIError{}, false
 	}
 	return failure, true
+}
+
+// reservedIDsApply is whether a reserved id is refused to the caller of endpoint, which
+// reservedIDsSwitch decides, and counts when it is not.
+func reservedIDsApply(ctx context.Context, endpoint string) bool {
+	customer, _ := CustomerFrom(ctx)
+	return reservedIDsSwitch.Applies(customer, endpoint)
 }
 
 // checkUserID holds a user id to Stream Chat's rule, as a spend limit's is.

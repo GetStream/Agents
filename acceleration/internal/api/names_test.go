@@ -190,11 +190,11 @@ func (s *NamesSuite) TestASkillMayHaveAnyNameItsFolderCanHave() {
 
 	status, failure := s.skill(config.Id, "   ")
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("a skill needs a name", failure.Message)
+	s.Contains(failure.Message, "a skill needs a name")
 	status, failure = s.refused(http.MethodPost, "/v1/agents/sync", map[string]any{"name": "support", "hash": "v1",
 		"skills": []map[string]any{{"config_id": "", "name": " ", "description": "d", "instructions": "i"}}})
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("a skill needs a name", failure.Message)
+	s.Contains(failure.Message, "a skill needs a name")
 }
 
 func (s *NamesSuite) TestASkillStoredUnderAnotherNameStaysUsable() {

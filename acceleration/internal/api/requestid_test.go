@@ -37,7 +37,7 @@ func served(t *testing.T, failure func() error) (http.Handler, *bytes.Buffer) {
 	server := &Server{logger: slog.New(slog.NewTextHandler(logged, nil))}
 	router := chi.NewRouter()
 	api := humachi.New(router, huma.DefaultConfig("test", "0"))
-	huma.Register(api, huma.Operation{OperationID: "syncAgent", Method: http.MethodPost, Path: "/v1/agents/sync"},
+	register(api, huma.Operation{OperationID: "syncAgent", Method: http.MethodPost, Path: "/v1/agents/sync"},
 		func(context.Context, *syncInput) (*struct{}, error) { return nil, failure() })
 	return withRequestID(server.withRequestLog(router, router)), logged
 }
