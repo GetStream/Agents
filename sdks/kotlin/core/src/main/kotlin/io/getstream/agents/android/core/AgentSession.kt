@@ -25,10 +25,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -120,7 +118,6 @@ public class AgentSession internal constructor(
     /** Whether this has stopped following the conversation, which one never started has not. */
     private val hasStopped = MutableStateFlow(false)
     private val held = MutableStateFlow<List<ToolApprovalRequest>>(emptyList())
-    private val calls = MutableStateFlow<Map<String, AgentEvent.ToolCallState>>(emptyMap())
     private val broadcast = MutableSharedFlow<AgentEvent>(
         extraBufferCapacity = EVENT_BUFFER,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -147,22 +144,6 @@ public class AgentSession internal constructor(
 
     /** Calls of tools that ask first, waiting for the person to answer with [decide], oldest first. */
     public val approvals: StateFlow<List<ToolApprovalRequest>> = held.asStateFlow()
-
-    /**
-     * Every tool call of the session by its id, as it was last reported: running, waiting for a
-     * person's approval, or how it ended, whichever process runs it. Finished calls stay.
-     */
-    public val toolCalls: StateFlow<Map<String, AgentEvent.ToolCallState>> = calls.asStateFlow()
-
-    /** One tool call as it was last reported, or null before the session said anything of it. */
-    public fun toolCall(id: String): Flow<AgentEvent.ToolCallState?> = calls.map { it[id] }.distinctUntilChanged()
-
-    /**
-     * The calls one agent turn made, in the order they started: the ones to show under that
-     * turn's message. Emits again only when one of them changes.
-     */
-    public fun toolCallsForTurn(turnId: String): Flow<List<AgentEvent.ToolCallState>> =
-        calls.map { all -> all.values.filter { it.turnId == turnId } }.distinctUntilChanged()
 
     /**
      * Calls [handler] with every event of [kind], such as [AgentEvent.Kind.ToolCallFinished], on
@@ -606,7 +587,6 @@ public class AgentSession internal constructor(
 
     private fun apply(event: AgentEvent) {
         state.update { it.reduce(event) }
-        event.toolCallState?.let { call -> calls.update { it + (call.id to call) } }
         when (event.kind) {
             AgentEvent.Kind.ToolCall -> event.toolCall?.let(::answer)
             AgentEvent.Kind.ToolCancel -> {

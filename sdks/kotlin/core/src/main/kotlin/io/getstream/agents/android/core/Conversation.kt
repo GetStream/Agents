@@ -71,20 +71,15 @@ public data class Turn(
     }
 
     /**
-     * This turn with [call] begun, or itself when it already shows that call. A round of
-     * thinking's id is ours, `r1` and on, so a call the provider gave the same id is another step.
+     * This turn showing [call] as it now is: in place of the step it had, or as a new step [at],
+     * after the round of thinking it ends. A round of thinking's id is ours, `r1` and on, so a
+     * call the provider gave the same id is another step.
      */
-    internal fun called(call: TurnStep.ToolCall): Turn =
-        if (steps.any { it is TurnStep.ToolCall && it.id == call.id }) this else copy(steps = steps + call)
-
-    /** This turn with its running call [id] changed as [change] says, or itself when it has none. */
-    internal fun changedCall(id: String, change: (TurnStep.ToolCall) -> TurnStep.ToolCall): Turn {
-        val index = steps.indexOfFirst {
-            it is TurnStep.ToolCall && it.id == id && it.status == TurnStep.ToolCall.Status.Running
-        }
-        if (index < 0) return this
+    internal fun tracked(call: AgentEvent.ToolCallState, at: Instant): Turn {
+        val index = steps.indexOfFirst { it is TurnStep.ToolCall && it.id == call.id }
+        if (index < 0) return settled(at).let { it.copy(steps = it.steps + TurnStep.ToolCall(call, at)) }
         val updated = steps.toMutableList()
-        updated[index] = change(updated[index] as TurnStep.ToolCall)
+        updated[index] = (updated[index] as TurnStep.ToolCall).copy(call = call)
         return copy(steps = updated)
     }
 }
@@ -115,33 +110,18 @@ public sealed interface TurnStep {
         val duration: Duration? = null,
     ) : TurnStep
 
-    /** A call of a tool: what was called and how it went, not what it was given or gave. */
+    /**
+     * A call of a tool, as the router last reported it: what was called, whether it runs, waits
+     * for a person or how it ended, not what it was given or gave.
+     */
     public data class ToolCall(
-        /** The call's id, which [AgentSession.decide] answers it by while it waits in `approvals`. */
-        override val id: String,
-        /** The tool. */
-        val name: String,
-        val status: Status,
-        /**
-         * What whoever runs it last said about how it is going (`tool_updated`), or the empty
-         * string.
-         */
-        val summary: String,
+        /** The call's state, which each `tool_call.*` frame replaces whole. */
+        val call: AgentEvent.ToolCallState,
+        /** When the turn first showed it. */
         override val at: Instant,
-        /** How long it ran, once it is no longer running. */
-        val duration: Duration? = null,
     ) : TurnStep {
-        /** Where the call is. [wire] is the router's own name for it. */
-        public enum class Status(public val wire: String) {
-            /** Started and not yet answered. */
-            Running("running"),
-
-            /** Answered. */
-            Completed("completed"),
-
-            /** Ended with an error. */
-            Failed("failed"),
-        }
+        /** The call's id, which [AgentSession.decide] answers it by while it waits in `approvals`. */
+        override val id: String get() = call.id
     }
 }
 
@@ -327,29 +307,18 @@ public class Conversation private constructor(
                     amend(event.turnId, startingAt = at) { it.think(event.text, began) }
                 }
 
-            AgentEvent.Kind.ToolStarted -> {
-                val call = TurnStep.ToolCall(
-                    id = event.string("tool_call_id"),
-                    name = event.string("tool"),
-                    status = TurnStep.ToolCall.Status.Running,
-                    summary = "",
-                    at = at,
-                )
-                amend(event.turnId, startingAt = at) { it.settled(at).called(call) }
-            }
-
-            // Words to say as written are a line of the reply, not how the call is going.
-            AgentEvent.Kind.ToolUpdated ->
-                if (event["verbatim"].isTrue || event.text.isEmpty()) {
+            // Each carries the call's whole state, so the latest is the step. The router still
+            // sends `tool_started`, `tool_updated` and `tool_ran` beside them, which are left
+            // alone so that no call is shown twice. Only a call's first frame starts a turn this
+            // never saw begin, as any other event that begins something does.
+            AgentEvent.Kind.ToolCallStarted, AgentEvent.Kind.ToolCallProgress, AgentEvent.Kind.ToolCallFinished -> {
+                val call = event.toolCallState
+                if (call == null) {
                     this
                 } else {
-                    amend(event.turnId) { turn -> turn.changedCall(event.string("id")) { it.copy(summary = event.text) } }
-                }
-
-            AgentEvent.Kind.ToolRan -> {
-                val status = if (event.errorText.isEmpty()) TurnStep.ToolCall.Status.Completed else TurnStep.ToolCall.Status.Failed
-                amend(event.turnId) { turn ->
-                    turn.changedCall(event.string("tool_call_id")) { it.copy(status = status, duration = at - it.at) }
+                    amend(call.turnId, startingAt = if (event.kind == AgentEvent.Kind.ToolCallStarted) at else null) {
+                        it.tracked(call, at)
+                    }
                 }
             }
 
