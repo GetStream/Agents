@@ -1,6 +1,6 @@
 ## Upcoming
 
-🔄 Changed
+💥 Breaking
 
 - `AgentSession.rewind` is removed: call `session.responses.rewind`.
 - `AgentSession.interim` is removed, with nothing in its place: no session asks for
