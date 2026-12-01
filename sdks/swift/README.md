@@ -133,7 +133,9 @@ its socket goes on running the tools and holding `approvals`, and is resumed as 
 is. What `leave()` does to the session depends on how the voice session came: one from `start`
 is closed, ending it; one from `attach`, which follows the session on a socket of its own, stops
 following it and leaves it running; one from `VoiceSession(session)` is left as it was, still
-followed, since the chat goes on. `end()` closes it in every case.
+followed, since the chat goes on. `end()` closes it in every case. The router sends the
+session the `left` of the agent voice moved it off, so right after `startVoice()` its `state`
+reads `.ended` until the next event: do not take that for the call ending.
 
 A session's socket that drops is opened again by itself and carries on after the last event
 it read, a call's too: `isConnected` is false meanwhile, and `events()` reads on. That covers the router
