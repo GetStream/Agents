@@ -9421,3 +9421,23 @@ func (s *AgentSuite) TestAStopRuledAtAPauseOverTheAgentStopsItOnTheCallersWordsA
 		s.Len(s.model.requests(), 1, "nothing answered: the caller's turn has not ended")
 	})
 }
+
+// Words put after their transcriber failed over are asked about with the checks made on them.
+func (s *AgentSuite) TestWordsPutAfterAFailoverCarryTheirFloorChecks() {
+	s.backup = newStubSTT()
+	s.logs = &logLines{}
+	s.actsOnChorusASR()
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+	s.eventually(func() bool { return s.listening(participant.ID) }, "the caller is not listened to")
+	s.agent.audioFloor.floorChecked(audiofloor.Checked{Participant: participant.ID, Source: 1, Utterance: 3, At: time.Now(), Paused: 300 * time.Millisecond})
+	s.transcribes(s.ears, participant, stt.ModeReplacement, 3, "book a table")
+	s.transcriberRefuses()
+
+	s.eventually(func() bool {
+		s.agent.audioFloor.mu.Lock()
+		defer s.agent.audioFloor.mu.Unlock()
+		return len(s.agent.audioFloor.held[participant.ID]) == 0
+	}, "the words' checks joined no turn")
+}
