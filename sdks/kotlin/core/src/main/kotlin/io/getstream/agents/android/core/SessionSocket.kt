@@ -145,7 +145,7 @@ internal class SessionSocket(
                     val event = AgentEvent.decode(text) ?: continue
                     // The socket's, not the conversation's: it says only that the socket is alive,
                     // and carries no cursor, so nothing past here sees it.
-                    if (event.type == HEALTHCHECK) {
+                    if (event.kind == AgentEvent.Kind.Healthcheck) {
                         val every = (event["interval_ms"] as? JsonPrimitive)?.longOrNull
                         if (every != null && every > 0) silence = every.milliseconds * HEALTHCHECKS_MISSED
                         continue
@@ -255,9 +255,6 @@ internal class SessionSocket(
          * close frame that carried no status code at all.
          */
         val normalCloses = setOf(CloseReason.Codes.NORMAL.code, 1005.toShort())
-
-        /** The frame a socket opened with `healthcheck=true` is sent every `interval_ms`. */
-        const val HEALTHCHECK = "healthcheck"
 
         /**
          * How many of the router's healthchecks may go by with nothing read before the socket is
