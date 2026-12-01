@@ -270,7 +270,7 @@ type contentsRequest struct {
 	URLs             []string `json:"urls"`
 	Text             bool     `json:"text"`
 	LivecrawlTimeout int      `json:"livecrawlTimeout"`
-	// Zero fetches the page live. Omitted, Exa serves its cached copy of any age.
+	// Zero fetches the page live.
 	MaxAgeHours int `json:"maxAgeHours"`
 }
 
