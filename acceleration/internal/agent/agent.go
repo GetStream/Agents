@@ -1002,7 +1002,7 @@ func (a *Agent) Join(ctx context.Context) error {
 	if reporter, ok := a.options.Edge.(SFUReporter); ok {
 		sfu = reporter.SFU()
 	}
-	a.emitter.Send(Joined{At: time.Now(), SFU: sfu})
+	a.emitter.Send(Joined{At: time.Now(), SFU: sfu, Text: a.options.Text})
 	return nil
 }
 
