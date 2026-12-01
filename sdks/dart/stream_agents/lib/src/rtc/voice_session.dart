@@ -125,11 +125,11 @@ final class VoiceSession {
   /// says.
   ///
   /// It joins on the client handed over with `useVideo`, or else on one built from the
-  /// agents' key, user and token, which every voice session then shares. Without a key and a
-  /// user there is nothing to join with, which is an [ArgumentError], as is a client connected
-  /// as somebody other than the user `setUser` named: the call is not theirs. A built client
-  /// that is disconnected while it opens, by signing out, another user or
-  /// [StreamAgents.disconnect], is a [StateError].
+  /// agents' key, user and token, which every voice session then shares. Without a key there is
+  /// nothing to join with, which is an [ArgumentError]. No user set is a [StateError], as is a
+  /// client connected as somebody other than the user `setUser` named: the call is not theirs.
+  /// So is a built client disconnected while it opens, by signing out, another user or
+  /// [StreamAgents.disconnect].
   ///
   /// A join while one is under way, or once joined, does nothing. After [leave] or [end] it
   /// joins nothing and sets [VoiceState.failure] to a [StateError]; start or attach a new
@@ -285,25 +285,30 @@ final class VoiceSession {
       _kind,
       // `create` rather than the singleton constructor: a library installing Stream Video's
       // singleton would collide with a host that has its own.
-      open: (credentials) async => video.StreamVideo.create(
-        credentials.apiKey,
-        user: video.User.regular(
-          userId: credentials.user.id,
-          name: credentials.user.name,
-          image: credentials.user.image,
-        ),
-        userToken: credentials.token,
-        // Asked when the token expires, which it does an hour in. Asking the agents' token
-        // provider again is what keeps a long call from dropping.
-        tokenLoader: (_) async => (await backend.streamCredentials(refresh: true)).token,
-      ),
+      open: (credentials) async {
+        final renew = backend.streamTokenRenewer(credentials.token);
+        return video.StreamVideo.create(
+          credentials.apiKey,
+          user: video.User.regular(
+            userId: credentials.user.id,
+            name: credentials.user.name,
+            image: credentials.user.image,
+          ),
+          userToken: credentials.token,
+          // Asked when the token expires, which it does an hour in. Asking the agents' token
+          // provider again is what keeps a long call from dropping.
+          tokenLoader: (_) => renew(),
+        );
+      },
       disconnect: (client) => client.dispose(),
     );
     final user = backend.user;
-    if (user != null && client.currentUser.id != user.id) {
-      throw ArgumentError(
-        'the video client is connected as ${client.currentUser.id} but setUser named '
-        '${user.id}: connect it as the same user, or the call is somebody else\'s',
+    // With nobody set, the client is still the last user's, who signed out.
+    if (client.currentUser.id != user?.id) {
+      throw StateError(
+        'the video client is connected as ${client.currentUser.id} but '
+        '${user == null ? 'no user is set' : 'setUser named ${user.id}'}: connect it as the '
+        'user setUser names, or the call is somebody else\'s',
       );
     }
     return client;

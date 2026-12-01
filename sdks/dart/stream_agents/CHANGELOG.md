@@ -6,7 +6,8 @@
   take no `userId` or `token`: build the client once, then `setUser(StreamUser(id:, name:,
   image:), token:)` names the user, `setGuest(guest)` acts as a guest and `clearUser()` signs
   out. `withUser` and `withGuest` are removed. `StreamCredentials.userId` is now `user.id`, and
-  `Backend.userId` is `backend.user?.id`.
+  `Backend.userId` is `backend.user?.id`. A request, a chat or a call with no user set, or on a
+  Stream client connected as somebody else, is a `StateError` rather than an `ArgumentError`.
 - The HTTP client is the `Backend`'s: `Backend(httpClient:)` takes it, `StreamAgents(httpClient:)`
   hands it on, and `StreamAgents.withBackend(backend)` no longer takes one. `close()` closes it
   when the SDK made it.
@@ -18,9 +19,9 @@
 - `ResponseItem.sessionId` is removed: read items through `session.responses`, whose
   `sessionId` names the session.
 - The constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`, and
-  `Backend`'s `headers`, `requestUri`, `give`, `shared`, `disconnectStream` and `anonymous`,
-  are `@internal`. Open sessions with `sessions.create`, `chat`, `voice` and `attach`, and hand
-  Stream clients over with `useChat` and `useVideo`.
+  `Backend`'s `headers`, `requestUri`, `socketUri`, `give`, `shared`, `disconnectStream` and
+  `anonymous`, are `@internal`. Open sessions with `sessions.create`, `chat`, `voice` and
+  `attach`, and hand Stream clients over with `useChat` and `useVideo`.
 - `Backend.token` is private: the token provider is still passed as `token:`, and
   `streamCredentials()` hands over a fetched token.
 - `Sessions.agent` is private: it is the name passed to `agents.agent(name)`.
@@ -28,6 +29,9 @@
   call's controls over `voice.state` with `setMuted`, `setCameraEnabled` and `end`, and call
   `voice.join()` yourself. Render the call's video from `VoiceState.call` with
   `stream_video_flutter`, added to the app's own dependencies.
+- `AgentsException` has a fifth case, `GuestRenewalException`: a guest's token not renewed for
+  them, because they were signed out or replaced meanwhile, or the router answered with somebody
+  new. A `switch` over every case needs one more.
 - `VoiceState.isJoining` and `isEnded` are removed. A join is under way until `voice.join()`
   returns; after `leave` or `end`, `join` joins nothing and sets `VoiceState.failure` to a
   `StateError` saying why.
@@ -38,16 +42,19 @@
 
 🔄 Changed
 
-- `forgetGuest` also clears the user, so signing a guest out is one call. It also disconnects the
-  Stream Chat and Video clients the SDK connected for them.
+- `forgetGuest` also clears the user, so signing a guest out is one call, and `Backend.forgetGuest`
+  does the same. It also disconnects the Stream Chat and Video clients the SDK connected for them.
+  A guest from the store set again afterwards keeps the token they came with.
 - `StreamCredentials` and `Guest` never print their token: `toString()` shows who they are and
   `[redacted]`.
 - `Guest` equality also compares `name`, `custom` and `expiresAt`, not only `id` and `token`.
+- `StreamUser` with an empty id, and `Guest` with an empty id or token, fail an assert where
+  they are made. A stored guest with either empty is unreadable, so a new one is minted.
 - `StreamCredentials` are equal when the key, the user and the token are, so a renewed token is
   a new credential. They were equal only to themselves.
 - `useChat` and `useVideo` keep the app's client whoever `setUser` names next. A client connected
-  as somebody other than the user set is refused by `session.chat()` and `VoiceSession.join()`
-  rather than when it is handed over.
+  as somebody other than the user set, or still connected once no user is set, is refused by
+  `session.chat()` and `VoiceSession.join()` rather than when it is handed over.
 
 ✅ Added
 
@@ -90,7 +97,10 @@
 - A guest signed out with `forgetGuest`, or replaced by a fresh guest, while their token was
   being renewed was written back to the store, so the next launch signed them in again. The
   renewal now leaves the store as it is, and the request or `guestUser` call it was for throws a
-  `StateError`.
+  `GuestRenewalException`, which `VoiceSession.join` reports in `VoiceState.failure`.
+- Once the token expired, the Stream Chat and Video clients the SDK built each renewed it, the
+  second throwing away the token the first had just been handed. The second now takes it, so an
+  expiry costs one renewal (for a guest, one refresh secret) rather than two.
 
 ## 0.7.0
 

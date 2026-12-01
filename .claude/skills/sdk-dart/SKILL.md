@@ -67,34 +67,39 @@ Chat and Stream Video. The client is built without a user, as in Swift and Kotli
 `setUser(StreamUser(id:, name:, image:), token:)` names one, `setGuest(guest)` acts as a guest
 (Dart has no overloading, so not a `setUser` taking a guest), and `clearUser()` (or
 `forgetGuest`, which also clears the store) signs out. `StreamUser` is not `User`, which
-`stream_chat` and `stream_video` both export. An empty id is an `ArgumentError`.
+`stream_chat` and `stream_video` both export. An empty id fails an assert where the `StreamUser`
+(or `Guest`, which also needs a token) is made, and `setUser` refuses one with an `ArgumentError`
+in a release build, where asserts do not run.
 
-`Backend` mirrors Kotlin's: one `_identity` (user and token provider) replaced whole by `setUser`
-and cleared by `clearUser`, a token fetched single-flighted once and reused across router
-requests, socket handshakes and Stream clients, refreshing only on an HTTP 401 (with a single
-retry) or `streamCredentials(refresh: true)`. Setting or clearing the user drops the token held,
-and a fetch started for the previous user is never kept. `Backend.shared(kind, open:,
-disconnect:)` holds one built client per `kind:apiKey:user.id`: sessions asking at once share one
-opening, which starts at once so it opens as the user it is kept under, and one that failed to
-open is opened again. Signing out (`clearUser`, `forgetGuest`) lets every built client go, and
-`setUser` with another user id lets the last user's go: each is taken out of `_built` at once and
-disconnected by one background future, `_leaving`, after any earlier one, reporting a goodbye
-that throws as uncaught and disconnecting the rest all the same. An opening let go while it
-waited is never opened. An opening waits for `_leaving` when there is one, so two of a kind are
-never connected at once; a session still waiting on a client that was let go gets a `StateError`,
-as on `disconnect()`, which lets go the same way and waits for `_leaving`. The same user with a new token keeps them.
-`Backend.give` holds the app's own client by kind, kept whoever signs in, which `disconnect()`
-never touches. Beside a `customerId` the key is Stream's alone and the router is reached by
-customer id.
+`Backend` follows Kotlin's shape: one `_identity` (user and token provider) replaced whole by
+`setUser` and cleared by `clearUser`, a token fetched single-flighted once and reused across router
+requests, socket handshakes and Stream clients, refreshing only on an HTTP 401 (with a single retry)
+or `streamCredentials(refresh: true)`. Setting or clearing the user drops the token held, and a
+fetch started for the previous user is never kept. `Backend.shared(kind, open:, disconnect:)` holds
+one built client per `kind:apiKey:user.id`: sessions asking at once share one opening, which starts
+at once so it opens as the user it is kept under, and one that failed to open is opened again.
+Signing out (`clearUser`, `forgetGuest`) lets every built client go, and `setUser` with another user
+id lets the last user's go: each is taken out of `_built` at once and disconnected by one background
+future, `_leaving`, after any earlier one, reporting a goodbye that throws as uncaught and
+disconnecting the rest all the same. An opening let go while it waited is never opened. An opening
+waits for `_leaving` when there is one, so two of a kind are never connected at once; a session
+still waiting on a client that was let go gets a `StateError`, as on `disconnect()`, which lets go
+the same way and waits for `_leaving`. The same user with a new token keeps them. As in Swift and
+unlike Kotlin, `clearUser` keeps `Backend.guests`, so a guest set again after it is still renewed
+through their store. `Backend.forgetGuest` clears the store and forgets its guests, so one set again
+after it keeps the token they came with, and a renewal for a guest set before it writes nothing
+back. `Backend.give` holds the app's own client by kind, kept whoever signs in, which `disconnect()`
+never touches. Beside a `customerId` the key is Stream's alone and the router is reached by customer
+id.
 
 - `chat`: `agents.useChat(client)` and `session.chat()`, which answers the
   conversation's `Channel`, unwatched. A session with no conversation is a `StateError`.
 - `rtc`: `agents.useVideo(client)` and `VoiceSession.join()`, which joins the
   session's `callType:callId`. Leaving disposes nothing.
 - Dart has no overloading, hence `useChat` and `useVideo` rather than Kotlin's `use`. A
-  missing key or user is an `ArgumentError`, and so is a client connected as somebody other
-  than the user set, refused by `session.chat()` and `VoiceSession.join()` rather than at
-  hand-over, since the user can change after it.
+  missing key is an `ArgumentError`. No user set is a `StateError`, and so is a client connected
+  as somebody other than the user set, refused by `session.chat()` and `VoiceSession.join()`
+  rather than at hand-over, since the user can change after it.
 - Chat connects `stream.User(id, name, image)` and video `User.regular(userId, name, image)`,
   so both show the user's name and picture.
 
@@ -166,9 +171,10 @@ it is wrapped and the SDK's semver is not the schema's.
 
 `sealed class AgentsException implements Exception`: `RouterException` (status, message, the
 operation; `isServerSideOnly` on 403), `TransportException` (no answer at all),
-`UnreadableException` (an answer that is not what the spec says), `SocketClosedException`.
-Callers `switch` over it exhaustively. Never classify by parsing a message. Argument mistakes
-are `ArgumentError`, thrown before any I/O.
+`UnreadableException` (an answer that is not what the spec says), `SocketClosedException`, and
+`GuestRenewalException` (a guest's token not renewed for them, as Kotlin's `Configuration` and
+Swift's `configuration` are for the same case). Callers `switch` over it exhaustively. Never
+classify by parsing a message. Argument mistakes are `ArgumentError`, thrown before any I/O.
 
 `RouterException` also carries the envelope `{"error": {"message", "type", "code", "doc_url"}}`
 as `type` (a `RouterErrorType`, `unknown` for one newer than the SDK), `code` (an open string
@@ -206,12 +212,12 @@ file store, since core does not import `dart:io`.
 
 A guest's token lasts a day (`guestTokenValidity`, `acceleration/internal/api/guests.go:31`), and
 the router refuses an expired one in auth, before the guest handler reads the refresh secret. So
-`setGuest` acts with a provider that hands out the guest's token and, asked again after the
-router refused it, renews it through the store the guest came from (`Backend.guests` remembers
-which), throwing a `StateError` when the renewal answers with somebody new. While acting for a
-guest from a store, a guest mint goes anonymously (`Backend.anonymous`): the secret is the proof.
-A guest from no store keeps its token. `Backend` owns the HTTP client (`Backend(httpClient:)`,
-closed by `close()` when the SDK made it) and mints guests itself (`Backend.guest`), which
+`setGuest` acts with a provider that hands out the guest's token and, asked again after the router
+refused it, renews it through the store the guest came from (`Backend.guests` remembers which),
+throwing a `GuestRenewalException` when the renewal answers with somebody new. While acting for a
+guest from a store, a guest mint goes anonymously (`Backend.anonymous`): the secret is the proof. A
+guest from no store keeps its token. `Backend` owns the HTTP client (`Backend(httpClient:)`, closed
+by `close()` when the SDK made it) and mints guests itself (`Backend.guest`), which
 `StreamAgents.guestUser` delegates to.
 
 ## Views

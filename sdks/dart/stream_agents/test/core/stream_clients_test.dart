@@ -57,6 +57,31 @@ void main() {
       expect(refreshed.token, 'token-2');
     });
 
+    test('a client renewing a token another client already renewed is handed that one', () async {
+      var asked = 0;
+      final backend = Backend(apiKey: 'key')
+        ..setUser(StreamUser(id: 'john'), token: () async => 'token-${++asked}');
+      final first = (await backend.streamCredentials()).token;
+      final renewChat = backend.streamTokenRenewer(first);
+      final renewVideo = backend.streamTokenRenewer(first);
+
+      final chat = await renewChat();
+      final video = await renewVideo();
+
+      expect([chat, video], ['token-2', 'token-2']);
+    });
+
+    test('a client whose renewed token expired too is handed a fresh one', () async {
+      var asked = 0;
+      final backend = Backend(apiKey: 'key')
+        ..setUser(StreamUser(id: 'john'), token: () async => 'token-${++asked}');
+      final renew = backend.streamTokenRenewer((await backend.streamCredentials()).token);
+
+      await renew();
+
+      expect(await renew(), 'token-3');
+    });
+
     test('two clients refreshing at once fetch one token', () async {
       var asked = 0;
       final backend = Backend(apiKey: 'key')
@@ -85,7 +110,7 @@ void main() {
       final nobody = Backend(apiKey: 'key');
 
       expect(local.streamCredentials, throwsArgumentError);
-      expect(nobody.streamCredentials, throwsArgumentError);
+      expect(nobody.streamCredentials, throwsStateError);
     });
 
     test("beside a customer id the key is Stream's", () async {
@@ -522,25 +547,16 @@ void main() {
       );
     });
 
-    test('a user with no id is refused', () {
-      final backend = _signedIn('john');
-
-      expect(
-        () => backend.setUser(const StreamUser(id: ''), token: () async => 'token'),
-        throwsArgumentError,
-      );
+    test('a user with no id is refused where it is made', () {
+      expect(() => StreamUser(id: ''), throwsA(isA<AssertionError>()));
     });
 
-    test('a user refused for no id leaves whoever was set', () {
-      final backend = _signedIn('john');
+    test('a guest with no id is refused where it is made', () {
+      expect(() => Guest(id: '', token: 't1'), throwsA(isA<AssertionError>()));
+    });
 
-      try {
-        backend.setUser(const StreamUser(id: ''), token: () async => 'token');
-      } on ArgumentError {
-        // Refused, as the test above checks.
-      }
-
-      expect(backend.user, const StreamUser(id: 'john'));
+    test('a guest with no token is refused where it is made', () {
+      expect(() => Guest(id: 'guest-1', token: ''), throwsA(isA<AssertionError>()));
     });
 
     test('a guest is acted as under its name', () async {
@@ -574,10 +590,10 @@ void main() {
 
       backend.clearUser();
 
-      expect(backend.streamCredentials, throwsArgumentError);
+      expect(backend.streamCredentials, throwsStateError);
       await expectLater(
         backend.shared('chat', open: peers.open, disconnect: peers.disconnect),
-        throwsArgumentError,
+        throwsStateError,
       );
       expect(peers.built, isEmpty);
     });

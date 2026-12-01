@@ -137,7 +137,8 @@ final class StreamAgents {
   /// secret is spent once however many ask at the same time. [GuestOptions.fresh] mints a new
   /// guest whatever is remembered, for a "not me" button: reusing the remembered one would hand
   /// the person at the keyboard somebody else's conversations. A renewal that [forgetGuest] or
-  /// a fresh guest overtook throws a [StateError] and leaves the store as they left it.
+  /// a fresh guest overtook throws a [GuestRenewalException] and leaves the store as they left
+  /// it.
   ///
   /// Pass it to [setGuest] to act as them. With an api key and no user set, or acting for a
   /// guest from a store, it is asked for anonymously, which a router must admit; one that does
@@ -154,18 +155,11 @@ final class StreamAgents {
   /// signing a guest out is.
   ///
   /// It disconnects the Stream clients built for them, as [clearUser] does. A renewal of their
-  /// token still running is not written back, and what it was for throws a [StateError]. A
-  /// store that fails to clear leaves the user as they were.
-  Future<void> forgetGuest(GuestStore store) async {
-    // Counted before the store is cleared, so a renewal answered meanwhile is not written.
-    // ignore: invalid_use_of_internal_member
-    backend.guests.replaced(store);
-    await store.clear();
-    // Counted again, so a renewal that began while the store was being cleared is not written.
-    // ignore: invalid_use_of_internal_member
-    backend.guests.replaced(store);
-    backend.clearUser();
-  }
+  /// token, still running or starting after this, is not written back, and what it was for
+  /// throws a [GuestRenewalException]. A guest from [store] set again afterwards keeps the token
+  /// they came with. A store that fails to clear leaves the user, and a renewal of their token,
+  /// as they were.
+  Future<void> forgetGuest(GuestStore store) => backend.forgetGuest(store);
 
   /// Disconnects the Stream Chat and Video clients built for sessions, once those a sign-out or
   /// another user let go are, and none the app handed over.

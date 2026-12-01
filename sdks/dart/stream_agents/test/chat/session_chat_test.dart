@@ -53,7 +53,19 @@ void main() {
       client.state.currentUser = stream.OwnUser(id: 'bob');
       agents.useChat(client);
 
-      await expectLater(sessionOf(agents).chat(), throwsArgumentError);
+      await expectLater(sessionOf(agents).chat(), throwsStateError);
+      await client.dispose();
+    });
+
+    test('a client still connected once the user signed out opens no conversation', () async {
+      final client = stream.StreamChatClient('stream-key');
+      // What connecting as ada leaves, without reaching Stream.
+      // ignore: invalid_use_of_internal_member
+      client.state.currentUser = stream.OwnUser(id: 'ada');
+      agents.useChat(client);
+      agents.clearUser();
+
+      await expectLater(sessionOf(agents).chat(), throwsStateError);
       await client.dispose();
     });
 

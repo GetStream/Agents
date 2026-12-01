@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:meta/meta.dart';
 
 import 'convert.dart';
+import 'errors.dart';
 import 'generated/api.dart' as api;
 import 'guests.dart';
 import 'models.dart';
@@ -35,7 +36,8 @@ typedef TokenProvider = Future<String> Function();
 /// Only the [id] reaches the router; the token is what proves it. The [name] and [image] are
 /// carried so Stream Chat and Stream Video have something to show without a second lookup.
 final class StreamUser {
-  const StreamUser({required this.id, this.name, this.image});
+  const StreamUser({required this.id, this.name, this.image})
+    : assert(id != '', 'a user needs an id');
 
   final String id;
   final String? name;
@@ -223,6 +225,29 @@ final class Backend {
     _built.clear();
   }
 
+  /// Forgets the guest [store] holds without minting another, and the user, which is what
+  /// signing a guest out is.
+  ///
+  /// It disconnects the Stream clients built for them, as [clearUser] does. A renewal of their
+  /// token, still running or starting after this, is not written back, and what it was for
+  /// throws a [GuestRenewalException]. A guest from [store] set again afterwards keeps the token
+  /// they came with. A store that fails to clear leaves the user, and a renewal of their token,
+  /// as they were.
+  Future<void> forgetGuest(GuestStore store) async {
+    // Counted before the store is cleared, so a renewal answered meanwhile is not written.
+    final counted = guests.replaced(store);
+    try {
+      await store.clear();
+    } catch (_) {
+      guests.restore(store, counted);
+      rethrow;
+    }
+    // Counted again, so a renewal that began while the store was being cleared is not written.
+    guests.replaced(store);
+    guests.forget(store);
+    clearUser();
+  }
+
   /// What every request carries.
   ///
   /// `Stream-Auth-Type: jwt` declares a device, and is sent even to an open router, which
@@ -275,6 +300,7 @@ final class Backend {
   /// device's tools. By key the token also goes as `authorization` with `stream-auth-type=jwt`,
   /// which is how Stream's proxy reads a socket's credential: it refuses one carrying only
   /// `token`. The router itself reads `token` and ignores both.
+  @internal
   Future<Uri> socketUri(String path, [Map<String, String> query = const {}]) async {
     final Map<String, String> credentials;
     if (_byCustomer) {
@@ -310,6 +336,23 @@ final class Backend {
       _dropToken();
     }
     return StreamCredentials(apiKey: apiKey, user: who.user, token: await _token());
+  }
+
+  /// What a Stream client built here asks for a fresh token with, handed [first] when it was
+  /// connected.
+  ///
+  /// Each call is for the token it handed out last, which Stream said expired: the one held is
+  /// dropped only if it is still that one. One renewed since, for another client sharing it, is
+  /// handed over instead of renewed again.
+  @internal
+  Future<String> Function() streamTokenRenewer(String first) {
+    var handed = first;
+    return () async {
+      if (_fetchedToken == handed) {
+        _dropToken();
+      }
+      return handed = (await streamCredentials()).token;
+    };
   }
 
   /// Uses [client], the app's own Stream client of this [kind], rather than building one.
@@ -433,7 +476,7 @@ final class Backend {
     }
     final who = _identity;
     if (who == null) {
-      throw ArgumentError('an apiKey needs a user token to go with it: call setUser first');
+      throw StateError('an apiKey needs a user token to go with it: call setUser first');
     }
     final pending = Future<String>(who.token);
     _pendingToken = pending;
@@ -485,11 +528,18 @@ final class Backend {
   /// The guest [store] holds, or a new one: what `StreamAgents.guestUser` answers.
   ///
   /// [refused] is a token the router refused: a remembered guest holding it is renewed whatever
-  /// its expiry says, and one holding another was renewed since, so it is handed back.
+  /// its expiry says, and one holding another was renewed since, so it is handed back. [since]
+  /// is the count of [store] the guest was set at, so a sign-out after that is seen even when
+  /// the renewal starts after it.
   @internal
-  Future<Guest> guest(GuestOptions options, {GuestStore? store, String? refused}) async {
+  Future<Guest> guest(
+    GuestOptions options, {
+    GuestStore? store,
+    String? refused,
+    int? since,
+  }) async {
     // Taken before the store is read, so a sign-out at any point after it is seen.
-    final generation = store == null ? 0 : guests.generationOf(store);
+    final generation = since ?? (store == null ? 0 : guests.generationOf(store));
     final held = store == null || options.fresh ? null : await readGuest(store);
     final expires = held?.guest.expiresAt;
     if (held != null &&
@@ -516,7 +566,7 @@ final class Backend {
       // A renewal for a refused token is for whoever the store held when it began, so it writes
       // nothing once they were signed out, even when it found the store already empty.
       if ((secret != null || refused != null) && guests.generationOf(store) != generation) {
-        throw StateError('the guest was signed out while their token was renewed');
+        throw const GuestRenewalException('the guest was signed out while their token was renewed');
       }
       if (secret == null) {
         // Somebody new: a renewal of whoever the store held, still running, writes nothing back.
@@ -539,6 +589,8 @@ final class Backend {
   /// the one the store they came from is renewed to.
   TokenProvider _tokenFor(Guest guest) {
     final store = guests.storeOf(guest.id);
+    // A renewal is for the guest the store held when they were set, however late it starts.
+    final generation = store == null ? 0 : guests.generationOf(store);
     // The token handed out last, null until the first is: asked again, it is the one refused.
     String? handed;
     return () async {
@@ -547,9 +599,14 @@ final class Backend {
         handed = guest.token;
         return guest.token;
       }
-      final renewed = await this.guest(const GuestOptions(), store: store, refused: refused);
+      final renewed = await this.guest(
+        const GuestOptions(),
+        store: store,
+        refused: refused,
+        since: generation,
+      );
       if (renewed.id != guest.id) {
-        throw StateError(
+        throw GuestRenewalException(
           'guest ${guest.id} could not be renewed, so the router made another, ${renewed.id}, '
           'which the store now holds: pass it to setGuest',
         );
@@ -572,7 +629,7 @@ final class Backend {
     if (_identity case final who?) {
       return who;
     }
-    throw ArgumentError('Stream Chat and Video need to know who is connecting: call setUser');
+    throw StateError('Stream Chat and Video need to know who is connecting: call setUser');
   }
 }
 

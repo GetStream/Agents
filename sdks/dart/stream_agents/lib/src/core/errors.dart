@@ -1,8 +1,9 @@
 /// What went wrong talking to the router.
 ///
-/// Sealed so a caller can switch over every case. Four kinds, kept apart on purpose: a request
-/// that never got an answer, an answer that said no, an answer this SDK cannot read, and a
-/// socket that ended. Never classify one by parsing its message.
+/// Sealed so a caller can switch over every case. Five kinds, kept apart on purpose: a request
+/// that never got an answer, an answer that said no, an answer this SDK cannot read, a socket
+/// that ended, and a guest whose token could not be renewed for them. Never classify one by
+/// parsing its message.
 sealed class AgentsException implements Exception {
   const AgentsException();
 }
@@ -154,4 +155,18 @@ final class SocketClosedException extends AgentsException {
   String toString() =>
       'SocketClosedException: the session socket closed (${code ?? 'no code'})'
       '${reason.isEmpty ? '' : ': $reason'}';
+}
+
+/// A guest's token was not renewed for them: they were signed out, or replaced by a fresh guest,
+/// while it was, or the router answered with somebody new.
+///
+/// Not a mistake in the app, but the request it was for fails. Act as whoever the store now
+/// holds, or sign in again.
+final class GuestRenewalException extends AgentsException {
+  const GuestRenewalException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'GuestRenewalException: $message';
 }

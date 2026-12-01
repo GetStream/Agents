@@ -404,7 +404,7 @@ void main() {
     test('an api key with no token asks for nothing but a guest', () async {
       final keyed = StreamAgents(url: router.url, apiKey: 'key');
 
-      await expectLater(keyed.sessions.get('s1'), throwsArgumentError);
+      await expectLater(keyed.sessions.get('s1'), throwsStateError);
       keyed.close();
 
       expect(router.arrived, isEmpty);
@@ -1743,7 +1743,7 @@ void main() {
       await expectLater(
         keyed.sessions.get('s1'),
         throwsA(
-          isA<StateError>().having(
+          isA<GuestRenewalException>().having(
             (e) => e.message,
             'message',
             allOf(contains('guest-2'), contains('setGuest')),
@@ -1903,6 +1903,43 @@ void main() {
       );
     });
 
+    test("a minted guest's custom data cannot be changed after the fact", () async {
+      router.answer(
+        'POST /v1/agents/guests',
+        Answer(201, {
+          ...guest('guest-1'),
+          'custom': {'plan': 'free'},
+        }),
+      );
+
+      final minted = await agents.guestUser();
+
+      expect(() => minted.custom['plan'] = 'pro', throwsUnsupportedError);
+    });
+
+    test('a remembered guest with no id is unreadable, so a new one is minted', () async {
+      router.answer('POST /v1/agents/guests', Answer(201, guest('guest-1')));
+      final store = MemoryGuestStore();
+      final later = DateTime.utc(2999).toIso8601String();
+      await store.write('{"id":"","token":"t0","expires_at":"$later"}');
+
+      final minted = await agents.guestUser(store: store);
+
+      expect(minted.id, 'guest-1');
+    });
+
+    test("a remembered guest's custom data cannot be changed after the fact", () async {
+      final store = MemoryGuestStore();
+      final later = DateTime.utc(2999).toIso8601String();
+      await store.write(
+        '{"id":"guest-1","token":"t1","custom":{"plan":"free"},"expires_at":"$later"}',
+      );
+
+      final remembered = await agents.guestUser(store: store);
+
+      expect(() => remembered.custom['plan'] = 'pro', throwsUnsupportedError);
+    });
+
     test('asks as the guest afterwards', () async {
       router
         ..answer('POST /v1/agents/guests', Answer(201, guest('guest-1')))
@@ -1994,7 +2031,7 @@ void main() {
       test('the request the renewal was for fails', () async {
         final answered = await signOutDuringRenewal();
 
-        expect(answered, isA<StateError>());
+        expect(answered, isA<GuestRenewalException>());
         expect(router.arrived.where((r) => r.header('Authorization') == 'Bearer new'), isEmpty);
       });
 
@@ -2041,8 +2078,8 @@ void main() {
         expect(await store.read(), isNull);
       });
 
-      test('a renewal the app asked for throws a StateError', () async {
-        expect(await signOutDuringAppRenewal(), isA<StateError>());
+      test('a renewal the app asked for throws a GuestRenewalException', () async {
+        expect(await signOutDuringAppRenewal(), isA<GuestRenewalException>());
       });
 
       test('a fresh guest minted meanwhile is the one the store keeps', () async {
@@ -2051,8 +2088,8 @@ void main() {
         expect((jsonDecode((await store.read())!) as Map)['id'], 'guest-2');
       });
 
-      test('a renewal a fresh guest overtook throws a StateError', () async {
-        expect(await freshGuestDuringAppRenewal(), isA<StateError>());
+      test('a renewal a fresh guest overtook throws a GuestRenewalException', () async {
+        expect(await freshGuestDuringAppRenewal(), isA<GuestRenewalException>());
       });
 
       test('a guest asked for once signed out is remembered', () async {
@@ -2086,8 +2123,8 @@ void main() {
       });
 
       /// Refuses a request while [store] is being cleared, lets the clear finish, then lets
-      /// the router answer the renewal the refusal started.
-      Future<void> refuseWhileClearing(_SlowClearStore store) async {
+      /// the router answer the renewal the refusal started. Answers what the request ended in.
+      Future<Object?> refuseWhileClearing(_SlowClearStore store) async {
         await store.write(
           '{"id":"guest-1","token":"old","refresh_secret":"s1","expires_at":"$later"}',
         );
@@ -2099,7 +2136,7 @@ void main() {
         store.cleared.complete();
         await signedOut;
         renewal.complete();
-        await request;
+        return request;
       }
 
       test('a renewal that read the guest before the clear landed is not written back', () async {
@@ -2116,6 +2153,151 @@ void main() {
         await refuseWhileClearing(store);
 
         expect(await store.read(), isNull);
+      });
+
+      test('a request whose renewal read the guest before the clear landed fails', () async {
+        final answered = await refuseWhileClearing(_SlowClearStore(emptiesFirst: false));
+
+        expect(answered, isA<GuestRenewalException>());
+      });
+
+      test('a request whose renewal found the store already empty fails', () async {
+        final answered = await refuseWhileClearing(_SlowClearStore(emptiesFirst: true));
+
+        expect(answered, isA<GuestRenewalException>());
+      });
+    });
+
+    group('a renewal that starts once forgetGuest has finished', () {
+      late StreamAgents keyed;
+      late MemoryGuestStore store;
+
+      setUp(() async {
+        router.answer(
+          'POST /v1/agents/guests',
+          Answer(201, {...guest('guest-1', token: 'new'), 'refresh_secret': 's2'}),
+        );
+        keyed = StreamAgents(url: router.url, apiKey: 'key');
+        addTearDown(keyed.close);
+        store = MemoryGuestStore();
+        final later = DateTime.utc(2999).toIso8601String();
+        await store.write(
+          '{"id":"guest-1","token":"old","refresh_secret":"s1","expires_at":"$later"}',
+        );
+        keyed.setGuest(await keyed.guestUser(store: store));
+        await keyed.backend.streamCredentials();
+      });
+
+      /// Asks for a fresh token, whose provider runs on a later turn, and signs out before it
+      /// does.
+      Future<Object?> signOutBeforeRenewalStarts() async {
+        final refreshed = keyed.backend
+            .streamCredentials(refresh: true)
+            .then<Object?>((c) => c, onError: (Object e) => e);
+        await keyed.forgetGuest(store);
+        return refreshed;
+      }
+
+      test('writes no guest into the cleared store', () async {
+        await signOutBeforeRenewalStarts();
+
+        expect(await store.read(), isNull);
+      });
+
+      test('fails with a GuestRenewalException', () async {
+        expect(await signOutBeforeRenewalStarts(), isA<GuestRenewalException>());
+      });
+    });
+
+    group('a guest signed out with forgetGuest', () {
+      late StreamAgents keyed;
+      late MemoryGuestStore store;
+      late Guest signedOut;
+
+      setUp(() async {
+        router.answer(
+          'POST /v1/agents/guests',
+          Answer(201, {...guest('guest-1', token: 'new'), 'refresh_secret': 's2'}),
+        );
+        keyed = StreamAgents(url: router.url, apiKey: 'key');
+        addTearDown(keyed.close);
+        store = MemoryGuestStore();
+        final later = DateTime.utc(2999).toIso8601String();
+        await store.write(
+          '{"id":"guest-1","token":"old","refresh_secret":"s1","expires_at":"$later"}',
+        );
+        signedOut = await keyed.guestUser(store: store);
+        keyed.setGuest(signedOut);
+        await keyed.forgetGuest(store);
+      });
+
+      test('and set again is not renewed into the cleared store', () async {
+        router.answer(
+          'GET /v1/agents/sessions/s1',
+          Answer(401, errorJson('authentication', 'unauthenticated', 'the token has expired')),
+        );
+        keyed.setGuest(signedOut);
+
+        await expectLater(keyed.sessions.get('s1'), throwsA(isA<RouterException>()));
+
+        expect(await store.read(), isNull);
+      });
+
+      test('no longer makes a user with their id ask anonymously', () async {
+        keyed.setUser(const StreamUser(id: 'guest-1'), token: () async => 'token-for-guest');
+
+        await keyed.guestUser();
+
+        final request = router.last('POST /v1/agents/guests');
+        expect(request.header('Authorization'), 'Bearer token-for-guest');
+      });
+    });
+
+    group('a guest store that fails to clear while a guest is renewed', () {
+      final later = DateTime.utc(2999).toIso8601String();
+      late Completer<void> renewal;
+      late StreamAgents keyed;
+      late _UnclearableStore store;
+
+      setUp(() async {
+        renewal = Completer<void>();
+        router
+          ..answer(
+            'POST /v1/agents/guests',
+            Answer(201, {...guest('guest-1', token: 'new'), 'refresh_secret': 's2'}),
+          )
+          ..answerInTurn('GET /v1/agents/sessions/s1', [
+            Answer(401, errorJson('authentication', 'unauthenticated', 'the token has expired')),
+          ])
+          ..answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
+        keyed = StreamAgents(url: router.url, apiKey: 'key');
+        addTearDown(keyed.close);
+        store = _UnclearableStore();
+        await store.write(
+          '{"id":"guest-1","token":"old","refresh_secret":"s1","expires_at":"$later"}',
+        );
+        keyed.setGuest(await keyed.guestUser(store: store));
+        router.hold('POST /v1/agents/guests', renewal.future);
+      });
+
+      /// Fails to sign out once the renewal a refused request started has reached the router,
+      /// then lets the router answer it. Answers what the request ended in.
+      Future<Object?> failToSignOutDuringRenewal() async {
+        final request = keyed.sessions.get('s1').then<Object?>((s) => s, onError: (Object e) => e);
+        await until(() => router.arrived.any((r) => r.path == '/v1/agents/guests'));
+        await expectLater(keyed.forgetGuest(store), throwsStateError);
+        renewal.complete();
+        return request;
+      }
+
+      test('the renewal is still written to the store', () async {
+        await failToSignOutDuringRenewal();
+
+        expect((jsonDecode((await store.read())!) as Map)['refresh_secret'], 's2');
+      });
+
+      test('the request the renewal was for goes through', () async {
+        expect(await failToSignOutDuringRenewal(), isA<Session>());
       });
     });
 
@@ -2451,11 +2633,13 @@ void main() {
 
 /// A store whose disk is full: what it holds cannot be cleared.
 final class _UnclearableStore implements GuestStore {
-  @override
-  Future<String?> read() async => null;
+  String? _value;
 
   @override
-  Future<void> write(String value) async {}
+  Future<String?> read() async => _value;
+
+  @override
+  Future<void> write(String value) async => _value = value;
 
   @override
   Future<void> clear() async => throw StateError('the disk is full');

@@ -21,9 +21,9 @@ extension SessionChat on AgentSession {
   /// It opens on the client handed over with `useChat`, or else on one built here and
   /// connected with the agents' key, user and token, which every session then shares. A text
   /// or voice session keeps one unless it is incognito; asking an incognito one is a
-  /// [StateError]. A client connected as somebody other than the user `setUser` named is an
-  /// [ArgumentError]: the conversation is not theirs. A built client that is disconnected while
-  /// it opens, by signing out, another user or [StreamAgents.disconnect], is a [StateError].
+  /// [StateError], and so is no user set, or a client connected as somebody other than the user
+  /// `setUser` named: the conversation is not theirs. So is a built client disconnected while it
+  /// opens, by signing out, another user or [StreamAgents.disconnect].
   Future<stream.Channel> chat() async {
     final cid = session.conversationId;
     final colon = cid.indexOf(':');
@@ -40,10 +40,12 @@ extension SessionChat on AgentSession {
     );
     final connected = client.state.currentUser?.id;
     final user = backend.user;
-    if (connected != null && user != null && connected != user.id) {
-      throw ArgumentError(
-        'the chat client is connected as $connected but setUser named ${user.id}: connect it '
-        'as the same user, or the conversation is somebody else\'s',
+    // With nobody set, a client still connected is the last user's, who signed out.
+    if (connected != null && connected != user?.id) {
+      throw StateError(
+        'the chat client is connected as $connected but '
+        '${user == null ? 'no user is set' : 'setUser named ${user.id}'}: connect it as the '
+        'user setUser names, or the conversation is somebody else\'s',
       );
     }
     return client.channel(cid.substring(0, colon), id: cid.substring(colon + 1));
@@ -214,12 +216,13 @@ final class LiveUI {
 Future<stream.StreamChatClient> _connect(Backend backend, StreamCredentials credentials) async {
   final client = stream.StreamChatClient(credentials.apiKey);
   String? unused = credentials.token;
+  final renew = backend.streamTokenRenewer(credentials.token);
   try {
     final user = credentials.user;
     await client.connectUserWithProvider(
       stream.User(id: user.id, name: user.name, image: user.image),
       (_) async {
-        final token = unused ?? (await backend.streamCredentials(refresh: true)).token;
+        final token = unused ?? await renew();
         unused = null;
         return token;
       },

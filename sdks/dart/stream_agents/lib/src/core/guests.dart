@@ -56,6 +56,9 @@ final class Guests {
 
   void remember(GuestStore store, String id) => _stores[id] = store;
 
+  /// Forgets every guest handed out of [store], so none is renewed through it any more.
+  void forget(GuestStore store) => _stores.removeWhere((_, held) => identical(held, store));
+
   GuestStore? storeOf(String id) => _stores[id];
 
   /// How many times [store] was cleared or handed a new guest here.
@@ -64,8 +67,17 @@ final class Guests {
   /// longer the one held.
   int generationOf(GuestStore store) => _generations[store] ?? 0;
 
-  /// Counts [store] as cleared or handed a new guest, before either happens.
-  void replaced(GuestStore store) => _generations[store] = generationOf(store) + 1;
+  /// Counts [store] as cleared or handed a new guest, before either happens, and answers the
+  /// new count.
+  int replaced(GuestStore store) => _generations[store] = generationOf(store) + 1;
+
+  /// Takes back the count [replaced] answered with [counted], for a clear that failed, unless
+  /// [store] was counted again since.
+  void restore(GuestStore store, int counted) {
+    if (generationOf(store) == counted) {
+      _generations[store] = counted - 1;
+    }
+  }
 
   /// Spends [secret] with [renew], unless it already went to a renewal, which is answered
   /// instead.
@@ -102,7 +114,11 @@ Future<RememberedGuest?> readGuest(GuestStore store) async {
   }
   try {
     final decoded = jsonDecode(held);
-    if (decoded is! Map || decoded['id'] is! String || decoded['token'] is! String) {
+    if (decoded is! Map ||
+        decoded['id'] is! String ||
+        decoded['token'] is! String ||
+        decoded['id'] == '' ||
+        decoded['token'] == '') {
       return null;
     }
     final expires = decoded['expires_at'];
@@ -113,7 +129,7 @@ Future<RememberedGuest?> readGuest(GuestStore store) async {
         token: decoded['token'] as String,
         name: decoded['name'] is String ? decoded['name'] as String : '',
         custom: decoded['custom'] is Map
-            ? (decoded['custom'] as Map).cast<String, Object?>()
+            ? Map.unmodifiable((decoded['custom'] as Map).cast<String, Object?>())
             : const {},
         expiresAt: expires is String ? parseRouterDate(expires) : null,
       ),

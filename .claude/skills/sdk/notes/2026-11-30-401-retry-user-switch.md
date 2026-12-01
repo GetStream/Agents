@@ -19,6 +19,7 @@ Swift, Kotlin and JavaScript retry as whoever is set now:
   would reconnect Ada's session socket with Bob's token; compare the user there too.
 * JavaScript: the attempt loop in `Client.send` (`sdks/js/src/client.ts`, which records `sent`)
   and `Backend.expireToken` in `sdks/js/src/backend.ts`. Record the user id beside `sent` and have
-  `expireToken` refuse a retry for another user.
+  `expireToken` refuse a retry for another user. `Socket.connect` (`sdks/js/src/socket.ts`) also
+  calls `expireToken(carried)` after a refused socket and dials again; compare the user there too.
 
 Go, .NET, Ruby, Rust and PHP are server-side, set no device user and have nothing to change.
