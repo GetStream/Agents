@@ -80,6 +80,7 @@ void main() {
     stream.Message reply(
       String author, {
       String id = 'm1',
+      String name = '"name":"send_money",',
       String status = 'awaiting_approval',
       String target = '"target_user_id":"ada",',
       String arguments = '"arguments":{"amount":5,"memo":"rent"},',
@@ -87,8 +88,8 @@ void main() {
       jsonDecode(
             '{"id":"$id","text":"","user":{"id":"$author"},'
             '"support_runtime":{"command_id":"r1","turn_id":"t1"},'
-            '"attachments":[{"type":"ai_tool_call","id":"c1","name":"send_money",'
-            '$target$arguments"status":"$status"}]}',
+            '"attachments":[{"type":"ai_tool_call","id":"c1",'
+            '$name$target$arguments"status":"$status"}]}',
           )
           as Map<String, Object?>,
     );
@@ -133,6 +134,10 @@ void main() {
 
     test('finds nothing for a step no longer waiting', () {
       expect(session.shownToolCall([reply('a1', status: 'completed')], 'c1'), isNull);
+    });
+
+    test('finds nothing for a step that names no tool', () {
+      expect(session.shownToolCall([reply('a1', name: '"name":"",')], 'c1'), isNull);
     });
 
     test('finds nothing for another call', () {

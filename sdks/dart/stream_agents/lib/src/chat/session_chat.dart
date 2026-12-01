@@ -56,8 +56,8 @@ extension SessionChat on AgentSession {
   /// `ai_tool_call` step still `awaiting_approval` that asks the user [Backend.userId] names, or
   /// nobody in particular. Anybody in the channel can post a message carrying a tool call step,
   /// so the name and arguments an allowed call runs with are read from the agent's own reply,
-  /// never from whichever card was tapped. Null too when the session names no agent or the
-  /// backend no user.
+  /// never from whichever card was tapped. Null too for a step that names no tool, and when
+  /// the session names no agent or the backend no user.
   ///
   /// [messages] are the channel's, oldest first, as Stream Chat keeps them.
   ShownToolCall? shownToolCall(List<stream.Message> messages, String toolCallId) {
@@ -82,13 +82,15 @@ extension SessionChat on AgentSession {
             when target.isNotEmpty && target != userId) {
           continue;
         }
+        // A step that names no tool is no call to answer.
+        final name = step['name'];
+        if (name is! String || name.isEmpty) {
+          continue;
+        }
         final runtime = message.extraData['support_runtime'];
         return ShownToolCall(
           id: toolCallId,
-          name: switch (step['name']) {
-            final String name => name,
-            _ => '',
-          },
+          name: name,
           // Kept as a JSON object on the step, and left off one too long to show.
           arguments: switch (step['arguments']) {
             final Map<String, Object?> value => jsonEncode(value),

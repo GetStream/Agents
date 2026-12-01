@@ -77,10 +77,11 @@ final class Session {
   final String callId;
   final String callType;
 
-  /// Who the agent is on the call, which is also who its replies are written as in chat.
+  /// Who the agent is on the call.
   final String userId;
 
-  /// Keys the transcript and the statistics.
+  /// Keys the transcript and the statistics, and is who the agent's replies are written as in
+  /// chat.
   final String agentId;
   final bool isText;
   final SessionState state;

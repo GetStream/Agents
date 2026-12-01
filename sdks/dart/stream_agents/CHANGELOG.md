@@ -46,8 +46,9 @@
 🐞 Fixed
 
 - `session.start()` - off the web, a router that cannot be reached throws a `TransportException`
-  and can be started again. It threw the platform's own exception, and the session never
-  started.
+  and can be started again. It threw the platform's own exception, the session never started,
+  and `chat` and `voice` left the session they had opened running on the router; they now stop
+  it, as for a refused socket.
 
 ## 0.7.0
 
