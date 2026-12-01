@@ -104,6 +104,9 @@ func (s *OpenWeightsSuite) TestOnlyDeepSeekProCarriesAReasoningEffort() {
 	)
 	s.Equal([]string{"high"}, Efforts("zai-org/GLM-5.3"), "a switch is full thinking, so only high")
 	s.Empty(Efforts("nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B"), "no switch, nothing to ask for")
+	s.Equal([]string{"low", "medium", "high"}, Efforts("deepseek-ai/DeepSeek-V4.1-Flash"), "as the deepseek provider takes for the same weights")
+	s.Equal(map[string]any{"chat_template_kwargs": map[string]any{"thinking": true, "reasoning_effort": "low"}},
+		s.fields("deepseek-ai/DeepSeek-V4.1-Flash", false, "low"))
 }
 
 func (s *OpenWeightsSuite) TestAnEffortTurnsThinkingOnForThatRequest() {
@@ -128,6 +131,8 @@ func (s *OpenWeightsSuite) TestCapabilitiesFollowWhetherTheModelIsThinking() {
 	quiet := Capabilities("zai-org/GLM-5.3-Flash", false, "medium")
 	s.False(quiet.StreamsReasoning)
 	s.Empty(quiet.DefaultEffort, "the entry's effort applies only once the entry thinks")
+
+	s.Empty(Capabilities("zai-org/GLM-5.3", true, "medium").DefaultEffort, "a default the model does not take is not advertised")
 
 	loud := Capabilities("deepseek-ai/DeepSeek-V4-Pro-0813", true, "medium")
 	s.True(loud.StreamsReasoning)

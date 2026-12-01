@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
@@ -143,7 +144,7 @@ func Efforts(model string) []string {
 	switch FamilyOf(model) {
 	case FamilyNone:
 		return nil
-	case FamilyDeepSeekPro:
+	case FamilyDeepSeek, FamilyDeepSeekPro:
 		return []string{"low", "medium", "high"}
 	default:
 		return []string{"high"}
@@ -186,6 +187,12 @@ func RequestFields(model string, configured bool) func(llm.ResponseParams, strin
 				fields["reasoning_effort"] = effort
 			}
 			return fields
+		case FamilyDeepSeek:
+			args := map[string]any{"thinking": thinking}
+			if effort != "" {
+				args["reasoning_effort"] = effort
+			}
+			return map[string]any{"chat_template_kwargs": args}
 		case FamilyQwen, FamilyNemotron:
 			return map[string]any{"chat_template_kwargs": map[string]any{"enable_thinking": thinking}}
 		default:
@@ -206,7 +213,7 @@ func Capabilities(model string, thinking bool, effort string) llm.Capabilities {
 	if Sees(model) {
 		capabilities.InputModalities = []string{llm.ModalityImage}
 	}
-	if thinking {
+	if thinking && slices.Contains(capabilities.ReasoningEfforts, effort) {
 		capabilities.DefaultEffort = effort
 	}
 	return capabilities
