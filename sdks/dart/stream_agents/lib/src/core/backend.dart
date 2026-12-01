@@ -290,7 +290,6 @@ final class Backend {
   /// device's tools. By key the token also goes as `authorization` with `stream-auth-type=jwt`,
   /// which is how Stream's proxy reads a socket's credential: it refuses one carrying only
   /// `token`. The router itself reads `token` and ignores both.
-  @internal
   Future<Uri> socketUri(String path, [Map<String, String> query = const {}]) async {
     final Map<String, String> credentials;
     if (_byCustomer) {
