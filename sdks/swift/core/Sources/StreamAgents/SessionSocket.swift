@@ -6,13 +6,18 @@ import StreamCore
 /// This is hand-written because OpenAPI stops at the upgrade. It is an actor so that the read
 /// loop and the sends cannot race over the task, and so that closing twice is harmless.
 ///
-/// `URLSessionWebSocketTask` answers the router's pings itself, so there is no keepalive here.
-/// What it does not do is notice a task that was torn down while the app was in the
-/// background: that arrives as a read failure, which ends the event stream, and `AgentSession`
-/// opens a text session's socket again.
+/// `URLSessionWebSocketTask` answers the router's pings itself, but never says when one came, and
+/// a connection whose far end went away without a close (out of a network's range, a node lost)
+/// is never read as gone: `receive()` waits on. So a socket that asks for the router's
+/// healthchecks (`healthcheck=true`) takes three of them going by with nothing read as the
+/// connection lost.
 /// How big one frame may be. A transcript event carries a sentence, and a tool call carries the
 /// arguments a model wrote, so a megabyte is generous.
 private let maximumFrameSize = 1 << 20
+
+/// How many of the router's healthchecks may go by with nothing read before the socket is taken
+/// for gone: one late healthcheck, or a frame slow to arrive, is not a dead connection.
+private let healthchecksMissed = 3.0
 
 actor SessionSocket {
     private let url: URL
@@ -22,6 +27,17 @@ actor SessionSocket {
     private var reader: Task<Void, Never>?
     /// Whether the router took the last `open`'s upgrade, so the conversation's frames reach it.
     private(set) var isOpen = false
+    /// How many times this socket was opened, which names the opening a drop is meant for.
+    private(set) var openings = 0
+    /// The stream the last `open` handed out, which a drop ends.
+    private var events: AsyncThrowingStream<AgentEvent, any Error>.Continuation?
+    /// When the last frame was read, as `uptime`, and how often the router last said it sends a
+    /// healthcheck. Nothing is timed until a socket's first healthcheck: a router from before
+    /// healthchecks sends none, and its quiet socket is not a dead one.
+    private var heard: TimeInterval = 0
+    private var interval: TimeInterval?
+    /// Waits for the next healthcheck, and drops the socket when it is too late.
+    private var watchdog: Task<Void, Never>?
 
     init(url: URL, headers: [String: String], urlSession: URLSession = .shared) {
         self.url = url
@@ -54,6 +70,8 @@ actor SessionSocket {
             request.setValue(value, forHTTPHeaderField: name)
         }
 
+        openings += 1
+        heard = Self.uptime
         let task = urlSession.webSocketTask(with: request)
         // A conversation's frames are a few kilobytes at most. Without a ceiling, a socket
         // that has gone wrong at the other end can make this process buffer without bound.
@@ -69,6 +87,7 @@ actor SessionSocket {
         // router sends.
         let (stream, continuation) = AsyncThrowingStream.makeStream(
             of: AgentEvent.self, bufferingPolicy: .unbounded)
+        events = continuation
 
         reader = Task { [weak self] in
             await self?.read(task: task, into: continuation)
@@ -98,10 +117,56 @@ actor SessionSocket {
     func close() {
         reader?.cancel()
         reader = nil
+        watchdog?.cancel()
+        watchdog = nil
+        events = nil
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil
         isOpen = false
     }
+
+    /// Lets the socket of `opening` go as a connection that was lost: its stream ends with
+    /// `socketClosed`, which a text session opens it again after, and the router is told it is
+    /// going. For a socket that looks open but will carry nothing more: the router's healthchecks
+    /// stopped, the network went, or the app's time in the background ran out. An opening since
+    /// replaced or closed is left alone.
+    func drop(_ opening: Int, because reason: String) {
+        guard opening == openings, let task else { return }
+        events?.finish(throwing: AgentsError.socketClosed(code: 0, reason: reason))
+        events = nil
+        reader?.cancel()
+        reader = nil
+        watchdog?.cancel()
+        watchdog = nil
+        task.cancel(with: .goingAway, reason: nil)
+        self.task = nil
+        isOpen = false
+    }
+
+    /// Times the socket by the router's healthchecks once one says how often they come. A frame
+    /// that does not say is not one to time anything by.
+    private func healthcheck(_ event: AgentEvent) {
+        guard let every = event["interval_ms"].numberValue, every > 0 else { return }
+        interval = every / 1000
+        guard watchdog == nil else { return }
+        let opening = openings
+        watchdog = Task { [weak self] in await self?.watch(opening) }
+    }
+
+    /// Drops the socket of `opening` once `healthchecksMissed` healthchecks went by with nothing read.
+    private func watch(_ opening: Int) async {
+        while !Task.isCancelled, opening == openings, let interval {
+            let left = heard + interval * healthchecksMissed - Self.uptime
+            guard left > 0 else {
+                let silence = String(format: "%g", interval * healthchecksMissed)
+                return drop(opening, because: "nothing came from the router for \(silence) seconds")
+            }
+            try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000))
+        }
+    }
+
+    /// Seconds since the device started, which a change of the clock does not move.
+    private static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     private func read(
         task: URLSessionWebSocketTask,
@@ -141,6 +206,9 @@ actor SessionSocket {
                 return
             }
 
+            // A reader whose socket was replaced while it waited hands on nothing more.
+            guard self.task === task else { break }
+            heard = Self.uptime
             let payload: Data
             switch message {
             case .data(let data):
@@ -153,8 +221,13 @@ actor SessionSocket {
 
             // A frame this SDK cannot read is skipped rather than ending the conversation,
             // which is what the router does with a command it cannot read.
+            // A healthcheck is the socket's, not the conversation's: it only says the socket is alive.
             if let event = try? decoder.decode(AgentEvent.self, from: payload) {
-                continuation.yield(event)
+                if event.kind == .healthcheck {
+                    healthcheck(event)
+                } else {
+                    continuation.yield(event)
+                }
             }
         }
         continuation.finish()

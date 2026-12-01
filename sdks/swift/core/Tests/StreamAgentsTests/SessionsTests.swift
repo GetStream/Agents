@@ -2,7 +2,6 @@ import CryptoKit
 import Foundation
 import Network
 import Testing
-import UIKit
 import os
 
 @testable import StreamAgents
@@ -996,10 +995,13 @@ import os
         let server = try RouterServer(upgrades: [.close(1012, "router restarting"), .refuse(503)])
         defer { server.listener.cancel() }
         let network = Connectivity()
+        // Not UIKit's: its notification would reach every other session waiting in the meantime.
+        let app = AppState()
         let session = AgentSession(
             backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
         session.reconnection.retries = { Waits([0, 3600]) }
         session.reconnection.network = { network }
+        session.reconnection.app = { app }
 
         await session.start()
         defer { Task { await session.close() } }
@@ -1009,7 +1011,7 @@ import os
         // Said until heard: said before the wait began, there was nothing to cut short.
         try await waitUntil {
             if foreground {
-                NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+                app.comesBack()
             } else {
                 network.flaps()
             }
@@ -1048,6 +1050,294 @@ import os
         #expect(await events.next() == nil)
         try await waitUntil { network.stopped }
     }
+
+    /// A connection that went away without a close is read on for good: nothing says it is gone.
+    /// The router's healthchecks do. Three going by with nothing read, the socket is let go, the
+    /// router told, and opened again after the last frame read. Healthchecks never reach `events()`.
+    @MainActor
+    @Test(.timeLimit(.minutes(1))) func aSocketWhoseHealthchecksStopIsOpenedAgain() async throws {
+        let server = try RouterServer(upgrades: [
+            .frames(
+                [
+                    #"{"type":"resumed","cursor":"e.0","complete":true}"#, Self.healthcheck,
+                    #"{"type":"responding","turn_id":"t1","prompt":"hi","cursor":"e.1"}"#, Self.healthcheck,
+                ], then: .open),
+            .frames([#"{"type":"resumed","cursor":"e.1","complete":true}"#, #"{"type":"marker"}"#], then: .open),
+        ])
+        defer { server.listener.cancel() }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+        session.reconnection.retries = { Waits([0]) }
+        var events = session.events().makeAsyncIterator()
+
+        await session.start()
+        defer { Task { await session.close() } }
+        var seen: [String] = []
+        while let event = await events.next() {
+            seen.append(event.type)
+            if event.type == "marker" { break }
+        }
+
+        #expect(seen == ["responding", "resumed", "marker"])
+        #expect(session.failure == nil)
+        var requests = server.requests.makeAsyncIterator()
+        let first = try #require(try await requests.next())
+        let carried = try #require(try await requests.next())
+        #expect(first.query["healthcheck"] == "true")
+        #expect(carried.query["healthcheck"] == "true")
+        #expect(carried.query["cursor"] == "e.1")
+        var closes = server.closes.makeAsyncIterator()
+        #expect(try await closes.next() != nil, "the socket let go was left open")
+    }
+
+    /// A router from before healthchecks sends none, and a socket that has had none is not timed:
+    /// quiet, it is not dead. That holds for a socket opened again onto such a router after one
+    /// that sent them, as a deploy rolling back would.
+    @MainActor
+    @Test(.timeLimit(.minutes(1))) func aSocketThatHasHadNoHealthcheckIsNotTakenForDead() async throws {
+        let server = try RouterServer(upgrades: [
+            .frames([#"{"type":"resumed","cursor":"e.0","complete":true}"#, Self.healthcheck], then: .close(1012, "router restarting")),
+            .frames([#"{"type":"resumed","cursor":"e.0","complete":true}"#], then: .later(0.6, #"{"type":"marker"}"#)),
+        ])
+        defer { server.listener.cancel() }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+        session.reconnection.retries = { Waits([0]) }
+        var events = session.events().makeAsyncIterator()
+
+        await session.start()
+        defer { Task { await session.close() } }
+        var seen: [String] = []
+        while let event = await events.next() {
+            seen.append(event.type)
+            if event.type == "marker" || event.kind == .toolCall { break }
+        }
+
+        // A socket opened a third time is sent a call, not the marker.
+        #expect(seen == ["resumed", "marker"], "the quiet socket was taken for dead")
+    }
+
+    /// The network going takes the socket with it, so it is let go at once rather than read on, and
+    /// not tried again while the network is gone; once it is back, at once, after the last frame.
+    @MainActor
+    @Test(.timeLimit(.minutes(1))) func aSocketIsLetGoWhenTheNetworkGoesAndOpenedAgainWhenItComesBack() async throws {
+        let server = try RouterServer(upgrades: [
+            .frames(
+                [
+                    #"{"type":"resumed","cursor":"e.0","complete":true}"#,
+                    #"{"type":"responding","turn_id":"t1","prompt":"hi","cursor":"e.1"}"#,
+                ], then: .open),
+            .frames([#"{"type":"resumed","cursor":"e.1","complete":true}"#], then: .open),
+        ])
+        defer { server.listener.cancel() }
+        let network = Connectivity()
+        let waits = Waits([0])
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+        session.reconnection.retries = { waits }
+        session.reconnection.network = { network }
+        var events = session.events().makeAsyncIterator()
+
+        await session.start()
+        defer { Task { await session.close() } }
+        while let event = await events.next(), event.type != "responding" {}
+        network.goes()
+        try await waitUntil { !session.isConnected }
+        try await waitUntil { !waits.given.withLock { $0.isEmpty } }
+        // Time for an attempt that should not be made to show up, as nothing else can say it was not.
+        try await Task.sleep(for: .milliseconds(300))
+        let back = Date()
+        network.comesBack()
+
+        var requests = server.requests.makeAsyncIterator()
+        _ = try await requests.next()
+        let carried = try #require(try await requests.next())
+        #expect(carried.arrived > back, "tried while the network was gone")
+        #expect(carried.query["cursor"] == "e.1")
+        try await waitUntil { session.isConnected }
+        #expect(session.failure == nil)
+    }
+
+    /// In the background the socket is kept for one background task, so a reply in flight can
+    /// finish, and let go when its time runs out, before iOS suspends the app with it open. With
+    /// no background task to be had it is let go at once. Either way it is not tried again until
+    /// the app comes back, then at once, after the last frame read, and the task is over.
+    @MainActor
+    @Test(.timeLimit(.minutes(1)), arguments: [(true, "e.1"), (false, "e.0")])
+    func aSocketOutlastsTheBackgroundOnlyForItsBackgroundTask(granted: Bool, cursor: String) async throws {
+        let server = try RouterServer(upgrades: [
+            .frames(
+                [#"{"type":"resumed","cursor":"e.0","complete":true}"#, #"{"type":"marker"}"#],
+                then: granted ? .later(0.5, #"{"type":"responding","turn_id":"t1","prompt":"hi","cursor":"e.1"}"#) : .open),
+            .frames([#"{"type":"resumed","cursor":"\#(cursor)","complete":true}"#], then: .open),
+        ])
+        defer { server.listener.cancel() }
+        let app = AppState()
+        app.grants = granted
+        let waits = Waits([0])
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+        session.reconnection.retries = { waits }
+        session.reconnection.app = { app }
+        var events = session.events().makeAsyncIterator()
+
+        await session.start()
+        defer { Task { await session.close() } }
+        // Where the socket got to is read before the app goes.
+        while let event = await events.next(), event.type != "marker" {}
+        app.goesToTheBackground()
+        if granted {
+            while let event = await events.next(), event.type != "responding" {}
+            #expect(session.isConnected)
+            #expect(app.hasTask)
+            app.runsOutOfTime()
+        }
+        try await waitUntil { !session.isConnected }
+        try await waitUntil { !waits.given.withLock { $0.isEmpty } }
+        // Time for an attempt that should not be made to show up, as nothing else can say it was not.
+        try await Task.sleep(for: .milliseconds(300))
+        let back = Date()
+        app.comesBack()
+
+        var requests = server.requests.makeAsyncIterator()
+        _ = try await requests.next()
+        let carried = try #require(try await requests.next())
+        #expect(carried.arrived > back, "tried in the background")
+        #expect(carried.query["cursor"] == cursor)
+        try await waitUntil { session.isConnected }
+    }
+
+    /// A text session moved onto a call keeps its socket in the background: the call keeps the
+    /// app running, and the agent still calls its tools.
+    @MainActor
+    @Test(.timeLimit(.minutes(1))) func aSessionOnACallKeepsItsSocketInTheBackground() async throws {
+        let server = try RouterServer(upgrades: [
+            .frames(
+                [#"{"type":"resumed","cursor":"e.0","complete":true}"#],
+                then: .later(2, #"{"type":"responding","turn_id":"t1","prompt":"hi","cursor":"e.1"}"#))
+        ])
+        defer { server.listener.cancel() }
+        let app = AppState()
+        app.grants = false
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+        session.reconnection.app = { app }
+        var events = session.events().makeAsyncIterator()
+
+        await session.start()
+        defer { Task { await session.close() } }
+        try await session.startVoice()
+        app.goesToTheBackground()
+        try await waitUntil { app.tasksAsked == 1 }
+
+        // A socket opened again is sent a call, not the reply.
+        var next = ""
+        while let event = await events.next() {
+            if event.type == "responding" || event.kind == .toolCall {
+                next = event.type
+                break
+            }
+        }
+        #expect(next == "responding", "the socket was let go")
+        #expect(session.isConnected)
+    }
+
+    /// A background task still running is ended when the app comes back, which keeps the socket,
+    /// and however the session stops being followed: one left running past its time gets the app
+    /// killed.
+    @MainActor
+    @Test(arguments: ["back in the foreground", "closed", "detached", "ended by the router"])
+    func aBackgroundTaskEndsWithTheSession(how: String) async throws {
+        let server = try RouterServer(upgrades: [
+            .frames(
+                [#"{"type":"resumed","cursor":"e.0","complete":true}"#],
+                then: how == "ended by the router" ? .closesLater(0.5, 1000) : .open)
+        ])
+        defer { server.listener.cancel() }
+        let app = AppState()
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+        session.reconnection.app = { app }
+
+        await session.start()
+        app.goesToTheBackground()
+        try await waitUntil { app.hasTask }
+        switch how {
+        case "back in the foreground":
+            app.comesBack()
+            try await waitUntil { !app.hasTask }
+            #expect(session.isConnected)
+        case "closed": await session.close()
+        case "detached": await session.detach()
+        default: try await waitUntil { session.state == .ended }
+        }
+
+        #expect(!app.hasTask)
+        await session.close()
+    }
+
+    /// A first reading of no network is not believed, as when the device has none but a router
+    /// on it can still be reached: only the network going holds an attempt back.
+    @MainActor
+    @Test(.timeLimit(.minutes(1))) func aFirstReadingOfNoNetworkHoldsNoAttemptBack() async throws {
+        let server = try RouterServer(upgrades: [
+            .close(1012, "router restarting"),
+            .frames([#"{"type":"resumed","cursor":"e.0","complete":true}"#], then: .open),
+        ])
+        defer { server.listener.cancel() }
+        let network = Connectivity(.unavailable)
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+        session.reconnection.retries = { Waits([0]) }
+        session.reconnection.network = { network }
+
+        await session.start()
+        defer { Task { await session.close() } }
+
+        var requests = server.requests.makeAsyncIterator()
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
+        try await waitUntil { session.isConnected }
+    }
+
+    /// The app going to the background while the socket is being opened again, with no time
+    /// given, is not missed: the socket that opens is let go at once rather than held open through
+    /// the suspension, and opened again when the app comes back.
+    @MainActor
+    @Test(.timeLimit(.minutes(1))) func aSocketThatOpensInTheBackgroundIsLetGo() async throws {
+        let server = try RouterServer(upgrades: [
+            .close(1012, "router restarting"),
+            .acceptsLater(1, [#"{"type":"resumed","cursor":"e.0","complete":true}"#]),
+        ])
+        defer { server.listener.cancel() }
+        let app = AppState()
+        app.grants = false
+        let waits = Waits([0])
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+        session.reconnection.retries = { waits }
+        session.reconnection.app = { app }
+
+        await session.start()
+        defer { Task { await session.close() } }
+        var requests = server.requests.makeAsyncIterator()
+        _ = try await requests.next()
+        // The socket carrying on is asked for, and the router takes it a second later.
+        _ = try await requests.next()
+        app.goesToTheBackground()
+        try await waitUntil { app.tasksAsked == 1 }
+
+        // Let go: another reconnect starts, and waits for the app.
+        try await waitUntil { waits.given.withLock { $0.count } == 2 }
+        #expect(!session.isConnected)
+        app.comesBack()
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
+        try await waitUntil { session.isConnected }
+    }
+
+    /// The router's healthcheck as `writeHealthcheck` in sessionws.go writes it, with an interval a
+    /// test can wait out.
+    private static let healthcheck = #"{"type":"healthcheck","interval_ms":100}"#
 
     /// Attaching without starting opens no socket, so a screen can read the conversation while
     /// the router carries it on; starting it then follows the conversation.
@@ -1364,6 +1654,8 @@ struct RouterServer {
         /// By lowercased name.
         let headers: [String: String]
         let body: [String: RawJSON]
+        /// When it arrived, to tell one made before something happened from one made after.
+        var arrived = Date()
     }
 
     /// How an upgrade of the session's socket is answered.
@@ -1379,6 +1671,8 @@ struct RouterServer {
         case close(UInt16, String)
         /// Taken, sent these frames rather than the call, then `then`.
         case frames([String], then: Then)
+        /// Taken after this long, then sent these frames, and kept open.
+        case acceptsLater(TimeInterval, [String])
         /// Taken by a socket carrying on, which is told some frames are gone and the question it
         /// asks after by `request_id` was interrupted, as the router tells one after a restart,
         /// then sent `{"type":"marker"}`, then `then`.
@@ -1392,6 +1686,10 @@ struct RouterServer {
             case drop
             /// Closes with this code and reason, as the router closes one.
             case close(UInt16, String)
+            /// Stays quiet this long, then sends this frame and stays open.
+            case later(TimeInterval, String)
+            /// Stays quiet this long, then closes with this code, as the router closes one.
+            case closesLater(TimeInterval, UInt16)
         }
     }
 
@@ -1509,6 +1807,10 @@ struct RouterServer {
                 upgrade(connection, key: key, command, close, closing: (code, reason))
             case .frames(let frames, let then):
                 upgrade(connection, key: key, command, close, frames: frames, then: then)
+            case .acceptsLater(let wait, let frames):
+                DispatchQueue.global().asyncAfter(deadline: .now() + wait) {
+                    upgrade(connection, key: key, command, close, frames: frames)
+                }
             case .interrupted(let then):
                 let receipt =
                     #"{"type":"resumed","cursor":"b.0","complete":false,"command":{"request_id":"\#(query["request_id"] ?? "")","state":"interrupted","assistant_message_id":"","user_message_id":"","duplicate":false}}"#
@@ -1529,6 +1831,8 @@ struct RouterServer {
             (head, body) = ("201 Created", session)
         case ("GET", "/v1/agents/sessions/s1"):
             (head, body) = ("200 OK", session)
+        case ("POST", "/v1/agents/sessions/s1/voice"):
+            (head, body) = ("200 OK", session.replacingOccurrences(of: #""call_id":"""#, with: #""call_id":"agent:s1""#))
         case ("POST", "/v1/agents/sessions/s1/responses"):
             (head, body) = (
                 "202 Accepted",
@@ -1557,6 +1861,16 @@ struct RouterServer {
             upgrade(connection, key: key, command, close, frames: frames, dropping: true)
         case .close(let code, let reason):
             upgrade(connection, key: key, command, close, frames: frames, closing: (code, reason))
+        case .later(let wait, let frame):
+            upgrade(connection, key: key, command, close, frames: frames)
+            DispatchQueue.global().asyncAfter(deadline: .now() + wait) {
+                connection.send(content: Self.frame(0x1, Data(frame.utf8)), completion: .idempotent)
+            }
+        case .closesLater(let wait, let code):
+            upgrade(connection, key: key, command, close, frames: frames)
+            DispatchQueue.global().asyncAfter(deadline: .now() + wait) {
+                connection.send(content: Self.frame(0x8, Data([UInt8(code >> 8), UInt8(code & 0xff)])), completion: .idempotent)
+            }
         }
     }
 
@@ -1670,10 +1984,14 @@ struct Waits: RetryStrategy {
     }
 }
 
-/// A network a test takes away and gives back, in place of the device's. It starts out gone.
+/// A network a test takes away and gives back, in place of the device's. It starts out there
+/// unless the test says otherwise.
 final class Connectivity: InternetConnectionMonitor, @unchecked Sendable {
-    private let state = OSAllocatedUnfairLock(
-        initialState: (status: InternetConnectionStatus.unavailable, stopped: false))
+    private let state: OSAllocatedUnfairLock<(status: InternetConnectionStatus, stopped: Bool)>
+
+    init(_ status: InternetConnectionStatus = .available(.great)) {
+        state = OSAllocatedUnfairLock(initialState: (status, false))
+    }
     weak var delegate: InternetConnectionDelegate?
 
     var status: InternetConnectionStatus { state.withLock { $0.status } }
@@ -1685,9 +2003,94 @@ final class Connectivity: InternetConnectionMonitor, @unchecked Sendable {
 
     /// Goes and comes back.
     func flaps() {
-        for status in [InternetConnectionStatus.unavailable, .available(.great)] {
-            state.withLock { $0.status = status }
-            delegate?.internetConnectionStatusDidChange(status: status)
+        goes()
+        comesBack()
+    }
+
+    func goes() { say(.unavailable) }
+    func comesBack() { say(.available(.great)) }
+
+    private func say(_ status: InternetConnectionStatus) {
+        state.withLock { $0.status = status }
+        delegate?.internetConnectionStatusDidChange(status: status)
+    }
+}
+
+/// The app going to the background and coming back, in place of UIKit's, which a test cannot
+/// drive without moving every other session's app with it. iOS gives a background task unless
+/// `grants` is false.
+final class AppState: BackgroundTaskScheduler, @unchecked Sendable {
+    private struct State {
+        var grants = true
+        var background: () -> Void = {}
+        var foreground: () -> Void = {}
+        var expiring: (@MainActor () -> Void)?
+        var hasTask = false
+        var tasksAsked = 0
+    }
+
+    private let lock = NSLock()
+    private var state = State()
+
+    private func locked<T>(_ body: (inout State) -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&state)
+    }
+
+    var grants: Bool {
+        get { locked { $0.grants } }
+        set { locked { $0.grants = newValue } }
+    }
+
+    /// Whether a background task was begun and not ended yet.
+    var hasTask: Bool { locked { $0.hasTask } }
+    /// How many background tasks were asked for, given or not.
+    var tasksAsked: Int { locked { $0.tasksAsked } }
+
+    var isAppActive: Bool { true }
+
+    func beginTask(expirationHandler: (@MainActor () -> Void)?) -> Bool {
+        locked {
+            $0.tasksAsked += 1
+            guard $0.grants else { return false }
+            $0.hasTask = true
+            $0.expiring = expirationHandler
+            return true
         }
+    }
+
+    func endTask() {
+        locked {
+            $0.hasTask = false
+            $0.expiring = nil
+        }
+    }
+
+    func startListeningForAppStateUpdates(
+        onEnteringBackground: @escaping () -> Void, onEnteringForeground: @escaping () -> Void
+    ) {
+        locked {
+            $0.background = onEnteringBackground
+            $0.foreground = onEnteringForeground
+        }
+    }
+
+    func stopListeningForAppStateUpdates() {
+        locked {
+            $0.background = {}
+            $0.foreground = {}
+        }
+    }
+
+    func goesToTheBackground() { locked { $0.background }() }
+    func comesBack() { locked { $0.foreground }() }
+
+    /// The background task's time ran out, as iOS says just before it suspends the app.
+    @MainActor
+    func runsOutOfTime() {
+        let expiring = locked { $0.expiring }
+        endTask()
+        expiring?()
     }
 }

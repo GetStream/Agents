@@ -145,6 +145,17 @@ control frames yourself.
 
 - The task answers the router's pings itself. Do not decode ping frames as application
   messages, and do not send JSON `"ping"`.
+- The task never says when a ping came, and never notices a connection that went away without a
+  close (out of a network's range, a node lost): `receive()` waits on, and the request timeout
+  does not apply once the socket is open. So a text session's socket asks for the router's
+  healthchecks (`healthcheck=true`), and once one has come, three of its intervals going by with
+  nothing read is a lost connection (`SessionSocket.watch`). Nothing is timed before the first
+  healthcheck: a router from before them sends none, and its quiet socket is not a dead one. A
+  healthcheck never reaches `events()`.
+- A socket the session lets go while it still looks open (no healthchecks, the network gone, the
+  background task over) goes through `SessionSocket.drop`, which ends its stream with
+  `socketClosed` itself and then cancels the task, for the opening it was decided for only. Never
+  `close()`: a cancelled read finishes quietly, which reads as the session ending.
 - Set `maximumMessageSize`. A socket gone wrong at the far end otherwise buffers without bound.
 - Closing is idempotent: cancel the reader, then `cancel(with: .normalClosure, reason:)`. Never
   a bare `cancel()` for a close the user asked for.
@@ -163,7 +174,8 @@ the router. It opens with `resumable=true`, keeps the last `cursor` a frame carr
 frame carries one, and a reconnected socket's `resumed` names the newest frame before the missed
 ones follow, so its cursor is taken only when `complete` is false), and skips the `resumed` its
 first socket starts with. On any close but 1000
-or 1005, or a connection lost without one, it opens again with the cursor and the `request_id` of
+or 1005, a connection lost without one, or a socket let go here (no healthchecks, the network gone,
+the background task over), it opens again with the cursor and the `request_id` of
 the last question asked through `responses`, until it opens, a 4xx refuses it (a 401 is tried once
 more with a fresh token, a 429 is not a refusal), or the session is closed. Nothing is resent:
 a command is not idempotent, and what the router missed it resends itself. Meanwhile readers of
@@ -177,8 +189,16 @@ if it was asked within `Reconnection.askAgainWithin`, and closing waits for that
 stopping the session. Missed turns are not read back into `turns`.
 
 The waits are StreamCore's, the ones Stream Chat and Video reconnect with: `DefaultRetryStrategy`
-for the backoff, a new one for each reconnect since its count lives in a class every copy shares, `InternetConnection` and `IOSBackgroundTaskScheduler` to cut a wait short when
-the network or the app comes back (`Reconnection.swift`). StreamCore's `WebSocketClient` is not
+for the backoff, a new one for each reconnect since its count lives in a class every copy shares.
+`Recovery` (`Reconnection.swift`) watches `InternetConnection` and `IOSBackgroundTaskScheduler`
+for as long as a text session is followed, as StreamCore's `DefaultConnectionRecoveryHandler` does
+for Stream Chat: the network going lets the socket go at once; no attempt is made while the
+network is gone or the app is in the background, and the first after either comes back is at once.
+Only a change to no network counts, to let the socket go or to hold an attempt back: a first
+reading of none is not believed, as when a router on the device can still be reached, and a
+monitor that never changes it would stop every reconnect.
+Background state comes from the app's notifications, never `isAppActive`, which is false where
+there is no `UIApplication` (an app extension, a test) and would stop every reconnect there. StreamCore's `WebSocketClient` is not
 used: it counts a socket connected only after Stream's own health-check event, which the router
 never sends, and then drops it unless another comes every 25 seconds; it retries a refused upgrade
 forever; and it reopens with a fixed request, where a reconnect needs a new cursor and token. A Combine
@@ -186,7 +206,17 @@ closure handed one of them is built in a nonisolated function: one formed on the
 isolated to it, and the monitor calls it on a queue of its own, which traps.
 
 Backgrounding will break the socket; that is iOS, not a bug. Do not promise uninterrupted
-background streaming, and do not hold a chat socket open with repeated background tasks.
+background streaming, and do not hold a chat socket open with repeated background tasks. A text
+session's socket is kept for one background task, as Stream Chat keeps its own
+(`staysConnectedInBackground`), so a reply in flight or a tool running can finish, and let go when
+its time runs out, or at once when iOS gives none; it is resumed when the app comes back. One that
+opens while the app is in the background with no time left, as when the app went while it was
+opening, is let go at once, so `Recovery` is made before the first socket opens. Letting go when
+the time runs out is best effort: StreamCore ends the task before it calls the expiration handler,
+so iOS may suspend the app first, and the socket is let go when the app comes back. A session moved onto a call (`startVoice()`) keeps it: the call
+keeps the app running and its tools are still called, as Video exempts a call in progress. The
+background task is ended on every way out (foreground, `close()`, `detach()`, the socket stopping,
+the session released): one left running past its time gets the app killed.
 
 ## Frames
 
