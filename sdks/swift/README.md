@@ -336,6 +336,24 @@ the router refuses their token, so an app left running past the day a token last
 With no user set the guest is asked for anonymously; a router that admits no anonymous callers,
 Stream's hosted one for now, throws `.configuration`, and your backend mints the guest instead.
 
+### When the app has a type of the same name
+
+The module and its client are both `StreamAgents`, as Stream Video's module and client are both
+`StreamVideo`. So in an app, `StreamAgents.Session` names a member of the `StreamAgents` struct,
+which has none of that name, and does not compile. That matters only when the app has a type of
+its own named like one of the SDK's, such as `Session`, `Page`, `Response`, `Router`, `Agent` or
+`Turn`: the app's type wins everywhere in its own module. With Swift 6.4 (Xcode 27), a module
+selector names the SDK's:
+
+```swift
+struct Session { /* the app's own */ }
+
+let page: StreamAgents::Page<StreamAgents::Session> = try await agents.sessions.query()
+```
+
+With an older compiler, rename the app's type, or keep the code that uses the SDK's in a module of
+its own that does not see the app's.
+
 ## What is deliberately not here
 
 The router is server-side only by default: a handful of operations are marked
