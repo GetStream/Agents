@@ -381,6 +381,7 @@ func writeError(w http.ResponseWriter, failure APIError) {
 func writeOperationError(ctx huma.Context, failure APIError) {
 	if w, ok := ctx.BodyWriter().(http.ResponseWriter); ok {
 		noteRefusal(w, failure.Code)
+		noteReason(w, failure.reason)
 	}
 	ctx.SetHeader("Content-Type", "application/json")
 	ctx.SetStatus(failure.Status())
