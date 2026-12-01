@@ -718,10 +718,11 @@ Every reply the agent abandons logs one INFO line, `the agent was interrupted`, 
 
 ## Breaking Changes
 
-### The JavaScript SDK lets go of a chat on close and says when an events reader fell behind
+### The JavaScript SDK lets go of a chat on close, keeps a guest per app, and says when an events reader fell behind
 
 - `AgentChat.close()` now lets go of a conversation kept in Stream Chat (`session.detach()`) instead of ending it for every page and device watching it; the router ends it once nobody has watched it for a few minutes. A new conversation nothing was asked in is still deleted, and an incognito conversation, or one with voice on, is still ended. Call `session.close()` to end one at once.
 - A `session.events()` loop that falls 256 events behind now throws `EventsOverrunError` once it has read what it holds, instead of ending as though the conversation had. Wrap a loop that may fall behind in `try`/`catch`.
+- In a browser, `guestUser` keeps a guest per app (router, key and customer) instead of one for the whole site. A guest an earlier version kept for the site is not carried over, since nothing in it says which app it was for: a returning visitor starts once as a new guest, without the earlier guest's conversations.
 
 - Dart SDK: `AgentEventKind` gains `reasoningDelta`, so a `switch` over it with no `default` needs the new case (#2200).
 - Swift SDK: `Session.State`, `Session.Modality`, `Response.Status`, `ResponseItem.Kind`, `ScheduledTask.State`, `ScheduledTask.CreatedBy`, `ScheduledTaskRun.Trigger` and `ScheduledTaskRun.State` are `RawRepresentable` structs that keep a value the router added, not enums: `.unknown` is gone, `init(rawValue:)` no longer fails, a `switch` over one needs a `default`, and a session in a state this SDK does not know is no longer `.ended` (#2786).
