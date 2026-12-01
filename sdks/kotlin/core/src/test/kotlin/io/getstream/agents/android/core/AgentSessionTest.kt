@@ -122,7 +122,10 @@ class AgentSessionTest {
         assertEquals("jlahey", handshake.header("X-Stream-User-Id"))
         assertEquals("stream-agents-kotlin-v${BuildConfig.SDK_VERSION}", handshake.header("X-Stream-Client"))
         assertEquals("stream-agents-kotlin/${BuildConfig.SDK_VERSION}", handshake.header("User-Agent"))
-        assertEquals(mapOf("decisions" to listOf("false"), "resumable" to listOf("true")), handshake.query)
+        assertEquals(
+            mapOf("decisions" to listOf("false"), "resumable" to listOf("true"), "healthcheck" to listOf("true")),
+            handshake.query,
+        )
         assertTrue(chat.isConnected.value)
         chat.close()
     }
@@ -1716,6 +1719,59 @@ class AgentSessionTest {
         assertEquals(listOf("c1"), router.handshakes[1].query["cursor"])
         assertNull(chat.failure.value)
         assertTrue(stopping.isActive, "a socket opened again read as the session stopping")
+        chat.close()
+    }
+
+    /** The router's healthcheck, every [everyMs] milliseconds. */
+    private fun healthcheck(everyMs: Int) = Script.Send("""{"type":"healthcheck","interval_ms":$everyMs}""")
+
+    @Test
+    fun `a text session's socket gone quiet after its healthchecks is opened again, and none reach events`() = runBlocking {
+        val chat = agents.chat()
+        val seen = CopyOnWriteArrayList<String>()
+        val reading = launch(start = CoroutineStart.UNDISPATCHED) { chat.events().collect { seen += it.type } }
+        router.script.send(Script.Send("""{"type":"responding","turn_id":"t1","cursor":"c1"}"""))
+        repeat(3) {
+            router.script.send(healthcheck(100))
+            delay(50)
+        }
+
+        // Nothing more: no close, as a connection that went away says nothing.
+        until { router.handshakes.size == 2 && chat.isConnected.value }
+        assertEquals(listOf("c1"), router.handshakes[1].query["cursor"], "a healthcheck moved the cursor")
+        assertEquals(listOf("true"), router.handshakes[1].query["healthcheck"])
+        assertEquals(listOf("responding"), seen, "a healthcheck reached events()")
+        assertNull(chat.failure.value)
+        reading.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun `a socket whose healthchecks keep coming is kept, however long it carries nothing else`() = runBlocking {
+        val chat = agents.chat()
+
+        repeat(12) {
+            router.script.send(healthcheck(150))
+            delay(100)
+        }
+
+        assertEquals(1, router.handshakes.size, "a socket the router kept saying was alive was dropped")
+        assertTrue(chat.isConnected.value)
+        chat.close()
+    }
+
+    @Test
+    fun `a socket opened again onto a router that sends no healthchecks is not timed by the last one's`() = runBlocking {
+        val chat = agents.chat()
+        router.script.send(healthcheck(100))
+        delay(50)
+
+        router.script.send(Script.Close(1012, "the router is restarting"))
+        until { router.handshakes.size == 2 && chat.isConnected.value }
+        delay(1_000)
+
+        assertEquals(2, router.handshakes.size, "a quiet socket that never had a healthcheck was dropped")
+        assertTrue(chat.isConnected.value)
         chat.close()
     }
 

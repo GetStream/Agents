@@ -64,8 +64,11 @@ private val LAST_RETRY = 25.seconds
  */
 private val ASK_AGAIN_WITHIN = 5.minutes
 
-/** What a socket that can be resumed is opened with. */
-private val RESUMABLE = listOf("resumable" to "true")
+/**
+ * What a socket that can be resumed is opened with: to be resumable, and the router's
+ * healthchecks, without which a connection that went away without a close reads as open.
+ */
+private val RESUMABLE = listOf("resumable" to "true", "healthcheck" to "true")
 
 /**
  * A live conversation, as `StateFlow`s a screen can collect.
@@ -280,7 +283,9 @@ public class AgentSession internal constructor(
      * so does doing it after [close]. One whose socket failed to open can be started again.
      *
      * A text session's socket that drops once open is opened again by itself, carrying on after
-     * the last event it read, as [isConnected] shows, until it opens, the router refuses it for
+     * the last event it read, one gone quiet included: it asks for the router's healthchecks, and
+     * once one has come, three of their intervals with nothing read is a lost connection. It is
+     * tried, as [isConnected] shows, until it opens, the router refuses it for
      * good, which [failure] says, or the session is closed or let go of. One closed normally is
      * the session ending, and is not. A call's socket is not opened again either: attach to the
      * session again instead.

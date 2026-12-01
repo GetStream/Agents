@@ -100,8 +100,10 @@ one that is dropped keeps its socket open, a text session's opened again when it
 stays a watcher on the router until the session ends or the process does.
 
 A text session's socket that drops, because the network went, the app was in the background or
-the router restarted, is opened again by itself and carries on after the last event it read:
-`isConnected` is false meanwhile, `failure` stays null, `events()` collects on, approvals wait
+the router restarted, is opened again by itself and carries on after the last event it read.
+One that went quiet counts as dropped too: it asks for the router's healthchecks, and once one
+has come, three of their intervals (30 seconds) with nothing read is a lost connection.
+Meanwhile `isConnected` is false, `failure` stays null, `events()` collects on, approvals wait
 and tools keep running. It is tried at once, then at waits growing to 25 seconds, each a random
 point in its second half so phones dropped together don't all ask at once, with no time
 limit. A question the router stopped answering on its way down is asked once more, which a
