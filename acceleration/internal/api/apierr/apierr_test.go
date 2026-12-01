@@ -3,11 +3,12 @@ package apierr
 import (
 	"errors"
 	"go/ast"
+	"go/constant"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"net/http"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -38,6 +39,8 @@ func (s *APIErrSuite) TestEveryDeclaredErrorTypeIsRegistered() {
 	registered := map[ErrorType]bool{}
 	for _, known := range errorTypes {
 		s.NotEmpty(known.code, known.errorType)
+		s.GreaterOrEqual(known.status, 400, known.errorType)
+		s.LessOrEqual(known.status, 599, known.errorType)
 		registered[known.errorType] = true
 	}
 
@@ -48,36 +51,36 @@ func (s *APIErrSuite) TestEveryDeclaredErrorTypeIsRegistered() {
 
 // declaredErrorTypes reads the ErrorType constants from the package's source, since Go keeps no list of them at run time.
 func (s *APIErrSuite) declaredErrorTypes() map[string]ErrorType {
-	files, err := filepath.Glob("*.go")
+	names, err := filepath.Glob("*.go")
 	s.Require().NoError(err)
 
-	declared := map[string]ErrorType{}
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
+	fset := token.NewFileSet()
+	var files []*ast.File
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
+		file, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
 		s.Require().NoError(err)
-		ast.Inspect(parsed, func(node ast.Node) bool {
-			spec, ok := node.(*ast.ValueSpec)
-			if !ok {
-				return true
-			}
-			if typed, ok := spec.Type.(*ast.Ident); !ok || typed.Name != "ErrorType" {
-				return true
-			}
-			for i, name := range spec.Names {
-				s.Require().Greater(len(spec.Values), i, "%s has no value of its own", name.Name)
-				literal, ok := spec.Values[i].(*ast.BasicLit)
-				s.Require().True(ok, "%s is not a string literal", name.Name)
-				value, err := strconv.Unquote(literal.Value)
-				s.Require().NoError(err)
-				declared[name.Name] = ErrorType(value)
-			}
-			return true
-		})
+		files = append(files, file)
 	}
-	s.Require().NotEmpty(declared, "no ErrorType constants were found")
+
+	// Without an importer the imports do not resolve, which the constants do not need: Check's errors are dropped.
+	config := types.Config{Error: func(error) {}}
+	pkg, _ := config.Check("apierr", fset, files, nil)
+
+	declared := map[string]ErrorType{}
+	for _, name := range pkg.Scope().Names() {
+		known, ok := pkg.Scope().Lookup(name).(*types.Const)
+		if !ok {
+			continue
+		}
+		if !types.Identical(known.Type(), pkg.Scope().Lookup("ErrorType").Type()) && !strings.HasPrefix(name, "ErrorType") {
+			continue
+		}
+		declared[name] = ErrorType(constant.StringVal(known.Val()))
+	}
+	s.Require().Contains(declared, "ErrorTypeTimeout")
 	return declared
 }
 
