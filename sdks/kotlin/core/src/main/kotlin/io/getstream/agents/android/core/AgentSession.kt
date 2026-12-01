@@ -151,16 +151,14 @@ public class AgentSession internal constructor(
     @Volatile private var askingAgain: Job? = null
 
     /**
-     * Results of this session's tools that could not be sent because the socket dropped, sent once
-     * it carries on: the router waits for them whichever socket they come on. Held with [lifecycle].
+     * Results of this session's tools, a declined call's included, by call id, kept until the
+     * router says the call settled (`tool_call.finished` or `tool_ran`) or cancels it. A result
+     * sent on a socket that was dropping is lost with it, and the router never sends again a call
+     * it sent before the cursor, so every one kept is sent again on the socket that carries on.
+     * The router takes one result per call, and says a second one is ignored. Oldest first, and
+     * no more than [EVENT_BUFFER], in case a router never says. Held with [lifecycle].
      */
-    private val unsent = mutableListOf<Command>()
-
-    /**
-     * How many times the socket was opened again, so a result that failed on one socket is sent
-     * on a newer one rather than kept for a reconnect that has already happened. Held with [lifecycle].
-     */
-    private var reopened = 0
+    private val kept = LinkedHashMap<String, Command.ToolResult>()
 
     /**
      * The device's network and the app's state, watched while a text session is followed when the
@@ -688,7 +686,7 @@ public class AgentSession internal constructor(
         scope.cancel()
         socket?.close()
         held.value = emptyList()
-        synchronized(lifecycle) { unsent.clear() }
+        synchronized(lifecycle) { kept.clear() }
     }
 
     /**
@@ -743,6 +741,7 @@ public class AgentSession internal constructor(
      *
      * Meanwhile nothing is let go: collectors of [events] keep collecting, calls waiting for the
      * person keep waiting, and tools running keep running, what they return sent once it is back.
+     * Every result the router has not said it settled is sent again on the socket that opens.
      */
     private suspend fun reconnect(): Flow<AgentEvent>? {
         val socket = held()
@@ -777,17 +776,16 @@ public class AgentSession internal constructor(
                 // No answer at all, or no token to be had, such as with no network: tried again.
                 continue
             }
-            val kept = synchronized(lifecycle) {
+            val again = synchronized(lifecycle) {
                 // Closed or let go of while it was opened, which closed what it opened.
                 if (phase != Phase.Reconnecting) return null
                 phase = Phase.Connected
                 connected.value = true
                 opening = socket.openings
-                reopened++
-                unsent.toList().also { unsent.clear() }
+                kept.values.toList()
             }
             letGoIfAway()
-            kept.forEach { deliver(it) }
+            again.forEach { send(it) }
             return events
         }
     }
@@ -887,44 +885,54 @@ public class AgentSession internal constructor(
     }
 
     /**
-     * Sends a call's result. Not sent because the socket dropped, it is kept for the socket that
-     * carries on, if one does: the router waits for it, and never sends again a call it sent
-     * before the cursor.
+     * Sends a call's result, and keeps it until the router says the call settled: sent while the
+     * socket is opened again, or on one that was dropping, it goes on the socket that carries on,
+     * if one does.
      */
-    private suspend fun deliver(result: Command) {
-        val socket = socket ?: return
-        while (true) {
-            val on = synchronized(lifecycle) { reopened }
-            try {
-                socket.send(result)
-                return
-            } catch (_: AgentsException) {
-                // Not sent, which the socket's own end says more of.
-            }
-            synchronized(lifecycle) {
-                if (phase != Phase.Connected && phase != Phase.Reconnecting) return
-                // Opened again since, after the ones kept were sent: it goes on that one.
-                if (reopened == on) {
-                    unsent += result
-                    return
-                }
-            }
+    private suspend fun deliver(result: Command.ToolResult) {
+        if (socket == null) return
+        synchronized(lifecycle) {
+            if (phase != Phase.Connected && phase != Phase.Reconnecting) return
+            kept.remove(result.id)
+            kept[result.id] = result
+            if (kept.size > EVENT_BUFFER) kept.remove(kept.keys.first())
+            // Sent with the others kept once the socket carries on.
+            if (phase == Phase.Reconnecting) return
         }
+        send(result)
+    }
+
+    /** Sends a kept result on the socket as it is now. Not sent, it goes on the socket that carries on. */
+    private suspend fun send(result: Command.ToolResult) {
+        try {
+            socket?.send(result)
+        } catch (_: AgentsException) {
+            // Not sent, which the socket's own end says more of.
+        }
+    }
+
+    /** Lets go of the result kept for the call [id], which the router settled or cancelled. */
+    private fun settled(id: String) {
+        if (id.isNotEmpty()) synchronized(lifecycle) { kept.remove(id) }
     }
 
     private fun apply(event: AgentEvent) {
         if (event.kind == AgentEvent.Kind.Resumed && event.missedSome) {
             // The router may have restarted, and then has none of the calls these ask about:
             // allowing one would run it for nothing. The ones it still waits on it asks about
-            // again after this, and they wait here again.
+            // again after this, and they wait here again. Nor would it take a result sent again.
             held.value = emptyList()
+            synchronized(lifecycle) { kept.clear() }
         }
         state.update { it.reduce(event) }
         event.toolCallState?.let { call -> calls.update { it + (call.id to call) } }
         when (event.kind) {
             AgentEvent.Kind.ToolCall -> event.toolCall?.let(::answer)
+            AgentEvent.Kind.ToolCallFinished -> event.toolCallState?.let { settled(it.id) }
+            AgentEvent.Kind.ToolRan -> settled(event.string("tool_call_id"))
             AgentEvent.Kind.ToolCancel -> {
                 val id = event.string("id")
+                settled(id)
                 cancelled += id
                 running.remove(id)?.cancel()
                 held.update { waiting -> waiting.filterNot { it.id == id } }
@@ -943,7 +951,7 @@ public class AgentSession internal constructor(
         unwatch()
         hasStopped.value = true
         held.value = emptyList()
-        synchronized(lifecycle) { unsent.clear() }
+        synchronized(lifecycle) { kept.clear() }
         state.update { it.copy(state = Conversation.State.Ended) }
         running.values.forEach { it.cancel() }
     }

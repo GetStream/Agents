@@ -1877,6 +1877,48 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a tool's result sent on a socket that drops before the router has it goes again on the new one`() = runBlocking {
+        val lookup = AgentTool("lookup_order", "Look up an order.") { "Order A-1042." }
+        val chat = agents.chat(SessionOptions(tools = listOf(lookup)))
+        router.script.send(Script.Send("""{"type":"tool_call","id":"c1","name":"lookup_order","arguments":"{}","request_id":"r1","turn_id":"t1"}"""))
+        assertEquals(JsonPrimitive("c1"), Json.parseToJsonElement(router.nextSent()).jsonObject["tool_call_id"])
+
+        // Written into a socket that went away with no word of the call settling.
+        router.script.send(Script.HangUp)
+        until { router.handshakes.size == 2 }
+
+        val again = Json.parseToJsonElement(router.nextSent()).jsonObject
+        assertEquals(JsonPrimitive("tool_result"), again["type"])
+        assertEquals(JsonPrimitive("c1"), again["tool_call_id"])
+        assertEquals(JsonPrimitive("Order A-1042."), again["output"])
+        chat.close()
+    }
+
+    @Test
+    fun `a tool's result the router settled, ran or cancelled is not sent again on the new socket`() = runBlocking {
+        val lookup = AgentTool("lookup_order", "Look up an order.") { "Order A-1042." }
+        val chat = agents.chat(SessionOptions(tools = listOf(lookup)))
+        for (id in listOf("c1", "c2", "c3")) {
+            router.script.send(Script.Send("""{"type":"tool_call","id":"$id","name":"lookup_order","arguments":"{}","request_id":"r1","turn_id":"t1"}"""))
+            assertEquals(JsonPrimitive(id), Json.parseToJsonElement(router.nextSent()).jsonObject["tool_call_id"])
+        }
+        router.script.send(Script.Send("""{"type":"tool_call.finished","tool_call_id":"c1","tool":"lookup_order","turn_id":"t1","status":"success"}"""))
+        router.script.send(Script.Send("""{"type":"tool_ran","tool_call_id":"c2","tool":"lookup_order","turn_id":"t1"}"""))
+        router.script.send(Script.Send("""{"type":"tool_cancel","id":"c3","turn_id":"t1"}"""))
+        val read = async(start = CoroutineStart.UNDISPATCHED) { chat.events().first { it.type == "astonished" } }
+        router.script.send(Script.Send("""{"type":"astonished"}"""))
+        read.await()
+
+        router.script.send(Script.HangUp)
+        until { router.handshakes.size == 2 && chat.isConnected.value }
+        router.script.send(Script.Send("""{"type":"tool_call","id":"c4","name":"lookup_order","arguments":"{}","request_id":"r1","turn_id":"t1"}"""))
+
+        // The first sent on the new socket is the newest call's.
+        assertEquals(JsonPrimitive("c4"), Json.parseToJsonElement(router.nextSent()).jsonObject["tool_call_id"])
+        chat.close()
+    }
+
+    @Test
     fun `a question the router stopped answering on its way down is asked once more, and only once`() = runBlocking {
         val chat = agents.chat()
         val asked = { router.requests.filter { it.path == "/v1/agents/sessions/s1/responses" }.map { Json.parseToJsonElement(it.body).jsonObject } }

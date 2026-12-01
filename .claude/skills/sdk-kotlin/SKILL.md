@@ -83,10 +83,17 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   taken as away: `Recovery.Signal.Watching(appStarted = false)` decides `TimeGrace`, as `ON_STOP`
   does, and the grace timer starts. The watch stops on `close()`, `detach()`, the socket stopping, and
   a `start()` that failed; one stopped before it started never registers. Without a `Context`
-  only the healthchecks notice a drop, and only the waits pace the attempts. Nothing is resent; meanwhile `isConnected` is false, `events()` collectors
-  collect on, approvals wait and tools run, and a result that could not be sent (`deliver`) waits
-  in `unsent` for the socket that carries on, since the router never resends a call from before
-  the cursor. A reconnected socket's `resumed` reaches `events()`; when `complete` is false,
+  only the healthchecks notice a drop, and only the waits pace the attempts. Meanwhile `isConnected` is false, `events()` collectors
+  collect on, approvals wait and tools run. Every `tool_result` (`deliver`, a declined call's
+  included) is kept in `kept`, by call id, until `tool_call.finished` or `tool_ran` names the call
+  or `tool_cancel` cancels it, and all kept are sent again on the socket that carries on: `send`
+  returns once a frame is queued, so one written into a socket that was dropping is lost with it,
+  and the router never resends a call from before the cursor. A second result for a settled call
+  is answered with `tool_result_ignored` and changes nothing (`resolveTool` in the router's
+  `sessionws.go`). Not on `tool_result_ignored`: every watcher is sent that for any watcher's
+  result. `kept` holds at most `EVENT_BUFFER` calls, oldest dropped first, and is emptied on a
+  `resumed` with `complete` false and when the session is closed, detached or stops. A
+  reconnected socket's `resumed` reaches `events()`; when `complete` is false,
   `approvals` is emptied (a restarted router asks again about the calls it still waits on),
   `Conversation` finishes the reply in flight when the receipt is settled or absent, and one
   `interrupted` question is asked once more under a new request id (`Responses.ask`) if it was

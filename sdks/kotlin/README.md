@@ -112,8 +112,10 @@ for 10 seconds, so a reply in flight can finish, then let go of, and opened agai
 app is back. That goes for a session started while the app is already in the background, such
 as from a push or a worker, too. A session moved onto a call keeps its socket in the background.
 Meanwhile `isConnected` is false, `failure` stays null, `events()` collects on, approvals wait
-and tools keep running. It is tried at once, then at waits growing to 25 seconds, each a random
-point in its second half so phones dropped together don't all ask at once, with no time
+and tools keep running. A tool's result is kept until the router says the call settled, and sent
+again on the socket that comes back, so one written into a connection that was dropping is not
+lost. Opening the socket again is tried at once, then at waits growing to 25 seconds, each a
+random point in its second half so phones dropped together don't all ask at once, with no time
 limit. A question the router stopped answering on its way down is asked once more, which a
 conversation kept in Stream Chat shows as the person's message a second time. It stops when
 the session ends, when it is closed or detached, or for good when the router refuses it back,
