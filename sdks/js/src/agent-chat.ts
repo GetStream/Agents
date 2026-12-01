@@ -1,6 +1,7 @@
 import { StateStore } from "@stream-io/state-store";
 
 import { ConversationClosedError, RouterError, ToolCallNotShownError } from "./errors/index.js";
+import { onPruned } from "./branches.js";
 import { LiveUI } from "./live-ui.js";
 import { mergeReasoning, reasoningWindowOf } from "./reasoning.js";
 import type { CreateResponseOptions, ImageSource, UIAction } from "./responses.js";
@@ -104,6 +105,8 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
   private readonly openSession: OpenAgentSession;
   private readonly pageSize: number;
   private reader: ChannelReader | undefined;
+  /** The channel `reader` reads, which the session drops rewound messages from. */
+  private channel: unknown;
   private rawMessages: readonly M[] = [];
   private readonly stops: (() => void)[] = [];
   private stopFollowingSession: (() => void) | undefined;
@@ -258,11 +261,13 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       failed: (error) => this.state.partialNext({ failure: failureOf("load", error) }),
     });
     this.reader = reader;
+    this.channel = channel;
     try {
       await reader.start();
     } catch (error) {
       reader.stop();
       this.reader = undefined;
+      this.channel = undefined;
       throw error;
     }
     if (!this.closed) {
@@ -404,6 +409,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     // The next question creates another conversation, in a channel of its own.
     this.reader?.stop();
     this.reader = undefined;
+    this.channel = undefined;
     this.rawMessages = [];
     this.state.partialNext({
       session: undefined,
@@ -476,6 +482,11 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       throw new ConversationClosedError();
     }
     this.followSession(session);
+    // What a regenerate, an edit or an activation hides leaves the channel shown here as the
+    // request is answered, whoever opened it. Let go of with the session.
+    if (this.channel !== undefined) {
+      session.prunes(this.channel);
+    }
     // An incognito conversation's messages are its session's, so they are in once it opens.
     this.state.partialNext(session.conversationId ? { session } : { session, isLoaded: true, failure: undefined });
     return session;
@@ -791,6 +802,8 @@ function readerV9(channel: ChannelV9, pageSize: number, events: ReaderEvents): C
         }
       });
       stops.push(() => subscription.unsubscribe());
+      // Dropped by a rewind of this device's, which the channel says nothing of.
+      stops.push(onPruned(channel, publish));
       const reconnected = channel.getClient().on("connection.changed", (event) => {
         if (event.online) {
           watchLatest().catch((error: unknown) => {

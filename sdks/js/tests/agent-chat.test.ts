@@ -51,6 +51,13 @@ class FakeSession {
     isAwaitingSpeech: false,
   });
 
+  /** The channels the conversation is shown from, which a real session drops rewound messages from. */
+  readonly pruned = new Set<unknown>();
+  prunes(channel: unknown) {
+    this.pruned.add(channel);
+    return () => void this.pruned.delete(channel);
+  }
+
   /** What the agent is doing now. */
   does(kind: SessionState["activity"]["kind"], skills: readonly string[] = []) {
     this.state.partialNext({ activity: { kind, skills } });

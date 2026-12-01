@@ -324,6 +324,8 @@ export class Session {
   private signedOut = false;
   /** The channel once it has opened, which a regenerate, an edit or an activation prunes. */
   private chatOpened: SessionChat | undefined;
+  /** Channels shown from elsewhere, such as one an `AgentChat` was handed, pruned as the session's own is. */
+  private readonly alsoPruned = new Set<unknown>();
   /** Stops following the channel's rewinds. */
   private unfollowRewinds: (() => void) | undefined;
   /** Gives the channel back the `stopAIResponse` Stream Chat gave it. */
@@ -1871,15 +1873,29 @@ export class Session {
    * comes back. A channel not opened yet holds nothing, and is not opened for this.
    */
   private branching(): (rewoundTo: Schemas["RewoundTo"] | undefined) => void {
-    const chat = this.chatOpened;
-    if (!chat) {
-      return () => undefined;
+    const channels = new Set(this.alsoPruned);
+    if (this.chatOpened) {
+      channels.add(this.chatOpened.channel);
     }
-    const before = heldIds(chat.channel);
+    const held = [...channels].map((channel) => [channel, heldIds(channel)] as const);
     return (rewoundTo) => {
       if (rewoundTo) {
-        pruneRewound(chat.channel, rewoundTo, before);
+        for (const [channel, before] of held) {
+          pruneRewound(channel, rewoundTo, before);
+        }
       }
+    };
+  }
+
+  /**
+   * @internal Has a regenerate, an edit or an activation of this session drop what it hid from
+   * `channel` too, until the returned function is called: a channel the conversation is shown
+   * from that this session did not open, which the same object as its own costs nothing.
+   */
+  prunes(channel: unknown): () => void {
+    this.alsoPruned.add(channel);
+    return () => {
+      this.alsoPruned.delete(channel);
     };
   }
 
