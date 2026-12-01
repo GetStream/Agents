@@ -163,7 +163,6 @@ export {
 
 export {
   RECONNECT_DEFAULTS,
-  SocketConnection,
   type ConnectionState,
   type ReconnectOptions,
   type Resumption,
@@ -178,7 +177,7 @@ export {
   type TurnUI,
 } from "./conversation.js";
 export { isLive } from "./session-state.js";
-export type { AgentFailure, SessionActivity, SessionState, ToolCall } from "./state-types.js";
+export type { AgentFailure, DispatchState, SessionActivity, SessionState, ToolCall } from "./state-types.js";
 
 export { CameraFrames, type CameraFrame } from "./frames.js";
 

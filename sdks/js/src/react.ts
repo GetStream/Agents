@@ -2,7 +2,7 @@
  * React hooks over a session's state, opted into by importing this entry:
  *
  * ```ts
- * import { useSessionState, useToolCall, useTurnToolCalls } from "@stream-io/stream-agents/react";
+ * import { useAgentChatState, useSessionState, useVoiceState } from "@stream-io/stream-agents/react";
  * ```
  *
  * Its own entry point so `react` is resolved only for an app that asked for it.
@@ -11,9 +11,10 @@
 import type { StateStore } from "@stream-io/state-store";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
-import type { ConnectionState, SocketConnection } from "./reconnect.js";
+import type { AgentChatMessage } from "./agent-chat.js";
+import type { Dispatch } from "./dispatch.js";
 import type { Session, SessionEvent } from "./session.js";
-import type { SessionState, ToolCall } from "./state-types.js";
+import type { AgentChatState, DispatchState, SessionState, ToolCall, VoiceState } from "./state-types.js";
 import { Tools, type Tool } from "./tools.js";
 
 /** What a selector picks: an object or an array of values, each compared by identity. */
@@ -79,11 +80,33 @@ export function useSessionState<O extends Selection>(session: Session, selector:
 }
 
 /**
- * Where a dispatch worker's socket is: connected, reconnecting after a drop, offline, or
- * disconnected, re-rendering as it moves. A session's is the `connection` of its state.
+ * What `selector` picks of a dispatch worker's state, re-rendering only when that changed:
+ * where its connection is, the id the router gave it, and how much it is handling.
  */
-export function useConnection(source: { readonly connection: SocketConnection }): ConnectionState {
-  return useSyncExternalStore(source.connection.subscribe, source.connection.get, source.connection.get);
+export function useDispatchState<O extends Selection>(dispatch: Dispatch, selector: (state: DispatchState) => O): O {
+  return useStateStore(dispatch.state, selector);
+}
+
+/**
+ * What `selector` picks of a call's state, re-rendering only when that changed: the call, what
+ * the agent is doing, and whether this device's microphone and camera are on.
+ */
+export function useVoiceState<O extends Selection>(
+  voice: { readonly state: StateStore<VoiceState> },
+  selector: (state: VoiceState) => O,
+): O {
+  return useStateStore(voice.state, selector);
+}
+
+/**
+ * What `selector` picks of a written conversation's state, re-rendering only when that changed:
+ * its messages, each reply's thinking, what the agent is doing.
+ */
+export function useAgentChatState<M extends AgentChatMessage, O extends Selection>(
+  chat: { readonly state: StateStore<AgentChatState<M>> },
+  selector: (state: AgentChatState<M>) => O,
+): O {
+  return useStateStore(chat.state, selector);
 }
 
 /** One tool call as it was last reported, or undefined before the session said anything of it. */

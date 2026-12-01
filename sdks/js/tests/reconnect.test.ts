@@ -9,7 +9,6 @@ import {
   Dispatch,
   Session,
   SocketClosedError,
-  SocketConnection,
   SocketSilentError,
   Tools,
   type ConnectionState,
@@ -24,7 +23,7 @@ import {
   Watchdog,
   type Network,
 } from "../src/reconnect.js";
-import { useConnection } from "../src/react.js";
+import { useDispatchState, useSessionState } from "../src/react.js";
 import { TestRouter, type Connection } from "./router.js";
 import { until } from "./stream-chat.js";
 
@@ -92,10 +91,17 @@ function refused(): unknown {
   };
 }
 
-/** Every state the store moves through from now on. */
-function record(connection: SocketConnection): ConnectionState[] {
+/** Every state a worker's connection moves through from now on. */
+function record(dispatch: Dispatch): ConnectionState[] {
   const seen: ConnectionState[] = [];
-  connection.subscribe(() => seen.push(connection.get()));
+  dispatch.state.subscribeWithSelector(
+    ({ connection }) => ({ connection }),
+    ({ connection }, before) => {
+      if (before) {
+        seen.push(connection);
+      }
+    },
+  );
   return seen;
 }
 
@@ -876,7 +882,7 @@ describe("Dispatch reconnecting", () => {
 
   it("says it is connecting, connected, reconnecting and connected again, and why it stopped", async () => {
     const dispatch = new Dispatch({ client: api, maxReconnects: 1 }).onCall(() => undefined);
-    const seen = record(dispatch.connection);
+    const seen = record(dispatch);
     const running = dispatch.run();
     const first = await router.socket();
     first.socket.close(1011, "router restarting");
@@ -892,7 +898,7 @@ describe("Dispatch reconnecting", () => {
       seen.map((state) => state.kind),
       ["connecting", "connected", "reconnecting", "connected", "reconnecting", "disconnected"],
     );
-    const last = dispatch.connection.get();
+    const last = dispatch.state.getLatestValue().connection;
     assert.equal(last.kind === "disconnected" && last.reason, "gave_up");
   });
 
@@ -902,50 +908,60 @@ describe("Dispatch reconnecting", () => {
     await router.socket();
     dispatch.stop();
     await running;
-    assert.deepEqual(dispatch.connection.get(), { kind: "disconnected", reason: "closed" });
+    assert.deepEqual(dispatch.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
   });
 });
 
 /**
  * Rendered on the server, since this suite has no DOM to re-render in: what it checks is that
- * the hook reads where the socket is now, from the store it is given.
+ * a hook reads where the socket is now, from the state it is given.
  */
-describe("SocketConnection", () => {
-  it("reports a listener that throws, and still tells the listeners after it", () => {
-    const connection = new SocketConnection({ kind: "connecting" });
-    const reported: unknown[] = [];
-    const page = globalThis as { reportError?: (error: unknown) => void };
-    const before = page.reportError;
-    page.reportError = (error) => reported.push(error);
-    try {
-      const mistake = new Error("a page's mistake");
-      let told = 0;
-      connection.subscribe(() => {
-        throw mistake;
-      });
-      connection.subscribe(() => (told += 1));
-      connection.set({ kind: "connected" });
+describe("useDispatchState and useSessionState", () => {
+  let router: TestRouter;
 
-      assert.equal(told, 1);
-      assert.deepEqual(reported, [mistake], "reported where it happened, not thrown again from nowhere");
-    } finally {
-      if (before) {
-        page.reportError = before;
-      } else {
-        delete page.reportError;
-      }
-    }
+  beforeEach(async () => {
+    router = await TestRouter.start();
   });
-});
 
-describe("useConnection", () => {
-  it("reads where the socket is", () => {
-    const connection = new SocketConnection({ kind: "connected" });
-    connection.set({ kind: "reconnecting", attempt: 3, retryAt: 0, since: 0, cause: new Error("dropped") });
+  afterEach(async () => {
+    await router.stop();
+  });
+
+  const connected = ({ connection }: { connection: ConnectionState }) => ({ connection });
+
+  it("reads where a worker's socket is", async () => {
+    const api = new Client({ url: router.url, customerId: "local" });
+    const dispatch = new Dispatch({ client: api }).onCall(() => undefined);
     function Banner() {
-      const state = useConnection({ connection });
-      return createElement("p", null, state.kind === "reconnecting" ? `Reconnecting, attempt ${state.attempt}` : state.kind);
+      const { connection } = useDispatchState(dispatch, connected);
+      return createElement("p", null, connection.kind);
     }
-    assert.equal(renderToString(createElement(Banner)), "<p>Reconnecting, attempt 3</p>");
+    assert.equal(renderToString(createElement(Banner)), "<p>disconnected</p>");
+
+    const running = dispatch.run();
+    await router.socket();
+    await until(() => dispatch.state.getLatestValue().connection.kind === "connected");
+    assert.equal(renderToString(createElement(Banner)), "<p>connected</p>");
+    dispatch.stop();
+    await running;
+  });
+
+  it("reads where a session's socket is", async () => {
+    const api = new Client({ url: router.url, customerId: "local", maxRetries: 0 });
+    router.serve("POST", "/v1/agents/sessions", { status: 201, body: LIVE });
+    router.serve("GET", "/v1/agents/sessions/sess_1", { body: LIVE });
+    const opening = Session.open(api, {}, { reconnect: { ...QUICK, baseDelayMs: 60_000, maxDelayMs: 60_000 } });
+    const first = await router.socket();
+    const session = await opening;
+    function Banner() {
+      const { connection } = useSessionState(session, connected);
+      return createElement("p", null, connection.kind === "reconnecting" ? `Reconnecting, attempt ${connection.attempt}` : connection.kind);
+    }
+    assert.equal(renderToString(createElement(Banner)), "<p>connected</p>");
+
+    first.socket.terminate();
+    await until(() => session.state.getLatestValue().connection.kind === "reconnecting");
+    assert.equal(renderToString(createElement(Banner)), "<p>Reconnecting, attempt 1</p>");
+    await session.detach();
   });
 });

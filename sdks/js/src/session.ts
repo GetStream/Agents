@@ -258,11 +258,6 @@ export class Session {
   network: Network = deviceNetwork;
   /** @internal The shortest healthcheck interval taken at the router's word. Tests lower it. */
   healthcheckFloorMs: number = HEALTHCHECK_INTERVAL_MS.min;
-  /**
-   * @internal What this device's camera showed lately, set by a `VoiceSession` while its
-   * camera is on. The router's `get_video_frames` is answered from it.
-   */
-  cameraFrames: CameraFrames | undefined;
 
   /**
    * Undefined for a conversation that is read and written to over HTTP rather than watched
@@ -276,6 +271,8 @@ export class Session {
    * during what a socket that came back missed, that value is behind.
    */
   private readonly fold: SessionFold;
+  /** What this device's camera showed lately, while something provides it: see `provideCameraFrames`. */
+  private cameraFrames: CameraFrames | undefined;
   /** The clock `speech.heard` reads, fed every frame. What it says of the voice goes into `fold`. */
   private readonly speechClock: Speech;
   /** Above zero while several things are folded in that are to be published as one value. */
@@ -650,6 +647,21 @@ export class Session {
     added.add(handle);
     return () => {
       added.delete(handle);
+    };
+  }
+
+  /**
+   * Answers the router's `get_video_frames` from `frames`, what this device's camera showed
+   * lately, until the returned function is called. A `VoiceSession` does this while its camera
+   * is on; it is here for a page that films some other way. The last to provide is the one
+   * asked, and letting go of an earlier one changes nothing.
+   */
+  provideCameraFrames(frames: CameraFrames): () => void {
+    this.cameraFrames = frames;
+    return () => {
+      if (this.cameraFrames === frames) {
+        this.cameraFrames = undefined;
+      }
     };
   }
 

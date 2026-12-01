@@ -192,7 +192,7 @@ export type DispatchState = {
   readonly connection: ConnectionState;
   /** The id the router gave this worker, once connected. */
   readonly workerId: string | undefined;
-  /** How many calls and messages this worker is handling. */
+  /** How much work this worker is handling right now: calls, messages and the calls of tools it hosts. */
   readonly activeCount: number;
 };
 

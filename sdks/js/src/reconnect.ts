@@ -119,49 +119,6 @@ export function reconnectOptionsOf(given: false | ReconnectOptions | undefined):
 }
 
 /**
- * Where a dispatch worker's socket to the router is: `dispatch.connection`. A session's is the
- * `connection` of its state.
- *
- * `get` and `subscribe` are bound, so a page can hand them over as they are:
- *
- * ```ts
- * const connection = useSyncExternalStore(dispatch.connection.subscribe, dispatch.connection.get);
- * ```
- */
-export class SocketConnection {
-  private snapshot: ConnectionState;
-  private readonly listeners = new Set<() => void>();
-
-  constructor(initial: ConnectionState) {
-    this.snapshot = Object.freeze(initial);
-  }
-
-  /** Where the socket is now. The same object until it changes. */
-  readonly get = (): ConnectionState => this.snapshot;
-
-  /** Calls `listener` whenever the state changes. It returns what stops it. */
-  readonly subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  };
-
-  /** @internal Moves to `next`. */
-  set(next: ConnectionState): void {
-    this.snapshot = Object.freeze(next);
-    for (const listener of [...this.listeners]) {
-      try {
-        listener();
-      } catch (cause) {
-        // Set on the socket's own read, which one listener's mistake must not stop.
-        reportListenerError(cause);
-      }
-    }
-  }
-}
-
-/**
  * @internal What the device says about its network: a browser's `navigator.onLine`, and its
  * `online` and `visibilitychange` events. Where there is neither, as in Node, it is always
  * online and never wakes anybody.

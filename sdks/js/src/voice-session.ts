@@ -1,12 +1,13 @@
+import { StateStore } from "@stream-io/state-store";
 import type { Call, StreamVideoClient, StreamVideoParticipant } from "@stream-io/video-client";
 
-import { ConfigurationError, reportListenerError } from "./errors/index.js";
+import { ConfigurationError } from "./errors/index.js";
 import { CameraFrames } from "./frames.js";
 import type { Client } from "./client.js";
 import type { AgentHandle } from "./handle.js";
 import { Session } from "./session.js";
 import { isLive } from "./session-state.js";
-import type { SessionState } from "./state-types.js";
+import type { SessionState, VoiceState } from "./state-types.js";
 import type { CreateSessionOptions } from "./sessions.js";
 
 /**
@@ -21,31 +22,6 @@ const VOICE_DETECTION_MS = 1_500;
  * `VoiceWave` in `stream-chat-react/ai-components` take.
  */
 export type VoiceStatus = "connecting" | "idle" | "listening" | "thinking" | "speaking";
-
-/** Where a voice session is. The same object until something in it changes. */
-export interface VoiceSnapshot {
-  /** The call this device is on, once it has joined. */
-  readonly call?: Call;
-  /** The `StreamVideoClient` the call was joined on, for `<StreamVideo client>`. */
-  readonly client?: StreamVideoClient;
-  /** Whether this device's microphone is off. */
-  readonly muted: boolean;
-  /** Whether this device's camera is on. */
-  readonly cameraEnabled: boolean;
-  /**
-   * What the agent is doing. Connecting until joined, and while joining again; speaking while
-   * somebody else on the call is heard, which is the agent; listening while this device is
-   * heard or the agent is transcribing; thinking while it answers, its skills work, or its
-   * reply waits for its voice; idle otherwise, once a join has failed, and once this device
-   * has left.
-   */
-  readonly status: VoiceStatus;
-  /**
-   * Why joining, muting or the camera last failed, or undefined. Each of those still rejects;
-   * this is the same error kept for a page to show, and the next of them that works clears it.
-   */
-  readonly failure?: Error | undefined;
-}
 
 /**
  * A spoken conversation: the agent on a call, and this device on the same call.
@@ -64,15 +40,36 @@ export interface VoiceSnapshot {
  * in React, or `call.bindAudioElement` for each remote participant without one. Start it from
  * a click, since a browser plays audio and asks for the microphone only after one.
  *
- * `get` and `subscribe` are bound, so a page can hand them over as they are:
+ * `state` is the call as one value, to follow with `subscribeWithSelector`, or in React:
  *
  * ```ts
- * const { call, muted, status } = useSyncExternalStore(voice.subscribe, voice.get);
+ * const { call, isMuted, status } = useVoiceState(voice, ({ call, isMuted, status }) => ({ call, isMuted, status }));
  * ```
  */
 export class VoiceSession {
   /** The conversation: the transcript, and what the agent is doing. */
   readonly session: Session;
+  /**
+   * The call as one value: the call and the client it was joined on, what the agent is doing,
+   * whether this device's microphone and camera are on, and why something last failed.
+   *
+   * `status` is connecting until joined, and while joining again; speaking while somebody else
+   * on the call is heard, which is the agent; listening while this device is heard or the agent
+   * is transcribing; thinking while it answers, its skills work, or its reply waits for its
+   * voice; idle otherwise, once a join has failed, and once this device has left. `failure` is
+   * why joining, muting or the camera last failed: each of those still rejects, this is the
+   * same error kept for a page to show, and the next of them that works clears it.
+   */
+  readonly state = new StateStore<VoiceState>(
+    Object.freeze({
+      call: undefined,
+      client: undefined,
+      status: "connecting",
+      isMuted: false,
+      isCameraEnabled: false,
+      failure: undefined,
+    }),
+  );
 
   /**
    * How this device holds the session: `owned` when `start` created it, `handed` when it came
@@ -82,12 +79,8 @@ export class VoiceSession {
   private readonly holding: "owned" | "handed" | "watching";
   /** What the camera showed lately, while it is on, for the agent to look at. */
   private readonly frames = new CameraFrames();
-  private readonly listeners = new Set<() => void>();
-  private snapshot: VoiceSnapshot = Object.freeze({
-    muted: false,
-    cameraEnabled: false,
-    status: "connecting" as const,
-  });
+  /** What stops the agent being answered from `frames`, while it is. */
+  private stopShowing: (() => void) | undefined;
   /**
    * Where this device is with the call. Ready, before it has joined, shows as connecting, and
    * so does joining; a failed join, leaving and having left show as idle. A join or a leave
@@ -173,22 +166,6 @@ export class VoiceSession {
     return new VoiceSession(session, "handed");
   }
 
-  /** Where the voice session is now. */
-  readonly get = (): VoiceSnapshot => this.snapshot;
-
-  /** Calls `listener` whenever the snapshot changes. It returns what stops it. */
-  readonly subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  };
-
-  /** The call this device is on, once it has joined. */
-  get call(): Call | undefined {
-    return this.snapshot.call;
-  }
-
   /**
    * Joins the call from this device, with the microphone on. The camera is off unless
    * `camera` is true, and then starts on the back lens where there is one, since what an agent
@@ -200,8 +177,8 @@ export class VoiceSession {
    * call while the first is under way waits for it. A failed join rejects, and can be tried
    * again. A join while leaving waits until the call is left, and then joins only if leaving
    * left the session running. A leave asked for before a join has started dialling wins: that
-   * join resolves without dialling, as in the Swift and Kotlin SDKs, so `call` stays undefined
-   * and `status` idle. So does a join a leave was asked during, once it has hung up the call
+   * join resolves without dialling, as in the Swift and Kotlin SDKs, so the state's `call`
+   * stays undefined and its `status` idle. So does a join a leave was asked during, once it has hung up the call
    * it landed on. Read those, not the promise, to tell whether this device is on the call.
    */
   join(options: { camera?: boolean } = {}): Promise<void> {
@@ -264,12 +241,13 @@ export class VoiceSession {
 
   /**
    * Turns this device's microphone off or on. The agent stays on the call either way. Before
-   * the call is joined it says how to join: muted, the microphone is never turned on.
+   * the call is joined it says how to join: muted, the microphone is never turned on. On the
+   * call, `isMuted` is what the call says, whoever turned it off.
    */
   async setMuted(muted: boolean): Promise<void> {
-    const call = this.snapshot.call;
+    const call = this.state.getLatestValue().call;
     if (!call) {
-      this.change({ muted });
+      this.change({ isMuted: muted });
       return;
     }
     const generation = this.generation;
@@ -288,7 +266,7 @@ export class VoiceSession {
       }
       return;
     }
-    this.change({ muted, failure: undefined });
+    this.change({ failure: undefined });
   }
 
   /**
@@ -298,7 +276,7 @@ export class VoiceSession {
    * showed when a question was put, and `session` answers with those frames.
    */
   async setCameraEnabled(enabled: boolean): Promise<void> {
-    const call = this.snapshot.call;
+    const call = this.state.getLatestValue().call;
     if (!call) {
       return;
     }
@@ -316,13 +294,11 @@ export class VoiceSession {
           await call.camera.disable().catch(() => undefined);
           return;
         }
-        this.look(call);
       } else {
         await call.camera.disable();
         if (stale()) {
           return;
         }
-        this.stopLooking();
       }
     } catch (cause) {
       if (!stale()) {
@@ -330,7 +306,7 @@ export class VoiceSession {
       }
       throw cause;
     }
-    this.change({ cameraEnabled: enabled, failure: undefined });
+    this.change({ failure: undefined });
   }
 
   /**
@@ -364,7 +340,7 @@ export class VoiceSession {
       ? client.call(this.previous.type, this.previous.id)
       : (video.call as Call);
     this.previous = call;
-    const muted = this.snapshot.muted;
+    let muted = false;
 
     try {
       if (camera) {
@@ -374,7 +350,9 @@ export class VoiceSession {
       } else {
         await call.camera.disable();
       }
-      // Muted before joining stays muted: a microphone turned on here would be published.
+      // Muted before joining stays muted: a microphone turned on here would be published. Read
+      // now rather than as dialling began: muted while the camera came up is muted too.
+      muted = this.state.getLatestValue().isMuted;
       await (muted ? call.microphone.disable() : call.microphone.enable());
       // Created rather than only joined: which of this device and the agent arrives first is
       // a race, and the agent's own join creates it the same way.
@@ -392,12 +370,10 @@ export class VoiceSession {
       return;
     }
 
+    const wanted = this.state.getLatestValue().isMuted;
+    this.change({ call, client, isMuted: muted, isCameraEnabled: camera, failure: undefined });
+    // From here the microphone and the camera are as the call says they are.
     this.follow(call);
-    if (camera) {
-      this.look(call);
-    }
-    const wanted = this.snapshot.muted;
-    this.change({ call, client, muted, cameraEnabled: camera, failure: undefined });
     if (wanted !== muted) {
       // Muted or unmuted while dialling. A failure is kept in the snapshot by setMuted.
       void this.setMuted(wanted).catch(() => undefined);
@@ -438,9 +414,30 @@ export class VoiceSession {
       this.sessionChanged();
       this.change({});
     });
+    // The call's own word on this device's microphone and camera, whoever turned them on or
+    // off: this, or a control of the Video SDK's the page shows beside it.
+    const microphone = call.microphone.state.status$.subscribe((status) => {
+      if (status !== undefined) {
+        this.change({ isMuted: status !== "enabled" });
+      }
+    });
+    const camera = call.camera.state.status$.subscribe((status) => {
+      if (status === undefined) {
+        return;
+      }
+      // While it is on, the agent can ask what it showed.
+      if (status === "enabled") {
+        this.look(call);
+      } else {
+        this.stopLooking();
+      }
+      this.change({ isCameraEnabled: status === "enabled" });
+    });
     this.stops.push(
       () => remote.unsubscribe(),
       () => local.unsubscribe(),
+      () => microphone.unsubscribe(),
+      () => camera.unsubscribe(),
       session,
       () => this.heardOnCall(),
     );
@@ -470,7 +467,7 @@ export class VoiceSession {
    */
   private sessionChanged(): void {
     const { connection } = this.session.state.getLatestValue();
-    if (connection.kind !== "disconnected" || !this.snapshot.call || this.phase.kind === "leaving") {
+    if (connection.kind !== "disconnected" || !this.state.getLatestValue().call || this.phase.kind === "leaving") {
       return;
     }
     // A page that let go of the session ended only its own socket: the router keeps the call
@@ -516,7 +513,7 @@ export class VoiceSession {
     failure: Error | undefined,
   ): Promise<void> {
     await before?.catch(() => undefined);
-    const call = this.snapshot.call;
+    const call = this.state.getLatestValue().call;
     this.generation++;
     this.stopLooking();
     for (const stop of this.stops.splice(0)) {
@@ -524,8 +521,16 @@ export class VoiceSession {
     }
     this.remoteSpeaking = false;
     this.localSpeaking = false;
-    this.snapshot = Object.freeze({ muted: false, cameraEnabled: false, status: "idle", failure });
-    this.notify();
+    this.state.next(
+      Object.freeze({
+        call: undefined,
+        client: undefined,
+        status: "idle",
+        isMuted: false,
+        isCameraEnabled: false,
+        failure,
+      }),
+    );
     try {
       await call?.leave();
     } finally {
@@ -541,14 +546,15 @@ export class VoiceSession {
   private look(call: Call): void {
     this.sampler?.stop();
     this.sampler = FrameSampler.start(call, this.frames);
-    this.session.cameraFrames = this.frames;
+    this.stopShowing ??= this.session.provideCameraFrames(this.frames);
   }
 
   private stopLooking(): void {
     this.sampler?.stop();
     this.sampler = undefined;
     this.frames.clear();
-    this.session.cameraFrames = undefined;
+    this.stopShowing?.();
+    this.stopShowing = undefined;
   }
 
   /** Moves on from the join or the leave that `from` is, unless another has been asked for since. */
@@ -582,34 +588,22 @@ export class VoiceSession {
     }
   }
 
-  /** Applies `patch` and works `status` out again, telling listeners only if anything moved. */
-  private change(patch: Partial<Omit<VoiceSnapshot, "status">>): void {
-    const merged = { ...this.snapshot, ...patch };
-    const next: VoiceSnapshot = { ...merged, status: this.status(merged.call !== undefined) };
-    const current = this.snapshot;
+  /** Applies `patch` and works `status` out again, publishing only if anything moved. */
+  private change(patch: Partial<Omit<VoiceState, "status">>): void {
+    const current = this.state.getLatestValue();
+    const merged = { ...current, ...patch };
+    const next: VoiceState = { ...merged, status: this.status(merged.call !== undefined) };
     if (
       next.call === current.call &&
       next.client === current.client &&
-      next.muted === current.muted &&
-      next.cameraEnabled === current.cameraEnabled &&
+      next.isMuted === current.isMuted &&
+      next.isCameraEnabled === current.isCameraEnabled &&
       next.status === current.status &&
       next.failure === current.failure
     ) {
       return;
     }
-    this.snapshot = Object.freeze(next);
-    this.notify();
-  }
-
-  private notify(): void {
-    for (const listener of [...this.listeners]) {
-      try {
-        listener();
-      } catch (cause) {
-        // A call's state is read on this call, and one listener's mistake must not stop it.
-        reportListenerError(cause);
-      }
-    }
+    this.state.next(Object.freeze(next));
   }
 }
 
@@ -617,7 +611,6 @@ function speaking(participant: StreamVideoParticipant): boolean {
   return participant.isSpeaking === true;
 }
 
-/** Why a session whose conversation has ended cannot be joined. */
 /** What a call reads of its session's state. */
 const followed = ({ activity, speech, isAwaitingSpeech, connection }: SessionState) => ({
   activity,
@@ -626,6 +619,7 @@ const followed = ({ activity, speech, isAwaitingSpeech, connection }: SessionSta
   connection,
 });
 
+/** Why a session whose conversation has ended cannot be joined. */
 function ended(): ConfigurationError {
   return new ConfigurationError("this session has ended; start or attach a voice session again");
 }

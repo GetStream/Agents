@@ -1,8 +1,8 @@
 # State: where each read moves
 
-A draft, for review with `src/state-types.ts`. Built so far: `session.state` and `chat.state`, with
-their rows below. `voice.state`, `dispatch.state` and `client.state` still read as the README
-says. Once they are built too, this table moves into the README and this file goes.
+A draft, for review with `src/state-types.ts`. Built so far: `session.state`, `chat.state`,
+`voice.state` and `dispatch.state`, with their rows below. `client.state` is still to come, and
+the README still reads as before all of it. Once they are built too, this table moves into the README and this file goes.
 
 Every object that holds state will expose one `StateStore` from `@stream-io/state-store` as
 `state`: `session.state`, `chat.state`, `voice.state`, `dispatch.state` and `client.state`. A
@@ -35,13 +35,16 @@ its siblings.
 | `chat.liveUI` | gone: what it laid over the messages is in `chat.state` → `messages` |
 | `chat.state.failure`, an `Error` | the same, with `kind`: `open` or `load`. The error itself is its `cause` |
 | `AgentChatStore` | `StateStore` from `@stream-io/state-store` |
-| `voice.get()`, `voice.subscribe()` | `voice.state` |
+| `voice.get()`, `voice.subscribe()`, `voice.call` | `voice.state` |
 | `voice.get().muted`, `.cameraEnabled` | `voice.state` → `isMuted`, `isCameraEnabled` |
 | `dispatch.connection.get()`, `dispatch.active`, `dispatch.workerId` | `dispatch.state` → `connection`, `activeCount`, `workerId` |
 | `client.backend.userId` | `client.state` → `user` |
 | `useSyncExternalStore(store.subscribe, store.get)` | `useSessionState(session, selector)` |
 | `useConnection(session)`, `useToolCalls` | `useSessionState(session, selector)` |
-| `useConnection(dispatch)` | `useDispatchState` |
+| `useConnection(dispatch)` | `useDispatchState(dispatch, selector)` |
+| `useSyncExternalStore(voice.subscribe, voice.get)` | `useVoiceState(voice, selector)` |
+| `SocketConnection` | gone: a connection is the `connection` of a state |
+| `session.cameraFrames = frames` | `session.provideCameraFrames(frames)`, which returns what lets go |
 
 What a `disconnected` connection can now say: `detached`, when this client let go of a
 conversation that goes on for everyone else, and, once sign-out is built, `signed_out`, when the
@@ -57,3 +60,6 @@ What reads differently, not only elsewhere:
   `responding`, and `heard` ends `listening`.
 - An event from `events()` or `on()` is told after the state holds what its frame changed.
 - After a socket came back, what it missed is published as one value, not a frame at a time.
+- On a call, `isMuted` and `isCameraEnabled` are what the call says, also when a control of the
+  Video SDK's turned the microphone or the camera on or off.
+- A worker's `workerId` is undefined, not the empty string, until the router gave it one.

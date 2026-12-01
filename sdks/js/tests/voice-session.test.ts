@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { Client, ConfigurationError, Session, isLive } from "../src/index.js";
+import { CameraFrames, Client, ConfigurationError, Session, isLive } from "../src/index.js";
 import { VoiceSession, type VoiceStatus } from "../src/video.js";
 import { inPage } from "./device.js";
 import { TestRouter, type Connection } from "./router.js";
@@ -25,6 +25,9 @@ class Subject<T> {
   }
 }
 
+/** Where a device of a call is, as the Video SDK says it. */
+type DeviceStatus = "enabled" | "disabled" | undefined;
+
 /** A Stream call that records what was done to it. Joining waits for `fail.held`, if given. */
 function fakeCall(
   type: string,
@@ -37,13 +40,26 @@ function fakeCall(
     id,
     camera: {
       selectDirection: async (direction: string) => void log.push(`camera.${direction}`),
-      enable: async () => void log.push("camera.on"),
-      disable: async () => void log.push("camera.off"),
-      state: { mediaStream$: new Subject<unknown>(undefined) },
+      async enable() {
+        log.push("camera.on");
+        this.state.status$.next("enabled");
+      },
+      async disable() {
+        log.push("camera.off");
+        this.state.status$.next("disabled");
+      },
+      state: { mediaStream$: new Subject<unknown>(undefined), status$: new Subject<DeviceStatus>(undefined) },
     },
     microphone: {
-      enable: async () => void log.push("mic.on"),
-      disable: async () => void log.push("mic.off"),
+      async enable() {
+        log.push("mic.on");
+        this.state.status$.next("enabled");
+      },
+      async disable() {
+        log.push("mic.off");
+        this.state.status$.next("disabled");
+      },
+      state: { status$: new Subject<DeviceStatus>(undefined) },
     },
     join: async (options: unknown) => {
       log.push(`join ${JSON.stringify(options)}`);
@@ -61,6 +77,22 @@ function fakeCall(
 }
 
 type FakeCall = ReturnType<typeof fakeCall>;
+
+/** Calls `told` each time the voice session's state changes from now on. */
+function changes(voice: VoiceSession, told: () => void): void {
+  let first = true;
+  voice.state.subscribe(() => {
+    if (!first) {
+      told();
+    }
+    first = false;
+  });
+}
+
+/** What the session answers the agent's look through the camera from, if anything: its own business, read here to see it let go. */
+function framesOf(session: Session): CameraFrames | undefined {
+  return (session as unknown as { cameraFrames?: CameraFrames }).cameraFrames;
+}
 
 /** A promise the test resolves, for a device or a leave that takes as long as the test says. */
 function gate(): { wait: Promise<void>; open: () => void } {
@@ -126,7 +158,7 @@ describe("VoiceSession", () => {
     const [voice] = await started();
     const created = router.received.find((each) => each.path === "/v1/agents/sessions");
     assert.deepEqual(created?.body, { agent: "john", start_voice: true });
-    assert.equal(voice.get().status, "connecting");
+    assert.equal(voice.state.getLatestValue().status, "connecting");
     await voice.end();
   });
 
@@ -142,9 +174,9 @@ describe("VoiceSession", () => {
     await voice.join();
 
     assert.deepEqual(log, ["camera.off", "mic.on", 'join {"create":true}']);
-    assert.equal(voice.call, calls[0]);
+    assert.equal(voice.state.getLatestValue().call, calls[0]);
     assert.deepEqual(
-      { muted: voice.get().muted, cameraEnabled: voice.get().cameraEnabled, status: voice.get().status },
+      { muted: voice.state.getLatestValue().isMuted, cameraEnabled: voice.state.getLatestValue().isCameraEnabled, status: voice.state.getLatestValue().status },
       { muted: false, cameraEnabled: false, status: "idle" },
     );
     await voice.end();
@@ -155,10 +187,10 @@ describe("VoiceSession", () => {
     await voice.join({ camera: true });
 
     assert.deepEqual(log.slice(0, 3), ["camera.back", "camera.on", "mic.on"]);
-    assert.equal(voice.get().cameraEnabled, true);
-    assert.ok(voice.session.cameraFrames, "the agent can ask what the camera showed");
+    assert.equal(voice.state.getLatestValue().isCameraEnabled, true);
+    assert.ok(framesOf(voice.session), "the agent can ask what the camera showed");
     await voice.end();
-    assert.equal(voice.session.cameraFrames, undefined);
+    assert.equal(framesOf(voice.session), undefined);
   });
 
   it("joins once however many times it is asked", async () => {
@@ -175,16 +207,16 @@ describe("VoiceSession", () => {
 
     await assert.rejects(voice.join(), /Permission denied/);
     assert.deepEqual(log.slice(-2).sort(), ["camera.off", "mic.off"]);
-    assert.equal(voice.get().status, "idle");
-    assert.equal(voice.get().failure?.message, "Permission denied", "kept for the page to show");
+    assert.equal(voice.state.getLatestValue().status, "idle");
+    assert.equal(voice.state.getLatestValue().failure?.message, "Permission denied", "kept for the page to show");
 
     failJoin = undefined;
     // The client hands back fresh calls from here on; the failed one is never reused.
     calls.splice(0);
     await voice.join();
     assert.equal(calls.length, 1);
-    assert.equal(voice.call, calls[0]);
-    assert.equal(voice.get().failure, undefined, "a join that works clears it");
+    assert.equal(voice.state.getLatestValue().call, calls[0]);
+    assert.equal(voice.state.getLatestValue().failure, undefined, "a join that works clears it");
     assert.deepEqual([calls[0]?.type, calls[0]?.id], ["agent", "sess_1"]);
     await voice.end();
   });
@@ -196,7 +228,7 @@ describe("VoiceSession", () => {
 
     failJoin = undefined;
     const seen: VoiceStatus[] = [];
-    voice.subscribe(() => seen.push(voice.get().status));
+    voice.state.subscribeWithSelector(({ status }) => ({ status }), ({ status }, before) => before && seen.push(status));
     await voice.join();
     assert.deepEqual(seen, ["connecting", "idle"]);
     await voice.end();
@@ -205,16 +237,67 @@ describe("VoiceSession", () => {
   it("mutes and unmutes the microphone", async () => {
     const [voice] = await started();
     await voice.setMuted(true);
-    assert.equal(voice.get().muted, true, "kept for when it joins");
+    assert.equal(voice.state.getLatestValue().isMuted, true, "kept for when it joins");
     await voice.setMuted(false);
-    assert.equal(voice.get().muted, false);
+    assert.equal(voice.state.getLatestValue().isMuted, false);
 
     await voice.join();
     await voice.setMuted(true);
-    assert.equal(voice.get().muted, true);
+    assert.equal(voice.state.getLatestValue().isMuted, true);
     await voice.setMuted(false);
-    assert.equal(voice.get().muted, false);
+    assert.equal(voice.state.getLatestValue().isMuted, false);
     assert.deepEqual(log.slice(-2), ["mic.off", "mic.on"]);
+    await voice.end();
+  });
+
+  it("says the microphone and the camera are as the call has them, whoever turned them on or off", async () => {
+    const [voice] = await started();
+    await voice.join();
+    const call = calls[0]!;
+
+    // A control of the Video SDK's own, beside this: the call is told, and this never asked.
+    call.microphone.state.status$.next("disabled");
+    call.camera.state.status$.next("enabled");
+    const on = voice.state.getLatestValue();
+    assert.deepEqual([on.isMuted, on.isCameraEnabled], [true, true]);
+    assert.ok(framesOf(voice.session), "a camera turned on some other way is one the agent can look through");
+
+    call.microphone.state.status$.next("enabled");
+    call.camera.state.status$.next("disabled");
+    const off = voice.state.getLatestValue();
+    assert.deepEqual([off.isMuted, off.isCameraEnabled], [false, false]);
+    assert.equal(framesOf(voice.session), undefined);
+    await voice.end();
+  });
+
+  it("joins muted when muted while the camera was coming up, so the microphone is never published", async () => {
+    const camera = gate();
+    api.use({
+      video: {
+        streamClient: { userID: "john" },
+        call: (type: string, id: string) => {
+          const call = fakeCall(type, id, log);
+          const enable = call.camera.enable;
+          call.camera.enable = async function slow() {
+            await camera.wait;
+            await enable.call(this);
+          };
+          calls.push(call);
+          return call;
+        },
+        disconnectUser: async () => undefined,
+      },
+    });
+    const [voice] = await started();
+    const joining = voice.join({ camera: true });
+    await until(() => log.includes("camera.back"));
+
+    await voice.setMuted(true);
+    camera.open();
+    await joining;
+
+    assert.ok(!log.includes("mic.on"), "read when the microphone was set, not when dialling began");
+    assert.equal(voice.state.getLatestValue().isMuted, true);
     await voice.end();
   });
 
@@ -224,10 +307,10 @@ describe("VoiceSession", () => {
     await voice.join();
 
     assert.deepEqual(log, ["camera.off", "mic.off", 'join {"create":true}']);
-    assert.equal(voice.get().muted, true);
+    assert.equal(voice.state.getLatestValue().isMuted, true);
     await voice.setMuted(false);
     assert.equal(log.at(-1), "mic.on");
-    assert.equal(voice.get().muted, false);
+    assert.equal(voice.state.getLatestValue().isMuted, false);
     await voice.end();
   });
 
@@ -241,12 +324,12 @@ describe("VoiceSession", () => {
     };
 
     await assert.rejects(voice.setCameraEnabled(true), /Permission denied/);
-    assert.equal(voice.get().failure?.message, "Permission denied");
+    assert.equal(voice.state.getLatestValue().failure?.message, "Permission denied");
 
     camera.enable = enable;
     await voice.setCameraEnabled(true);
-    assert.equal(voice.get().failure, undefined);
-    assert.equal(voice.get().cameraEnabled, true);
+    assert.equal(voice.state.getLatestValue().failure, undefined);
+    assert.equal(voice.state.getLatestValue().isCameraEnabled, true);
     await voice.end();
   });
 
@@ -254,12 +337,12 @@ describe("VoiceSession", () => {
     const [voice] = await started();
     await voice.join();
     await voice.setCameraEnabled(true);
-    assert.ok(voice.session.cameraFrames);
-    voice.session.cameraFrames.record("AAAA", Date.now());
+    assert.ok(framesOf(voice.session));
+    framesOf(voice.session)?.record("AAAA", Date.now());
 
     await voice.setCameraEnabled(false);
-    assert.equal(voice.session.cameraFrames, undefined);
-    assert.equal(voice.get().cameraEnabled, false);
+    assert.equal(framesOf(voice.session), undefined);
+    assert.equal(voice.state.getLatestValue().isCameraEnabled, false);
     assert.deepEqual(log.slice(-3), ["camera.back", "camera.on", "camera.off"]);
     await voice.end();
   });
@@ -279,8 +362,8 @@ describe("VoiceSession", () => {
     opened.open();
     await enabling;
 
-    assert.equal(voice.session.cameraFrames, undefined, "nothing samples a call this device left");
-    assert.equal(voice.get().cameraEnabled, false);
+    assert.equal(framesOf(voice.session), undefined, "nothing samples a call this device left");
+    assert.equal(voice.state.getLatestValue().isCameraEnabled, false);
     assert.equal(log.at(-1), "camera.off", "the call left is not left filming");
   });
 
@@ -299,7 +382,7 @@ describe("VoiceSession", () => {
     muted.open();
     await muting;
 
-    assert.equal(voice.get().muted, false);
+    assert.equal(voice.state.getLatestValue().isMuted, false);
   });
 
   it("turns off a microphone that came on as the call was left", async () => {
@@ -328,16 +411,16 @@ describe("VoiceSession", () => {
 
     assert.equal(log.at(-1), "leave");
     assert.equal(isLive(voice.session.state.getLatestValue()), false);
-    assert.equal(voice.call, undefined);
-    assert.equal(voice.get().status, "idle", "a call that is over is not still connecting");
+    assert.equal(voice.state.getLatestValue().call, undefined);
+    assert.equal(voice.state.getLatestValue().status, "idle", "a call that is over is not still connecting");
   });
 
   it("refuses to rejoin an owned session after leaving stopped its agent", async () => {
     const [voice] = await started();
     await voice.leave();
     await assert.rejects(() => voice.join(), ConfigurationError);
-    assert.equal(voice.call, undefined);
-    assert.equal(voice.get().status, "idle");
+    assert.equal(voice.state.getLatestValue().call, undefined);
+    assert.equal(voice.state.getLatestValue().status, "idle");
   });
 
   it("shows a session that ended before it was joined as idle, rather than connecting", async () => {
@@ -345,8 +428,8 @@ describe("VoiceSession", () => {
     await voice.session.close();
 
     await assert.rejects(() => voice.join(), ConfigurationError);
-    assert.equal(voice.get().status, "idle");
-    assert.match(voice.get().failure?.message ?? "", /ended/, "kept for the page to show");
+    assert.equal(voice.state.getLatestValue().status, "idle");
+    assert.match(voice.state.getLatestValue().failure?.message ?? "", /ended/, "kept for the page to show");
   });
 
   it("refuses to join again once the session has ended under the call", async () => {
@@ -367,8 +450,8 @@ describe("VoiceSession", () => {
     await router.socket();
     await voice.leave();
     await assert.rejects(() => voice.join(), ConfigurationError);
-    assert.equal(voice.call, undefined);
-    assert.equal(voice.get().status, "idle");
+    assert.equal(voice.state.getLatestValue().call, undefined);
+    assert.equal(voice.state.getLatestValue().status, "idle");
   });
 
   it("connects again when it joins after leaving", async () => {
@@ -380,7 +463,7 @@ describe("VoiceSession", () => {
     await voice.leave();
 
     const seen: VoiceStatus[] = [];
-    voice.subscribe(() => seen.push(voice.get().status));
+    voice.state.subscribeWithSelector(({ status }) => ({ status }), ({ status }, before) => before && seen.push(status));
     await voice.join();
     assert.deepEqual(seen, ["connecting", "idle"]);
     await voice.end();
@@ -403,9 +486,9 @@ describe("VoiceSession", () => {
 
     await refused;
     assert.equal(calls.length, 1, "no second call was dialled");
-    assert.equal(voice.call, undefined);
-    assert.equal(voice.get().status, "idle");
-    assert.match(voice.get().failure?.message ?? "", /ended/, "kept for the page to show");
+    assert.equal(voice.state.getLatestValue().call, undefined);
+    assert.equal(voice.state.getLatestValue().status, "idle");
+    assert.match(voice.state.getLatestValue().failure?.message ?? "", /ended/, "kept for the page to show");
     assert.deepEqual(await connection.next(), { type: "close" }, "the session it started is closed");
   });
 
@@ -429,9 +512,9 @@ describe("VoiceSession", () => {
     await Promise.all([leaving, joining, ending]);
 
     assert.equal(calls.length, 1, "no call was dialled only to be hung up");
-    assert.equal(voice.call, undefined);
-    assert.equal(voice.get().status, "idle");
-    assert.equal(voice.get().failure, undefined, "leaving is what was asked for");
+    assert.equal(voice.state.getLatestValue().call, undefined);
+    assert.equal(voice.state.getLatestValue().status, "idle");
+    assert.equal(voice.state.getLatestValue().failure, undefined, "leaving is what was asked for");
     assert.equal(isLive(session.state.getLatestValue()), false);
   });
 
@@ -459,7 +542,7 @@ describe("VoiceSession", () => {
       ["leave", "left", "camera.off", "mic.on", 'join {"create":true}'],
       "the call is left before the next is dialled",
     );
-    assert.equal(voice.call, calls[1]);
+    assert.equal(voice.state.getLatestValue().call, calls[1]);
     assert.equal(isLive(session.state.getLatestValue()), true);
     await voice.end();
   });
@@ -487,7 +570,7 @@ describe("VoiceSession", () => {
     await Promise.all([leaving, joining, rejoining]);
 
     assert.equal(calls.length, 2, "the join that landed does not stand for one asked for after the leave");
-    assert.equal(voice.call, calls[1]);
+    assert.equal(voice.state.getLatestValue().call, calls[1]);
     await voice.end();
   });
 
@@ -510,7 +593,7 @@ describe("VoiceSession", () => {
 
     assert.equal(calls.length, 2);
     assert.ok(log.indexOf("leave") < log.lastIndexOf(log.filter((each) => each.startsWith("join")).at(-1)!), "the stale call left before the next was dialled");
-    assert.equal(voice.call, calls[1]);
+    assert.equal(voice.state.getLatestValue().call, calls[1]);
     await voice.end();
   });
 
@@ -534,7 +617,7 @@ describe("VoiceSession", () => {
 
     stalled.open();
     await Promise.all([joining, rejoining]);
-    assert.equal(voice.call, undefined);
+    assert.equal(voice.state.getLatestValue().call, undefined);
   });
 
   it("ends the session without waiting for a join that is still dialling", async () => {
@@ -548,11 +631,11 @@ describe("VoiceSession", () => {
     await until(() => !isLive(voice.session.state.getLatestValue()), "hanging up waited on a call that had not answered");
     await ending;
     assert.deepEqual(await connection.next(), { type: "close" }, "the session it started is closed");
-    assert.equal(voice.get().status, "idle");
+    assert.equal(voice.state.getLatestValue().status, "idle");
 
     joined.open();
     await joining;
-    assert.equal(voice.call, undefined);
+    assert.equal(voice.state.getLatestValue().call, undefined);
   });
 
   it("hangs up a call whose join lands after a leave, rather than publishing it", async () => {
@@ -566,7 +649,7 @@ describe("VoiceSession", () => {
 
     const leaving = voice.leave();
     const shown: boolean[] = [];
-    voice.subscribe(() => shown.push(voice.get().call !== undefined));
+    changes(voice, () => shown.push(voice.state.getLatestValue().call !== undefined));
     joined.open();
     await Promise.all([leaving, joining]);
 
@@ -577,7 +660,7 @@ describe("VoiceSession", () => {
       "the call it landed on is left, and not left listening",
     );
     assert.deepEqual(
-      { call: voice.call, muted: voice.get().muted, status: voice.get().status, failure: voice.get().failure },
+      { call: voice.state.getLatestValue().call, muted: voice.state.getLatestValue().isMuted, status: voice.state.getLatestValue().status, failure: voice.state.getLatestValue().failure },
       { call: undefined, muted: false, status: "idle", failure: undefined },
     );
     await voice.end();
@@ -588,24 +671,24 @@ describe("VoiceSession", () => {
     await voice.join();
 
     connection.socket.close(1000);
-    await until(() => voice.call === undefined, "still on the call of a conversation that is over");
+    await until(() => voice.state.getLatestValue().call === undefined, "still on the call of a conversation that is over");
 
     assert.equal(log.at(-1), "leave");
-    assert.equal(voice.get().status, "idle");
-    assert.match(voice.get().failure?.message ?? "", /ended/, "kept for the page to show");
+    assert.equal(voice.state.getLatestValue().status, "idle");
+    assert.match(voice.state.getLatestValue().failure?.message ?? "", /ended/, "kept for the page to show");
     await voice.end();
   });
 
   it("stays on the call when the page lets go of the session, which goes on with voice on", async () => {
     const [voice] = await started();
     await voice.join();
-    const call = voice.call;
+    const call = voice.state.getLatestValue().call;
 
     await voice.session.detach();
 
-    assert.equal(voice.call, call, "still on the call");
+    assert.equal(voice.state.getLatestValue().call, call, "still on the call");
     assert.notEqual(log.at(-1), "leave");
-    assert.equal(voice.get().failure, undefined);
+    assert.equal(voice.state.getLatestValue().failure, undefined);
     await voice.leave();
   });
 
@@ -614,11 +697,11 @@ describe("VoiceSession", () => {
     await voice.join();
 
     connection.socket.terminate();
-    await until(() => voice.get().failure !== undefined, "a lost conversation showed as merely idle");
+    await until(() => voice.state.getLatestValue().failure !== undefined, "a lost conversation showed as merely idle");
 
     const { connection: dropped } = voice.session.state.getLatestValue();
-    assert.equal(voice.get().failure, dropped.kind === "disconnected" ? dropped.cause : undefined);
-    assert.equal(voice.call, calls[0], "the router may still hold the call, and the agent on it");
+    assert.equal(voice.state.getLatestValue().failure, dropped.kind === "disconnected" ? dropped.cause : undefined);
+    assert.equal(voice.state.getLatestValue().call, calls[0], "the router may still hold the call, and the agent on it");
     assert.ok(!log.includes("leave"));
     await voice.end();
   });
@@ -687,7 +770,7 @@ describe("VoiceSession", () => {
   it("shows what the agent is doing, with speaking taken from the call", async () => {
     const [voice, connection] = await started();
     const seen: VoiceStatus[] = [];
-    voice.subscribe(() => seen.push(voice.get().status));
+    voice.state.subscribeWithSelector(({ status }) => ({ status }), ({ status }, before) => before && seen.push(status));
     await voice.join();
     const call = calls[0]!;
 
@@ -736,7 +819,7 @@ describe("VoiceSession", () => {
       await fed(voice, connection, { type: "responding", turn_id: "t1" });
       await fed(voice, connection, { type: "response_delta", turn_id: "t1", text: reply });
       await fed(voice, connection, { type: "responded", turn_id: "t1", text: reply });
-      assert.equal(voice.get().status, "thinking", "written, and nothing said yet");
+      assert.equal(voice.state.getLatestValue().status, "thinking", "written, and nothing said yet");
       await fed(voice, connection, {
         type: "speaking",
         turn_id: "t1",
@@ -751,14 +834,14 @@ describe("VoiceSession", () => {
       await voice.join();
       const call = calls[0]!;
       const seen: VoiceStatus[] = [];
-      voice.subscribe(() => {
-        if (seen.at(-1) !== voice.get().status) {
-          seen.push(voice.get().status);
+      changes(voice, () => {
+        if (seen.at(-1) !== voice.state.getLatestValue().status) {
+          seen.push(voice.state.getLatestValue().status);
         }
       });
 
       await written(voice, connection);
-      assert.equal(voice.get().status, "thinking", "the session says it started; the call has not heard it");
+      assert.equal(voice.state.getLatestValue().status, "thinking", "the session says it started; the call has not heard it");
       call.state.remoteParticipants$.next([{ isSpeaking: true }]);
       call.state.remoteParticipants$.next([{ isSpeaking: false }]);
 
@@ -771,10 +854,10 @@ describe("VoiceSession", () => {
       await voice.join();
 
       await written(voice, connection);
-      assert.equal(voice.get().status, "thinking");
+      assert.equal(voice.state.getLatestValue().status, "thinking");
       await new Promise((resolve) => setTimeout(resolve, 1_600));
 
-      assert.equal(voice.get().status, "idle");
+      assert.equal(voice.state.getLatestValue().status, "idle");
       await voice.end();
     });
   });
@@ -788,7 +871,7 @@ describe("VoiceSession", () => {
     assert.equal(call.state.remoteParticipants$.observed, 0);
     assert.equal(call.state.localParticipant$.observed, 0);
     let told = 0;
-    voice.subscribe(() => told++);
+    changes(voice, () => told++);
     call.state.remoteParticipants$.next([{ isSpeaking: true }]);
     assert.equal(told, 0);
   });
