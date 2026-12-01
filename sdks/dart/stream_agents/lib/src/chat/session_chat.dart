@@ -5,6 +5,9 @@ import 'package:stream_agents/src/core/core.dart';
 
 const _kind = 'chat';
 
+/// The furthest offset a window of thinking is read at: past any round a model writes.
+const _furthest = 0x7fffffff;
+
 /// The app's own Stream Chat client.
 extension ChatClients on StreamAgents {
   /// Hands over the app's own Stream Chat client, so every conversation opens on it rather
@@ -66,12 +69,15 @@ final class LiveReasoning {
   String? operator [](({String message, String step}) key) => _steps[key]?.text;
 
   /// Reads the window a live update carries, if it carries one.
+  ///
+  /// Any member of the channel can write their own message's extra data, so a window at an
+  /// offset no thinking could reach, one that is not a whole number from 0 up, is ignored.
   void read(stream.Message message) {
     if (message.extraData['reasoning'] case {
       'id': final String id,
       'offset': final num offset,
       'text': final String text,
-    }) {
+    } when offset.isFinite && offset == offset.truncate() && offset >= 0 && offset <= _furthest) {
       _add(text, offset.toInt(), (message: message.id, step: id));
     }
   }

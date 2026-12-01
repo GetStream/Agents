@@ -12,6 +12,15 @@ public struct Session: Sendable, Hashable, Identifiable {
     public let callType: String
     /// Keys the transcript, and names the chat channel it is written to.
     public let agentID: String
+    /// The name the agent was addressed as, as its config was synced under. Kept on the session,
+    /// so renaming the config later does not rename what older sessions were opened against.
+    public let agent: String
+    /// The agent config the session ran under. Empty for one that spelled itself out.
+    public let configID: String
+    /// The session this one continued from, as a fork. Empty for one opened fresh.
+    public let forkedFrom: String
+    /// Whether the session writes nothing down: no transcript, no memory.
+    public let isIncognito: Bool
     public let isText: Bool
     public let state: State
     /// How the user took part. It only moves up, from text or voice to video.
@@ -30,6 +39,11 @@ public struct Session: Sendable, Hashable, Identifiable {
     public let instructions: String
     public let llm: String
     public let createdAt: Date
+    /// When the agent last answered, or nil when it has not. The order `query` lists sessions in
+    /// by default, `SessionSort.lastMessageAt`, is this, or `createdAt` for one never answered.
+    public let lastResponseAt: Date?
+    /// When the session ended. Nil while it is still held.
+    public let closedAt: Date?
     /// When the conversation was pinned. Nil for one that is not pinned.
     public let pinnedAt: Date?
 
@@ -59,6 +73,10 @@ public struct Session: Sendable, Hashable, Identifiable {
         callID = schema.callId
         callType = schema.callType
         agentID = schema.agentId
+        agent = schema.agent ?? ""
+        configID = schema.configId ?? ""
+        forkedFrom = schema.forkedFrom ?? ""
+        isIncognito = schema.incognito ?? false
         isText = schema.text ?? false
         state = State(rawValue: schema.state.rawValue)
         modality = Modality(rawValue: schema.modality.rawValue)
@@ -72,6 +90,8 @@ public struct Session: Sendable, Hashable, Identifiable {
         instructions = schema.instructions ?? ""
         llm = schema.llm ?? ""
         createdAt = schema.createdAt
+        lastResponseAt = schema.lastResponseAt
+        closedAt = schema.closedAt
         pinnedAt = schema.pinnedAt
     }
 }
@@ -287,8 +307,14 @@ public struct ResponseItem: Sendable, Hashable {
     public let ordinal: Int
     public let kind: Kind
     public let text: String
-    /// The tool called, for an item that records a tool call.
+    /// The tool called, for an item that records a tool call or its result.
     public let toolName: String
+    /// What the kind carries that `text` cannot, as the router wrote it: the `call_id` that ties a
+    /// tool call to its result, a result's `arguments` and `error`, a guardrail's reason. A tool
+    /// item a retention policy redacted has `redacted: true`, and no arguments. Empty for none.
+    public let payload: [String: RawJSON]
+    /// When it happened.
+    public let at: Date
 
     /// What an item records. A kind the router added after this SDK shipped is kept as it came.
     public struct Kind: RawRepresentable, Sendable, Hashable {
@@ -297,9 +323,10 @@ public struct ResponseItem: Sendable, Hashable {
 
         public static let said = Kind(rawValue: "said")
         public static let thought = Kind(rawValue: "thought")
-        /// A tool the agent called, with its arguments in `payload` on the wire.
+        /// A tool the agent called. `payload["call_id"]` names the call, as its result does.
         public static let toolCall = Kind(rawValue: "tool_call")
-        /// What a tool the agent called gave back.
+        /// What a tool the agent called gave back, as `text`, with what it was called with as
+        /// `payload["arguments"]` and why it failed, if it did, as `payload["error"]`.
         public static let toolResult = Kind(rawValue: "tool_result")
         public static let answer = Kind(rawValue: "answer")
         public static let blocked = Kind(rawValue: "blocked")
@@ -312,6 +339,8 @@ public struct ResponseItem: Sendable, Hashable {
         kind = Kind(rawValue: schema.kind.rawValue)
         text = schema.text ?? ""
         toolName = schema.toolName ?? ""
+        payload = schema.payload ?? [:]
+        at = schema.at
     }
 }
 

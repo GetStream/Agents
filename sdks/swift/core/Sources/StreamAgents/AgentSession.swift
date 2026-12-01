@@ -79,7 +79,7 @@ public final class AgentSession: ObservableObject {
     }
     /// Whoever is reading `events()`, each with a stream of their own, or nil once the session
     /// has stopped and there is nothing more to read.
-    private var subscribers: [UUID: AsyncStream<AgentEvent>.Continuation]? = [:]
+    private var subscribers: [UUID: AsyncThrowingStream<AgentEvent, any Error>.Continuation]? = [:]
     /// What `on(_:perform:)` registered, locked rather than main-actor isolated so a
     /// cancellable released anywhere takes its handler away at once.
     private let handlers = AllocatedUnfairLock<[UUID: (kind: AgentEvent.Kind, handle: @MainActor (AgentEvent) -> Void)]>([:])
@@ -236,6 +236,9 @@ public final class AgentSession: ObservableObject {
         openedAt = ProcessInfo.processInfo.systemUptime
         letGoIfAway()
     }
+
+    /// How many events a reader of `events()` may fall behind before it is told so.
+    static let eventsHeld = 256
 
     /// What every socket asks for: to be resumable, and the router's healthchecks, without which
     /// a connection that went away without a close is never read as gone.
@@ -461,12 +464,15 @@ public final class AgentSession: ObservableObject {
     /// Every event as it arrives, for a caller building on more than `conversation` holds:
     /// latency timings, tool events, a frame the router added after this SDK shipped.
     ///
-    /// Each call is a stream of its own from that moment on; nothing is replayed. A reader more
-    /// than 256 events behind is finished rather than handed a stream with holes in it, and it
-    /// ends when the session does. Tool calls are answered whether or not anybody reads this.
-    public func events() -> AsyncStream<AgentEvent> {
-        let (stream, continuation) = AsyncStream.makeStream(
-            of: AgentEvent.self, bufferingPolicy: .bufferingNewest(256))
+    /// Each call is a stream of its own from that moment on; nothing is replayed. It ends when
+    /// the session does. A reader that falls 256 events behind reads the ones it holds, in order,
+    /// and then throws `AgentsError.fellBehind`, rather than going on with a hole in it or ending
+    /// as though the session had: the session goes on, and `events()` again reads what comes
+    /// next. Tool calls are answered whether or not anybody reads this.
+    public func events() -> AsyncThrowingStream<AgentEvent, any Error> {
+        // The oldest are kept, so what a reader that fell behind holds has no hole in it.
+        let (stream, continuation) = AsyncThrowingStream.makeStream(
+            of: AgentEvent.self, throwing: (any Error).self, bufferingPolicy: .bufferingOldest(Self.eventsHeld))
         if subscribers == nil {
             continuation.finish()
         } else {
@@ -652,8 +658,22 @@ public final class AgentSession: ObservableObject {
     /// router sends it. Answer only a call whose step is `awaiting_approval`: the router ignores
     /// an answer to one that is not, but an allowed one would still run here. If the answer
     /// cannot be sent, it can be answered again.
+    ///
+    /// Only the agent's own reply asks for a tool, as the router reads a turn of the agent's: a
+    /// call shown on a message somebody else wrote, whose arguments they chose, is refused with
+    /// `AgentsError.configuration`, and so is one that waits for another person than the one the
+    /// conversation is with.
     public func decide(_ call: ShownToolCall, allowed: Bool, summary: String = "") async throws {
         let socket = try held()
+        guard call.writtenBy == session.agentID else {
+            throw AgentsError.configuration(
+                "tool call \(call.id) is shown on a message \(call.writtenBy) wrote, not on the agent's reply: "
+                    + "only the agent asks for a tool")
+        }
+        guard call.targetUserID.isEmpty || call.targetUserID == session.userID else {
+            throw AgentsError.configuration(
+                "tool call \(call.id) waits for \(call.targetUserID), whose it is to answer, not \(session.userID)")
+        }
         guard !cancelled.contains(call.id), !answered.contains(call.id) else { return }
         if try await decideHeld(call.id, allowed: allowed, summary: summary, on: socket) { return }
         answered.insert(call.id)
@@ -924,8 +944,9 @@ public final class AgentSession: ObservableObject {
             case .enqueued:
                 break
             case .dropped:
-                // Fallen behind: finishing says so, where dropping would leave a silent hole.
-                continuation.finish()
+                // Fallen behind: it reads what it holds, then is told so, where going on would
+                // leave a silent hole and finishing would read as the session ending.
+                continuation.finish(throwing: AgentsError.fellBehind(events: Self.eventsHeld))
                 subscribers?[id] = nil
             default:
                 // Terminated: the reader stopped reading.
@@ -1050,16 +1071,29 @@ public struct ShownToolCall: Sendable, Hashable, Identifiable {
     public let name: String
     /// The arguments as JSON, or nil when they were too long for the step to keep.
     public let arguments: String?
+    /// Who wrote the message that shows the call: its author's user id, `message.author.id`. A
+    /// channel can hold other people, and a step one of them posted would run a tool here with
+    /// arguments they chose, so only a call on the agent's own reply, `Session.agentID`, is
+    /// answered.
+    public let writtenBy: String
+    /// Whom the call waits for, the step's `target_user_id` (`AIToolCallPart.targetUserID`). Empty
+    /// when the step names nobody, which is the person the conversation is with.
+    public let targetUserID: String
     /// The request the call is part of, `support_runtime.command_id`. Empty when the reply has
     /// none.
     public let requestID: String
     /// The turn the call is part of, `support_runtime.turn_id`. Empty when the reply has none.
     public let turnID: String
 
-    public init(id: String, name: String, arguments: String?, requestID: String = "", turnID: String = "") {
+    public init(
+        id: String, name: String, arguments: String?, writtenBy: String, targetUserID: String = "",
+        requestID: String = "", turnID: String = ""
+    ) {
         self.id = id
         self.name = name
         self.arguments = arguments
+        self.writtenBy = writtenBy
+        self.targetUserID = targetUserID
         self.requestID = requestID
         self.turnID = turnID
     }
