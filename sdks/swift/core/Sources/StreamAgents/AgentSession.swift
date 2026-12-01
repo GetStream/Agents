@@ -362,6 +362,10 @@ public final class AgentSession: ObservableObject {
                 // Who is asking or what the session is, which the router would say again.
                 if isCurrent(attempt) { stopped(attempt, AgentsError.http(failure)) }
                 return true
+            } catch AgentsError.configuration(let problem) {
+                // Nobody to act for any more, as after signing out: no attempt would get through.
+                if isCurrent(attempt) { stopped(attempt, AgentsError.configuration(problem)) }
+                return true
             } catch {
                 return !isCurrent(attempt)
             }

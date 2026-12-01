@@ -736,6 +736,31 @@ import os
         #expect(session.state != .ended)
     }
 
+    /// Signed out while the socket is away, there is nobody to open it again for: following stops,
+    /// saying so, rather than trying for good. A call looks itself up before each attempt, which
+    /// needs somebody to act for as much as opening the socket does.
+    @MainActor
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aSessionSignedOutWhileItsSocketIsAwayStopsTrying(onCall: Bool) async throws {
+        let server = try RouterServer(upgrades: [.drop])
+        defer { server.listener.cancel() }
+        let backend = Backend(apiKey: "key", url: try await server.url())
+        backend.setUser(User(id: "jlahey"), token: "token")
+        let session = AgentSession(backend: backend, session: onCall ? Self.onCall : Self.s1, tools: [])
+        session.reconnection.retries = { Waits([0.5]) }
+
+        await session.start()
+        defer { Task { await session.close() } }
+        try await waitUntil { !session.isConnected }
+        backend.clearUser()
+
+        try await waitUntil { session.state == .ended }
+        guard case .configuration? = session.failure else {
+            Issue.record("\(String(describing: session.failure)) does not say there is nobody to act for")
+            return
+        }
+    }
+
     /// A call that ended while its socket was away, as when the agent left it, is not opened
     /// again: watching it would carry the conversation on in writing. It ends as one the router
     /// closed normally does, with no failure.
