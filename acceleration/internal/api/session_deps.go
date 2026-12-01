@@ -56,7 +56,7 @@ func (d sessionDeps) ThreadConversation(ctx context.Context, appID string, spec 
 }
 
 func (d sessionDeps) CreateFailure(ctx context.Context, appID string, err error) error {
-	return d.server.createSessionFailure(ctx, appID, err)
+	return controller.CreateSessionFailure(ctx, d.server.logger, appID, err)
 }
 
 func (d sessionDeps) RememberTimezone(ctx context.Context, appID string, spec session.Spec) {

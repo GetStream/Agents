@@ -63,6 +63,7 @@ func (s *SelfHostedSessionsSuite) TestARefusalForTheKeysIsLoggedUnderItsRequestI
 	logged := lineWith(s.logged, "level=WARN", "request_id=refused-keys")
 	s.Contains(logged, "STREAM_API_KEY", "the operator reads which setting to correct")
 	s.Contains(logged, "api_key not valid", "and what Stream answered")
+	s.Contains(logged, "app_id="+s.customerID(), "and whose session it was")
 }
 
 func (s *SelfHostedSessionsSuite) TestASessionTheDeploymentIsNotSetUpForIsAnsweredInFixedWords() {

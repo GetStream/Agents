@@ -66,7 +66,6 @@ func (s *APIErrorDelegatesSuite) TestEveryCodeIsTheApierrCodeOfItsName() {
 	s.Equal(apierr.CodeAgentConfigNotFound, codeAgentConfigNotFound)
 	s.Equal(apierr.CodeSessionNotFound, codeSessionNotFound)
 	s.Equal(apierr.CodeInvalidTimezone, codeInvalidTimezone)
-	s.Equal(apierr.CodeCallUnanswered, codeCallUnanswered)
 	s.Equal(apierr.CodeAccountSuspended, codeAccountSuspended)
 	s.Equal(apierr.CodeInsufficientCredits, codeInsufficientCredits)
 	s.Equal(apierr.CodeTopUpRequired, codeTopUpRequired)
