@@ -454,8 +454,10 @@ working. What the router writes is what it renders:
   numbers its steps from `r1`.
 - A call that asks first is `awaiting_approval` with an `approval`: `AIToolApprovalView`, with
   an `AIToolApprover` whose `decide` is `session.decide` with a `ShownToolCall` read from the
-  reply that shows the call waiting (`swift_assistant`'s `AgentChat.decide`). On a call there is
-  no channel; show `session.approvals` with `AIToolApprovalCard`.
+  reply that shows the call waiting (`swift_assistant`'s `AgentChat.decide`), with the reply's
+  author as `writtenBy` and the step's `targetUserID`: a call on a message the agent did not
+  write, or one waiting for somebody else, is refused, since anybody in the channel can post a
+  step. On a call there is no channel; show `session.approvals` with `AIToolApprovalCard`.
 - A connector call that waits for the person to sign in is `awaiting_authorization` with an
   `authorization`, which `AIToolAuthorizationView` shows when the `AIToolApprover` has an
   `AIToolAuthorizer`. Its `callbackScheme` is the scheme of the session's

@@ -117,7 +117,9 @@ final class SessionSocket {
             yield parsed;
           }
         case CloseReceived(:final code, :final reason):
-          if (_closing || code == 1000) {
+          // 1000 is the router saying the session ended. A close that names no code, which
+          // arrives as 1005, is read the same way: nothing in it says anything went wrong.
+          if (_closing || code == 1000 || code == 1005) {
             return;
           }
           throw SocketClosedException(code, reason);

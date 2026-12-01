@@ -85,7 +85,9 @@ final class StreamAgents {
       openSession(sessions, options, voice: false);
 
   /// Puts an agent on the session's own call, `agent:<session id>`, and follows it.
-  /// [Sessions.create] with [SessionOptions.startVoice] true.
+  ///
+  /// [Sessions.create] with [SessionOptions.startVoice] and [SessionOptions.watch] true,
+  /// whatever [options] say.
   ///
   /// The agent joins as soon as this returns. Joining the same call from this device is what
   /// `VoiceSession.join` is for; this only starts the agent and gives you the state.
@@ -101,6 +103,10 @@ final class StreamAgents {
   /// If [start] is false, this returns before the socket opens, which can take seconds for an
   /// ended conversation, so a screen can show the conversation's channel meanwhile. Call
   /// [AgentSession.start] to open it; that throws if the socket cannot open.
+  ///
+  /// [tools] answer the tools the session was opened with: the router hands this device the
+  /// calls of its side's tools, and offers the model nothing new. A tool the session never had
+  /// is given to it with [AgentSession.addTools].
   Future<AgentSession> attach(
     String sessionId, {
     List<AgentTool> tools = const [],
@@ -166,8 +172,7 @@ final class StreamAgents {
 
 /// One agent: its conversations, and holding a new one.
 ///
-/// The JavaScript SDK's `client.agent("docs")`: every session opened or listed here is this
-/// agent's, unless the options name another config.
+/// Every session opened or listed here is this agent's, unless the options name another config.
 final class Agent {
   Agent._(StreamAgents agents, this.name)
     : sessions = Sessions(agents._operations, agents.backend, agent: name);
@@ -182,7 +187,8 @@ final class Agent {
   Future<AgentSession> chat([SessionOptions options = const SessionOptions()]) =>
       openSession(sessions, options, voice: false);
 
-  /// Puts this agent on the session's own call and follows it.
+  /// Puts this agent on the session's own call and follows it, whatever
+  /// [SessionOptions.watch] says.
   Future<AgentSession> voice([SessionOptions options = const SessionOptions()]) =>
       openSession(sessions, options, voice: true);
 }
