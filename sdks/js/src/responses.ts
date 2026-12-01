@@ -1,6 +1,6 @@
 import type { RewoundTo } from "./branches.js";
 import { onRetry, type Client, type Schemas } from "./client.js";
-import { ConfigurationError, UnnamedTurnError } from "./errors.js";
+import { ConfigurationError, UnnamedTurnError } from "./errors/index.js";
 
 /** How many items are read per request while unwinding. */
 const ITEM_PAGE = 200;

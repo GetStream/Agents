@@ -5,7 +5,8 @@ import { join, relative } from "node:path";
 import { describe, it } from "node:test";
 
 import { ConfigurationError } from "../src/index.js";
-import { loadFolder, parsePages, parseSimulations, parseSkill } from "../src/node.js";
+import { loadFolder } from "../src/node.js";
+import { parsePages, parseSimulations, parseSkill } from "../src/folder.js";
 
 /** Writes an agent directory, with an agent.yaml unless told otherwise, and hands back its path. */
 async function agentDir(files: Record<string, string | Uint8Array>): Promise<string> {

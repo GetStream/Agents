@@ -426,9 +426,16 @@ type Server struct {
 	importLineWait   time.Duration
 	forwardTimeout   time.Duration
 	exportWait       time.Duration
-	quota            *quota.Limiter
-	policies         *policy.Enforcer
-	connectors       core.Registry
+	// healthcheckEvery is how often a session socket that asked for healthchecks is sent one.
+	// relayRefreshEvery is how often a relayed socket pings its client and refreshes its holder,
+	// and relayQuietWait how long the holder may leave a refresh unanswered before the socket is
+	// closed. Fields so a test need not wait out the real intervals.
+	healthcheckEvery  time.Duration
+	relayRefreshEvery time.Duration
+	relayQuietWait    time.Duration
+	quota             *quota.Limiter
+	policies          *policy.Enforcer
+	connectors        core.Registry
 	// exporting holds the customers with an export running on this router, one each, and
 	// exports a place for each export running on it, of maxExports.
 	exporting sync.Map
@@ -666,6 +673,9 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		importLineWait:     importLineWait,
 		forwardTimeout:     forwardTimeout,
 		exportWait:         exportWait,
+		healthcheckEvery:   healthcheckEvery,
+		relayRefreshEvery:  pingEvery,
+		relayQuietWait:     pongWait,
 		exports:            make(chan struct{}, maxExports),
 		imports:            make(chan struct{}, maxImports),
 		scheduledPoll:      2 * time.Second,

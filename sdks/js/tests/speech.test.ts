@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
-import { DEFAULT_CHARS_PER_MS, SPEECH_GRACE_MS, Speech } from "../src/index.js";
+import { Speech } from "../src/index.js";
+import { DEFAULT_CHARS_PER_MS, SPEECH_GRACE_MS } from "../src/speech.js";
 
 // The frames are the session socket's, as `frameOf` in acceleration/internal/api/sessionws.go
 // writes them.
@@ -185,6 +186,17 @@ describe("Speech", () => {
     stop();
     speech.observe({ type: "interrupted", turn_id: "turn-1" });
     assert.equal(told, 2);
+  });
+
+  it("can be followed through its own get and subscribe handed over unbound, as useSyncExternalStore calls them", () => {
+    const { get, subscribe } = speech;
+    let told = 0;
+
+    subscribe(() => told++);
+    speaking("turn-1", "turn-1", "Hello");
+
+    assert.equal(told, 1);
+    assert.equal(get()?.turnId, "turn-1");
   });
 
   it("ignores what is not speech, and a spoke for an utterance it never heard", () => {

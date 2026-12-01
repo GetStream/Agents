@@ -1,9 +1,9 @@
-import { readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import { lstat, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, posix, relative, sep } from "node:path";
 
 import type { ConnectorDeclaration, Declaration, Folder, Skill, SyncStamp } from "./agent.js";
 import type { Schemas } from "./client.js";
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError } from "./errors/index.js";
 import {
   compileUIPrompt,
   type UIBlueprint,
@@ -1772,10 +1772,19 @@ export function parseBlueprints(content: string, where = DEFAULT_UI_BLUEPRINTS):
   });
 }
 
-/** `.agent_sync`: the fingerprint a directory was last synced under, and when. */
+/**
+ * `.agent_sync`: the fingerprint a directory was last synced under, and when.
+ *
+ * Only a file of the directory's own: a link there would have a sync read a fingerprint from,
+ * and write one over, whatever it points at. A link is read as no stamp and never written.
+ */
 function stampAt(path: string): SyncStamp {
+  const linked = async () => (await lstat(path).catch(missing))?.isSymbolicLink() === true;
   return {
     async read() {
+      if (await linked()) {
+        return "";
+      }
       const content = await readFile(path, "utf8").catch(missing);
       let recorded: unknown;
       try {
@@ -1787,6 +1796,11 @@ function stampAt(path: string): SyncStamp {
       return typeof hash === "string" ? hash : "";
     },
     async write(hash) {
+      // Not written through a link: the sync itself went through, and with no stamp the next
+      // one is simply sent again.
+      if (await linked()) {
+        return;
+      }
       const syncedAt = new Date().toISOString().replace(/\.\d+Z$/, "+00:00");
       await writeFile(path, `${JSON.stringify({ hash, synced_at: syncedAt })}\n`);
     },
