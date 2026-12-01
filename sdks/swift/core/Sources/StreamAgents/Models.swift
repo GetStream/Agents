@@ -12,6 +12,15 @@ public struct Session: Sendable, Hashable, Identifiable {
     public let callType: String
     /// Keys the transcript, and names the chat channel it is written to.
     public let agentID: String
+    /// The name the agent was addressed as, as its config was synced under. Kept on the session,
+    /// so renaming the config later does not rename what older sessions were opened against.
+    public let agent: String
+    /// The agent config the session ran under. Empty for one that spelled itself out.
+    public let configID: String
+    /// The session this one continued from, as a fork. Empty for one opened fresh.
+    public let forkedFrom: String
+    /// Whether the session writes nothing down: no transcript, no memory.
+    public let isIncognito: Bool
     public let isText: Bool
     public let state: State
     /// How the user took part. It only moves up, from text or voice to video.
@@ -30,6 +39,11 @@ public struct Session: Sendable, Hashable, Identifiable {
     public let instructions: String
     public let llm: String
     public let createdAt: Date
+    /// When the agent last answered, or nil when it has not. The order `query` lists sessions in
+    /// by default, `SessionSort.lastMessageAt`, is this, or `createdAt` for one never answered.
+    public let lastResponseAt: Date?
+    /// When the session ended. Nil while it is still held.
+    public let closedAt: Date?
     /// When the conversation was pinned. Nil for one that is not pinned.
     public let pinnedAt: Date?
 
@@ -59,6 +73,10 @@ public struct Session: Sendable, Hashable, Identifiable {
         callID = schema.callId
         callType = schema.callType
         agentID = schema.agentId
+        agent = schema.agent ?? ""
+        configID = schema.configId ?? ""
+        forkedFrom = schema.forkedFrom ?? ""
+        isIncognito = schema.incognito ?? false
         isText = schema.text ?? false
         state = State(rawValue: schema.state.rawValue)
         modality = Modality(rawValue: schema.modality.rawValue)
@@ -72,6 +90,8 @@ public struct Session: Sendable, Hashable, Identifiable {
         instructions = schema.instructions ?? ""
         llm = schema.llm ?? ""
         createdAt = schema.createdAt
+        lastResponseAt = schema.lastResponseAt
+        closedAt = schema.closedAt
         pinnedAt = schema.pinnedAt
     }
 }
