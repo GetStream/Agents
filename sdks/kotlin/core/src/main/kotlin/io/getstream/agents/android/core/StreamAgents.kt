@@ -1,5 +1,6 @@
 package io.getstream.agents.android.core
 
+import android.content.Context
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -21,14 +22,30 @@ import okhttp3.OkHttpClient
  * Stream Chat and Stream Video all connect with, and
  * every session shares one client of each.
  */
-public class StreamAgents(public val backend: Backend) : AutoCloseable {
-    /** A client on a [Backend] built from these. See [Backend]. */
+public class StreamAgents(
+    public val backend: Backend,
+    /**
+     * Any context of the app, whose application context is kept. With one, a text session's
+     * socket is let go of when the network goes, and opened again only once it is back, at once.
+     * It is kept for 10 seconds once the app is in the background, so a reply in flight can
+     * finish, then let go of, and opened again when the app is back; a session moved onto a call
+     * keeps it. Without one it is found dropped by the router's healthchecks, and opened again on
+     * the waits alone.
+     */
+    context: Context? = null,
+) : AutoCloseable {
+    /** A client on a [Backend] built from these. See [Backend], and the primary constructor for [context]. */
     public constructor(
         url: String = Backend.DEFAULT_URL,
         customerId: String = "",
         apiKey: String = "",
         okHttpClient: OkHttpClient? = null,
-    ) : this(Backend(url, customerId, apiKey, okHttpClient))
+        context: Context? = null,
+    ) : this(Backend(url, customerId, apiKey, okHttpClient), context)
+
+    init {
+        if (context != null) backend.appContext = context.applicationContext ?: context
+    }
 
     /** Every conversation this caller has, whichever agent holds it. */
     public val sessions: Sessions = Sessions(backend)

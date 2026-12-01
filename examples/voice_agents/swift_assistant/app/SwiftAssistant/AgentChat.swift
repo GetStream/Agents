@@ -263,7 +263,7 @@ final class AgentChat: AIConversationTransport {
         let session: AgentSession
         var watching: Task<Void, Never>?
         if let sessionID {
-            session = try await Assistant.agents.attach(sessionID: sessionID, tools: Assistant.tools, start: false)
+            session = try await Assistant.agents.sessions.attach(sessionID, tools: Assistant.tools, start: false)
             watching = Task { await session.start() }
         } else {
             var options = SessionOptions(agent: Assistant.agentName)

@@ -1019,6 +1019,92 @@ session is closed. An app showing the channel without this package needs its own
 
 `branchErrorOf(error)` answers which of the three codes a failure is, or undefined.
 
+## Staying connected
+
+A session's socket that drops, as one does when the network blinks, a laptop sleeps or the router
+is redeployed, is dialled again by itself, and the router sends what it missed. Meanwhile `live`,
+`events()`, the stores and the calls waiting for approval all carry on.
+
+A session on a call comes back from a network drop the same way: the call's audio goes over Stream
+Video and never stops. A router going down takes the agent off its calls, though, and a call
+dialled again on the next router would be reopened in writing, without the agent. So a call the
+router ended (closed with 1012, or found ended when it is looked up before each dial) ends here
+too, with `disconnected` and `ended`, rather than come back as something else.
+
+`session.connection` says where the socket is, to show a banner by:
+
+| `kind` | What it means |
+| --- | --- |
+| `connected` | Carrying the conversation. `resumed` is set once it came back after a drop. |
+| `reconnecting` | It dropped and is being dialled again: `attempt`, `retryAt`, `since`, `cause`. |
+| `offline` | The device has no network. Nothing is dialled until it does. |
+| `disconnected` | It will not come back by itself. `reason` is `closed`, `ended`, `refused`, `gave_up` or `unwatched`. |
+
+```tsx
+import { useConnection } from "@stream-io/stream-agents/react";
+
+function ConnectionBanner({ session }: { session: Session }) {
+  const connection = useConnection(session);
+  switch (connection.kind) {
+    case "reconnecting":
+      return <Banner>Reconnecting… <button onClick={() => session.reconnect()}>Retry now</button></Banner>;
+    case "offline":
+      return <Banner>You're offline</Banner>;
+    case "disconnected":
+      return connection.reason === "gave_up" ? <Banner>Connection lost</Banner> : null;
+    default:
+      return null;
+  }
+}
+```
+
+Outside React, `session.connection.subscribe(listener)` and `session.connection.get()` do the
+same, the shape `useSyncExternalStore` takes. With Stream's AI components, `AgentChat` keeps it in
+its state: `useStateStore(chat.state, (state) => ({ connection: state.connection }))`.
+
+While the socket is away:
+
+- `responses.create`, `interrupt()` and `say()` go over HTTP, so a stop button works through a drop.
+- A tool that finishes, or an approval given, is sent once the socket is back.
+- The waits between dials double from half a second to 30 seconds, half of each random. A browser
+  that comes back online, or a tab shown again, dials at once.
+- After five minutes it gives up: `disconnected` with `gave_up`, and the session ends. Carry the
+  conversation on with `sessions.resume(session.id)`. `AgentChat` does that by itself on the next
+  question.
+- A browser is never told why a socket was refused, so after each failed dial the session is
+  looked up over HTTP. One the router has ended, or one this caller may no longer watch, stops
+  the dialling at once.
+
+A network can also go away without closing anything, as when a laptop sleeps or the wifi changes,
+and a browser is never shown the WebSocket pings that would say so: the socket looks open until
+TCP gives up, minutes later. So the session asks the router for a `healthcheck` frame every 10
+seconds, and a socket that reads nothing at all for two and a half of them is taken for dropped
+and dialled again, with `cause` a `SocketSilentError`. Each socket is watched from its first
+healthcheck: a router older than healthchecks sends none, and its quiet sockets are left alone.
+Healthchecks are not events. A dial that nothing answers fails after `dialTimeoutMs`, the first
+one included, and `close()`, `interrupt()` and `say()` on a socket that has been quiet for an
+interval go over HTTP, where a frame written into the socket might never arrive.
+
+The router keeps a session's last 256 frames. A socket away longer than that, or across a router
+restart that lost them, comes back with `resumed.complete` false. Read what was missed back from
+`responses.items`; `AgentChat` reads the channel again by itself. A question the router stopped
+on its way down is `interrupted` and is never answered, so ask it again:
+
+```ts
+session.on("resumed", () => {
+  const state = session.connection.get();
+  if (state.kind === "connected" && state.resumed?.command?.state === "interrupted") {
+    void session.responses.create(lastQuestion);
+  }
+});
+```
+
+`reconnect` in the session options tunes it (`windowMs`, `baseDelayMs`, `maxDelayMs`,
+`steadyMs`, and `dialTimeoutMs`, how long one dial may hang before it counts as failed), and `reconnect: false` ends the session with its socket, as before.
+The window is counted from the first of drops in a row: a link that takes the socket and drops it
+at once, again and again, gives up once it is out, rather than be given the whole window on each.
+`dispatch.connection` is the same store for a dispatch worker's own socket, for a health check.
+
 ## Sockets
 
 `Socket` is the hand-written half of this SDK. OpenAPI stops at the upgrade, so the session

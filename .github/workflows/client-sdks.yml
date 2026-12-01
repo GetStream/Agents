@@ -107,9 +107,10 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" >/dev/null
 
       # PostureTest reads acceleration/api/openapi.yaml, so a spec change that opens or
-      # closes an operation the SDK calls fails here.
+      # closes an operation the SDK calls fails here. apiCheck fails when the public API
+      # changed and core/api/core.api was not regenerated (./gradlew :core:apiDump).
       - name: Test and build core
-        run: ./gradlew :core:testDebugUnitTest :core:assembleRelease
+        run: ./gradlew :core:testDebugUnitTest :core:apiCheck :core:assembleRelease
 
       # Against core as it is in this checkout, through an included build.
       - name: Build android_demo

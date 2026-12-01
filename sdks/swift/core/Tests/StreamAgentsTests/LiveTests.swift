@@ -146,14 +146,14 @@ struct LiveTests {
         try await until(20) { session.state == .idle && session.turns.count >= 2 }
         _ = try await session.responses.create("What is my name? Reply with one word.")
         try await until(20) { session.state == .idle && session.turns.count >= 4 }
-        try await until(10) { (try? await agents.responses(sessionID: session.id).items.count) == 2 }
+        try await until(10) { (try? await agents.sessions.responses(session.id).list().items.count) == 2 }
 
-        let kept = try #require(try await agents.responses(sessionID: session.id).items.first)
+        let kept = try #require(try await agents.sessions.responses(session.id).list().items.first)
         #expect(kept.said.contains("Ada"))
 
-        let fork = try await agents.fork(sessionID: session.id, ForkOptions(responseID: kept.id))
+        let fork = try await agents.sessions.fork(session.id, ForkOptions(responseID: kept.id))
         #expect(fork.id != session.id)
-        #expect(try await agents.responses(sessionID: session.id).items.count == 2)
+        #expect(try await agents.sessions.responses(session.id).list().items.count == 2)
         try await agents.sessions.delete(fork.id)
         await #expect(throws: AgentsError.self) { try await agents.sessions.get(fork.id) }
     }

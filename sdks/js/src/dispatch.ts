@@ -3,6 +3,7 @@ import { speakingFor, type BackendOptions } from "./backend.js";
 import { Client } from "./client.js";
 import { ConfigurationError, HostingRefusedError, SocketClosedError } from "./errors/index.js";
 import { callOf, messageOf, type InboundCall, type InboundMessage } from "./inbound.js";
+import { SocketConnection, type ConnectionState, reconnectDelay, wait } from "./reconnect.js";
 import { createResponse, type AgentResponse } from "./responses.js";
 import type { Session } from "./session.js";
 import { Socket, number as numberOf, text, type Frame } from "./socket.js";
@@ -25,10 +26,6 @@ const DEFAULT_MAX_RECONNECTS = 10;
  * reach the model: the router fails every call still waiting the moment the worker goes.
  */
 const DEFAULT_STOP_GRACE_MS = 10_000;
-
-/** The first wait before dialling again; each one after doubles it, up to `MAX_RECONNECT_MS`. */
-const BASE_RECONNECT_MS = 500;
-const MAX_RECONNECT_MS = 30_000;
 
 export interface DispatchOptions {
   /** The router to wait on. */
@@ -105,6 +102,14 @@ export class Dispatch {
   readonly capacity: number;
 
   private worker = "";
+
+  /**
+   * Where the worker's connection to the router is: `connecting` once `run` starts, `connected`,
+   * `reconnecting` while a dropped one is dialled again, and `disconnected` once `run` is over:
+   * `closed` by `stop`, `ended` by the router, `gave_up` after `maxReconnects`, or `refused`.
+   * For a health check or an alert, without parsing logs.
+   */
+  readonly connection = new SocketConnection({ kind: "disconnected", reason: "closed" });
 
   private readonly reportEveryMs: number;
   private readonly maxReconnects: number;
@@ -304,28 +309,36 @@ export class Dispatch {
     // What a hosted call runs under: the caller's signal alone, so `stop` lets one finish.
     const hostedSignal = signal ?? new AbortController().signal;
     const reporting = setInterval(() => void this.report(), this.reportEveryMs);
+    let ended: Extract<ConnectionState, { kind: "disconnected" }> = { kind: "disconnected", reason: "closed" };
+    this.connection.set({ kind: "connecting" });
 
     try {
       let socket = await Socket.dial(this.client.backend, "/v1/dispatch", this.waiting(), stopping);
       let failures = 0;
       while (true) {
+        this.connection.set({ kind: "connected" });
         if (await this.serve(socket, stopping, hostedSignal)) {
           failures = 0;
         }
         const dropped = socket.closedBy;
         // Stopped, or closed by the router on purpose: either way there is nothing to go back to.
         if (stopping.aborted || !dropped) {
+          ended = { kind: "disconnected", reason: stopping.aborted ? "closed" : "ended" };
           return;
         }
 
         let reconnected: Socket | undefined;
         let failure: Error = dropped;
+        const since = Date.now();
         while (!reconnected) {
           if (failures >= this.maxReconnects) {
+            ended = { kind: "disconnected", reason: "gave_up", cause: failure };
             throw failure;
           }
           failures += 1;
-          await wait(reconnectDelay(failures), stopping);
+          const delay = reconnectDelay(failures);
+          this.connection.set({ kind: "reconnecting", attempt: failures, retryAt: Date.now() + delay, since, cause: failure });
+          await wait(delay, stopping);
           if (stopping.aborted) {
             return;
           }
@@ -343,9 +356,13 @@ export class Dispatch {
       }
     } catch (cause) {
       if (!stopping.aborted || cause !== stopping.reason) {
+        if (ended.reason === "closed") {
+          ended = { kind: "disconnected", reason: "refused", cause: cause instanceof Error ? cause : new Error(String(cause)) };
+        }
         throw cause;
       }
     } finally {
+      this.connection.set(ended);
       clearInterval(reporting);
       await this.drain();
       this.answering.clear();
@@ -685,27 +702,4 @@ export class Dispatch {
 /** A hosted call's id within its session: two sessions' models can pick the same one. */
 function hostedKey(frame: Frame): string {
   return `${text(frame, "session_id")}/${text(frame, "id")}`;
-}
-
-/** How long to wait before reconnect attempt `attempt` (from 1), half of it random. */
-function reconnectDelay(attempt: number): number {
-  const ceiling = Math.min(MAX_RECONNECT_MS, BASE_RECONNECT_MS * 2 ** (attempt - 1));
-  return ceiling / 2 + Math.random() * (ceiling / 2);
-}
-
-/** Waits, or stops waiting as soon as `signal` aborts. */
-function wait(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) {
-      resolve();
-      return;
-    }
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener("abort", done, { once: true });
-  });
 }

@@ -67,12 +67,12 @@ final class Disconnected extends Connection {
 /// Tool calls are answered in that loop too, so answering one never depends on anybody
 /// listening to anything.
 final class AgentSession {
+  @internal
   AgentSession(
     Session session, {
     required this._backend,
     required this._sessions,
     List<AgentTool> tools = const [],
-    this.interim = false,
     this._watch = true,
   }) : _session = session,
        _tools = {for (final tool in tools.reversed) tool.name: tool};
@@ -90,9 +90,6 @@ final class AgentSession {
   /// What is asked here shows in [conversation] at once, before the router has answered. A
   /// question the router refused, or one that never left the device, is taken back out.
   late final Responses responses = heldResponses(_sessions, session.id, asking: _asked);
-
-  /// Also report what somebody is part way through saying, as `hearing` events.
-  final bool interim;
 
   /// Takes pictures with this device's camera when the agent asks to see, or null to leave
   /// the asking to somebody else.
@@ -206,7 +203,6 @@ final class AgentSession {
         // Decisions arrive several times a second and are for somebody watching a call, not
         // for an app holding one.
         'decisions': 'false',
-        if (interim) 'interim': 'true',
       });
     } on Object {
       // Nothing was opened, so starting again may work.
@@ -460,12 +456,6 @@ final class AgentSession {
   /// Takes the agent off this session's call; the conversation goes on in writing.
   Future<Session> stopVoice() async => _session = await _sessions.stopVoice(id);
 
-  /// Goes back to a response and carries on from there.
-  ///
-  /// The transcript shown here still has the later turns; read it back from [responses]
-  /// after this if it should not.
-  Future<void> rewind(String responseId) => responses.rewind(responseId);
-
   /// Renames, relabels, pins or unpins this conversation, and returns [session] as it now is.
   ///
   /// A field left null is left as it is. [custom] replaces the labels whole, and an empty map
@@ -507,7 +497,6 @@ final class AgentSession {
       backend: _backend,
       sessions: _sessions,
       tools: _tools.values.toList(),
-      interim: interim,
       watch: _watch,
     ).._unsettled.addAll(_unsettled),
   );

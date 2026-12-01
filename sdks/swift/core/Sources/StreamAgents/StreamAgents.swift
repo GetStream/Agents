@@ -269,78 +269,6 @@ public struct StreamAgents: Sendable {
         return Session(try await call { try await $0.createSession(createSessionRequest: body) })
     }
 
-    /// Follows a session this caller already has open, without creating one.
-    ///
-    /// Use this when the app opened a session and is coming back to it — after a relaunch,
-    /// or on another screen — which is how a conversation is carried on. A session opened by
-    /// somebody else is not found, because reading one is reading a conversation. One whose
-    /// socket cannot open throws why, and is left running.
-    ///
-    /// With `start` false it comes back before its socket opens, which can take seconds while
-    /// the router carries an ended conversation on, so a screen can show the conversation's
-    /// channel meanwhile. `start()` then follows it, and `failure` says why it could not.
-    ///
-    /// `tools` are what answer the tools the session was opened with: the router hands this
-    /// device the calls of its side's tools, and offers the model nothing new. A tool the session
-    /// never had is given to it with `add(tools:)`.
-    public func attach(sessionID: String, tools: [AgentTool] = [], start: Bool = true) async throws -> AgentSession {
-        let session = try await sessions.get(sessionID)
-        let attached = await AgentSession(backend: backend, session: session, tools: tools)
-        guard start else { return attached }
-        await attached.start()
-        if let failure = await attached.failure {
-            await attached.detach()
-            throw failure
-        }
-        return attached
-    }
-
-    /// Stops a session, which is how the agent leaves. What it recorded and remembered is
-    /// kept; `sessions.delete` takes it away.
-    public func close(sessionID: String) async throws {
-        try await call { try await $0.stopSession(id: sessionID) }
-    }
-
-    /// One page of a session's turns as the router wrote them down, oldest first.
-    ///
-    /// A session that records nothing has none, and one rewound has none after the response
-    /// it went back to.
-    public func responses(
-        sessionID: String, limit: Int? = nil, cursor: String? = nil
-    ) async throws -> Page<Response> {
-        try await Responses(backend: backend, sessionID: sessionID).list(limit: limit, cursor: cursor)
-    }
-
-    /// Goes back to a response and carries on from there, as though nothing after it was said.
-    ///
-    /// The model forgets the later turns and they drop out of `responses`. A transcript an
-    /// `AgentSession` is showing still has them, so read it back from `responses` after this.
-    /// A conversation kept in Stream Chat is rewound there too: the later turns are hidden in
-    /// the channel and kept as a branch that can be brought back.
-    public func rewind(sessionID: String, to responseID: String) async throws {
-        try await call {
-            try await $0.rewindSession(id: sessionID, rewindSessionRequest: .init(responseId: responseID))
-        }
-    }
-
-    /// Continues a conversation as a new session held in writing, leaving the parent as it was.
-    ///
-    /// Follow the fork the way any session is followed, with `attach(sessionID:)`.
-    public func fork(sessionID: String, _ options: ForkOptions = ForkOptions()) async throws -> Session {
-        let body = ForkSessionRequest(
-            agent: options.agent.flatMap { $0.isEmpty ? nil : $0 },
-            configId: options.configID.flatMap { $0.isEmpty ? nil : $0 },
-            custom: options.custom,
-            description: options.description,
-            incognito: options.incognito,
-            messages: options.withoutHistory ? false : nil,
-            projectId: options.projectID,
-            responseId: options.responseID.flatMap { $0.isEmpty ? nil : $0 },
-            title: options.title)
-
-        return Session(try await call { try await $0.forkSession(id: sessionID, forkSessionRequest: body) })
-    }
-
     private func call<T>(_ body: (DefaultAPI) async throws -> T) async throws -> T {
         try await backend.call(body)
     }
@@ -360,10 +288,11 @@ public struct Agent: Sendable {
     }
 }
 
-/// Conversations: opening one, and finding the ones there were.
+/// Conversations: opening one, finding the ones there were, and everything done to one by its
+/// id.
 ///
-/// From `Agent.sessions` every call is about that agent: opening names it, and listing is
-/// narrowed to it.
+/// From `Agent.sessions` opening names that agent, and listing is narrowed to it. A call by id
+/// acts on that session whichever agent holds it.
 public struct Sessions: Sendable {
     private let agents: StreamAgents
     private let agent: String?
@@ -471,9 +400,60 @@ public struct Sessions: Sendable {
         try await agents.backend.call { try await $0.deleteSession(id: id) }
     }
 
-    /// A session's turns, for one read back from `query` rather than held.
+    /// A session's turns, for one read back from `query` rather than held: listing them, the
+    /// items of each, and going back to one with `rewind(to:)`.
     public func responses(_ sessionID: String) -> Responses {
         Responses(backend: agents.backend, sessionID: sessionID)
+    }
+
+    /// Follows a session this caller already has open, without creating one.
+    ///
+    /// Use this when the app opened a session and is coming back to it — after a relaunch,
+    /// or on another screen — which is how a conversation is carried on. A session opened by
+    /// somebody else is not found, because reading one is reading a conversation. One whose
+    /// socket cannot open throws why, and is left running.
+    ///
+    /// With `start` false it comes back before its socket opens, which can take seconds while
+    /// the router carries an ended conversation on, so a screen can show the conversation's
+    /// channel meanwhile. `start()` then follows it, and `failure` says why it could not.
+    ///
+    /// `tools` are what answer the tools the session was opened with: the router hands this
+    /// device the calls of its side's tools, and offers the model nothing new. A tool the session
+    /// never had is given to it with `add(tools:)`.
+    public func attach(_ id: String, tools: [AgentTool] = [], start: Bool = true) async throws -> AgentSession {
+        let session = try await get(id)
+        let attached = await AgentSession(backend: agents.backend, session: session, tools: tools)
+        guard start else { return attached }
+        await attached.start()
+        if let failure = await attached.failure {
+            await attached.detach()
+            throw failure
+        }
+        return attached
+    }
+
+    /// Stops a session, which is how the agent leaves. What it recorded and remembered is
+    /// kept; `delete` takes it away.
+    public func close(_ id: String) async throws {
+        try await agents.backend.call { try await $0.stopSession(id: id) }
+    }
+
+    /// Continues a conversation as a new session held in writing, leaving the parent as it was.
+    ///
+    /// Follow the fork the way any session is followed, with `attach(_:)`.
+    public func fork(_ id: String, _ options: ForkOptions = ForkOptions()) async throws -> Session {
+        let body = ForkSessionRequest(
+            agent: options.agent.flatMap { $0.isEmpty ? nil : $0 },
+            configId: options.configID.flatMap { $0.isEmpty ? nil : $0 },
+            custom: options.custom,
+            description: options.description,
+            incognito: options.incognito,
+            messages: options.withoutHistory ? false : nil,
+            projectId: options.projectID,
+            responseId: options.responseID.flatMap { $0.isEmpty ? nil : $0 },
+            title: options.title)
+
+        return Session(try await agents.backend.call { try await $0.forkSession(id: id, forkSessionRequest: body) })
     }
 
     private func sessions(_ body: SessionQueryBody) async throws -> Page<Session> {

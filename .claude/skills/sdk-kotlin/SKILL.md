@@ -48,9 +48,66 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   and a `/` in it must not become a path.
 - One read loop per socket. Answering a tool call happens in that loop, never in a collector of
   `events()`, so nobody collecting cannot stall a tool.
-- **No automatic reconnection, on purpose.** `respond` and `tool_result` are not idempotent and
-  the protocol has no cursor to resume from. The socket reports `SocketClosed` and the caller
-  decides. Adding reconnection means adding resume semantics to the router first.
+- **A text session's socket is resumed** (`AgentSession.reconnect`), as the [sdk](../sdk/SKILL.md)
+  skill's paragraph on resuming `watchSession` describes; a call's is not, since the call ends
+  with the router, and drops as before with `SocketClosed` in `failure`. `start()` opens a text
+  session's socket with `resumable=true` and `healthcheck=true`; `read` keeps the last `cursor` a frame carried (not
+  every frame has one, and a reconnected socket's `resumed` names the newest frame before the
+  missed ones follow, so its cursor is taken only when `complete` is false) and skips the
+  `resumed` a first socket starts with. On any close but 1000 or 1005, a connection lost
+  without one (`SocketClosed` 1006), or a socket let go of here (`SessionSocket.drop`, which
+  closes it with 1001 and ends its flow with `SocketClosed` 0, so it reads as a drop), it reopens with the cursor and the `request_id` of the last
+  question asked through `responses`, until it opens, a 4xx refuses it (`SessionSocket.open`
+  tries a 401 once more with a fresh token; a 429 is not a refusal), or the session is closed or
+  detached. No time limit. The waits are the SDK's own: at once, then 1 s doubling to 25 s, from
+  zero on every reconnect, each wait cut to a random point in its second half (jitter). With a `Context` (`StreamAgents(..., context)`, kept
+  as `Backend.appContext`), `start()` makes a `DeviceWatch` before the socket opens, which
+  registers `ConnectivityManager.registerDefaultNetworkCallback`, observes
+  `ProcessLifecycleOwner` (added and removed on the main thread), and hands what they say to
+  `Recovery`, a pure class with the decisions (`RecoveryTest` checks them on the JVM). The
+  network going lets a socket carrying the conversation go (`SessionSocket.drop`, for the opening
+  recorded as `opening`); no attempt is made while it is gone (`untilMayTry`), and it coming back
+  wakes the wait, so the first attempt after is at once. Only a change counts: a first reading of
+  no network is not believed. The signals carry the `Network`, so a default network changing to a
+  different one (a handover, which often comes as `onAvailable` for the new one with no `onLost`
+  for the old) lets the socket go too and reopens it at once, and an `onLost` for a network the
+  default already moved away from is ignored. The app going to the background (`ON_STOP`) keeps the socket for
+  `BACKGROUND_GRACE`, 10 s: Stream Chat lets its socket go at `ON_STOP` itself (which
+  `ProcessLifecycleOwner` sends 700 ms after the last activity stops), and a reply in flight or a
+  tool running is given a little longer, short of the cached-app freezer. Then it is let go, no
+  attempt is made until `ON_START`, which wakes the wait. A socket that opens in the background
+  with the grace over is let go at once (`letGoIfAway`). A session moved onto a call
+  (`session.callId` not empty) keeps its socket and may reopen it in the background; the network
+  going still lets it go. A process already in the background when the watch starts (the
+  observer is added while `ProcessLifecycleOwner` is below `STARTED`, so no `ON_STOP` comes) is
+  taken as away: `Recovery.Signal.Watching(appStarted = false)` decides `TimeGrace`, as `ON_STOP`
+  does, and the grace timer starts. The watch stops on `close()`, `detach()`, the socket stopping, and
+  a `start()` that failed; one stopped before it started never registers. Without a `Context`
+  only the healthchecks notice a drop, and only the waits pace the attempts. Meanwhile `isConnected` is false, `events()` collectors
+  collect on, approvals wait and tools run. Every `tool_result` (`deliver`, a declined call's
+  included) is kept in `kept`, by call id, until `tool_call.finished` or `tool_ran` names the call
+  or `tool_cancel` cancels it, and all kept are sent again on the socket that carries on: `send`
+  returns once a frame is queued, so one written into a socket that was dropping is lost with it,
+  and the router never resends a call from before the cursor. A second result for a settled call
+  is answered with `tool_result_ignored` and changes nothing (`resolveTool` in the router's
+  `sessionws.go`). Not on `tool_result_ignored`: every watcher is sent that for any watcher's
+  result. `kept` holds at most `EVENT_BUFFER` calls, oldest dropped first, and is emptied on a
+  `resumed` with `complete` false and when the session is closed, detached or stops. A
+  reconnected socket's `resumed` reaches `events()`; when `complete` is false,
+  `approvals` is emptied (a restarted router asks again about the calls it still waits on),
+  `Conversation` finishes the reply in flight when the receipt is settled or absent, and one
+  `interrupted` question is asked once more under a new request id (`Responses.ask`) if it was
+  asked within five minutes; it is launched holding `lifecycle`, and not at all once `close()`
+  has set `closing`, so `close()` waits for any that started, and for the read loop, before it
+  stops the session. Missed turns are not read back into `conversation`.
+- **A silent socket is a dropped one.** OkHttp answers the router's pings but a connection that
+  went away without a close reads as open until TCP gives up. `SessionSocket`'s read loop
+  `select`s on the next frame with a timeout of three of the last healthcheck's `interval_ms`
+  (30 s at the router's 10 s), restarted by every frame read; when it fires the socket is let go
+  as above. Nothing is timed before a socket's first `healthcheck` (a router without them sends
+  none), and the timeout is kept per opening, so a socket reopened onto such a router is not
+  timed by the last one's. Healthchecks are consumed there: they never reach `events()` or
+  `Conversation`, and carry no cursor. A call's socket asks for none.
 - Credentials go in handshake headers, never the query string, where they end up in logs.
 - A tool that throws is answered with `error`, never dropped. What it says is `toolFailure`:
   `StreamAgents.onToolError` (held on `Backend`, so every session of the client reads it when
@@ -180,8 +237,15 @@ JUnit 5 through `kotlin-test`. Never mock; assert on state and outputs, never on
 The tests are plain JVM unit tests run by AGP (`:core:testDebugUnitTest`), with no emulator.
 
 CI is [`client-sdks.yml`](../../../.github/workflows/client-sdks.yml), on any change under
-`sdks/kotlin` or to the spec: `:core:testDebugUnitTest` and `:core:assembleRelease`, then
-`generate.py` again, failing if the generated models differ from what is committed.
+`sdks/kotlin` or to the spec: `:core:testDebugUnitTest`, `:core:apiCheck` and
+`:core:assembleRelease`, then `generate.py` again, failing if the generated models differ from
+what is committed.
+
+The public API is dumped to `core/api/core.api`, and `apiCheck` fails when the release classes
+and the dump differ. A change to the public API regenerates the dump in the same PR, with the
+README's Docker command running `./gradlew :core:apiDump`, and the reviewer reads its diff as the
+API change. The validator's own wiring needs the `kotlin-android` plugin, which AGP 9 replaces, so
+`core/build.gradle.kts` registers its tasks by hand.
 
 Wait on a condition with a deadline (`until { ... }`), never a fixed delay. A collector that
 must see an event has to be subscribed before the frame is sent: start it with
