@@ -1144,9 +1144,13 @@ import os
   }
 
   /// A call allowed as the session closes is not run: nothing could answer it or stop it, and
-  /// the router answers it itself once the session ends.
+  /// the router answers it itself once the session ends. Closing cancels the socket while the
+  /// answer is being written, so `decide` either returns or throws `AgentsError.transport`, and
+  /// the call is not put back in `approvals` of a session that is closed. A summary of 256 KiB
+  /// takes the socket more than one write, so the close nearly always lands in the middle of it.
   @available(iOS 26, *)
-  @Test func aCallAllowedAsTheSessionClosesIsNotRun() async throws {
+  @Test(arguments: [0, 1 << 18])
+  func aCallAllowedAsTheSessionClosesIsNotRun(summaryLength: Int) async throws {
     let server = try HeldServer(greeting: [
       #"{"type":"tool_call","id":"c1","name":"issue_refund","arguments":"{}","request_id":"m1","turn_id":"t1"}"#
     ])
@@ -1164,13 +1168,20 @@ import os
     try #require(await until { session.approvals.count == 1 })
 
     // Its answer on its way, the call already out of `approvals`, when the session closes.
-    let deciding = Task.immediate { try await session.decide("c1", allowed: true) }
+    let deciding = Task.immediate {
+      try await session.decide("c1", allowed: true, summary: String(repeating: "x", count: summaryLength))
+    }
     await session.close()
-    try await deciding.value
+    do {
+      try await deciding.value
+    } catch AgentsError.transport {
+      // The close cancelled the socket before the answer was written.
+    }
 
     try #require(await until { server.hungUp })
     let ranLate = await until(1) { ran.withLock { $0 } }
     #expect(!ranLate, "the call ran once the session closed")
+    #expect(session.approvals.isEmpty, "the closed session shows a call waiting")
   }
 
   /// A call the router cancels while the person's answer to it is on its way is neither run
