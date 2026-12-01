@@ -845,12 +845,18 @@ describe("AgentChat reconnecting", () => {
     const preparing = chat.prepare();
     const first = await router.socket();
     await preparing;
-    assert.deepEqual(chat.state.getLatestValue().connection, { kind: "connected" });
+    // The session's own, followed through the conversation: it is kept nowhere else.
+    const kinds: string[] = [];
+    chat.subscribeToSession(
+      ({ connection }) => ({ connection }),
+      ({ connection }) => kinds.push(connection.kind),
+    );
+    assert.deepEqual(kinds, ["connected"]);
 
     first.socket.terminate();
-    await until(() => chat.state.getLatestValue().connection?.kind === "reconnecting");
+    await until(() => kinds.at(-1) === "reconnecting");
     await router.socket();
-    await until(() => chat.state.getLatestValue().connection?.kind === "connected");
+    await until(() => kinds.at(-1) === "connected");
     await chat.close();
   });
 });

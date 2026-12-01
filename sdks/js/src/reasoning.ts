@@ -31,36 +31,61 @@ export class LiveReasoning {
    * whose window is `message.reasoning` in stream-chat 9 and `message.custom.reasoning` in 10.
    */
   read(message: { id: string; reasoning?: unknown; custom?: unknown }): void {
-    const window = messageField(message, "reasoning");
-    if (typeof window !== "object" || window === null) {
+    const window = reasoningWindowOf(message);
+    if (!window) {
       return;
     }
-    const { id, offset, text } = window as Record<string, unknown>;
-    if (typeof id === "string" && typeof offset === "number" && typeof text === "string") {
-      this.add(text, offset, message.id, id);
-    }
-  }
-
-  /**
-   * Adds what `text`, which starts `offset` code points into the thinking of step `id` of
-   * reply `messageId`, has that is not held yet. A window that repeats recent thinking, for
-   * somebody who joined midway, overlaps what is held; one that starts past it means updates
-   * were missed, and is kept after a paragraph break rather than run on.
-   */
-  private add(text: string, offset: number, messageId: string, id: string): void {
-    let steps = this.replies.get(messageId);
+    let steps = this.replies.get(message.id);
     if (!steps) {
       steps = new Map();
-      this.replies.set(messageId, steps);
+      this.replies.set(message.id, steps);
     }
-    const held = steps.get(id) ?? { text: "", end: 0 };
-    const points = Array.from(text);
-    const end = offset + points.length;
-    if (end <= held.end) {
-      return;
+    const merged = mergeReasoning(steps.get(window.id), window.offset, window.text);
+    if (merged) {
+      steps.set(window.id, merged);
     }
-    const gap = offset > held.end && held.text ? "\n\n" : "";
-    const fresh = points.slice(Math.max(0, held.end - offset)).join("");
-    steps.set(id, { text: held.text + gap + fresh, end });
   }
+}
+
+/** The window of a round of thinking a live update carries: where it starts, in code points, and its text. */
+export interface ReasoningWindow {
+  /** The reasoning step it is of. */
+  readonly id: string;
+  readonly offset: number;
+  readonly text: string;
+}
+
+/**
+ * @internal The window a Stream Chat message carries, `message.reasoning` in stream-chat 9 and
+ * `message.custom.reasoning` in 10, or undefined when it carries none.
+ */
+export function reasoningWindowOf(message: object): ReasoningWindow | undefined {
+  const window = messageField(message, "reasoning");
+  if (typeof window !== "object" || window === null) {
+    return undefined;
+  }
+  const { id, offset, text } = window as Record<string, unknown>;
+  return typeof id === "string" && typeof offset === "number" && typeof text === "string" ? { id, offset, text } : undefined;
+}
+
+/**
+ * @internal `held` with what `text`, which starts `offset` code points into a step's thinking,
+ * has that is not held yet, or undefined when it has nothing new. A window that repeats recent
+ * thinking, for somebody who joined midway, overlaps what is held; one that starts past it means
+ * updates were missed, and is kept after a paragraph break rather than run on.
+ */
+export function mergeReasoning(
+  held: { readonly text: string; readonly end: number } | undefined,
+  offset: number,
+  text: string,
+): { readonly text: string; readonly end: number } | undefined {
+  const before = held ?? { text: "", end: 0 };
+  const points = Array.from(text);
+  const end = offset + points.length;
+  if (end <= before.end) {
+    return undefined;
+  }
+  const gap = offset > before.end && before.text ? "\n\n" : "";
+  const fresh = points.slice(Math.max(0, before.end - offset)).join("");
+  return Object.freeze({ text: before.text + gap + fresh, end });
 }

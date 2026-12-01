@@ -230,7 +230,7 @@ describe("AgentChat", () => {
     assert.deepEqual(opened, [undefined]);
     assert.deepEqual(sessions[0]?.asked, [{ text: "Hi", options: { reasoningEffort: "high", requestId: "q1" } }]);
     const state = chat.state.getLatestValue();
-    assert.equal(state.usedSessionId, "new-1");
+    assert.deepEqual([state.isUsed, chat.id], [true, "new-1"]);
     assert.deepEqual(
       state.messages.map((message) => message.id),
       ["q1"],
@@ -250,7 +250,7 @@ describe("AgentChat", () => {
     const state = chat.state.getLatestValue();
     assert.equal(state.isLoaded, true);
     assert.equal(state.hasOlderMessages, true);
-    assert.equal(state.usedSessionId, undefined);
+    assert.equal(state.isUsed, false);
   });
 
   describe("decide", () => {
@@ -449,12 +449,12 @@ describe("AgentChat", () => {
 
     await assert.rejects(chat.send("Hi"), /refused/);
     assert.equal(sessions[0]?.deleted, 1);
-    assert.equal(chat.state.getLatestValue().usedSessionId, undefined);
+    assert.equal(chat.state.getLatestValue().isUsed, false);
     assert.equal(chat.state.getLatestValue().session, undefined);
 
     channels[1]!.latest = [{ id: "q2", text: "Hi again" }];
     await chat.send("Hi again");
-    assert.equal(chat.state.getLatestValue().usedSessionId, "new-2");
+    assert.deepEqual([chat.state.getLatestValue().isUsed, chat.id], [true, "new-2"]);
     assert.deepEqual(
       chat.state.getLatestValue().messages.map((message) => message.id),
       ["q2"],
@@ -474,7 +474,7 @@ describe("AgentChat", () => {
 
     await assert.rejects(chat.send("Hi", { requestId: "q1" }), /network/);
     assert.equal(sessions[0]?.deleted, 0);
-    assert.equal(chat.state.getLatestValue().usedSessionId, "new-1");
+    assert.deepEqual([chat.state.getLatestValue().isUsed, chat.id], [true, "new-1"]);
 
     sessions[0]!.failCreate = undefined;
     await chat.send("Hi", { requestId: "q1" });
@@ -572,7 +572,7 @@ describe("AgentChat", () => {
     await chat.close();
 
     assert.equal(session.id, "new-1");
-    assert.equal(chat.state.getLatestValue().usedSessionId, "new-1");
+    assert.deepEqual([chat.state.getLatestValue().isUsed, chat.id], [true, "new-1"]);
     assert.deepEqual([sessions[0]?.detached, sessions[0]?.deleted], [1, 0]);
   });
 
@@ -586,6 +586,33 @@ describe("AgentChat", () => {
     await chat.send("Hi");
     await chat.stop();
     assert.equal(sessions[0]?.interrupts, 1);
+  });
+
+  it("follows a part of the session's state through every session the conversation is held in", async () => {
+    const { open, sessions } = opener(new ChannelV9());
+    const chat = new AgentChat<Message>({ sessionId: "s1", open });
+    const seen: string[] = [];
+    const stop = chat.subscribeToSession(
+      ({ activity }) => ({ activity }),
+      ({ activity }) => seen.push(activity.kind),
+    );
+    assert.deepEqual(seen, [], "there is no session yet");
+
+    await chat.prepare();
+    sessions[0]!.does("responding");
+    assert.deepEqual(seen, ["idle", "responding"]);
+
+    // Dropped for good, the conversation moves to a new session: that one is followed, from
+    // where it is, and the old one no longer.
+    sessions[0]!.drop();
+    await chat.send("Still there?");
+    sessions[0]!.does("working", ["search"]);
+    sessions[1]!.does("listening");
+    assert.deepEqual(seen, ["idle", "responding", "idle", "listening"]);
+
+    stop();
+    sessions[1]!.does("responding");
+    assert.equal(seen.length, 4);
   });
 
   it("opens the session again once its socket dropped", async () => {
@@ -654,7 +681,7 @@ describe("AgentChat", () => {
     // One the router took.
     await assert.rejects(chat.send("refused"), /refused/);
     assert.equal(session.deleted, 0);
-    assert.equal(chat.state.getLatestValue().usedSessionId, "new-1");
+    assert.deepEqual([chat.state.getLatestValue().isUsed, chat.id], [true, "new-1"]);
   });
 
   it("keeps a new conversation whose earlier question timed out, when a later one is refused", async () => {
@@ -689,7 +716,8 @@ describe("AgentChat", () => {
 
     await assert.rejects(chat.prepare(), /offline/);
     assert.equal(chat.state.getLatestValue().isLoaded, true);
-    assert.equal(chat.state.getLatestValue().failure?.message, "offline");
+    const failure = chat.state.getLatestValue().failure;
+    assert.deepEqual([failure?.message, failure?.kind], ["offline", "open"], "its session couldn't open");
 
     await chat.prepare();
     assert.equal(chat.state.getLatestValue().failure, undefined);
@@ -761,7 +789,9 @@ describe("AgentChat", () => {
       channel.watchError = new Error("token expired");
       channel.reconnect();
       await new Promise((resolve) => setImmediate(resolve));
-      assert.equal(chat.state.getLatestValue().failure?.message, "token expired");
+      const failure = chat.state.getLatestValue().failure;
+      assert.deepEqual([failure?.message, failure?.kind], ["token expired", "load"], "its messages couldn't be read");
+      assert.equal(failure?.cause, channel.watchError, "the error itself is its cause");
 
       channel.watchError = undefined;
       channel.reconnect();
@@ -805,8 +835,9 @@ describe("AgentChat", () => {
         state.messages.map((message) => message.id),
         ["r1"],
       );
-      assert.equal(state.reasoningVersion, 1);
-      assert.equal(chat.reasoning.get("r1", "s1"), "Thinking it over");
+      assert.deepEqual(state.reasoning, { r1: { s1: { text: "Thinking it over", end: 16 } } });
+      assert.equal(chat.reasoningText("r1", "s1"), "Thinking it over");
+      assert.equal(chat.reasoningText("r1", "s2"), undefined);
 
       await chat.close();
       assert.equal(channel.listeners, 0);
@@ -833,7 +864,7 @@ describe("AgentChat", () => {
       );
 
       channel.emit({ type: "message.updated", message: { id: "a", reasoning: { id: "s1", offset: 0, text: "Hmm" } } });
-      assert.equal(chat.reasoning.get("a", "s1"), "Hmm");
+      assert.equal(chat.reasoningText("a", "s1"), "Hmm");
 
       await chat.close();
       assert.equal(channel.deactivated, 1);

@@ -1,4 +1,4 @@
-import type { AgentActivity, AgentChat, AgentChatMessage } from "./agent-chat.js";
+import type { AgentActivity, AgentChat, AgentChatMessage, AgentChatState } from "./agent-chat.js";
 import {
   branchErrorOf,
   onRewound,
@@ -141,7 +141,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
   chat: AgentChat<M>,
   options: AgentChatTransportOptions<M, Message>,
 ): Required<AgentTransport<Message>> {
-  const reasoningText = (messageId: string, stepId: string) => chat.reasoning.get(messageId, stepId);
+  const reasoningText = (messageId: string, stepId: string) => chat.reasoningText(messageId, stepId);
   const workingText = options.workingText ?? defaultWorkingText;
   // What the latest question went out with, which asking it again keeps: its photos, what the
   // person did in a reply's UI, and how long the model may think.
@@ -356,7 +356,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
     connect(feed) {
       // The same message for each Stream message that didn't change, so only the messages an
       // update touched are made, and shown, afresh.
-      let adapted = new WeakMap<M, Message>();
+      const adapted = new WeakMap<M, Message>();
       const adapt = (message: M) => {
         let made = adapted.get(message);
         if (made === undefined) {
@@ -415,7 +415,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
           .catch(() => undefined);
       };
       let previous:
-        | { messages: readonly M[]; reasoningVersion: number; activity: AgentActivity | undefined; hasOlderMessages: boolean }
+        | { messages: readonly M[]; reasoning: AgentChatState<M>["reasoning"]; activity: AgentActivity | undefined; hasOlderMessages: boolean }
         | undefined;
       // Fed from the first value on, whatever `feed.isConnected` says yet: a controller that says
       // it is connected only once `connect` returns would otherwise miss the conversation as it
@@ -425,14 +425,14 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
           return;
         }
         follow(state.session);
-        const thought = previous !== undefined && previous.reasoningVersion !== state.reasoningVersion;
+        const before = previous?.reasoning;
+        const thought = before !== undefined && before !== state.reasoning;
         if (thought) {
-          // More of a reply's thinking arrived: that reply alone is shown afresh.
-          const reply = state.messages.find((message) => message.id === state.reasoningMessageId);
-          if (reply) {
-            adapted.delete(reply);
-          } else {
-            adapted = new WeakMap();
+          // More of a reply's thinking arrived: only the replies it arrived for are shown afresh.
+          for (const message of state.messages) {
+            if (state.reasoning[message.id] !== before[message.id]) {
+              adapted.delete(message);
+            }
           }
         }
         const failedChanged = (previous?.activity?.kind === "failed") !== (state.activity?.kind === "failed");
@@ -447,7 +447,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
         }
         previous = {
           messages: state.messages,
-          reasoningVersion: state.reasoningVersion,
+          reasoning: state.reasoning,
           activity: state.activity,
           hasOlderMessages: state.hasOlderMessages,
         };

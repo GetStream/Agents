@@ -1,7 +1,7 @@
 # State: where each read moves
 
-A draft, for review with `src/state-types.ts`. Built so far: `session.state`, with its rows
-below. `chat.state`, `voice.state`, `dispatch.state` and `client.state` still read as the README
+A draft, for review with `src/state-types.ts`. Built so far: `session.state` and `chat.state`, with
+their rows below. `voice.state`, `dispatch.state` and `client.state` still read as the README
 says. Once they are built too, this table moves into the README and this file goes.
 
 Every object that holds state will expose one `StateStore` from `@stream-io/state-store` as
@@ -28,9 +28,13 @@ its siblings.
 | `session.voice.started` | `session.state` → `isOnCall`, which follows `session.call_id` |
 | `session.update()`, `pin()`, `voice.start()` answers | also `session.state` → `session` |
 | `session.events()`, `session.on(kind)`, `session.wait()` | unchanged |
-| `chat.state.connection` | the session's own: `chat.state` → `session`, then `session.state` → `connection` |
+| `chat.state.connection` | the session's own: `chat.subscribeToSession(({ connection }) => ({ connection }), handler)`, which follows it through every session the conversation moves to |
 | `chat.state.usedSessionId` | `chat.state` → `isUsed`, with `chat.id` |
-| `chat.state.reasoningVersion`, `reasoningMessageId`, `chat.reasoning.get(...)` | `chat.state` → `reasoning` |
+| `chat.state.reasoningVersion`, `reasoningMessageId` | `chat.state` → `reasoning`, by message id and step id |
+| `chat.reasoning.get(messageId, stepId)` | `chat.reasoningText(messageId, stepId)` |
+| `chat.liveUI` | gone: what it laid over the messages is in `chat.state` → `messages` |
+| `chat.state.failure`, an `Error` | the same, with `kind`: `open` or `load`. The error itself is its `cause` |
+| `AgentChatStore` | `StateStore` from `@stream-io/state-store` |
 | `voice.get()`, `voice.subscribe()` | `voice.state` |
 | `voice.get().muted`, `.cameraEnabled` | `voice.state` → `isMuted`, `isCameraEnabled` |
 | `dispatch.connection.get()`, `dispatch.active`, `dispatch.workerId` | `dispatch.state` → `connection`, `activeCount`, `workerId` |

@@ -1,5 +1,4 @@
 import type { ReasoningStep, Turn } from "./conversation.js";
-import type { LiveReasoning } from "./reasoning.js";
 import type { ToolApprovalRequest } from "./session.js";
 import type { SessionState, ToolCall } from "./state-types.js";
 import { chatKeepsCustom } from "./stream.js";
@@ -13,18 +12,19 @@ import { chatKeepsCustom } from "./stream.js";
  * reply, as the router writes a reply whose tools it waited on: its text, its UI as `ai_ui`,
  * and each round of thinking and each tool call as an `ai_reasoning` or `ai_tool_call` step,
  * `generating` until the agent is done with it. A call waiting in `approvals` asks the
- * session's user, as its step does in a kept conversation. The thinking in full goes to
- * `reasoning`, by the reply and the step, as a kept reply's live updates do.
+ * session's user, as its step does in a kept conversation. The thinking in full is handed
+ * over by the reply and the step, as a kept reply's live updates carry it.
  */
 export class TurnMessages {
   private readonly userId: string;
-  private readonly reasoning: LiveReasoning;
+  private readonly think: (message: { id: string; reasoning: unknown }) => void;
   /** Each message as last made, by its first turn's id, with what it was made of. */
   private made = new Map<string, Made>();
 
-  constructor(userId: string, reasoning: LiveReasoning) {
+  /** `think` takes each round of a reply's thinking, as a kept reply's live update carries it. */
+  constructor(userId: string, think: (message: { id: string; reasoning: unknown }) => void) {
     this.userId = userId;
-    this.reasoning = reasoning;
+    this.think = think;
   }
 
   /** The messages of a session's `state`, oldest first: the same object for each that didn't change. */
@@ -93,7 +93,7 @@ export class TurnMessages {
       if (step.kind === "reasoning") {
         // Numbered across the reply, which a tool's result carries on in a turn of its own.
         const id = `r${++rounds}`;
-        this.reasoning.read({ id: first.id, reasoning: { id, offset: 0, text: step.text } });
+        this.think({ id: first.id, reasoning: { id, offset: 0, text: step.text } });
         steps.push(reasoningStep(id, step));
       } else {
         const call = toolCalls.get(step.id);

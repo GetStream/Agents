@@ -2,13 +2,12 @@ import { StateStore } from "@stream-io/state-store";
 
 import { ConversationClosedError, RouterError, ToolCallNotShownError } from "./errors/index.js";
 import { LiveUI } from "./live-ui.js";
-import { LiveReasoning } from "./reasoning.js";
+import { mergeReasoning, reasoningWindowOf } from "./reasoning.js";
 import type { CreateResponseOptions, ImageSource, UIAction } from "./responses.js";
 import { messageField } from "./message-field.js";
-import type { ConnectionState } from "./reconnect.js";
 import type { Session, ToolDecision } from "./session.js";
 import { isLive } from "./session-state.js";
-import type { SessionState } from "./state-types.js";
+import type { AgentChatFailure, AgentChatState, SessionState } from "./state-types.js";
 import { TurnMessages } from "./turn-messages.js";
 
 /** How many messages are read at a time, unless `pageSize` says otherwise. */
@@ -39,43 +38,7 @@ export interface AgentChatMessage {
   readonly id: string;
 }
 
-export interface AgentChatState<M extends AgentChatMessage = AgentChatMessage> extends Record<string, unknown> {
-  /** The channel's messages, oldest first. */
-  readonly messages: readonly M[];
-  /** Whether the channel holds messages older than those loaded. */
-  readonly hasOlderMessages: boolean;
-  /**
-   * Whether the first page of messages is in, or there is none to wait for: a new conversation,
-   * an incognito one once its session opens, and one whose session couldn't open, which `failure`
-   * then says why of.
-   */
-  readonly isLoaded: boolean;
-  /** Bumped each time more of a reply's live thinking arrives, which `reasoning` holds. */
-  readonly reasoningVersion: number;
-  /** The message whose live thinking arrived last, which is the one to show afresh. */
-  readonly reasoningMessageId: string | undefined;
-  /**
-   * Why the conversation couldn't be read, or undefined: its session couldn't open before its first
-   * page was in, or the channel couldn't be read again after the connection came back. The
-   * messages are as they were until it reads again, which asking for the session again tries.
-   */
-  readonly failure: Error | undefined;
-  /** The session the conversation is held in, once something needed it. */
-  readonly session: Session | undefined;
-  /** What the agent is doing, or undefined. */
-  readonly activity: AgentActivity | undefined;
-  /**
-   * Where the session's socket is, for a banner: `reconnecting` or `offline` while it comes back
-   * after a drop, `disconnected` once it could not, after which the next question carries the
-   * conversation on in a new session. Undefined until a session opens.
-   */
-  readonly connection: ConnectionState | undefined;
-  /**
-   * The conversation's session id once something was asked in it. A new conversation joins a
-   * list of conversations then, and not before.
-   */
-  readonly usedSessionId: string | undefined;
-}
+export type { AgentChatFailure, AgentChatState, ReasoningText } from "./state-types.js";
 
 export interface AgentChatOptions {
   /** The conversation to carry on, or undefined for a new one. */
@@ -122,14 +85,20 @@ export interface AgentChatSendOptions {
  * It reads the channel with stream-chat 9 or 10, whichever `session.chat()` opens it on.
  */
 export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
-  /** Each reply's thinking in full, from its live updates. A stored step only keeps its opening. */
-  readonly reasoning = new LiveReasoning();
-
-  /** Fast-lane 0ms WebSocket UI updates overlaid ahead of Stream Chat's 150ms ephemeral tick. */
-  readonly liveUI = new LiveUI();
-
-  /** The conversation, to follow with `useStateStore` or `subscribe`. */
+  /**
+   * The conversation, as one value: its messages, each reply's thinking, what the agent is
+   * doing and the session it is held in. Follow a part of it with `subscribeWithSelector`, or
+   * in React with `useAgentChatState`.
+   */
   readonly state: StateStore<AgentChatState<M>>;
+
+  /** The UI the session's socket has for a reply, laid over its message ahead of Stream Chat's copy. */
+  private readonly liveUI = new LiveUI();
+  /**
+   * Each reply's thinking so far, as `state.reasoning` is to be: built up while several
+   * messages are read, then published with them.
+   */
+  private thought: AgentChatState<M>["reasoning"] = Object.freeze({});
 
   private readonly sessionId: string | undefined;
   private readonly openSession: OpenAgentSession;
@@ -159,19 +128,52 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       messages: [],
       hasOlderMessages: false,
       isLoaded: sessionId === undefined,
-      reasoningVersion: 0,
-      reasoningMessageId: undefined,
+      reasoning: this.thought,
       failure: undefined,
       session: undefined,
       activity: undefined,
-      connection: undefined,
-      usedSessionId: undefined,
+      isUsed: false,
     });
   }
 
   /** The conversation's session id: the one it was opened with, or the one asking created. */
   get id(): string | undefined {
     return this.state.getLatestValue().session?.id ?? this.sessionId;
+  }
+
+  /**
+   * The thinking of reasoning step `stepId` of reply `messageId` so far, in full, or undefined
+   * before any of it arrived: `state.reasoning`, read for one step. A stored step only keeps
+   * its opening.
+   */
+  reasoningText(messageId: string, stepId: string): string | undefined {
+    return this.state.getLatestValue().reasoning[messageId]?.[stepId]?.text;
+  }
+
+  /**
+   * Follows a part of the session's state, through every session the conversation is held in:
+   * `handler` is told at once of what `selector` picks of the session there is, again when one
+   * of those values changes, and afresh when the conversation moves to another session, as
+   * after a drop the first did not come back from. Nothing is told while there is no session.
+   * Returns what stops it.
+   *
+   * ```ts
+   * chat.subscribeToSession(({ connection }) => ({ connection }), ({ connection }) => banner(connection));
+   * ```
+   */
+  subscribeToSession<O extends Readonly<Record<string, unknown>> | readonly unknown[]>(
+    selector: (state: SessionState) => O,
+    handler: (selected: O, previous: O | undefined) => void,
+  ): () => void {
+    let stop: (() => void) | undefined;
+    const stopChat = this.state.subscribeWithSelector(heldIn, ({ session }) => {
+      stop?.();
+      stop = session?.state.subscribeWithSelector(selector, handler);
+    });
+    return () => {
+      stopChat();
+      stop?.();
+    };
   }
 
   /** Whether `close` was called. A closed chat is never used again: make a new one. */
@@ -249,13 +251,11 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
         });
       },
       updated: (message) => {
-        this.reasoning.read(message);
-        this.state.partialNext({
-          reasoningVersion: this.state.getLatestValue().reasoningVersion + 1,
-          reasoningMessageId: message.id,
-        });
+        if (this.think(message)) {
+          this.state.partialNext({ reasoning: this.thought });
+        }
       },
-      failed: (error) => this.state.partialNext({ failure: error }),
+      failed: (error) => this.state.partialNext({ failure: failureOf("load", error) }),
     });
     this.reader = reader;
     try {
@@ -300,13 +300,13 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
   /**
    * The session, opened if it isn't, with the conversation counted as used, as asking does: for a
    * conversation used some other way, such as talking to the agent on the session's call. A used
-   * conversation joins a list of conversations (`usedSessionId`), and isn't deleted on `close`.
+   * conversation joins a list of conversations (`isUsed`), and isn't deleted on `close`.
    */
   async use(): Promise<Session> {
     const session = await this.session();
     this.asked = true;
-    if (this.state.getLatestValue().usedSessionId !== session.id) {
-      this.state.partialNext({ usedSessionId: session.id });
+    if (!this.state.getLatestValue().isUsed) {
+      this.state.partialNext({ isUsed: true });
     }
     return session;
   }
@@ -407,9 +407,8 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     this.rawMessages = [];
     this.state.partialNext({
       session: undefined,
-      usedSessionId: undefined,
+      isUsed: false,
       activity: undefined,
-      connection: undefined,
       messages: [],
       hasOlderMessages: false,
     });
@@ -425,7 +424,22 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     if (this.closed || this.state.getLatestValue().isLoaded) {
       return;
     }
-    this.state.partialNext({ isLoaded: true, failure: error instanceof Error ? error : new Error(String(error)) });
+    this.state.partialNext({ isLoaded: true, failure: failureOf("open", error) });
+  }
+
+  /**
+   * Takes the window of thinking `message` carries into `thought`. Whether it brought anything
+   * new: `thought` is then a new object, to publish.
+   */
+  private think(message: object & { readonly id: string }): boolean {
+    const window = reasoningWindowOf(message);
+    const steps = this.thought[message.id];
+    const merged = window && mergeReasoning(steps?.[window.id], window.offset, window.text);
+    if (!window || !merged) {
+      return false;
+    }
+    this.thought = Object.freeze({ ...this.thought, [message.id]: Object.freeze({ ...steps, [window.id]: merged }) });
+    return true;
   }
 
   private async open(): Promise<Session> {
@@ -473,7 +487,10 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     const opened = session.state.getLatestValue();
     // A failure reported before this session was followed belongs to an earlier one.
     const since = opened.failure?.at ?? 0;
-    const unkept = session.conversationId ? undefined : new TurnMessages(opened.session.user_id, this.reasoning);
+    const unkept = session.conversationId
+      ? undefined
+      : new TurnMessages(opened.session.user_id, (message) => void this.think(message));
+    let connection = opened.connection;
     const update = (state: SessionState) => {
       const current = this.state.getLatestValue();
       const activity = activityOf(state, since);
@@ -486,19 +503,22 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
         shown = uiChanged && this.rawMessages.length > 0 ? this.liveUI.overlay(this.rawMessages) : undefined;
       }
       const messages = shown && !sameMessages(shown, current.messages) ? shown : undefined;
-      const connection = state.connection === current.connection ? undefined : state.connection;
-      if (activityChanged || messages || connection) {
+      // An incognito reply's thinking is read out of its turns as its message is made.
+      const thought = this.thought !== current.reasoning;
+      if (activityChanged || messages || thought) {
         this.state.partialNext({
           ...(activityChanged ? { activity } : {}),
           ...(messages ? { messages } : {}),
-          ...(connection ? { connection } : {}),
+          ...(thought ? { reasoning: this.thought } : {}),
         });
       }
+      const moved = state.connection !== connection;
+      connection = state.connection;
       // Back without all it missed: what the channel's own socket did not bring is read again.
-      if (connection?.kind === "connected" && connection.resumed?.complete === false) {
+      if (moved && connection.kind === "connected" && connection.resumed?.complete === false) {
         this.reader?.readLatest().catch((error: unknown) => {
           if (!this.closed) {
-            this.state.partialNext({ failure: error instanceof Error ? error : new Error(String(error)) });
+            this.state.partialNext({ failure: failureOf("load", error) });
           }
         });
       }
@@ -506,6 +526,16 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     // Told at once of where the session is, then of each change to what is read of it.
     this.stopFollowingSession = session.state.subscribeWithSelector(followed, () => update(session.state.getLatestValue()));
   }
+}
+
+/** Which session a conversation is held in. */
+const heldIn = <M extends AgentChatMessage>({ session }: AgentChatState<M>) => ({ session });
+
+/** Why a conversation couldn't be shown, saying which part of showing it failed. */
+function failureOf(kind: AgentChatFailure["kind"], cause: unknown): AgentChatFailure {
+  const error = cause instanceof Error ? cause : new Error(String(cause));
+  // An error of its own, so the one the caller is also thrown is left as it was.
+  return Object.assign(new Error(error.message, { cause: error }), { kind });
 }
 
 /** What a conversation reads of its session's state. */
