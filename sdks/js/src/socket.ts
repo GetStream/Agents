@@ -214,6 +214,24 @@ export class Socket {
     this.finish();
   }
 
+  /**
+   * Shuts a socket its owner found dead, as a drop rather than a close: `closedBy` is `cause`, as
+   * it would be for a socket that failed. For a socket that went quiet, whose close may never
+   * reach the far side, so nothing is waited for. Does nothing to a socket that already ended.
+   */
+  drop(cause: SocketClosedError): void {
+    if (this.ended) {
+      return;
+    }
+    this.failure = cause;
+    // Its own close event is this side's, and must not be read as the router's.
+    this.closing = true;
+    if (this.socket.readyState <= 1) {
+      this.socket.close();
+    }
+    this.finish();
+  }
+
   private readonly receive = (event: Event) => {
     const { data } = event as MessageEvent<unknown>;
 
@@ -282,7 +300,7 @@ export class Socket {
       return;
     }
     if (this.arrived.length >= BUFFERED_MESSAGES || this.bufferedBytes + bytes > BUFFERED_BYTES) {
-      this.failure = new SocketClosedError("the socket reader fell behind its receive buffer");
+      this.failure = new SocketClosedError("the socket reader fell behind its receive buffer", 4009);
       this.arrived.length = 0;
       this.bufferedBytes = 0;
       this.socket.close(4009, "receive buffer exceeded");
@@ -316,7 +334,7 @@ function failureOf(event: Event): SocketClosedError | undefined {
   if (code === undefined || code === 1000 || code === 1005) {
     return undefined;
   }
-  return new SocketClosedError(`the router closed the socket (${code}${reason ? `: ${reason}` : ""})`);
+  return new SocketClosedError(`the router closed the socket (${code}${reason ? `: ${reason}` : ""})`, code);
 }
 
 /** Reads a string field, or the empty string if it is absent or another type. */

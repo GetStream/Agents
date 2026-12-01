@@ -9,6 +9,7 @@ export { NoFrames } from "./no-frames.js";
 export { reportListenerError } from "./report-listener-error.js";
 export { RouterError, clipped, errorOf, type RouterErrorType } from "./router-error.js";
 export { SocketClosedError } from "./socket-closed-error.js";
+export { SocketSilentError } from "./socket-silent-error.js";
 export { StreamAgentsError } from "./stream-agents-error.js";
 export { ToolCallNotShownError } from "./tool-call-not-shown-error.js";
 export { ToolCallNotYoursError } from "./tool-call-not-yours-error.js";

@@ -41,6 +41,32 @@ class ConversationTest {
     }
 
     @Test
+    fun `a socket that missed frames finishes the reply in flight unless the question is still being answered`() {
+        val streaming = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"response_delta","turn_id":"t1","text":"Let me"}""",
+        )
+        // Whether the reply is finished, by what the socket carrying on says.
+        val cases = mapOf(
+            """{"type":"resumed","cursor":"c9","complete":false}""" to true,
+            """{"type":"resumed","cursor":"c9","complete":false,"command":{"request_id":"q1","state":"completed"}}""" to true,
+            """{"type":"resumed","cursor":"c9","complete":false,"command":{"request_id":"q1","state":"failed"}}""" to true,
+            """{"type":"resumed","cursor":"c9","complete":false,"command":{"request_id":"q1","state":"cancelled"}}""" to true,
+            """{"type":"resumed","cursor":"c9","complete":false,"command":{"request_id":"q1","state":"interrupted"}}""" to true,
+            """{"type":"resumed","cursor":"c9","complete":false,"command":{"request_id":"q1","state":"running"}}""" to false,
+            """{"type":"resumed","cursor":"c9","complete":true}""" to false,
+            """{"type":"resumed","cursor":"c9","complete":true,"command":{"request_id":"q1","state":"completed"}}""" to false,
+        )
+
+        for ((frame, finished) in cases) {
+            val resumed = streaming.after(frame)
+            assertEquals(finished, resumed.turns.last().isDone, frame)
+            assertEquals(if (finished) Conversation.State.Idle else Conversation.State.Responding, resumed.state, frame)
+            assertEquals("Let me", resumed.turns.last().text, frame)
+        }
+    }
+
+    @Test
     fun `a delta for a turn nobody saw begin still lands`() {
         val conversation = Conversation().after("""{"type":"response_delta","turn_id":"t9","text":"mid"}""")
 
@@ -131,6 +157,115 @@ class ConversationTest {
         )
 
         assertEquals(Conversation.State.Working(listOf("recall")), conversation.state)
+    }
+
+    @Test
+    fun `a reply with work still to come leaves the skills working`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"delegated","task_id":"k1","skill":"lookup_order","prompt":"","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"Let me look that up."}""",
+        )
+
+        assertEquals(Conversation.State.Working(listOf("lookup_order")), conversation.state)
+        assertEquals(false, conversation.turns.single().isDone)
+    }
+
+    @Test
+    fun `after the reply only the last task settling has the agent answer`() {
+        val replied = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"delegated","task_id":"k1","skill":"think","turn_id":"t1"}""",
+            """{"type":"delegated","task_id":"k2","skill":"recall","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment."}""",
+        )
+
+        val first = replied.after("""{"type":"task_settled","task_id":"k1","skill":"think","text":"done","error":""}""")
+        assertEquals(Conversation.State.Working(listOf("recall")), first.state)
+
+        val last = first.after("""{"type":"task_settled","task_id":"k2","skill":"recall","text":"done","error":""}""")
+        assertEquals(Conversation.State.Responding, last.state)
+    }
+
+    @Test
+    fun `two tasks of one skill are told apart by task`() {
+        val both = Conversation().after(
+            """{"type":"delegated","task_id":"k1","skill":"lookup_order"}""",
+            """{"type":"delegated","task_id":"k2","skill":"lookup_order"}""",
+        )
+        assertEquals(Conversation.State.Working(listOf("lookup_order", "lookup_order")), both.state)
+
+        // A request of the same skill refused before it was handed over has no task, and settles
+        // neither of them.
+        val one = both.after(
+            """{"type":"task_settled","task_id":"k1","skill":"lookup_order","text":"done","error":""}""",
+            """{"type":"task_cancelled","task_id":"","skill":"lookup_order","reason":"refused"}""",
+        )
+        assertEquals(Conversation.State.Working(listOf("lookup_order")), one.state)
+
+        assertEquals(Conversation.State.Responding, one.after("""{"type":"task_settled","task_id":"k2","skill":"lookup_order"}""").state)
+    }
+
+    @Test
+    fun `a cancelled task takes only itself away`() {
+        val working = Conversation().after(
+            """{"type":"delegated","task_id":"k1","skill":"think"}""",
+            """{"type":"delegated","task_id":"k2","skill":"recall"}""",
+        )
+
+        val unknown = working.after("""{"type":"task_cancelled","task_id":"k9","skill":"think","reason":"superseded"}""")
+        assertEquals(Conversation.State.Working(listOf("think", "recall")), unknown.state)
+
+        val cancelled = unknown.after("""{"type":"task_cancelled","task_id":"k2","skill":"recall","reason":"superseded"}""")
+        assertEquals(Conversation.State.Working(listOf("think")), cancelled.state)
+    }
+
+    @Test
+    fun `somebody talking while skills work leaves them working`() {
+        val working = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"delegated","task_id":"k1","skill":"lookup_order","turn_id":"t1"}""",
+            """{"type":"hearing"}""",
+        )
+        assertEquals(Conversation.State.Listening, working.state)
+
+        val heard = working.after(
+            """{"type":"interrupted","turn_id":"t1"}""",
+            """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"and the other one?"}""",
+        )
+        assertEquals(Conversation.State.Working(listOf("lookup_order")), heard.state)
+    }
+
+    @Test
+    fun `skills a restarted router lost are let go`() {
+        val resumed = Conversation().after(
+            """{"type":"delegated","task_id":"k1","skill":"lookup_order","turn_id":"t1"}""",
+            """{"type":"resumed","cursor":"c9","complete":false}""",
+        )
+        assertEquals(Conversation.State.Idle, resumed.state)
+
+        // Nothing will settle the task, so the next reply leaves the agent waiting, not working.
+        val replied = resumed.after(
+            """{"type":"responding","turn_id":"t2"}""",
+            """{"type":"responded","turn_id":"t2","text":"Anything else?"}""",
+        )
+        assertEquals(Conversation.State.Idle, replied.state)
+    }
+
+    @Test
+    fun `skills still working when the agent leaves are let go`() {
+        val left = Conversation().after(
+            """{"type":"delegated","task_id":"k1","skill":"lookup_order","turn_id":"t1"}""",
+            """{"type":"left","at":"2026-09-02T17:05:00Z"}""",
+        )
+        assertEquals(Conversation.State.Ended, left.state)
+
+        // The agent moving between a call and writing sends `left`, and the conversation goes on.
+        val replied = left.after(
+            """{"type":"responding","turn_id":"t2"}""",
+            """{"type":"responded","turn_id":"t2","text":"Anything else?"}""",
+        )
+        assertEquals(Conversation.State.Idle, replied.state)
     }
 
     @Test
@@ -253,14 +388,28 @@ class ConversationTest {
     }
 
     @Test
-    fun `the model failing while skills work ends the turn`() {
+    fun `the model failing while skills work ends the turn and leaves them working`() {
         val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
             """{"type":"delegated","task_id":"k1","skill":"lookup_order","turn_id":"t1"}""",
             """{"type":"error","context":"llm","error":"the model is overloaded"}""",
         )
 
-        assertEquals(Conversation.State.Idle, conversation.state)
+        assertEquals(Conversation.State.Working(listOf("lookup_order")), conversation.state)
+        assertEquals(true, conversation.turns.single().isDone)
         assertEquals("the model is overloaded", conversation.failure)
+        val settled = conversation.after("""{"type":"task_settled","task_id":"k1","skill":"lookup_order","text":"done","error":""}""")
+        assertEquals(Conversation.State.Responding, settled.state)
+    }
+
+    @Test
+    fun `the model failing with no skills working leaves the agent waiting`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"error","context":"llm","error":"the model is overloaded"}""",
+        )
+
+        assertEquals(Conversation.State.Idle, conversation.state)
     }
 
     @Test

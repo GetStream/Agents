@@ -96,8 +96,30 @@ that closes it in `onCleared`. Closing stops the session and keeps what it recor
 remembered; `detach()` lets go of it without stopping it, for a screen that only follows a
 conversation others are watching too; `delete()` (or `agents.sessions.delete(id)`) deletes it,
 turns and memories included. Always do one of the three: nothing ends a session for you, and
-one that is dropped keeps its socket open and stays a watcher on the router until the socket
-drops or the process ends.
+one that is dropped keeps its socket open, a text session's opened again when it drops, and
+stays a watcher on the router until the session ends or the process does.
+
+A text session's socket that drops, because the network went, the app was in the background or
+the router restarted, is opened again by itself and carries on after the last event it read.
+One that went quiet counts as dropped too: it asks for the router's healthchecks, and once one
+has come, three of their intervals (30 seconds) with nothing read is a lost connection.
+Give the client a context, `StreamAgents(url = ..., context = applicationContext)`, and it also
+watches the network: the socket is let go of when the network goes, no attempt is made until it
+is back, and the first after it is at once. One moving to another network, such as from Wi-Fi to
+cellular, is let go of and opened again at once on the new one. It needs `ACCESS_NETWORK_STATE`, which the library's
+manifest brings. It watches the app too: once the app is in the background the socket is kept
+for 10 seconds, so a reply in flight can finish, then let go of, and opened again as soon as the
+app is back. That goes for a session started while the app is already in the background, such
+as from a push or a worker, too. A session moved onto a call keeps its socket in the background.
+Meanwhile `isConnected` is false, `failure` stays null, `events()` collects on, approvals wait
+and tools keep running. A tool's result is kept until the router says the call settled, and sent
+again on the socket that comes back, so one written into a connection that was dropping is not
+lost. Opening the socket again is tried at once, then at waits growing to 25 seconds, each a
+random point in its second half so phones dropped together don't all ask at once, with no time
+limit. A question the router stopped answering on its way down is asked once more, which a
+conversation kept in Stream Chat shows as the person's message a second time. It stops when
+the session ends, when it is closed or detached, or for good when the router refuses it back,
+which `failure` says. A call's socket is not opened again; attach to the session again.
 
 The channel from `chat(context)` is what Stream Chat's AI components show: the reply
 streaming in, its reasoning and tool calls, and the approvals waiting on the person. On a call,

@@ -122,6 +122,17 @@ this phone's tools. `agents.chat(...)` opens one the same way, held in writing, 
 `agents.voice(...)` opens a `VoiceSession`, as `VoiceSession.start` does; both take the same
 `SessionOptions`.
 
+A text session's socket that drops is opened again by itself and carries on after the last event
+it read: `isConnected` is false meanwhile, and `events()` reads on. That covers the router
+restarting, a connection that went quiet (the router's healthchecks stopped coming), and the network
+going, where it waits for the network to come back. In the background the socket is kept for as
+long as iOS gives the app to finish what it was doing, then let go, and opened again when the app
+comes back; a session moved onto a call keeps it. A question the router stopped
+answering on its way down is asked once more, which a conversation kept in Stream Chat shows as
+the person's message a second time. It stops when the session ends, or for good when the router
+refuses it back, which `failure` says. A call's socket is not reopened; attach to the session
+again.
+
 An incognito session has no channel, so `chat()` throws. Show it from its socket instead:
 `session.turnMessages` is the conversation in the same shape, one reply per question with its
 steps as attachment payloads and the whole of each round of thinking. A call waiting in
@@ -243,7 +254,7 @@ try await sessions.update(page.items[0].id, title: "Old pricing")
 try await session.pin()                                     // session.session.pinnedAt says when
 try await sessions.unpin(page.items[0].id)                  // by id, for one read back from a query
 
-try await agents.close(sessionID: page.items[0].id)         // stops it, keeps the transcript
+try await sessions.close(page.items[0].id)                  // stops it, keeps the transcript
 try await sessions.delete(page.items[0].id)                 // and this deletes it
 ```
 
@@ -276,12 +287,12 @@ let found = try await router.search("perioperative antibiotic guidance")
 the `id` of a `Response`, not the `turnID` a socket event carries:
 
 ```swift
-let turns = try await agents.responses(sessionID: session.id).items
-try await agents.rewind(sessionID: session.id, to: turns[0].id)
+let turns = try await agents.sessions.responses(session.id).list().items
+try await agents.sessions.responses(session.id).rewind(to: turns[0].id)
 let branch = try await session.fork(ForkOptions(responseID: turns[0].id))
 ```
 
-Follow the fork with `attach(sessionID:)`. It keeps the parent's overwrites, or runs on the
+Follow the fork with `sessions.attach(_:)`. It keeps the parent's overwrites, or runs on the
 config it names: models are the backend's to choose, and the router refuses a device that names them.
 
 A session, typed or spoken, is kept in Stream Chat unless it is `incognito`, and a conversation
@@ -350,7 +361,7 @@ caller a device. It is sent even against a local router with no proxy in front, 
 router would otherwise assume a caller is a backend.
 
 **Somebody else's conversation.** A session belongs to whoever opened it, so `sessions.query()`
-only ever lists this caller's own and `attach(sessionID:)` does not find one opened elsewhere. On a
+only ever lists this caller's own and `sessions.attach(_:)` does not find one opened elsewhere. On a
 deployment verifying tokens, that boundary is the `user_id` the token names; a caller with no
 token is anonymous, and an anonymous claim to a signed-in user's name reaches nothing.
 
