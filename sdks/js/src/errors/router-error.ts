@@ -27,6 +27,8 @@ export class RouterError extends StreamAgentsError {
    * "something went wrong", and this is how the rest of it is found.
    */
   readonly requestId: string | undefined;
+  /** Whether making the call again repeats nothing it did. */
+  private readonly idempotent: boolean;
 
   constructor(
     status: number,
@@ -37,6 +39,11 @@ export class RouterError extends StreamAgentsError {
       readonly code?: string | undefined;
       readonly docUrl?: string | undefined;
       readonly requestId?: string | undefined;
+      /**
+       * Whether making the call again repeats nothing it did, as the request that failed said.
+       * Left out, it is read from the method: a GET, a PUT or a DELETE is, a POST is not.
+       */
+      readonly idempotent?: boolean | undefined;
       /** What failed underneath, such as the network error a request that never arrived hit. */
       readonly cause?: unknown;
     } = {},
@@ -49,11 +56,18 @@ export class RouterError extends StreamAgentsError {
     this.code = detail.code;
     this.docUrl = detail.docUrl;
     this.requestId = detail.requestId;
+    this.idempotent = detail.idempotent ?? /^(GET|HEAD|PUT|DELETE) /.test(operation);
   }
 
-  /** A request that got no answer, timed out, was told to slow down, or met a router failure. */
+  /**
+   * A request told to slow down, which the router refused before doing anything, or one that
+   * got no answer, timed out or met a router failure, when making it again repeats nothing.
+   */
   override get retryable(): boolean {
-    return this.status === 0 || this.status === 408 || this.status === 429 || this.status >= 500;
+    if (this.status === 429) {
+      return true;
+    }
+    return this.idempotent && (this.status === 0 || this.status === 408 || this.status >= 500);
   }
 }
 
@@ -70,6 +84,7 @@ export async function errorOf(
   response: Response,
   operation: string,
   answeredBy = "the router",
+  idempotent?: boolean,
 ): Promise<RouterError> {
   const requestId = response.headers.get("X-Request-Id") || undefined;
   const text = await response.text().catch(() => "");
@@ -80,7 +95,7 @@ export async function errorOf(
       response.status,
       operation,
       clipped(text.trim()) || `${answeredBy} answered ${response.status}`,
-      { requestId },
+      { requestId, idempotent },
     );
   }
   return new RouterError(response.status, operation, message, {
@@ -88,6 +103,7 @@ export async function errorOf(
     code: stringOf(error["code"]),
     docUrl: stringOf(error["doc_url"]),
     requestId,
+    idempotent,
   });
 }
 
