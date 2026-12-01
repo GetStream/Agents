@@ -35,3 +35,9 @@ In progress.
 - before: `Get` read `app_organizations` only, so an app registered under an organization but never named by a request read as in no organization. Its callers, phone legs (`phone/legs.go:74`) and the leg sweeper (`routing/sweeper.go:226`), recorded such an app's calls with no organization
 - after: `Get` reads `apps`, so those calls carry the registered organization. `OrganizationOf`, `Holds` and `Members` already counted registered apps, so this aligns `Get` with them. Tests whose intent was "a forged header does not move the app" now assert exactly that. The four raw readers still on `app_organizations` move in the contract PR
 - verdict: pass (behaviour change stated in the PR)
+
+### 2026-12-01 23:30 UTC | step | local | expand migration pushed | tommaso
+- command: `go test -tags integration -p 1 -count=1 -timeout 90m ./...` on `auth-refactor-t1-schema-expand` vs `origin/main`
+- before: `migration-expand-org-tier-and-app-owner` in_progress
+- after: pushed as `auth-refactor-t1-schema-expand` (PR not opened). Every failure on the branch also fails on clean `main`: provider keys, Stream "Not Found" in phone/chatlog/conversation, ChatEpisodes, and suite databases from before the migration split (fixed separately on `fix-integration-tests-parallel`, which also lets `go test ./...` run packages in parallel)
+- verdict: pass

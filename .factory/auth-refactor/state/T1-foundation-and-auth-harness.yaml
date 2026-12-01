@@ -11,7 +11,7 @@ depends_on: []
 needs_answers: []
 regions: [staging]
 steps:
-  migration-expand-org-tier-and-app-owner: in_progress
+  migration-expand-org-tier-and-app-owner: done  # pushed: auth-refactor-t1-schema-expand (no PR yet)
   migration-contract-drop-old-tables: todo
   api-keys-es256-columns: todo
   router-keys-es256: todo
