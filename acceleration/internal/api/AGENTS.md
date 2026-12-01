@@ -16,7 +16,7 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 - `humabind/`: turns a controller into a Huma operation and runs global validators.
 - `schema/`: wire types used by more than one resource.
 - `reqctx/`: who a request is from, read from its context.
-- `apierr/`: the `APIError` type, its constructors and codes, and the shared `ErrX` values.
+- `apierr/`: the `APIError` type, its constructors, and shared codes and `ErrX` values.
 
 ## Controllers
 
