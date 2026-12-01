@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
@@ -189,8 +190,6 @@ func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (AP
 var (
 	errCallWithoutVoice = apierr.ErrCallWithoutVoice
 	errCallWithPhone    = apierr.ErrCallWithPhone
-	errCallInAnotherApp = apierr.ErrCallInAnotherApp
-	errCallInSharedApp  = apierr.ErrCallInSharedApp
 )
 
 // refuseCall is the failure a new session naming a call is refused with, or nil. The session
@@ -213,20 +212,8 @@ func (s *Server) refuseCall(ctx context.Context, customerID string, request Crea
 	return s.refuseCallOutside(ctx, customerID, *request.Call, acting)
 }
 
-// refuseCallOutside refuses a call that callApp places in another Stream app than acting,
-// or any call when acting is not the customer's own app.
 func (s *Server) refuseCallOutside(ctx context.Context, customerID string, call SessionCall, acting int64) error {
-	app, err := s.callApp(ctx, customerID, call.Type, call.Id)
-	if err != nil {
-		return err
-	}
-	if app != acting {
-		return errCallInAnotherApp
-	}
-	if !s.ownApp(customerID, acting) {
-		return errCallInSharedApp
-	}
-	return nil
+	return callapp.RefuseOutside(ctx, s.sessions, s.store, s.stream, customerID, call.Type, call.Id, acting)
 }
 
 // ownApp reports whether app is the customer's own Stream app (streamapp.Own).
