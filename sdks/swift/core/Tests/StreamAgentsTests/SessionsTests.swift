@@ -234,6 +234,34 @@ import os
         #expect(request.query.contains("limit=200"))
     }
 
+    /// A turn the router names none for, as in an incognito session, has an empty id. The router
+    /// reads an empty `response_id` as none, so asking with it would hand back every turn of the
+    /// session as that one's: it is refused instead, and the whole session's items still read.
+    @Test func aTurnWithNoIdHasNoItemsOfItsOwnToRead() async throws {
+        let server = try SessionServer(
+            answer: .init(
+                status: 200, headers: ["Content-Type": "application/json"],
+                body: #"""
+                    {"items":[
+                      {"response_id":"r1","ordinal":0,"kind":"answer","text":"Hello","at":"2026-10-27T08:00:00Z"},
+                      {"response_id":"r2","ordinal":0,"kind":"answer","text":"Goodbye","at":"2026-10-27T08:01:00Z"}
+                    ],"has_more":false}
+                    """#))
+        defer { server.listener.cancel() }
+        let responses = StreamAgents(url: try await server.url(), customerID: "acme").sessions.responses("s1")
+
+        await #expect(throws: AgentsError.self) { try await responses.items(responseID: "") }
+        do {
+            _ = try await responses.items(responseID: "")
+        } catch AgentsError.configuration(let why) {
+            #expect(why.hasPrefix("the turn has no id"))
+        }
+        var unwound = responses.unwind(responseID: "").makeAsyncIterator()
+        await #expect(throws: AgentsError.self) { _ = try await unwound.next() }
+
+        #expect(try await responses.items().items.map(\.text) == ["Hello", "Goodbye"])
+    }
+
     private static let lookup = AgentTool(name: "local_lookup", description: "Read local state") { _ in
         "local result"
     }
