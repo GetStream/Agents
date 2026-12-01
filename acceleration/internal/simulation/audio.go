@@ -66,12 +66,7 @@ type spoken struct {
 }
 
 // converse opens a conversation out loud against the agent under test.
-func (r *Runner) converse(
-	ctx context.Context,
-	spec session.Spec,
-	simulation store.Simulation,
-	kase store.SimulationCase,
-) (transport, error) {
+func (r *Runner) converse(ctx context.Context, spec session.Spec, simulation store.Simulation) (transport, error) {
 	if r.tts == nil || r.stt == nil {
 		return nil, &told{"simulation: this deployment cannot give the caller a voice or ears"}
 	}

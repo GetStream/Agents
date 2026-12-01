@@ -511,6 +511,7 @@ type replyState int
 
 const (
 	// replyStreaming is a reply receiving text or UI deltas while the model is still running.
+	//lint:ignore U1000 the zero value a new reply starts in, named for the states after it.
 	replyStreaming replyState = iota
 	// replyWaitingSpeech is a reply whose model text is finished, waiting for TTS to finish.
 	replyWaitingSpeech

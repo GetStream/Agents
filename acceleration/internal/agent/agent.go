@@ -2622,11 +2622,6 @@ func turnStamp() string {
 	return llm.Stamp()
 }
 
-// respond asks the harness to reply to a turn.
-func (a *Agent) respond(participant stt.Participant, text string, listened heard, images []llm.ImagePart) error {
-	return a.respondTurn(replyPrefix+turnStamp(), participant, text, listened, "", images, options.LLM{}, routing.Caller{}, false, "")
-}
-
 // respondCandidate answers a settled turn. The note is what the conversation decided the
 // model should know beyond the words, and is empty on a turn that is simply answered.
 // speculated is respondTurn's.

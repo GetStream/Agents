@@ -294,7 +294,7 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 
 // chatHookAttribution owns the work a message starts outside a session a key opened: no key
 // started it, and its sender is a user of the app Stream signed the delivery for.
-func chatHookAttribution(customerID string, event messageEvent) routing.Attribution {
+func chatHookAttribution(event messageEvent) routing.Attribution {
 	attribution := routing.Attribution{APIKey: routing.OriginHookChat, UserID: event.Message.User.ID}
 	if routing.RecordedUser(attribution.UserID) != "" {
 		attribution.CallerKind = routing.CallerUser
@@ -591,7 +591,7 @@ func (s *Server) unopenedSpec(ctx context.Context, customerID, configID string, 
 		}
 	}
 	spec.AgentID = event.ChannelID
-	spec.Attribution = chatHookAttribution(customerID, event)
+	spec.Attribution = chatHookAttribution(event)
 	return spec, nil
 }
 

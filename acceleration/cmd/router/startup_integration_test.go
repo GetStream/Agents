@@ -15,7 +15,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -965,13 +964,6 @@ func joined(before, now []string) string {
 		}
 	}
 	return ""
-}
-
-// goroutines is every goroutine's stack, as the pprof endpoint prints it.
-func goroutines() string {
-	var out strings.Builder
-	_ = pprof.Lookup("goroutine").WriteTo(&out, 1)
-	return out.String()
 }
 
 // listenLog drops the router's logs and tells when it logs that it is listening.

@@ -175,7 +175,7 @@ func (a *Agent) SetSettings(ctx context.Context, next Settings) error {
 		failures = a.swapCascade(current, next, prep)
 	}
 	if !restart {
-		a.swapDelegation(current, next, prep)
+		a.swapDelegation(next, prep)
 	}
 	for _, failure := range failures {
 		a.logger.Warn("closing a replaced session failed", "error", failure)
@@ -487,7 +487,7 @@ func (a *Agent) swapCascade(current, next Settings, prep *prepared) []error {
 
 // swapDelegation moves delegated work onto the prepared subagent and new overwrites.
 // Tasks already running finish on the model they started on.
-func (a *Agent) swapDelegation(current, next Settings, prep *prepared) {
+func (a *Agent) swapDelegation(next Settings, prep *prepared) {
 	a.mu.Lock()
 	conversation := a.harness
 	a.mu.Unlock()
