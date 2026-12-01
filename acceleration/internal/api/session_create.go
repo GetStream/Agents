@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -12,81 +11,23 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/danielgtaylor/huma/v2"
 )
 
-// createSessionFailure turns an error from creating a session into the answer createSession gives.
-func (s *Server) createSessionFailure(ctx context.Context, customerID string, err error) error {
-	if errors.Is(err, session.ErrSessionExists) {
-		return conflict(err.Error())
-	}
-	if errors.Is(err, session.ErrNoAgentCallType) {
-		return errNoAgentCallType
-	}
-	if unanswered, ok := errors.AsType[*session.CallUnansweredError](err); ok {
-		return callUnanswered(unanswered.Outcome)
-	}
-	if errors.Is(err, streamapp.ErrDeploymentAppUnknown) {
-		return err
-	}
-	s.logNotConfigured(ctx, customerID, err)
-	// Everything that can go wrong here is the caller's spec, a provider that would not
-	// start, or a refusal about money, and each is worth reading rather than a 500 with
-	// the detail in a log the caller cannot see.
-	return refusedRequest(refusalFor(ctx, err))
-}
+// These steps of creating a session are in package controller, so that a controller can call them. The two methods
+// below call them with the server's own store and logger, so the callers in this package do not pass those.
 
-// logNotConfigured logs why a session was refused for a setting of this deployment, under the
-// request id the caller is told to send: the session's error, which names the setting, and
-// Stream's own answer for a Stream app that is missing or refuses its keys. The caller is
-// answered in fixed words (refusedRequest).
 func (s *Server) logNotConfigured(ctx context.Context, customerID string, err error) {
-	if found, ok := errors.AsType[*session.UnkeptError](err); ok {
-		s.logger.WarnContext(ctx, "a session that is not incognito has no Stream app to be kept in",
-			"app_id", customerID, "request_id", RequestIDFrom(ctx), "error", err, "cause", found.Cause)
-		return
-	}
-	if errors.Is(err, session.ErrNotConfigured) {
-		s.logger.WarnContext(ctx, "a session lacks a setting of this deployment",
-			"app_id", customerID, "request_id", RequestIDFrom(ctx), "error", err)
-	}
+	controller.LogNotConfigured(ctx, s.logger, customerID, err)
 }
 
-// rememberTimezone stores the zone a session was opened in as its user's zone, so what a
-// task scheduled later runs at is the hour this user means. The latest explicit zone wins,
-// a session that names none says nothing, and an incognito session speaks for nobody. Nor
-// does an anonymous caller: the user id it goes by is a claim nobody checked (recordUser).
 func (s *Server) rememberTimezone(ctx context.Context, customerID string, spec session.Spec) {
-	if s.store == nil || spec.Timezone == "" || spec.Incognito || KindFrom(ctx) == auth.KindAnonymous {
-		return
-	}
-	caller := CallerFrom(ctx)
-	if caller.UserID == "" {
-		return
-	}
-	kind := store.UserKindAuthenticated
-	if KindFrom(ctx) == auth.KindGuest {
-		kind = store.UserKindGuest
-	}
-	if err := s.store.Users.SetTimezone(ctx, customerID, caller.UserID, kind, spec.Timezone); err != nil {
-		s.logger.Error("could not store the user's timezone", "user", caller.UserID, "error", err)
-	}
-}
-
-// callUnanswered refuses a phone session whose placed call already ended, nobody having
-// answered; ended is how.
-func callUnanswered(ended outcome.Outcome) APIError {
-	return APIError{Type: ErrorTypeConflict, Code: codeCallUnanswered,
-		Message: "the call ended without an answer: " + string(ended)}
+	controller.RememberTimezone(ctx, s.store, s.logger, customerID, spec)
 }
 
 // errDeviceMemoryUser refuses an end user's device naming whose memories the session reads.

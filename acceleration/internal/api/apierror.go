@@ -86,7 +86,6 @@ const (
 	codeTaskChanged              = "task_changed"
 	codeRoleTaken                = "role_taken"
 	codeChannelConnectionTaken   = "channel_connection_taken"
-	codeCallUnanswered           = apierr.CodeCallUnanswered
 	codeNoOAuthClient            = "no_oauth_client"
 	codeInvalidConfig            = "invalid_config"
 	codeConcurrencyLimited       = "concurrency_limited"
