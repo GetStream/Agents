@@ -1,0 +1,29 @@
+# State for one stage. Source of truth for its progress (see RULES.md).
+# status: todo | in_progress | blocked | done
+# step values: todo | in_progress | pr-open <url> | merged <url> | done | blocked <why>
+# On close add: summary: <one line>, history_full_log: <sha>
+task: T4-controllers-and-core-sdks
+status: todo
+owner: ""
+ticket: ""
+repo: [GetStream/Vision-Agents, GetStream/chat]
+depends_on: [T3-management-api]
+needs_answers: []
+regions: [staging]
+steps:
+  questions-q7-answered: done
+  port-sessions-conversations: todo
+  port-agents-configs: todo
+  port-connectors-channels: todo
+  port-telephony-campaigns: todo
+  port-models-utilities: todo
+  port-account-governance: todo
+  webhooks-on-chi: todo
+  consent-only-on-own-listener: todo
+  delete-server-handler-and-customer-naming: todo
+  openapi-regen-and-k4-sweep: todo
+  regen-go-python-js-tui-examples: todo
+  local-e2e: todo
+  staging-deploy: todo
+  staging-sdk-run: todo
+prs: []

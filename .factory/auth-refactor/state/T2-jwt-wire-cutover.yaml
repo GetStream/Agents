@@ -1,0 +1,31 @@
+# State for one stage. Source of truth for its progress (see RULES.md).
+# status: todo | in_progress | blocked | done
+# step values: todo | in_progress | pr-open <url> | merged <url> | done | blocked <why>
+# On close add: summary: <one line>, history_full_log: <sha>
+task: T2-jwt-wire-cutover
+status: todo
+owner: ""
+ticket: ""
+repo: [GetStream/Vision-Agents, GetStream/chat, GetStream/localdevelopment]
+depends_on: [T1-foundation-and-auth-harness]
+needs_answers: []
+regions: [staging]
+steps:
+  questions-q1-q5-answered: done
+  questions-q9-q12-answered: done
+  gateway-guest-fail-closed-501: todo
+  router-guest-signing-keys-and-mintguest: todo
+  router-auth-backends: todo
+  router-guests-tokenless-mint-refresh: todo
+  router-legacy-removal-and-api-keys-drop: todo
+  gateway-jwt-signing-and-kinds: todo
+  sdk-transport-go-python-js: todo
+  sdk-transport-swift-kotlin-dart: todo
+  sdk-transport-dotnet-ruby-rust-php: todo
+  localdev-signing-keys-and-auth-mode: todo
+  local-e2e-three-modes: todo
+  staging-secrets-human: todo
+  staging-snapshot-migrate-deploy: todo
+  staging-sdk-run-all-10: todo
+# Known gap (README): guests through the gateway are not built here (Q9-Q11).
+prs: []

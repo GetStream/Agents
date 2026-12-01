@@ -1,0 +1,25 @@
+# State for one stage. Source of truth for its progress (see RULES.md).
+# status: todo | in_progress | blocked | done
+# step values: todo | in_progress | pr-open <url> | merged <url> | done | blocked <why>
+# On close add: summary: <one line>, history_full_log: <sha>
+task: T3-management-api
+status: todo
+owner: ""
+ticket: ""
+repo: [GetStream/Vision-Agents, GetStream/chat, GetStream/stream, GetStream/volt-dashboard, GetStream/localdevelopment]
+depends_on: [T2-jwt-wire-cutover]
+needs_answers: []
+regions: [staging]
+steps:
+  router-manage-controllers-and-scopes: todo
+  router-ops-removal: todo
+  gateway-manage-jwts: todo
+  ampere-agents-router-client: todo
+  ampere-kyc-on-commit: todo
+  volt-agents-api-and-pages: todo
+  localdev-manage-keys-and-scenarios: todo
+  local-e2e: todo
+  staging-secrets-human: todo
+  staging-deploy-router-gateway-ampere-volt: todo
+  staging-sdk-and-dashboard-run: todo
+prs: []

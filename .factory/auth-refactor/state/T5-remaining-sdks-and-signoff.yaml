@@ -1,0 +1,22 @@
+# State for one stage. Source of truth for its progress (see RULES.md).
+# status: todo | in_progress | blocked | done
+# step values: todo | in_progress | pr-open <url> | merged <url> | done | blocked <why>
+# On close add: summary: <one line>, history_full_log: <sha>
+task: T5-remaining-sdks-and-signoff
+status: todo
+owner: ""
+ticket: ""
+repo: [GetStream/Vision-Agents, GetStream/chat, GetStream/stream, GetStream/volt-dashboard, GetStream/localdevelopment]
+depends_on: [T4-controllers-and-core-sdks]
+needs_answers: []
+regions: [staging]
+steps:
+  regen-swift-kotlin-dart: todo
+  regen-dotnet-ruby-rust-php: todo
+  drop-env-aliases: todo
+  legacy-grep-clean: todo
+  docs-and-skills: todo
+  local-e2e: todo
+  staging-deploy: todo
+  staging-full-matrix-all-10: todo
+prs: []
