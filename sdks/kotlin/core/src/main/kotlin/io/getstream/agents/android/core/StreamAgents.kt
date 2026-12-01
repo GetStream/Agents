@@ -27,8 +27,10 @@ public class StreamAgents(
     /**
      * Any context of the app, whose application context is kept. With one, a text session's
      * socket is let go of when the network goes, and opened again only once it is back, at once.
-     * Without one it is found dropped by the router's healthchecks, and opened again on the waits
-     * alone.
+     * It is kept for 10 seconds once the app is in the background, so a reply in flight can
+     * finish, then let go of, and opened again when the app is back; a session moved onto a call
+     * keeps it. Without one it is found dropped by the router's healthchecks, and opened again on
+     * the waits alone.
      */
     context: Context? = null,
 ) : AutoCloseable {

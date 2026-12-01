@@ -64,7 +64,7 @@ object Assistant {
     /** The app, which [AssistantApplication] sets before anything here is used. */
     lateinit var application: Context
 
-    /** The client, which watches the phone's network with [application]. */
+    /** The client, which watches the phone's network and the app's state with [application]. */
     val agents: StreamAgents by lazy {
         StreamAgents(url = routerUrl, customerId = CUSTOMER_ID, apiKey = streamApiKey, context = application).apply {
             setUser(user) { streamToken() }

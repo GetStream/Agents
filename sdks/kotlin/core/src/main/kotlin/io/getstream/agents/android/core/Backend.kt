@@ -122,7 +122,7 @@ public class Backend(
 
     /**
      * The application's context, from [StreamAgents]: what a text session watches the device's
-     * network with. Null when none was given, and then nothing is watched.
+     * network and the app's state with. Null when none was given, and then nothing is watched.
      */
     @Volatile internal var appContext: Context? = null
 

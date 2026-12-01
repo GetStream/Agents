@@ -62,12 +62,21 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   detached. No time limit. The waits are the SDK's own: at once, then 1 s doubling to 25 s, from
   zero on every reconnect, each wait cut to a random point in its second half (jitter). With a `Context` (`StreamAgents(..., context)`, kept
   as `Backend.appContext`), `start()` makes a `DeviceWatch` before the socket opens, which
-  registers `ConnectivityManager.registerDefaultNetworkCallback` and hands what it says to
+  registers `ConnectivityManager.registerDefaultNetworkCallback`, observes
+  `ProcessLifecycleOwner` (added and removed on the main thread), and hands what they say to
   `Recovery`, a pure class with the decisions (`RecoveryTest` checks them on the JVM). The
   network going lets a socket carrying the conversation go (`SessionSocket.drop`, for the opening
   recorded as `opening`); no attempt is made while it is gone (`untilMayTry`), and it coming back
   wakes the wait, so the first attempt after is at once. Only a change counts: a first reading of
-  no network is not believed. The watch stops on `close()`, `detach()`, the socket stopping, and
+  no network is not believed. The app going to the background (`ON_STOP`) keeps the socket for
+  `BACKGROUND_GRACE`, 10 s: Stream Chat lets its socket go at `ON_STOP` itself (which
+  `ProcessLifecycleOwner` sends 700 ms after the last activity stops), and a reply in flight or a
+  tool running is given a little longer, short of the cached-app freezer. Then it is let go, no
+  attempt is made until `ON_START`, which wakes the wait. A socket that opens in the background
+  with the grace over is let go at once (`letGoIfAway`). A session moved onto a call
+  (`session.callId` not empty) keeps its socket and may reopen it in the background; the network
+  going still lets it go. Only a change counts here too: a process already in the background when
+  the watch starts is not taken as away. The watch stops on `close()`, `detach()`, the socket stopping, and
   a `start()` that failed; one stopped before it started never registers. Without a `Context`
   only the healthchecks notice a drop, and only the waits pace the attempts. Nothing is resent; meanwhile `isConnected` is false, `events()` collectors
   collect on, approvals wait and tools run, and a result that could not be sent (`deliver`) waits

@@ -103,6 +103,8 @@ dependencies {
     api(libs.okhttp)
     api(libs.stream.chat.client)
     api(libs.stream.video.core)
+    // ProcessLifecycleOwner, which Stream Chat and Video bring only at runtime.
+    implementation(libs.lifecycle.process)
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.okhttp)
     implementation(libs.ktor.client.websockets)

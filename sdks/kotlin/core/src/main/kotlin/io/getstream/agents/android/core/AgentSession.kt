@@ -163,9 +163,9 @@ public class AgentSession internal constructor(
     private var reopened = 0
 
     /**
-     * The device's network, watched while a text session is followed when the client was given a
-     * `Context`: what lets its socket go, and holds an attempt to open it again until one could
-     * get through. Held with [lifecycle].
+     * The device's network and the app's state, watched while a text session is followed when the
+     * client was given a `Context`: what lets its socket go, and holds an attempt to open it again
+     * until one could get through. Held with [lifecycle].
      */
     private var watch: DeviceWatch? = null
 
@@ -329,6 +329,7 @@ public class AgentSession internal constructor(
             connected.value = true
             opening = socket.openings
         }
+        letGoIfAway()
         following = scope.launch { follow(events, resumable) }
     }
 
@@ -737,7 +738,8 @@ public class AgentSession internal constructor(
      * and a rate limit, a 5xx or no answer at all are tried again. The first attempt is at once
      * and the waits between the rest grow, from [FIRST_RETRY] to [LAST_RETRY], each cut to a
      * random point in its second half. With the device watched, no attempt is made while the
-     * network is gone, and it coming back cuts the wait short.
+     * network is gone or the app is in the background, unless a call keeps it running, and
+     * either coming back cuts the wait short.
      *
      * Meanwhile nothing is let go: collectors of [events] keep collecting, calls waiting for the
      * person keep waiting, and tools running keep running, what they return sent once it is back.
@@ -756,8 +758,9 @@ public class AgentSession internal constructor(
             // don't all ask again at the same moment.
             val pause = wait * Random.nextDouble(0.5, 1.0)
             if (recovery == null) delay(pause) else recovery.pause(pause)
-            // None while the network is gone: the first after it is back is at once.
-            recovery?.untilMayTry()
+            // None while the network is gone or the app is in the background, unless a call keeps
+            // it running: the first after either is back is at once.
+            recovery?.untilMayTry { onCall }
             wait = (wait * 2).coerceIn(FIRST_RETRY, LAST_RETRY)
             val events = try {
                 socket.open(resuming())
@@ -783,13 +786,27 @@ public class AgentSession internal constructor(
                 reopened++
                 unsent.toList().also { unsent.clear() }
             }
+            letGoIfAway()
             kept.forEach { deliver(it) }
             return events
         }
     }
 
+    /** Whether the session has moved onto a call, which keeps the app running in the background. */
+    private val onCall: Boolean get() = session.callId.isNotEmpty()
+
     /**
-     * Watches the device's network for this session, when the client was given a `Context`. Made
+     * Lets go of a socket that just opened when the app went to the background while it was
+     * opening and its grace period there is over: nothing would read it. It is opened again once
+     * the app is back.
+     */
+    private fun letGoIfAway() {
+        val recovery = synchronized(lifecycle) { watch?.recovery } ?: return
+        if (recovery.letsGoOnOpening(onCall)) lost("the app is in the background")
+    }
+
+    /**
+     * Watches the device's network and the app's state for this session, when the client was given a `Context`. Made
      * holding [lifecycle] and started after, so a session let go of meanwhile stops it first, and
      * a watch stopped before it started never starts.
      */
@@ -797,7 +814,7 @@ public class AgentSession internal constructor(
         val context = backend.appContext ?: return
         val started = synchronized(lifecycle) {
             if (watch != null || phase != Phase.Connecting) return
-            DeviceWatch(context, Recovery()) { reason -> lost(reason) }.also { watch = it }
+            DeviceWatch(context, Recovery(), onCall = { onCall }, lost = ::lost).also { watch = it }
         }
         started.start()
     }
@@ -808,8 +825,8 @@ public class AgentSession internal constructor(
     }
 
     /**
-     * Lets the socket go as lost, as the device's network says it can carry nothing more, so that
-     * it is opened again once one could get through. Only a socket carrying the conversation now:
+     * Lets the socket go as lost, as the device's network or the app's state says it can carry
+     * nothing more, so that it is opened again once one could get through. Only a socket carrying the conversation now:
      * one being opened, or opened again, is left to that.
      */
     private fun lost(reason: String) {

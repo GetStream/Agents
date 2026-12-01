@@ -106,7 +106,9 @@ has come, three of their intervals (30 seconds) with nothing read is a lost conn
 Give the client a context, `StreamAgents(url = ..., context = applicationContext)`, and it also
 watches the network: the socket is let go of when the network goes, no attempt is made until it
 is back, and the first after it is at once. It needs `ACCESS_NETWORK_STATE`, which the library's
-manifest brings.
+manifest brings. It watches the app too: once the app is in the background the socket is kept
+for 10 seconds, so a reply in flight can finish, then let go of, and opened again as soon as the
+app is back. A session moved onto a call keeps its socket in the background.
 Meanwhile `isConnected` is false, `failure` stays null, `events()` collects on, approvals wait
 and tools keep running. It is tried at once, then at waits growing to 25 seconds, each a random
 point in its second half so phones dropped together don't all ask at once, with no time
