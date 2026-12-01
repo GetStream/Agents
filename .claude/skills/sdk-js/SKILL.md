@@ -33,10 +33,17 @@ imported.** Do not add a `server-only` guard, a `typeof window` check, or a seco
 the browser. `Backend.serverSide` exists to let a caller ask before a call instead of reading
 a 403 afterwards; it is not an enforcement point, and the router is.
 
-## Zero runtime dependencies
+## One runtime dependency
 
-`dependencies` is empty and stays empty. `fetch`, `WebSocket`, `crypto.subtle`, `btoa`,
-`TextEncoder`, `URL` and `AbortController` are all in both runtimes. This is why:
+`dependencies` holds `@stream-io/state-store` and nothing else, and stays that way. It is the
+store `stream-chat` and Stream's AI components already keep their state in, so a page reads this
+package's state with the `useStateStore` it already has, and an app that has Stream Chat already
+has the package. It is never bundled and never re-exported: `StateStore` has protected members,
+which TypeScript tells apart by where the class was declared, so a second copy would not be the
+one the other packages take.
+
+For everything else, `fetch`, `WebSocket`, `crypto.subtle`, `btoa`, `TextEncoder`, `URL` and
+`AbortController` are all in both runtimes. This is why:
 
 - **JWTs are signed with Web Crypto**, not `jsonwebtoken` or `jose`. HS256 is about fifteen
   lines (`signToken` in `backend.ts`). A JWT library here would be a dependency in every
@@ -349,7 +356,8 @@ checked.
 
 Reject it if it:
 
-- adds a runtime dependency, or reaches for `node:` anything outside `folder.ts`;
+- adds a runtime dependency beside `@stream-io/state-store`, re-exports that one, or reaches
+  for `node:` anything outside `folder.ts`;
 - shows `client.get/post/put/patch/delete("/v1/...")` in an example, the README or the docs
   instead of a resource method, or re-declares a generated schema;
 - copies a schema default into a request, or sends a field the caller did not set;

@@ -11,8 +11,9 @@ function calling — because the functions are here.
 npm install @stream-io/stream-agents
 ```
 
-Node 22 or newer, or any browser. No runtime dependencies: `fetch`, `WebSocket` and Web
-Crypto are all taken from the runtime. `session.chat()` works with `stream-chat` 9 or 10
+Node 22 or newer, or any browser. One runtime dependency, `@stream-io/state-store`, the store
+Stream Chat keeps its state in: `fetch`, `WebSocket` and Web Crypto are all taken from the
+runtime. `session.chat()` works with `stream-chat` 9 or 10
 (10 needs Node 22.18 or newer), once `import "@stream-io/stream-agents/chat"` has run, which
 loads stream-chat; an app that hands its own `StreamChat` to `client.use({ chat })` needs no
 such import.

@@ -149,7 +149,7 @@ is never edited by hand.
 
 There is no hand-written spec any more: every operation, socket included, is declared in Go.
 
-The JavaScript SDK is its own npm package, checked with node 22 and no runtime dependencies:
+The JavaScript SDK is its own npm package, checked with node 22, with one runtime dependency (`@stream-io/state-store`):
 
 ```bash
 cd sdks/js
