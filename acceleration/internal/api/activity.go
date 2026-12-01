@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chat"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
@@ -189,12 +190,12 @@ func noteAnswered(w http.ResponseWriter, status int) {
 // noteRefusals is a Huma transformer noting the code of an APIError an operation returned,
 // which Huma writes without going through writeError.
 func noteRefusals(ctx huma.Context, _ string, body any) (any, error) {
-	failure, ok := body.(interface{ apiError() APIError })
+	failure, ok := apierr.Of(body)
 	if !ok {
 		return body, nil
 	}
 	if w, ok := ctx.BodyWriter().(http.ResponseWriter); ok {
-		noteRefusal(w, failure.apiError().Code)
+		noteRefusal(w, failure.Code)
 	}
 	return body, nil
 }

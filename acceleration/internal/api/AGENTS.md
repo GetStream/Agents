@@ -15,6 +15,8 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 - `endpoint/`: the transport-free `Controller`, `Spec` and `Access` types.
 - `humabind/`: turns a controller into a Huma operation and runs global validators.
 - `schema/`: wire types used by more than one resource.
+- `reqctx/`: who a request is from, read from its context.
+- `apierr/`: the `APIError` type and the error envelope.
 
 ## Controllers
 
@@ -76,13 +78,12 @@ A new resource's `Register` is called from `Server.newAPI` in `openapi.go`, afte
 
 ## Errors
 
-Return an `APIError` so the failure is the `{"error": ...}` envelope with its own status and
-code; any other error is a 500. `APIError` is exported; its constructors (`invalidRequest`,
-`notFound`, the `errX` values) are unexported in `apierror.go`. The barrier is the import
-direction: `internal/api` imports `sessions/controller` (`openapi.go`), not the reverse.
-Until they move to a leaf package, a controller gets its refusals from its dependencies, as
-`CreateSession` does through `Deps`. Never return `errors.New` for a client error, and never
-import `internal/api` to reach them.
+Return an `apierr.APIError` so the failure is the `{"error": ...}` envelope with its own status and
+code; any other error is a 500. Its constructors (`invalidRequest`, `notFound`, in `apierror.go`)
+and the `errX` values are unexported in `internal/api`. The barrier is the import direction:
+`internal/api` imports `sessions/controller` (`openapi.go`), not the reverse. Until they move to a
+leaf package, a controller gets its refusals from its dependencies, as `CreateSession` does through
+`Deps`. Never return `errors.New` for a client error, and never import `internal/api` to reach them.
 
 ## Dependencies and package direction
 

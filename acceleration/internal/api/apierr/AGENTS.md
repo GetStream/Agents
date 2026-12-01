@@ -1,0 +1,14 @@
+# internal/api/apierr
+
+This package holds `APIError`, the failure the API answers a request with, and the `{"error": ...}` envelope it is sent in. `Of` reads an `APIError` out of a value, also when the value is a type that embeds one.
+
+Every command below runs from `acceleration/`.
+
+## Rules
+
+- **Inside the repo, this package imports only `internal/api/schema`.** Check it with `go list -f '{{join .Imports "\n"}}' ./internal/api/apierr | grep Vision-Agents`, which must print that package and nothing else.
+- **Code that matches an `APIError` or a type embedding one calls `Of`.** An interface with the method `apiError()` compiles in another package, but it never matches there, because Go treats an unexported method as a different one in each package. Check it with `grep -rlE '\bapiError\(\)' --include='*.go' .`, which must print `./internal/api/apierr/apierr.go` and nothing else.
+
+## Tests
+
+`go test ./internal/api/apierr`. Testify suites, no mocks (`.claude/skills/go-testing/SKILL.md`).

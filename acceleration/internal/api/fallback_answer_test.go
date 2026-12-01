@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/anthropic"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openai"
@@ -111,15 +112,15 @@ func (s *FallbackAnswerSuite) searched(quickErr, spareErr error, allowed ...stri
 func (s *FallbackAnswerSuite) TestASearchWhoseFallbackThePolicyDoesNotAllowAnswersSomethingWentWrong() {
 	answer := s.searched(errors.New(`GET "https://vendor.example.com/search": 502 vendor-internal-body`), nil, "quick/fast")
 
-	_, refused := answer.(interface{ apiError() APIError })
+	_, refused := apierr.Of(answer)
 	s.False(refused, "a failure goes on as is, and the caller is told only that something went wrong")
 }
 
 func (s *FallbackAnswerSuite) TestASearchEveryModelRefusedAnswersTheirTexts() {
 	answer := s.searched(routing.Refused(errors.New("the query is too long")), routing.Refused(errors.New("the query is too long")))
 
-	refused, ok := answer.(interface{ apiError() APIError })
+	refused, ok := apierr.Of(answer)
 	s.Require().True(ok)
 	s.Equal("quick/fast: the query is too long\nspare/fast: the query is too long\nsearchrouter: no fallback provider available",
-		refused.apiError().Message)
+		refused.Message)
 }
