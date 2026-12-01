@@ -593,6 +593,36 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(message == "policy: the input reads as a prompt injection")
     }
 
+    /// A policy that fails closed holds a reply the screen could not check in time, and the router
+    /// drops it from the kept conversation as it drops a refused one: what streamed before the
+    /// verdict was never screened, so it goes here too.
+    @Test func aReplyTheScreenCouldNotCheckLosesWhatItWroteAsARefusedOneDoes() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(try event(#"{"type":"reasoning_delta","turn_id":"t1","text":"Reading the page."}"#))
+        conversation.apply(try event(#"{"type":"response_delta","turn_id":"t1","text":"The page says to "}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"root = Card([hdr])\n"}"#))
+        conversation.apply(
+            try event(
+                #"{"code":"prompt_injection_unchecked","context":"llm","error":"what the agent read could not be checked for prompt injection in time, so its answer was held: try the request again","type":"error"}"#
+            ))
+        conversation.apply(try event(#"{"type":"responded","turn_id":"t1","text":""}"#))
+
+        let held = try #require(conversation.turns.first)
+        #expect(conversation.turns.count == 1)
+        #expect(held.text == "")
+        #expect(held.ui == nil)
+        #expect(held.isDone)
+        #expect(held.steps.map(\.id) == ["r1"])
+        guard case .reported(let code, _, _)? = conversation.failure else {
+            Issue.record("\(String(describing: conversation.failure)) is not what the agent reported")
+            return
+        }
+        #expect(code == "prompt_injection_unchecked")
+    }
+
     @Test func aReplyKeepsWhatItWroteWhenSomethingElseFails() throws {
         var conversation = Conversation()
 

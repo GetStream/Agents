@@ -299,7 +299,9 @@ public struct Conversation: Sendable, Hashable {
             state = resting
 
         case .error:
-            if event.string("code") == "prompt_injection" {
+            // Refused by the screen, or held because the screen could not check it in time, as a
+            // policy that fails closed holds it: either way it is not the answer.
+            if ["prompt_injection", "prompt_injection_unchecked"].contains(event.string("code")) {
                 refuseReplyInFlight()
             }
             reported = Reported(code: event.string("code"), context: event.string("context"), message: event.errorText)
@@ -326,9 +328,9 @@ public struct Conversation: Sendable, Hashable {
         return last.id
     }
 
-    /// The prompt injection screen refused the reply being written. What it streamed before the
-    /// verdict is not the answer, so its text and UI go, as they do from the kept conversation;
-    /// its thinking and tool calls stay.
+    /// The prompt injection screen refused the reply being written, or could not check it under a
+    /// policy that fails closed. What it streamed before the verdict is not the answer, so its
+    /// text and UI go, as they do from the kept conversation; its thinking and tool calls stay.
     private mutating func refuseReplyInFlight() {
         guard let index = turns.lastIndex(where: { $0.speaker.isAgent }), !turns[index].isDone else { return }
         uiWritten[turns[index].id] = nil
