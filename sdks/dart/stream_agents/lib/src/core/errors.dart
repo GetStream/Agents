@@ -145,9 +145,18 @@ final _credentialInQuery = RegExp(
 
 /// The router answered with something this SDK cannot read.
 final class UnreadableException extends AgentsException {
-  const UnreadableException(this.what);
+  const UnreadableException(this.what) : sent = true;
+
+  /// An answer this SDK could not read, for a request that [sent] says did or did not go out.
+  @internal
+  const UnreadableException.internal(this.what, {required this.sent});
 
   final String what;
+
+  /// Whether the request had gone out. False only when the answer that could not be read was
+  /// for its token, so it never left.
+  @internal
+  final bool sent;
 
   @override
   String toString() => "UnreadableException: could not read the router's answer: $what";

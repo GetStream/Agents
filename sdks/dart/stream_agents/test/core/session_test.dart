@@ -333,6 +333,30 @@ void main() {
       expect(chat.turns, isEmpty);
     });
 
+    test('a question whose token the guest service answered unreadably is taken back', () async {
+      router.answer('POST /v1/agents/guests', const Answer(201, '{"id":'));
+      final guests = StreamAgents(url: router.url, apiKey: 'key');
+      addTearDown(guests.close);
+      final keyed = StreamAgents(
+        url: router.url,
+        apiKey: 'key',
+        token: () async => (await guests.guestUser()).token,
+      );
+      addTearDown(keyed.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: keyed.backend,
+        sessions: keyed.sessions,
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<UnreadableException>()),
+      );
+
+      expect(chat.turns, isEmpty);
+    });
+
     test('a question whose token request lost its connection is taken back', () async {
       router.answer('POST /v1/agents/guests', const Answer.hangUp());
       final guests = StreamAgents(url: router.url, apiKey: 'key');

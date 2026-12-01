@@ -442,7 +442,7 @@ bool _startedNothing(Object error) => switch (error) {
   // One for another operation came from the app's token provider: this one never left.
   RouterException(:final status, :final operation) =>
     operation != 'createResponse' || status >= 400 && status < 500,
-  TransportException(:final sent) => !sent,
+  TransportException(:final sent) || UnreadableException(:final sent) => !sent,
   AgentsException() => false,
   // The app's token provider, or an argument refused before anything was sent.
   _ => true,

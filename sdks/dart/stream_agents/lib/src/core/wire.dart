@@ -105,6 +105,8 @@ final class HttpWire implements Wire {
     } on TransportException catch (error, stack) {
       // The token's own request failed, so this one never left.
       Error.throwWithStackTrace(TransportException.internal(error.cause, sent: false), stack);
+    } on UnreadableException catch (error, stack) {
+      Error.throwWithStackTrace(UnreadableException.internal(error.what, sent: false), stack);
     }
     if (body != null) {
       request.headers['Content-Type'] = 'application/json';
