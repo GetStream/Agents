@@ -17,6 +17,7 @@ import {
   type Folder,
   type GuestStore,
   type Schemas,
+  isLive,
 } from "../src/index.js";
 import { loadFolder } from "../src/node.js";
 import * as stream from "../src/stream.js";
@@ -87,7 +88,7 @@ describe("production hardening", () => {
       assert.equal(cause.status, 503);
       return true;
     });
-    assert.equal(session.live, true);
+    assert.equal(isLive(session.state.getLatestValue()), true);
     router.serve("POST", "/v1/agents/sessions/session-1/stop", { status: 204 });
     await session.close();
   });
@@ -95,8 +96,8 @@ describe("production hardening", () => {
   it("ends unwatched sessions locally after a successful HTTP shutdown", async () => {
     const session = await Session.open(api, {}, { watch: false });
     await session.close();
-    assert.equal(session.live, false);
-    assert.equal(session.state.get().kind, "ended");
+    assert.equal(isLive(session.state.getLatestValue()), false);
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
     const events = [];
     for await (const event of session.events()) {
       events.push(event);
@@ -111,8 +112,8 @@ describe("production hardening", () => {
       body: { error: { message: "no such session", code: "session_not_found" } },
     });
     await session.close();
-    assert.equal(session.live, false);
-    assert.equal(session.state.get().kind, "ended");
+    assert.equal(isLive(session.state.getLatestValue()), false);
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
   });
 
   it("refuses two hosted clients whose tool names would select the wrong implementation", () => {

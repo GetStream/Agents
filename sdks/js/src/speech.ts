@@ -71,7 +71,7 @@ export interface SpeechOptions {
   clock?: () => number;
   /**
    * Whether the agent is on the call, so a reply written now will be said. The session
-   * answers with `session.voice.started`. Without it, a reply is only held for its voice once
+   * answers with the `isOnCall` of its state. Without it, a reply is only held for its voice once
    * this store has heard the voice say something, or when it is a line said as written.
    */
   voice?: () => boolean;

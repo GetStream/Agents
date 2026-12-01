@@ -6,6 +6,7 @@ import { callOf, messageOf, type InboundCall, type InboundMessage } from "./inbo
 import { SocketConnection, type ConnectionState, reconnectDelay, wait } from "./reconnect.js";
 import { createResponse, type AgentResponse } from "./responses.js";
 import type { Session } from "./session.js";
+import { isLive } from "./session-state.js";
 import { Socket, number as numberOf, text, type Frame } from "./socket.js";
 import { Holds, socketLine, toolCallContextOf } from "./tool_line.js";
 import { anySignal, type Tools } from "./tools.js";
@@ -234,7 +235,7 @@ export class Dispatch {
         break;
       }
       const open = await pending.catch(() => undefined);
-      if (open?.live) {
+      if (open && isLive(open.state.getLatestValue())) {
         return open;
       }
       // Ended or failed. Another message waiting on the same one may already have replaced it,

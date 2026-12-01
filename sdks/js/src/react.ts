@@ -1,47 +1,116 @@
 /**
- * React hooks over a session's stores, opted into by importing this entry:
+ * React hooks over a session's state, opted into by importing this entry:
  *
  * ```ts
- * import { useConnection, useToolCall, useToolCalls, useTurnToolCalls } from "@stream-io/stream-agents/react";
+ * import { useSessionState, useToolCall, useTurnToolCalls } from "@stream-io/stream-agents/react";
  * ```
  *
  * Its own entry point so `react` is resolved only for an app that asked for it.
  */
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { StateStore } from "@stream-io/state-store";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type { ConnectionState, SocketConnection } from "./reconnect.js";
 import type { Session, SessionEvent } from "./session.js";
-import type { ToolCallState } from "./tool-calls.js";
+import type { SessionState, ToolCall } from "./state-types.js";
 import { Tools, type Tool } from "./tools.js";
 
+/** What a selector picks: an object or an array of values, each compared by identity. */
+type Selection = Readonly<Record<string, unknown>> | readonly unknown[];
+
 /**
- * Where a session's socket, or a dispatch worker's, is: connected, reconnecting after a drop,
- * offline, or disconnected, re-rendering as it moves. For a "Reconnecting…" banner, and for a
- * composer that waits while the socket is away.
+ * What `selector` picks of a `StateStore`, re-rendering only when one of the values it picks
+ * changed. Declare `selector` outside the component, or memoise it, and have it return the
+ * state's own fields rather than something made from them: a new object or array made on each
+ * call would read as changed every time.
+ */
+export function useStateStore<T extends Record<string, unknown>, O extends Selection>(
+  store: StateStore<T>,
+  selector: (value: T) => O,
+): O {
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      let told = false;
+      return store.subscribeWithSelector(selector, () => {
+        // The store tells a new handler at once of the value React has already read.
+        if (told) {
+          changed();
+        }
+        told = true;
+      });
+    },
+    [store, selector],
+  );
+  const read = useMemo(() => {
+    let held: O | undefined;
+    return (): O => {
+      const picked = selector(store.getLatestValue());
+      // The same object until a value in it changed, as `useSyncExternalStore` needs.
+      if (held === undefined || !sameSelection(held, picked)) {
+        held = picked;
+      }
+      return held;
+    };
+  }, [store, selector]);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+function sameSelection(a: Selection, b: Selection): boolean {
+  const before = a as Record<string, unknown>;
+  const after = b as Record<string, unknown>;
+  const keys = Object.keys(after);
+  return keys.length === Object.keys(before).length && keys.every((key) => Object.is(before[key], after[key]));
+}
+
+/**
+ * What `selector` picks of a session's state, re-rendering only when that changed:
+ *
+ * ```tsx
+ * const shown = ({ turns, activity }: SessionState) => ({ turns, activity });
+ *
+ * function Transcript({ session }: { session: Session }) {
+ *   const { turns, activity } = useSessionState(session, shown);
+ * }
+ * ```
+ */
+export function useSessionState<O extends Selection>(session: Session, selector: (state: SessionState) => O): O {
+  return useStateStore(session.state, selector);
+}
+
+/**
+ * Where a dispatch worker's socket is: connected, reconnecting after a drop, offline, or
+ * disconnected, re-rendering as it moves. A session's is the `connection` of its state.
  */
 export function useConnection(source: { readonly connection: SocketConnection }): ConnectionState {
   return useSyncExternalStore(source.connection.subscribe, source.connection.get, source.connection.get);
 }
 
-/** Every tool call of the session by `tool_call_id`, in the order they started, re-rendering as one changes. */
-export function useToolCalls(session: Session): ReadonlyMap<string, ToolCallState> {
-  return useSyncExternalStore(session.toolCalls.subscribe, session.toolCalls.get, session.toolCalls.get);
-}
-
 /** One tool call as it was last reported, or undefined before the session said anything of it. */
-export function useToolCall(session: Session, id: string): ToolCallState | undefined {
-  const read = useCallback(() => session.toolCalls.get().get(id), [session, id]);
-  return useSyncExternalStore(session.toolCalls.subscribe, read, read);
+export function useToolCall(session: Session, id: string): ToolCall | undefined {
+  const selector = useCallback((state: SessionState) => [state.toolCalls.get(id)] as const, [id]);
+  return useSessionState(session, selector)[0];
 }
 
 /**
  * The tool calls one agent turn made, in the order they started, re-rendering as one of them
  * changes: the ones to show under that turn's message.
  */
-export function useTurnToolCalls(session: Session, turnId: string): readonly ToolCallState[] {
-  const read = useCallback(() => session.toolCalls.forTurn(turnId), [session, turnId]);
-  return useSyncExternalStore(session.toolCalls.subscribe, read, read);
+export function useTurnToolCalls(session: Session, turnId: string): readonly ToolCall[] {
+  const selector = useMemo(() => {
+    let from: SessionState["toolCalls"] | undefined;
+    let calls: readonly ToolCall[] = [];
+    return (state: SessionState): readonly ToolCall[] => {
+      // Asked on every change of the state, a delta of a reply included: only a change of
+      // the calls is worth going through them for.
+      if (state.toolCalls !== from) {
+        from = state.toolCalls;
+        calls = [...from.values()].filter((call) => call.turn_id === turnId);
+      }
+      return calls;
+    };
+  }, [turnId]);
+  return useSessionState(session, selector);
 }
 
 /**

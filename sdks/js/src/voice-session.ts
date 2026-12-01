@@ -5,6 +5,8 @@ import { CameraFrames } from "./frames.js";
 import type { Client } from "./client.js";
 import type { AgentHandle } from "./handle.js";
 import { Session } from "./session.js";
+import { isLive } from "./session-state.js";
+import type { SessionState } from "./state-types.js";
 import type { CreateSessionOptions } from "./sessions.js";
 
 /**
@@ -146,7 +148,7 @@ export class VoiceSession {
   static async attach(client: Client, sessionId: string): Promise<VoiceSession> {
     const created = await client.get("/v1/agents/sessions/{id}", { path: { id: sessionId } });
     const session = await Session.watching(client, created);
-    if (!session.voice.started) {
+    if (!session.state.getLatestValue().isOnCall) {
       await session.detach();
       throw new ConfigurationError(
         "this conversation is held in writing, so there is no call to join: start voice with " +
@@ -162,7 +164,7 @@ export class VoiceSession {
    * session running; `end` closes it.
    */
   static of(session: Session): VoiceSession {
-    if (!session.voice.started) {
+    if (!session.state.getLatestValue().isOnCall) {
       throw new ConfigurationError(
         "this conversation is held in writing, so there is no call to join: start voice with " +
           "session.voice.start() first",
@@ -204,7 +206,7 @@ export class VoiceSession {
    */
   join(options: { camera?: boolean } = {}): Promise<void> {
     const phase = this.phase;
-    if (phase.kind !== "leaving" && !this.session.live) {
+    if (phase.kind !== "leaving" && !isLive(this.session.state.getLatestValue())) {
       const cause = ended();
       if (phase.kind === "ready") {
         // It never joined and now cannot, so it is not connecting any more.
@@ -231,7 +233,7 @@ export class VoiceSession {
         // dialled now would only be hung up again by it.
         return;
       }
-      if (!this.session.live) {
+      if (!isLive(this.session.state.getLatestValue())) {
         const cause = ended();
         this.moved(done, { kind: "left" });
         this.failed(cause);
@@ -422,22 +424,24 @@ export class VoiceSession {
       this.localSpeaking = participant ? speaking(participant) : false;
       this.change({});
     });
-    let utterance = this.session.speech.get()?.synthesisId;
-    const speech = this.session.speech.subscribe(() => {
-      const started = this.session.speech.get()?.synthesisId;
+    let utterance = this.session.state.getLatestValue().speech?.synthesisId;
+    const session = this.session.state.subscribeWithSelector(followed, ({ speech }, before) => {
+      if (before === undefined) {
+        // Where the session is as the call is joined, which `status` reads for itself.
+        return;
+      }
+      const started = speech?.synthesisId;
       if (started !== undefined && started !== utterance) {
         utterance = started;
         this.voiceStarting();
       }
+      this.sessionChanged();
       this.change({});
     });
     this.stops.push(
       () => remote.unsubscribe(),
       () => local.unsubscribe(),
-      this.session.state.subscribe(() => this.change({})),
-      // Not the state's own: it says ended before the session has said why.
-      this.session.conversation.subscribe(() => this.sessionChanged()),
-      speech,
+      session,
       () => this.heardOnCall(),
     );
   }
@@ -465,15 +469,16 @@ export class VoiceSession {
    * it, so the call is kept and only the failure is shown.
    */
   private sessionChanged(): void {
-    if (this.session.live || !this.snapshot.call || this.phase.kind === "leaving") {
+    const { connection } = this.session.state.getLatestValue();
+    if (connection.kind !== "disconnected" || !this.snapshot.call || this.phase.kind === "leaving") {
       return;
     }
     // A page that let go of the session ended only its own socket: the router keeps the call
     // going while voice is on, so this device stays on it.
-    if (this.session.detached) {
+    if (connection.reason === "detached") {
       return;
     }
-    const failure = this.session.failure;
+    const failure = connection.cause;
     if (failure) {
       this.change({ failure });
       return;
@@ -565,14 +570,15 @@ export class VoiceSession {
     if (this.localSpeaking) {
       return "listening";
     }
-    switch (this.session.state.get().kind) {
+    const { activity, isAwaitingSpeech } = this.session.state.getLatestValue();
+    switch (activity.kind) {
       case "listening":
         return "listening";
       case "responding":
       case "working":
         return "thinking";
       default:
-        return this.session.speech.awaiting || this.starting !== undefined ? "thinking" : "idle";
+        return isAwaitingSpeech || this.starting !== undefined ? "thinking" : "idle";
     }
   }
 
@@ -612,6 +618,14 @@ function speaking(participant: StreamVideoParticipant): boolean {
 }
 
 /** Why a session whose conversation has ended cannot be joined. */
+/** What a call reads of its session's state. */
+const followed = ({ activity, speech, isAwaitingSpeech, connection }: SessionState) => ({
+  activity,
+  speech,
+  isAwaitingSpeech,
+  connection,
+});
+
 function ended(): ConfigurationError {
   return new ConfigurationError("this session has ended; start or attach a voice session again");
 }

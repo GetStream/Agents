@@ -5,13 +5,16 @@ import {
   splitOpenUIStatements,
   type OpenUIKeep,
   type ReasoningStep,
+  type ToolCallStep,
+  type Turn,
+  type TurnStep,
   type TurnUI,
 } from "./conversation.js";
 import type { ConnectionState } from "./reconnect.js";
 import type { Participant, ToolApprovalRequest } from "./session.js";
 import { text, type Frame } from "./socket.js";
 import type { SpeechSnapshot } from "./speech.js";
-import type { AgentFailure, SessionActivity, SessionState, ToolCall, ToolCallStep, Turn, TurnStep } from "./state-types.js";
+import type { AgentFailure, SessionActivity, SessionState, ToolCall } from "./state-types.js";
 import { toolCallStateOf } from "./tool-calls.js";
 
 /**
@@ -24,9 +27,9 @@ import { toolCallStateOf } from "./tool-calls.js";
  * - `connection`: where the socket is now. `disconnected` is the end: nothing is in flight after it.
  * - `resumed`: the socket came back. Not `complete`, some of what happened while it was away
  *   is gone, so what was in flight is no longer waited for.
- * - `session`: the session as the router last described it.
+ * - `session`: the session as the router last described it, which also says whether the agent
+ *   is on its call.
  * - `approvals`: the calls waiting for the person, as the session now holds them.
- * - `voice`: this client started or stopped the session's call.
  * - `speech`: where the agent's voice is, as the speech clock has it.
  */
 export type SessionInput =
@@ -37,7 +40,6 @@ export type SessionInput =
   | { readonly type: "resumed"; readonly complete: boolean }
   | { readonly type: "session"; readonly session: Schemas["Session"] }
   | { readonly type: "approvals"; readonly approvals: readonly ToolApprovalRequest[] }
-  | { readonly type: "voice"; readonly on: boolean }
   | { readonly type: "speech"; readonly speech: SpeechSnapshot | undefined; readonly awaiting: boolean };
 
 /** How a fold starts, and where it gets what a frame does not carry. */
@@ -160,18 +162,20 @@ export class SessionFold {
           this.settleInFlight(now);
         }
         break;
-      case "session":
-        if (input.session !== this.current.session) {
-          this.change({ session: input.session });
+      case "session": {
+        // The record names a call while voice is started, and nothing on the socket does: an
+        // agent in writing sends `joined` too, and on a switch the new one's comes before the
+        // old one's `left`.
+        const isOnCall = Boolean(input.session.call_id);
+        if (input.session !== this.current.session || isOnCall !== this.current.isOnCall) {
+          this.change({ session: input.session, isOnCall });
         }
         break;
+      }
       case "approvals":
         if (!sameList(input.approvals, this.current.approvals)) {
           this.change({ approvals: Object.freeze([...input.approvals]) });
         }
-        break;
-      case "voice":
-        this.onCall(input.on);
         break;
       case "speech":
         if (input.speech !== this.current.speech || input.awaiting !== this.current.isAwaitingSpeech) {
@@ -403,13 +407,6 @@ export class SessionFold {
         }
         return;
       }
-      case "joined":
-        this.onCall(true);
-        return;
-      case "left":
-        // The agent left the call. The conversation is over only when the socket says so.
-        this.onCall(false);
-        return;
       case "error": {
         const failure: AgentFailure = Object.freeze({
           message: text(frame, "error"),
@@ -471,12 +468,6 @@ export class SessionFold {
         this.resumedAt.delete(turn.id);
         this.amend(turn.id, now, (open) => ended(settled(open, now)), false);
       }
-    }
-  }
-
-  private onCall(on: boolean): void {
-    if (on !== this.current.isOnCall) {
-      this.change({ isOnCall: on });
     }
   }
 
@@ -695,9 +686,12 @@ export class SessionFold {
   }
 }
 
-/** Whether a session whose state this is still follows its conversation. */
-export function isLive(state: Pick<SessionState, "connection">): boolean {
-  return state.connection.kind !== "disconnected";
+/**
+ * Whether the conversation a session holds still goes on, as far as its state says: its socket
+ * is there or coming back, or it was opened with `watch: false` and has not been closed.
+ */
+export function isLive({ connection }: Pick<SessionState, "connection">): boolean {
+  return connection.kind !== "disconnected" || connection.reason === "unwatched";
 }
 
 function sameList(a: readonly unknown[], b: readonly unknown[]): boolean {

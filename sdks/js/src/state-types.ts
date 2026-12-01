@@ -3,7 +3,7 @@ import type { Call, StreamVideoClient } from "@stream-io/video-client";
 import type { AgentActivity, AgentChatMessage } from "./agent-chat.js";
 import type { StreamUser } from "./backend.js";
 import type { Schemas } from "./client.js";
-import type { ReasoningStep, Turn as TurnWithToolSteps } from "./conversation.js";
+import type { Turn } from "./conversation.js";
 import type { ConnectionState } from "./reconnect.js";
 import type { Session, ToolApprovalRequest } from "./session.js";
 import type { SpeechSnapshot } from "./speech.js";
@@ -67,28 +67,6 @@ export type AgentFailure = {
 };
 
 /**
- * A tool call in an agent turn: only which call, since what was called and how it is going is
- * the call's own record, `SessionState.toolCalls.get(id)`.
- */
-export type ToolCallStep = {
-  readonly kind: "tool_call";
-  /** The call's id, which `session.decide` answers it by while it waits in `approvals`. */
-  readonly id: string;
-};
-
-/** One thing the agent did in a turn. More kinds can be added in a minor release. */
-export type TurnStep = ReasoningStep | ToolCallStep;
-
-/** One thing said in a conversation. */
-export type Turn = Omit<TurnWithToolSteps, "steps"> & {
-  /**
-   * What the agent did on its way to the turn's text, in order: each round of the model's
-   * thinking on a written reply, and each tool it called. Never set on a participant's turn.
-   */
-  readonly steps?: readonly TurnStep[];
-};
-
-/**
  * One tool call as the session last reported it, whichever process runs it: the router's own
  * record, and what whoever runs it last said about how it is going.
  */
@@ -131,8 +109,9 @@ export type SessionState = {
    */
   readonly failure: AgentFailure | undefined;
   /**
-   * Whether the agent is on the session's call, whoever put it there: this client, another
-   * device, or the agent leaving by itself.
+   * Whether the agent is on the session's call, as `session` last said: it names a call while
+   * voice is started. The socket does not say when another device starts or stops voice, so
+   * this follows what this client did and what the router last answered it.
    */
   readonly isOnCall: boolean;
   /** Where the agent's voice last was, or undefined before it spoke. */

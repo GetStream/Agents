@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { Client, ConfigurationError, Session } from "../src/index.js";
+import { Client, ConfigurationError, Session, isLive } from "../src/index.js";
 import { VoiceSession, type VoiceStatus } from "../src/video.js";
 import { inPage } from "./device.js";
 import { TestRouter, type Connection } from "./router.js";
@@ -327,7 +327,7 @@ describe("VoiceSession", () => {
     await voice.leave();
 
     assert.equal(log.at(-1), "leave");
-    assert.equal(voice.session.live, false);
+    assert.equal(isLive(voice.session.state.getLatestValue()), false);
     assert.equal(voice.call, undefined);
     assert.equal(voice.get().status, "idle", "a call that is over is not still connecting");
   });
@@ -432,7 +432,7 @@ describe("VoiceSession", () => {
     assert.equal(voice.call, undefined);
     assert.equal(voice.get().status, "idle");
     assert.equal(voice.get().failure, undefined, "leaving is what was asked for");
-    assert.equal(session.live, false);
+    assert.equal(isLive(session.state.getLatestValue()), false);
   });
 
   it("joins a fresh call once the one it is leaving has gone, when leaving keeps the session", async () => {
@@ -460,7 +460,7 @@ describe("VoiceSession", () => {
       "the call is left before the next is dialled",
     );
     assert.equal(voice.call, calls[1]);
-    assert.equal(session.live, true);
+    assert.equal(isLive(session.state.getLatestValue()), true);
     await voice.end();
   });
 
@@ -527,7 +527,7 @@ describe("VoiceSession", () => {
     await voice.leave();
     const rejoining = voice.join();
     const ending = voice.end();
-    await until(() => !voice.session.live, "the second hang-up waited on the dial that never answered");
+    await until(() => !isLive(voice.session.state.getLatestValue()), "the second hang-up waited on the dial that never answered");
     await ending;
     assert.deepEqual(await connection.next(), { type: "close" }, "the session it started is closed");
     assert.equal(calls.length, 1, "the rejoin was never dialled");
@@ -545,7 +545,7 @@ describe("VoiceSession", () => {
     await until(() => log.some((each) => each.startsWith("join")));
 
     const ending = voice.end();
-    await until(() => !voice.session.live, "hanging up waited on a call that had not answered");
+    await until(() => !isLive(voice.session.state.getLatestValue()), "hanging up waited on a call that had not answered");
     await ending;
     assert.deepEqual(await connection.next(), { type: "close" }, "the session it started is closed");
     assert.equal(voice.get().status, "idle");
@@ -616,7 +616,8 @@ describe("VoiceSession", () => {
     connection.socket.terminate();
     await until(() => voice.get().failure !== undefined, "a lost conversation showed as merely idle");
 
-    assert.equal(voice.get().failure, voice.session.failure);
+    const { connection: dropped } = voice.session.state.getLatestValue();
+    assert.equal(voice.get().failure, dropped.kind === "disconnected" ? dropped.cause : undefined);
     assert.equal(voice.call, calls[0], "the router may still hold the call, and the agent on it");
     assert.ok(!log.includes("leave"));
     await voice.end();
@@ -630,12 +631,12 @@ describe("VoiceSession", () => {
     const visitor = VoiceSession.of(session);
     await visitor.join();
     await visitor.leave();
-    assert.equal(session.live, true);
+    assert.equal(isLive(session.state.getLatestValue()), true);
 
     const host = VoiceSession.of(session);
     await host.join();
     await host.end();
-    assert.equal(session.live, false);
+    assert.equal(isLive(session.state.getLatestValue()), false);
   });
 
   it("attaches to a call by the session's id alone, and leaving keeps the session going", async () => {
@@ -659,7 +660,7 @@ describe("VoiceSession", () => {
     const sent: string[] = [];
     connection.socket.on("message", (data) => sent.push(String(data)));
     await voice.leave();
-    assert.equal(voice.session.live, false, "its own watcher stopped");
+    assert.equal(isLive(voice.session.state.getLatestValue()), false, "its own watcher stopped");
     assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 0);
     assert.deepEqual(sent.filter((frame) => frame.includes('"close"')), [], "the conversation goes on");
   });
@@ -711,7 +712,9 @@ describe("VoiceSession", () => {
     await after({ type: "responded" });
     call.state.remoteParticipants$.next([{ isSpeaking: false }]);
 
-    assert.deepEqual(seen, ["idle", "listening", "thinking", "speaking", "idle"]);
+    // Heard, the person is no longer being transcribed: idle until the model takes the turn up,
+    // as the phones have it, rather than listening on for a reply that may never come.
+    assert.deepEqual(seen, ["idle", "listening", "idle", "thinking", "speaking", "idle"]);
     await voice.end();
   });
 

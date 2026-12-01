@@ -1,0 +1,365 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it } from "node:test";
+
+import {
+  Client,
+  Session,
+  Tools,
+  isLive,
+  type ReconnectOptions,
+  type SessionOptions,
+  type SessionState,
+} from "../src/index.js";
+import { TestRouter, type Connection } from "./router.js";
+import { until } from "./stream-chat.js";
+
+const QUICK: ReconnectOptions = { baseDelayMs: 10, maxDelayMs: 40, windowMs: 2_000, steadyMs: 60_000 };
+
+const WRITTEN = {
+  id: "sess_1",
+  call_id: "",
+  call_type: "agent",
+  user_id: "john",
+  agent_id: "john",
+  state: "live",
+  created_at: "2026-01-01T00:00:00Z",
+};
+
+/** Every value the session's state takes from now on. */
+function values(session: Session): SessionState[] {
+  const seen: SessionState[] = [];
+  let first = true;
+  session.state.subscribe((state) => {
+    if (!first) {
+      seen.push(state);
+    }
+    first = false;
+  });
+  return seen;
+}
+
+/** A tool that asks the person first, and says when it ran. */
+function refunds(ran: string[] = []): Tools {
+  return new Tools().register({
+    name: "refund",
+    description: "Refund an order",
+    parameters: { type: "object", properties: {} },
+    approval: { title: "Refund it?" },
+    run: () => {
+      ran.push("refund");
+      return "refunded";
+    },
+  });
+}
+
+describe("session.state", () => {
+  let router: TestRouter;
+  let api: Client;
+
+  beforeEach(async () => {
+    router = await TestRouter.start();
+    api = new Client({ url: router.url, customerId: "local", maxRetries: 0 });
+    router.serve("POST", "/v1/agents/sessions", { status: 201, body: WRITTEN });
+    router.serve("GET", "/v1/agents/sessions/sess_1", { body: WRITTEN });
+    router.serve("POST", "/v1/agents/sessions/sess_1/stop", { status: 204 });
+  });
+
+  afterEach(async () => {
+    await router.stop();
+  });
+
+  async function opened(options: SessionOptions = {}): Promise<[Session, Connection]> {
+    const opening = Session.open(api, {}, { reconnect: QUICK, ...options });
+    const connection = await router.socket();
+    return [await opening, connection];
+  }
+
+  it("starts as the session was opened: connected, idle, with nothing said", async () => {
+    const [session] = await opened();
+
+    const state = session.state.getLatestValue();
+    assert.equal(state.session.id, "sess_1");
+    assert.deepEqual(state.connection, { kind: "connected" });
+    assert.deepEqual(state.activity, { kind: "idle", skills: [] });
+    assert.deepEqual([state.turns, state.approvals, state.failure, state.isOnCall], [[], [], undefined, false]);
+    assert.equal(isLive(state), true);
+    await session.close();
+  });
+
+  it("publishes one value for everything a frame changed, so nobody sees part of it", async () => {
+    const [session, connection] = await opened();
+    const seen = values(session);
+
+    connection.send({ type: "responding", turn_id: "t1" });
+    connection.send({ type: "tool_started", tool_call_id: "call_1", tool: "weather", turn_id: "t1" });
+    await until(() => session.state.getLatestValue().toolCalls.size === 1);
+
+    // A reply beginning is a new turn and the agent responding; a call beginning is the call
+    // and its place in the turn. Each pair arrives together or a page shows one without the other.
+    assert.deepEqual(
+      seen.map((state) => [state.activity.kind, state.turns.length, state.turns[0]?.steps?.length ?? 0, state.toolCalls.size]),
+      [
+        ["responding", 1, 0, 0],
+        ["responding", 1, 1, 1],
+      ],
+    );
+    await session.close();
+  });
+
+  it("tells nobody when a frame changed nothing", async () => {
+    const [session, connection] = await opened();
+    const seen = values(session);
+
+    connection.send({ type: "model_call", turn_id: "t1" });
+    connection.send({ type: "tool_updated", id: "call_9", text: "a call nobody heard begin" });
+    connection.send({ type: "task_settled", skill: "vision", task_id: "a task nobody heard begin" });
+    connection.send({ type: "heard", text: "Hello" });
+    await until(() => session.state.getLatestValue().turns.length === 1);
+
+    assert.equal(seen.length, 1, "only the frame that was heard");
+    await session.close();
+  });
+
+  it("goes on following the agent after one leaves the call, as a switch to or from voice has it", async () => {
+    const [session, connection] = await opened();
+
+    // The agent taking over joins before the one it took over from leaves.
+    connection.send({ type: "joined" });
+    connection.send({ type: "left" });
+    connection.send({ type: "responding", turn_id: "t1" });
+    await until(() => session.state.getLatestValue().activity.kind === "responding");
+
+    assert.equal(isLive(session.state.getLatestValue()), true);
+    await session.close();
+  });
+
+  it("says the agent is on the call once voice was started, and off once stopped, as the router answered", async () => {
+    const [session] = await opened();
+    router.serve("POST", "/v1/agents/sessions/sess_1/voice", { body: { ...WRITTEN, call_id: "sess_1" } });
+    router.serve("DELETE", "/v1/agents/sessions/sess_1/voice", { body: WRITTEN });
+    const seen = values(session);
+
+    await session.voice.start();
+    await session.voice.stop();
+
+    assert.deepEqual(
+      seen.map((state) => [state.isOnCall, state.session.call_id]),
+      [
+        [true, "sess_1"],
+        [false, ""],
+      ],
+    );
+    await session.close();
+  });
+
+  it("holds the session as the router last described it", async () => {
+    const [session] = await opened();
+    router.serve("PATCH", "/v1/agents/sessions/sess_1", { body: { ...WRITTEN, title: "Flights to Lisbon" } });
+
+    const updated = await session.update({ title: "Flights to Lisbon" });
+
+    assert.equal(session.state.getLatestValue().session, updated);
+    assert.equal(session.state.getLatestValue().session.title, "Flights to Lisbon");
+    await session.close();
+  });
+
+  it("ends in one value: gone, with nothing in flight and nobody asked", async () => {
+    const [session, connection] = await opened({ tools: refunds(), reconnect: false });
+    connection.send({ type: "hearing" });
+    connection.send({ type: "responding", turn_id: "t1" });
+    connection.send({ type: "tool_call", id: "call_1", name: "refund", arguments: "{}", turn_id: "t1" });
+    await until(() => session.state.getLatestValue().approvals.length === 1);
+    const seen = values(session);
+
+    connection.socket.close(1000);
+    await session.wait();
+
+    // Gone while still responding, or still asking the person, is what a page would show for
+    // a moment if these arrived one after another.
+    assert.equal(seen.length, 1);
+    const [ended] = seen;
+    assert.deepEqual(ended?.connection, { kind: "disconnected", reason: "ended" });
+    assert.deepEqual([ended?.activity.kind, ended?.approvals, ended?.turns[0]?.done], ["idle", [], true]);
+    assert.equal(isLive(ended!), false);
+  });
+
+  it("says a client that let go detached, and one that ended the conversation closed it", async () => {
+    const [left] = await opened();
+    await left.detach();
+    assert.deepEqual(left.state.getLatestValue().connection, { kind: "disconnected", reason: "detached" });
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 0, "the conversation goes on");
+
+    const [closed, connection] = await opened();
+    await closed.close();
+    assert.deepEqual(await connection.next(), { type: "close" });
+    assert.deepEqual(closed.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
+
+    // Let go of first and ended after: it is closed now.
+    await left.close();
+    assert.deepEqual(left.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
+  });
+
+  it("goes on reading the socket when a page's handler throws", async () => {
+    const reported: unknown[] = [];
+    const global = globalThis as { reportError?: ((error: unknown) => void) | undefined };
+    const before = global.reportError;
+    global.reportError = (error) => reported.push(error);
+    try {
+      const [session, connection] = await opened();
+      session.state.subscribeWithSelector(
+        ({ turns }) => ({ turns }),
+        ({ turns }) => {
+          if (turns.length > 0) throw new Error("the page's mistake");
+        },
+      );
+
+      connection.send({ type: "heard", text: "Hello" });
+      connection.send({ type: "responding", turn_id: "t1" });
+      await until(() => session.state.getLatestValue().activity.kind === "responding");
+
+      assert.match(String(reported[0]), /the page's mistake/);
+      assert.equal(isLive(session.state.getLatestValue()), true);
+      await session.close();
+    } finally {
+      if (before) {
+        global.reportError = before;
+      } else {
+        delete global.reportError;
+      }
+    }
+  });
+
+  it("leaves every handler on the newest state when one answers a call from inside its notification", async () => {
+    const ran: string[] = [];
+    const [session, connection] = await opened({ tools: refunds(ran) });
+    session.state.subscribeWithSelector(
+      ({ approvals }) => ({ approvals }),
+      ({ approvals }) => {
+        if (approvals[0]) session.decide(approvals[0].id, { allowed: true });
+      },
+    );
+    const waiting: number[] = [];
+    session.state.subscribeWithSelector(
+      ({ approvals }) => ({ approvals }),
+      ({ approvals }, before) => before && waiting.push(approvals.length),
+    );
+
+    connection.send({ type: "tool_call", id: "call_1", name: "refund", arguments: "{}" });
+    await until(() => ran.length === 1);
+
+    assert.deepEqual(waiting, [1, 0], "told of the call waiting, then of it answered, in that order");
+    assert.deepEqual(session.state.getLatestValue().approvals, []);
+    await session.close();
+  });
+
+  it("does not run a call the model took back, when the conversation still shows it waiting", async () => {
+    const ran: string[] = [];
+    const [session, connection] = await opened({ tools: refunds(ran) });
+    connection.send({ type: "tool_call", id: "call_1", name: "refund", arguments: "{}" });
+    await until(() => session.state.getLatestValue().approvals.length === 1);
+    connection.send({ type: "tool_cancel", id: "call_1" });
+    await until(() => session.state.getLatestValue().approvals.length === 0);
+
+    // A card read from the channel may still offer Allow: the call is no longer wanted.
+    session.decide("call_1", { allowed: true, call: { name: "refund", arguments: "{}" } });
+    connection.send({ type: "heard", text: "marker" });
+    await until(() => session.state.getLatestValue().turns.length === 1);
+
+    assert.deepEqual(ran, []);
+    await session.close();
+    assert.deepEqual(await connection.next(), { type: "close" }, "nothing was sent for the call");
+  });
+
+  describe("after a socket came back", () => {
+    /** A session that said `t1` was being answered, then lost its socket. */
+    async function dropped(): Promise<Session> {
+      const [session, first] = await opened();
+      first.send({ type: "resumed", cursor: "e1.0", complete: true });
+      first.send({ type: "responding", turn_id: "t1", cursor: "e1.1" });
+      await until(() => session.state.getLatestValue().activity.kind === "responding");
+      first.socket.terminate();
+      return session;
+    }
+
+    it("publishes what it missed as one value, and tells of its events after", async () => {
+      const session = await dropped();
+      const second = await router.socket();
+      await until(() => session.state.getLatestValue().connection.kind === "connected");
+      const seen = values(session);
+      const told: [string, string | undefined, boolean][] = [];
+      for (const kind of ["resumed", "response_delta", "responded"]) {
+        session.on(kind, () => {
+          const { turns, connection } = session.state.getLatestValue();
+          told.push([kind, turns[0]?.text, connection.kind === "connected" && connection.resumed?.complete === true]);
+        });
+      }
+
+      second.send({ type: "resumed", cursor: "e1.4", complete: true });
+      second.send({ type: "response_delta", turn_id: "t1", text: "Lunch ", cursor: "e1.2" });
+      second.send({ type: "response_delta", turn_id: "t1", text: "at noon.", cursor: "e1.3" });
+      second.send({ type: "responded", turn_id: "t1", text: "Lunch at noon.", cursor: "e1.4" });
+      await until(() => session.state.getLatestValue().turns[0]?.done === true);
+
+      // A page would otherwise replay, in a blink, everything said while the socket was away.
+      assert.deepEqual(seen.map((state) => [state.turns[0]?.text, state.activity.kind]), [["Lunch at noon.", "idle"]]);
+      assert.deepEqual(told, [
+        ["resumed", "Lunch at noon.", true],
+        ["response_delta", "Lunch at noon.", true],
+        ["response_delta", "Lunch at noon.", true],
+        ["responded", "Lunch at noon.", true],
+      ]);
+
+      // What comes after it is told a frame at a time again.
+      second.send({ type: "heard", text: "Thanks", cursor: "e1.5" });
+      await until(() => session.state.getLatestValue().turns.length === 2);
+      assert.equal(seen.length, 2);
+      await session.close();
+    });
+
+    it("shows what it has after a moment when the last of what it missed never comes", async () => {
+      const session = await dropped();
+      const second = await router.socket();
+      await until(() => session.state.getLatestValue().connection.kind === "connected");
+
+      second.send({ type: "resumed", cursor: "e1.9", complete: true });
+      second.send({ type: "response_delta", turn_id: "t1", text: "Lunch ", cursor: "e1.2" });
+
+      await until(() => session.state.getLatestValue().turns[0]?.text === "Lunch ", "what arrived was never shown");
+      await session.close();
+    });
+
+    it("shows what it has when the socket drops again part way through", async () => {
+      const session = await dropped();
+      const second = await router.socket();
+      await until(() => session.state.getLatestValue().connection.kind === "connected");
+      const seen = values(session);
+
+      second.send({ type: "resumed", cursor: "e1.9", complete: true });
+      second.send({ type: "response_delta", turn_id: "t1", text: "Lunch ", cursor: "e1.2" });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      second.socket.terminate();
+      await until(() => session.state.getLatestValue().connection.kind === "reconnecting");
+
+      assert.equal(seen[0]?.turns[0]?.text, "Lunch ", "before it says it is away again");
+      assert.equal(seen[0]?.connection.kind, "connected");
+      await session.close();
+    });
+
+    it("publishes at once when it missed nothing", async () => {
+      const session = await dropped();
+      const second = await router.socket();
+      await until(() => session.state.getLatestValue().connection.kind === "connected");
+
+      second.send({ type: "resumed", cursor: "e1.1", complete: true });
+      second.send({ type: "response_delta", turn_id: "t1", text: "Lunch ", cursor: "e1.2" });
+      second.send({ type: "response_delta", turn_id: "t1", text: "at noon.", cursor: "e1.3" });
+      const seen = values(session);
+      await until(() => session.state.getLatestValue().turns[0]?.text === "Lunch at noon.");
+
+      assert.ok(seen.length >= 1 && seen.every((state) => state.turns[0]?.text !== undefined));
+      const texts = new Set(seen.map((state) => state.turns[0]?.text));
+      assert.ok(texts.has("Lunch "), "a frame at a time, as it is written");
+      await session.close();
+    });
+  });
+});

@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 
-import { Client, Session, ToolCalls, toolCallTitle, type SessionEvent } from "../src/index.js";
-import { useToolCall, useToolCalls, useTurnToolCalls } from "../src/react.js";
+import { Client, Session, toolCallTitle, type Schemas, type SessionEvent, type SessionState } from "../src/index.js";
+import { useSessionState, useToolCall, useTurnToolCalls } from "../src/react.js";
+import { SessionFold } from "../src/session-state.js";
 import { TestRouter, type Connection } from "./router.js";
 
 const started = {
@@ -19,35 +20,32 @@ const started = {
   duration_ms: 0,
 };
 
-describe("ToolCalls", () => {
-  it("answers one shared empty list for every turn that called nothing, so a list asking per message holds nothing per turn", () => {
-    const calls = new ToolCalls();
-    calls.observe(started);
+/** The calls a session's state holds after `frames`. */
+function callsAfter(...frames: Record<string, unknown>[]): SessionState["toolCalls"] {
+  const fold = new SessionFold({ session: { id: "s1" } as Schemas["Session"], connection: { kind: "connected" } });
+  for (const frame of frames) {
+    fold.apply({ type: "frame", frame });
+  }
+  return fold.state.toolCalls;
+}
 
-    const quiet = calls.forTurn("turn-2");
-
-    assert.deepEqual(quiet, []);
-    assert.equal(calls.forTurn("turn-3"), quiet, "nothing kept for either turn");
-    assert.equal(calls.forTurn("turn-1"), calls.forTurn("turn-1"), "a turn with calls is still the same array");
-    calls.observe({ ...started, tool_call_id: "call-2", turn_id: "turn-2" });
-    assert.deepEqual(calls.forTurn("turn-2").map((call) => call.tool_call_id), ["call-2"]);
-  });
-
+describe("a session's tool calls", () => {
   it("keeps the last state of each call, in the order they started", () => {
-    const calls = new ToolCalls();
-    calls.observe(started);
-    calls.observe({ ...started, tool_call_id: "call-2", tool: "search_flights", status: "in_progress" });
-    calls.observe({
-      ...started,
-      type: "tool_call.finished",
-      status: "success",
-      duration_ms: 1200,
-      approved_at: "2026-11-18T12:00:00.400Z",
-      cursor: "s.4",
-    });
+    const calls = callsAfter(
+      started,
+      { ...started, tool_call_id: "call-2", tool: "search_flights", status: "in_progress" },
+      {
+        ...started,
+        type: "tool_call.finished",
+        status: "success",
+        duration_ms: 1200,
+        approved_at: "2026-11-18T12:00:00.400Z",
+        cursor: "s.4",
+      },
+    );
 
-    assert.deepEqual([...calls.get().keys()], ["call-1", "call-2"]);
-    assert.deepEqual(calls.get().get("call-1"), {
+    assert.deepEqual([...calls.keys()], ["call-1", "call-2"]);
+    assert.deepEqual(calls.get("call-1"), {
       type: "tool_call.finished",
       tool_call_id: "call-1",
       tool: "book_flight",
@@ -57,53 +55,20 @@ describe("ToolCalls", () => {
       started_at: "2026-11-18T12:00:00Z",
       duration_ms: 1200,
       approved_at: "2026-11-18T12:00:00.400Z",
+      summary: "",
     });
-    assert.equal(calls.get().get("call-2")?.status, "in_progress");
-  });
-
-  it("gives one turn's calls in the order they started, the same array until one of them changes", () => {
-    const calls = new ToolCalls();
-    calls.observe({ ...started, tool_call_id: "a" });
-    calls.observe({ ...started, tool_call_id: "other", turn_id: "turn-2" });
-    calls.observe({ ...started, tool_call_id: "b" });
-
-    const first = calls.forTurn("turn-1");
-    assert.deepEqual(
-      first.map((call) => call.tool_call_id),
-      ["a", "b"],
-    );
-    assert.deepEqual(calls.forTurn("turn-3"), []);
-
-    calls.observe({ ...started, tool_call_id: "other", turn_id: "turn-2", status: "success" });
-    assert.equal(calls.forTurn("turn-1"), first, "another turn's call changed, so the same array");
-
-    calls.observe({ ...started, tool_call_id: "a", status: "success" });
-    const changed = calls.forTurn("turn-1");
-    assert.notEqual(changed, first);
-    assert.deepEqual(
-      changed.map((call) => [call.tool_call_id, call.status]),
-      [
-        ["a", "success"],
-        ["b", "waiting"],
-      ],
-    );
+    assert.equal(calls.get("call-2")?.status, "in_progress");
   });
 
   it("titles a call by its tool's display title, or its name without one", () => {
-    const calls = new ToolCalls();
-    calls.observe(started);
-    calls.observe({ ...started, tool_call_id: "call-2", tool: "list_issues", display_title: "" });
+    const calls = callsAfter(started, { ...started, tool_call_id: "call-2", tool: "list_issues", display_title: "" });
 
-    assert.equal(toolCallTitle(calls.get().get("call-1")!), "Booking your flight");
-    assert.equal(toolCallTitle(calls.get().get("call-2")!), "list_issues");
+    assert.equal(toolCallTitle(calls.get("call-1")!), "Booking your flight");
+    assert.equal(toolCallTitle(calls.get("call-2")!), "list_issues");
   });
 
   it("titles a running or waiting call by its last update, and a finished one by its display title", () => {
-    const titled = (frame: Record<string, unknown>) => {
-      const calls = new ToolCalls();
-      calls.observe({ ...started, ...frame });
-      return toolCallTitle(calls.get().get("call-1")!);
-    };
+    const titled = (frame: Record<string, unknown>) => toolCallTitle(callsAfter({ ...started, ...frame }).get("call-1")!);
     const update = { type: "tool_call.progress", status: "in_progress", progress: "Comparing 40 flights" };
 
     assert.equal(titled(update), "Comparing 40 flights");
@@ -113,27 +78,31 @@ describe("ToolCalls", () => {
   });
 
   it("keeps a call's custom data, and none for a frame without it", () => {
-    const calls = new ToolCalls();
-    calls.observe({ ...started, status: "success", type: "tool_call.finished", custom: { cheapest: 129 } });
-    calls.observe({ ...started, tool_call_id: "call-2", custom: ["not", "an", "object"] });
+    const calls = callsAfter(
+      { ...started, status: "success", type: "tool_call.finished", custom: { cheapest: 129 } },
+      { ...started, tool_call_id: "call-2", custom: ["not", "an", "object"] },
+    );
 
-    assert.deepEqual(calls.get().get("call-1")?.custom, { cheapest: 129 });
-    assert.equal(calls.get().get("call-2")?.custom, undefined);
+    assert.deepEqual(calls.get("call-1")?.custom, { cheapest: 129 });
+    assert.equal(calls.get("call-2")?.custom, undefined);
   });
 
   it("leaves the map alone for frames about no call's state", () => {
-    const calls = new ToolCalls();
-    calls.observe(started);
-    const before = calls.get();
+    const before = callsAfter(started);
+    const after = callsAfter(
+      started,
+      { type: "responding", turn_id: "turn-1" },
+      { type: "tool_call.progress", status: "in_progress" },
+      { type: "tool_updated", id: "call-9", text: "a call nobody heard begin" },
+    );
 
-    calls.observe({ type: "tool_started", tool_call_id: "call-9", tool: "x" });
-    calls.observe({ type: "tool_call.progress", status: "in_progress" });
-
-    assert.equal(calls.get(), before, "the same map, not an equal one");
+    assert.deepEqual([...after.entries()], [...before.entries()]);
   });
 });
 
-describe("session.toolCalls and session.on", () => {
+const picked = ({ toolCalls }: SessionState) => ({ toolCalls });
+
+describe("session.state and session.on", () => {
   let router: TestRouter;
   let api: Client;
 
@@ -181,7 +150,12 @@ describe("session.toolCalls and session.on", () => {
       heard.push(String(event.frame["progress"]));
       off();
     });
-    session.on("tool_call.finished", () => finished++);
+    // A handler is told once the state holds what its frame changed, so it can read it there.
+    const statusWhenTold: (string | undefined)[] = [];
+    session.on("tool_call.finished", () => {
+      finished++;
+      statusWhenTold.push(session.state.getLatestValue().toolCalls.get("call-1")?.status);
+    });
 
     connection.send({ ...started, status: "in_progress" });
     connection.send({ ...started, type: "tool_call.progress", status: "in_progress", progress: "Searching for flights" });
@@ -191,9 +165,11 @@ describe("session.toolCalls and session.on", () => {
 
     assert.deepEqual(heard, ["Searching for flights"]);
     assert.equal(finished, 1);
-    assert.equal(session.toolCall("call-1")?.status, "failed");
-    assert.equal(session.toolCall("call-1")?.error, "the airline is down");
-    assert.equal(session.toolCall("call-1")?.progress, undefined, "the finished frame carries the whole state");
+    assert.deepEqual(statusWhenTold, ["failed"]);
+    const call = session.state.getLatestValue().toolCalls.get("call-1");
+    assert.equal(call?.status, "failed");
+    assert.equal(call?.error, "the airline is down");
+    assert.equal(call?.progress, undefined, "the finished frame carries the whole state");
     await session.close();
   });
 
@@ -206,7 +182,7 @@ describe("session.toolCalls and session.on", () => {
     await until(session, "tool_call.started");
 
     function Calls() {
-      const calls = useToolCalls(session);
+      const { toolCalls: calls } = useSessionState(session, picked);
       const call = useToolCall(session, "call-1");
       const turn = useTurnToolCalls(session, "turn-1");
       return createElement(

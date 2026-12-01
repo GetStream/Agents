@@ -1,6 +1,5 @@
 import { StateStore } from "@stream-io/state-store";
 
-import type { Turn } from "./conversation.js";
 import { ConversationClosedError, RouterError, ToolCallNotShownError } from "./errors/index.js";
 import { LiveUI } from "./live-ui.js";
 import { LiveReasoning } from "./reasoning.js";
@@ -8,6 +7,8 @@ import type { CreateResponseOptions, ImageSource, UIAction } from "./responses.j
 import { messageField } from "./message-field.js";
 import type { ConnectionState } from "./reconnect.js";
 import type { Session, ToolDecision } from "./session.js";
+import { isLive } from "./session-state.js";
+import type { SessionState } from "./state-types.js";
 import { TurnMessages } from "./turn-messages.js";
 
 /** How many messages are read at a time, unless `pageSize` says otherwise. */
@@ -199,7 +200,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     // Only the session the last opening gave counts as dropped: the state still holds it while
     // its replacement opens, and everybody asking meanwhile waits on that one rather than each
     // opening another, whose socket nobody would follow or close.
-    if (this.opened && !this.opened.live) {
+    if (this.opened && !isLive(this.opened.state.getLatestValue())) {
       this.opened = undefined;
       this.opening = undefined;
     }
@@ -331,8 +332,9 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
    */
   async decide(toolCallId: string, answer: { allowed: boolean; summary?: string }): Promise<void> {
     const session = await this.session();
-    const shown = callShown(this.state.getLatestValue().messages, toolCallId, session.created.agent_id);
-    if (!shown.call && !session.approvals.some((request) => request.id === toolCallId)) {
+    const { session: described, approvals } = session.state.getLatestValue();
+    const shown = callShown(this.state.getLatestValue().messages, toolCallId, described.agent_id);
+    if (!shown.call && !approvals.some((request) => request.id === toolCallId)) {
       throw new ToolCallNotShownError(toolCallId);
     }
     session.decide(toolCallId, { ...answer, ...shown });
@@ -379,7 +381,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     const unused = this.sessionId === undefined && !this.asked;
     // One on a call is ended too: the router keeps a call going for as long as it is on, watched
     // or not, so letting go of it would leave the agent on the line.
-    const letGo = opened.conversationId && !opened.voice.started;
+    const letGo = opened.conversationId && !opened.state.getLatestValue().isOnCall;
     await (unused ? opened.delete() : letGo ? opened.detach() : opened.close()).catch(() => undefined);
   }
 
@@ -465,39 +467,35 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     return session;
   }
 
-  /** Follows what the agent is doing, from the session's socket. */
+  /** Follows what the agent is doing, from the session's state. */
   private followSession(session: Session): void {
     this.stopFollowingSession?.();
+    const opened = session.state.getLatestValue();
     // A failure reported before this session was followed belongs to an earlier one.
-    const since = session.conversation.get().failureAt;
-    const unkept = session.conversationId ? undefined : new TurnMessages(session.created.user_id, this.reasoning);
-    const update = () => {
+    const since = opened.failure?.at ?? 0;
+    const unkept = session.conversationId ? undefined : new TurnMessages(opened.session.user_id, this.reasoning);
+    const update = (state: SessionState) => {
       const current = this.state.getLatestValue();
-      const activity = activityOf(session, since);
+      const activity = activityOf(state, since);
       const activityChanged = !sameActivity(activity, current.activity);
       let shown: readonly M[] | undefined;
       if (unkept) {
-        shown = unkept.messages(session.conversation.get()) as unknown as readonly M[];
+        shown = unkept.messages(state) as unknown as readonly M[];
       } else {
-        const uiChanged = this.liveUI.observeTurns((session.conversation.get() as { turns?: readonly Turn[] }).turns);
+        const uiChanged = this.liveUI.observeTurns(state.turns);
         shown = uiChanged && this.rawMessages.length > 0 ? this.liveUI.overlay(this.rawMessages) : undefined;
       }
       const messages = shown && !sameMessages(shown, current.messages) ? shown : undefined;
-      if (activityChanged || messages) {
+      const connection = state.connection === current.connection ? undefined : state.connection;
+      if (activityChanged || messages || connection) {
         this.state.partialNext({
           ...(activityChanged ? { activity } : {}),
           ...(messages ? { messages } : {}),
+          ...(connection ? { connection } : {}),
         });
       }
-    };
-    const connected = () => {
-      const connection = session.connection.get();
-      if (connection === this.state.getLatestValue().connection) {
-        return;
-      }
-      this.state.partialNext({ connection });
       // Back without all it missed: what the channel's own socket did not bring is read again.
-      if (connection.kind === "connected" && connection.resumed?.complete === false) {
+      if (connection?.kind === "connected" && connection.resumed?.complete === false) {
         this.reader?.readLatest().catch((error: unknown) => {
           if (!this.closed) {
             this.state.partialNext({ failure: error instanceof Error ? error : new Error(String(error)) });
@@ -505,33 +503,33 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
         });
       }
     };
-    const stopState = session.state.subscribe(update);
-    const stopConversation = session.conversation.subscribe(update);
-    const stopConnection = session.connection.subscribe(connected);
-    this.stopFollowingSession = () => {
-      stopState();
-      stopConversation();
-      stopConnection();
-    };
-    update();
-    connected();
+    // Told at once of where the session is, then of each change to what is read of it.
+    this.stopFollowingSession = session.state.subscribeWithSelector(followed, () => update(session.state.getLatestValue()));
   }
 }
+
+/** What a conversation reads of its session's state. */
+const followed = ({ turns, toolCalls, approvals, activity, failure, connection }: SessionState) => ({
+  turns,
+  toolCalls,
+  approvals,
+  activity,
+  failure,
+  connection,
+});
 
 /** The failures of a written conversation's reply. A call's speech failures are not these. */
 const REPLY_FAILURES = new Set(["llm", ""]);
 
-function activityOf(session: Session, since: number): AgentActivity | undefined {
-  const { failure, failureAt, failureContext } = session.conversation.get();
-  if (failure && failureAt > since && REPLY_FAILURES.has(failureContext)) {
-    return { kind: "failed", context: failureContext };
+function activityOf({ failure, activity }: SessionState, since: number): AgentActivity | undefined {
+  if (failure && failure.at > since && REPLY_FAILURES.has(failure.context)) {
+    return { kind: "failed", context: failure.context };
   }
-  const state = session.state.get();
-  if (state.kind === "responding") {
+  if (activity.kind === "responding") {
     return { kind: "thinking" };
   }
-  if (state.kind === "working") {
-    return { kind: "working", skills: state.skills };
+  if (activity.kind === "working") {
+    return { kind: "working", skills: activity.skills };
   }
   return undefined;
 }

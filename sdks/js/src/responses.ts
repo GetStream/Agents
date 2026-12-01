@@ -202,7 +202,7 @@ export class Responses {
    * same one. A personal conversation kept in Stream Chat needs one, and with it the images, as
    * data URIs, are uploaded to the channel and shown on the person's message.
    *
-   * A question that could not be asked is taken back out of `session.conversation`. When the
+   * A question that could not be asked is taken back out of the turns of `session.state`. When the
    * router took the question but its answer was lost, the retry is answered with no id; the turn
    * is then looked up by what was asked, so the handle still names it.
    */

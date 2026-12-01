@@ -95,16 +95,16 @@ describe("SessionFold", () => {
     });
 
     it("keeps following the agent after it leaves a call, since the conversation goes on in writing", () => {
-      // A voice switch sends `left` for the agent that was on the call. Taken for the end, it
-      // left every later reply looking idle.
+      // A voice switch sends `joined` for the agent taking over and then `left` for the one it
+      // took over from. Taken for the end, the `left` left every later reply looking idle.
       const states = folded(
         { type: "joined" },
         { type: "left" },
         { type: "responding", turn_id: "t1" },
       );
       assert.deepEqual(
-        states.map((state) => [state.isOnCall, state.activity.kind, isLive(state)]),
-        [[true, "idle", true], [false, "idle", true], [false, "responding", true]],
+        states.map((state) => [state.activity.kind, isLive(state)]),
+        [["idle", true], ["idle", true], ["responding", true]],
       );
     });
 
@@ -426,14 +426,26 @@ describe("SessionFold", () => {
       assert.equal(same, state);
     });
 
-    it("knows the agent is on the call from the session it was opened with, from this side and from the socket", () => {
+    it("knows the agent is on the call from the session as the router last described it", () => {
       assert.equal(fold({ call_id: "agent:s1" }).state.isOnCall, true);
       const into = fold();
-      into.apply({ type: "voice", on: true });
+      into.apply({ type: "session", session: { id: "s1", call_id: "agent:s1" } as Schemas["Session"] });
       assert.equal(into.state.isOnCall, true);
-      // Another device stopped the call: this side never asked for it.
-      into.apply({ type: "frame", frame: { type: "left" } });
+      into.apply({ type: "session", session: { id: "s1", call_id: "" } as Schemas["Session"] });
       assert.equal(into.state.isOnCall, false);
+    });
+
+    it("does not take an agent joining or leaving for the call starting or stopping", () => {
+      // An agent in writing sends `joined` too, and starting voice sends the new agent's
+      // `joined` before the old one's `left`: read as the call, that order ends with the
+      // agent on the call and the state saying it is not.
+      const into = fold({ call_id: "agent:s1" });
+      into.apply({ type: "frame", frame: { type: "joined" } });
+      into.apply({ type: "frame", frame: { type: "left" } });
+      assert.equal(into.state.isOnCall, true);
+      const written = fold();
+      written.apply({ type: "frame", frame: { type: "joined" } });
+      assert.equal(written.state.isOnCall, false);
     });
 
     it("holds where the voice is, and whether a reply is still to be said", () => {

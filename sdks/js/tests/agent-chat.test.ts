@@ -14,7 +14,8 @@ import {
   Client,
   RouterError,
   Session,
-  SocketConnection,
+  type Schemas,
+  type SessionState,
   Tools,
   type CreateResponseOptions,
   type ToolDecision,
@@ -25,30 +26,9 @@ import { until } from "./stream-chat.js";
 
 type Message = { id: string; text?: string; reasoning?: unknown; ai_generated?: boolean; generating?: boolean; interrupted?: boolean };
 
-/** A `get`/`subscribe` store, as `session.state` and `session.conversation` are. */
-function store<T extends object>(initial: T) {
-  let value = initial;
-  const listeners = new Set<() => void>();
-  return {
-    get: () => value,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-    set(patch: Partial<T>) {
-      value = { ...value, ...patch };
-      for (const listener of [...listeners]) listener();
-    },
-  };
-}
-
 class FakeSession {
   /** The channel a kept conversation is written into, which an incognito session has none of. */
   conversationId = "agent:kept";
-  /** What the router answered when it opened the session: the agent writes as agent_id. */
-  readonly created = { agent_id: "agent-1" };
-  voice = { started: false };
-  live = true;
   deleted = 0;
   closed = 0;
   detached = 0;
@@ -57,10 +37,33 @@ class FakeSession {
   failChat: Error | undefined;
   readonly asked: { text: string; options: CreateResponseOptions }[] = [];
   readonly decided: { id: string; answer: ToolDecision }[] = [];
-  approvals: { id: string }[] = [];
-  readonly state = store<{ kind: string; skills: readonly string[] }>({ kind: "idle", skills: [] });
-  readonly conversation = store({ failure: "", failureContext: "", failureAt: 0 });
-  readonly connection = new SocketConnection({ kind: "connected" });
+  /** What a session publishes, here moved by hand. The agent writes as `agent_id`. */
+  readonly state = new StateStore<SessionState>({
+    session: { agent_id: "agent-1", user_id: "john", call_id: "" } as Schemas["Session"],
+    connection: { kind: "connected" },
+    turns: [],
+    toolCalls: new Map(),
+    approvals: [],
+    activity: { kind: "idle", skills: [] },
+    failure: undefined,
+    isOnCall: false,
+    speech: undefined,
+    isAwaitingSpeech: false,
+  });
+
+  /** What the agent is doing now. */
+  does(kind: SessionState["activity"]["kind"], skills: readonly string[] = []) {
+    this.state.partialNext({ activity: { kind, skills } });
+  }
+  /** The agent reported something going wrong, or with no message, works again. */
+  fails(message = "", context = "", at = 0) {
+    this.state.partialNext({ failure: message ? { message, context, at } : undefined });
+  }
+  /** The session's socket dropped for good. */
+  drop() {
+    this.state.partialNext({ connection: { kind: "disconnected", reason: "ended" } });
+  }
+
   readonly responses = {
     create: async (text: string, options: CreateResponseOptions = {}) => {
       if (this.failCreate) throw this.failCreate;
@@ -365,7 +368,7 @@ describe("AgentChat", () => {
       const { open, sessions } = opener(channel);
       const chat = new AgentChat<Message>({ sessionId: "s1", open });
       await chat.prepare();
-      sessions[0]!.approvals = [{ id: "call_1" }];
+      sessions[0]!.state.partialNext({ approvals: [{ id: "call_1" }] as unknown as SessionState["approvals"] });
 
       await chat.decide("call_1", { allowed: true });
 
@@ -412,7 +415,7 @@ describe("AgentChat", () => {
     const { open, sessions } = opener(new ChannelV9());
     const chat = new AgentChat<Message>({ sessionId: "s1", open });
     await chat.prepare();
-    sessions[0]!.voice.started = true;
+    sessions[0]!.state.partialNext({ isOnCall: true });
 
     await chat.close();
 
@@ -590,7 +593,7 @@ describe("AgentChat", () => {
     const chat = new AgentChat<Message>({ sessionId: "s1", open });
 
     await chat.prepare();
-    if (sessions[0]) sessions[0].live = false;
+    sessions[0]?.drop();
     await chat.send("Still there?");
 
     assert.deepEqual(opened, ["s1", "s1"]);
@@ -601,7 +604,7 @@ describe("AgentChat", () => {
     const { open, opened, sessions } = opener(new ChannelV9());
     const chat = new AgentChat<Message>({ sessionId: "s1", open });
     await chat.prepare();
-    sessions[0]!.live = false;
+    sessions[0]!.drop();
 
     const [first, second, third] = await Promise.all([
       chat.session(),
@@ -620,7 +623,7 @@ describe("AgentChat", () => {
     const { open, sessions } = opener(channel);
     const chat = new AgentChat<Message>({ sessionId: "s1", open });
     await chat.prepare();
-    sessions[0]!.live = false;
+    sessions[0]!.drop();
     await chat.prepare();
 
     channel.stopAIResponse?.();
@@ -709,24 +712,24 @@ describe("AgentChat", () => {
     it("says the agent is thinking while it responds, and which skills it runs", async () => {
       const { chat, session } = await opened();
 
-      session.state.set({ kind: "responding" });
+      session.does("responding");
       assert.deepEqual(chat.state.getLatestValue().activity, { kind: "thinking" });
 
-      session.state.set({ kind: "working", skills: ["trip_planning"] });
+      session.does("working", ["trip_planning"]);
       assert.deepEqual(chat.state.getLatestValue().activity, { kind: "working", skills: ["trip_planning"] });
 
-      session.state.set({ kind: "idle", skills: [] });
+      session.does("idle");
       assert.equal(chat.state.getLatestValue().activity, undefined);
     });
 
     it("says the reply failed when the model did, until the agent answers again", async () => {
       const { chat, session } = await opened();
 
-      session.conversation.set({ failure: "402 Payment Required", failureContext: "llm", failureAt: 10 });
+      session.fails("402 Payment Required", "llm", 10);
       assert.deepEqual(chat.state.getLatestValue().activity, { kind: "failed", context: "llm" });
 
-      session.conversation.set({ failure: "", failureContext: "", failureAt: 0 });
-      session.state.set({ kind: "responding" });
+      session.fails();
+      session.does("responding");
       assert.deepEqual(chat.state.getLatestValue().activity, { kind: "thinking" });
     });
 
@@ -736,14 +739,14 @@ describe("AgentChat", () => {
         sessionId: "s1",
         open: async (id) => {
           const session = await open(id);
-          (session as unknown as FakeSession).conversation.set({ failure: "old", failureContext: "llm", failureAt: 5 });
+          (session as unknown as FakeSession).fails("old", "llm", 5);
           return session;
         },
       });
       await chat.prepare();
       assert.equal(chat.state.getLatestValue().activity, undefined);
 
-      sessions[0]?.conversation.set({ failure: "can't hear", failureContext: "stt", failureAt: 20 });
+      sessions[0]?.fails("can't hear", "stt", 20);
       assert.equal(chat.state.getLatestValue().activity, undefined);
     });
   });
@@ -911,10 +914,10 @@ describe("agentChatTransport", () => {
   it("says what the agent is doing in the AI indicator's states", async () => {
     const { session, feed } = await connected();
 
-    session.state.set({ kind: "responding" });
-    session.state.set({ kind: "working", skills: ["trip_planning", "web_search"] });
-    session.state.set({ kind: "idle", skills: [] });
-    session.conversation.set({ failure: "raw provider error", failureContext: "llm", failureAt: 9 });
+    session.does("responding");
+    session.does("working", ["trip_planning", "web_search"]);
+    session.does("idle");
+    session.fails("raw provider error", "llm", 9);
 
     assert.deepEqual(feed.activities.slice(1), [
       { state: "AI_STATE_THINKING" },
@@ -929,7 +932,7 @@ describe("agentChatTransport", () => {
     // The router finishes the reply it couldn't write empty. Fed to the controller, it reads
     // as the answer, and the error and its Try again go with it.
     const { channel, session, feed } = await connected();
-    session.conversation.set({ failure: "raw", failureContext: "llm", failureAt: 9 });
+    session.fails("raw", "llm", 9);
 
     channel.emit({ type: "message.new", message: { id: "r1", text: "", ai_generated: true, generating: false } });
     assert.deepEqual(feed.messages.at(-1), ["q1:"]);
@@ -939,15 +942,15 @@ describe("agentChatTransport", () => {
     assert.deepEqual(feed.messages.at(-1), ["q1:", "r2:"]);
 
     // Once the agent answers again, nothing is held back.
-    session.conversation.set({ failure: "", failureContext: "", failureAt: 0 });
-    session.state.set({ kind: "responding" });
+    session.fails();
+    session.does("responding");
     assert.deepEqual(feed.messages.at(-1), ["q1:", "r1:", "r2:"]);
   });
 
   it("words a failure the app's way when it asks to", async () => {
     const { session, feed } = await connected({ failedText: (context) => `Juno couldn't answer (${context})` });
 
-    session.conversation.set({ failure: "raw", failureContext: "llm", failureAt: 9 });
+    session.fails("raw", "llm", 9);
 
     assert.deepEqual(feed.activities.at(-1), { state: "AI_STATE_ERROR", text: "Juno couldn't answer (llm)" });
   });
@@ -1042,7 +1045,7 @@ describe("agentChatTransport", () => {
     const before = feed.activities.length;
 
     disconnect();
-    session.state.set({ kind: "responding" });
+    session.does("responding");
 
     assert.equal(feed.activities.length, before);
   });

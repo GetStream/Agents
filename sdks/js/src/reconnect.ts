@@ -26,11 +26,11 @@ export interface Resumption {
  *   the last dial failed with.
  * - `offline`: it dropped while the device has no network. Nothing is dialled until it has.
  * - `disconnected`: it will not come back by itself. `reason` says why: `closed` by this side,
- *   `ended` by the router (or the conversation is over), `refused` by the router, `gave_up`
- *   after trying for as long as it was allowed to, or `unwatched`, a session opened with
- *   `watch: false`. `cause` is the error behind it, when there was one. Two more are named
- *   for the state a session is to hold and are not yet given: `detached`, this client let go
- *   of a conversation that goes on, and `signed_out`, the person it was opened as signed out.
+ *   which ended the conversation, `detached`, this client let go of a conversation that goes
+ *   on, `ended` by the router (or the conversation is over), `refused` by the router,
+ *   `gave_up` after trying for as long as it was allowed to, or `unwatched`, a session opened
+ *   with `watch: false`. `cause` is the error behind it, when there was one. One more is named
+ *   and not yet given: `signed_out`, the person the session was opened as signed out.
  *
  * More kinds and reasons can be added in a minor release: a `switch` over either needs a
  * `default`.
@@ -119,12 +119,13 @@ export function reconnectOptionsOf(given: false | ReconnectOptions | undefined):
 }
 
 /**
- * Where a socket to the router is: `session.connection`, `dispatch.connection`.
+ * Where a dispatch worker's socket to the router is: `dispatch.connection`. A session's is the
+ * `connection` of its state.
  *
  * `get` and `subscribe` are bound, so a page can hand them over as they are:
  *
  * ```ts
- * const connection = useSyncExternalStore(session.connection.subscribe, session.connection.get);
+ * const connection = useSyncExternalStore(dispatch.connection.subscribe, dispatch.connection.get);
  * ```
  */
 export class SocketConnection {
