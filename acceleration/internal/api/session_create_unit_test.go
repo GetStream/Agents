@@ -9,6 +9,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 )
 
 // A device opens a session on the models, limits, greeting, cost labels and phone line its
@@ -44,7 +46,7 @@ func TestADeviceMayNotChooseASessionsPhoneModelsOrLabels(t *testing.T) {
 		"empty greeting":   {CreateSessionRequest{Greeting: &Greeting{}}, "field greeting can only be sent using server-side authentication"},
 		"empty tags":       {CreateSessionRequest{Tags: &map[string]string{}}, "field tags can only be sent using server-side authentication"},
 	}
-	backend := context.WithValue(context.Background(), serverSideContextKey{}, true)
+	backend := reqctx.WithServerSide(context.Background(), true)
 	for field, refused := range fields {
 		t.Run(field, func(t *testing.T) {
 			failure, ok := refuseSessionRequest(context.Background(), refused.sent)
@@ -90,7 +92,7 @@ func TestCreateSessionRefusesItsRequestOverHTTP(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/v1/agents/sessions", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		recorded := httptest.NewRecorder()
-		router.ServeHTTP(recorded, request.WithContext(context.WithValue(request.Context(), customerContextKey{}, "acme")))
+		router.ServeHTTP(recorded, request.WithContext(reqctx.WithCustomer(request.Context(), "acme")))
 
 		require.Equal(t, refusal.status, recorded.Code, body)
 		require.Contains(t, recorded.Body.String(), `"code":"`+refusal.code+`"`, body)

@@ -6,13 +6,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 func backendAsking(categories ...string) context.Context {
-	ctx := context.WithValue(context.Background(), serverSideContextKey{}, true)
+	ctx := reqctx.WithServerSide(context.Background(), true)
 	return routing.WithAttribution(ctx, routing.Attribution{UsageCategories: categories})
 }
 

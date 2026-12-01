@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 )
 
@@ -25,7 +26,7 @@ func (s *StorelessTokenSuite) TestANamedUserInASharedAppIsRefused() {
 	server := &Server{stream: streamapp.NewClients(streamapp.NewDeployment(streamapp.DeploymentOptions{
 		APIKey: "key", Secret: "secret", App: 77, BaseURL: "http://127.0.0.1:1",
 	}), streamapp.ClientsOptions{})}
-	ctx := context.WithValue(context.Background(), customerContextKey{}, "acme")
+	ctx := reqctx.WithCustomer(context.Background(), "acme")
 
 	_, err := server.createChatToken(ctx, &createChatTokenRequest{Body: ChatTokenRequest{
 		AgentId: "support-agent", UserId: new("someone"),

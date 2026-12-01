@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -1361,9 +1362,9 @@ func (s *Server) scheduledOwnerContext(ctx context.Context, delivery scheduledDe
 	if err != nil {
 		return nil, err
 	}
-	ctx = context.WithValue(ctx, customerContextKey{}, delivery.CustomerID)
-	ctx = context.WithValue(ctx, serverSideContextKey{}, true)
-	ctx = context.WithValue(ctx, kindContextKey{}, auth.Kind(delivery.CallerKind))
+	ctx = reqctx.WithCustomer(ctx, delivery.CustomerID)
+	ctx = reqctx.WithServerSide(ctx, true)
+	ctx = reqctx.WithKind(ctx, auth.Kind(delivery.CallerKind))
 	ctx = routing.WithCaller(ctx, caller)
 	ctx = routing.WithAttribution(ctx, delivery.attribution())
 	return routing.WithScheduledTurn(ctx), nil
