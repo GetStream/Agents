@@ -47,6 +47,7 @@ Then build and run the app. `expo run` generates the native `ios` and `android` 
 git ignores:
 
 ```bash
+(cd sdks/js && npm install && npm run build)   # the SDK, linked from this repository
 cd examples/voice_agents/react_native_assistant
 npm install
 npx expo run:ios       # or: npx expo run:android

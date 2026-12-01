@@ -65,6 +65,7 @@ The agent runs on Stream's hosted Agents.
 3. Build and run the app:
 
    ```bash
+   (cd sdks/js && npm install && npm run build)   # the SDK, linked from this repository
    cd examples/voice_agents/crew_assistant/app
    npm install
    npx expo run:android   # or: npx expo run:ios

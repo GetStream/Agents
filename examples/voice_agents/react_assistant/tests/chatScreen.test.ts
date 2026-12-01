@@ -1,5 +1,5 @@
 import { StateStore } from "@stream-io/state-store";
-import type { Session, Tools } from "@stream-io/stream-agents";
+import type { Schemas, Session, SessionState, Tools } from "@stream-io/stream-agents";
 import type { VoiceSession } from "@stream-io/stream-agents/video";
 import { describe, expect, it } from "vitest";
 
@@ -7,23 +7,6 @@ import { ChatScreen, THINK_HARDER_ID, type ChatScreenDeps } from "../src/chatScr
 import { offerOf, RESERVE_TABLE, reserveTable, type DiningTable } from "../src/reserveTable";
 
 type Message = { id: string; text: string; custom: Record<string, unknown> };
-
-/** A `get`/`subscribe` store, as `session.state` and `session.conversation` are. */
-function store<T extends object>(initial: T) {
-  let value = initial;
-  const listeners = new Set<() => void>();
-  return {
-    get: () => value,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-    set(patch: Partial<T>) {
-      value = { ...value, ...patch };
-      for (const listener of [...listeners]) listener();
-    },
-  };
-}
 
 /** A stream-chat 10 channel: its messages are its paginator's. */
 class FakeChannel {
@@ -54,13 +37,24 @@ class FakeChannel {
 class FakeSession {
   /** The channel the conversation is kept in, which an incognito session has none of. */
   conversationId = "agent:kept";
-  live = true;
   closed = 0;
+  detached = 0;
   deleted = 0;
   voiceStarted = false;
   readonly asked: { text: string; options: Record<string, unknown> }[] = [];
-  readonly state = store<{ kind: string; skills: readonly string[] }>({ kind: "idle", skills: [] });
-  readonly conversation = store({ failure: "", failureContext: "", failureAt: 0, turns: [] });
+  /** What a session publishes, here as it is when nothing has happened yet. */
+  readonly state = new StateStore<SessionState>({
+    session: { id: "s", agent_id: "juno", user_id: "juno-owner", call_id: "" } as Schemas["Session"],
+    connection: { kind: "connected" },
+    turns: [],
+    toolCalls: new Map(),
+    approvals: [],
+    activity: { kind: "idle", skills: [] },
+    failure: undefined,
+    isOnCall: false,
+    speech: undefined,
+    isAwaitingSpeech: false,
+  });
   readonly responses = {
     create: async (text: string, options: Record<string, unknown> = {}) => {
       this.asked.push({ text, options });
@@ -98,9 +92,18 @@ class FakeSession {
   }
   interrupt() {}
   decide() {}
+  asks() {
+    return false;
+  }
+  prunes() {
+    return () => undefined;
+  }
   declineLogin() {}
   async close() {
     this.closed += 1;
+  }
+  async detach() {
+    this.detached += 1;
   }
   async delete() {
     this.deleted += 1;
@@ -225,7 +228,9 @@ describe("ChatScreen", () => {
     await settle();
 
     expect(started).toEqual(["new-1"]);
-    expect(sessions[0]?.closed).toBe(1);
+    // Let go of, not ended: the conversation goes on for the person's other devices.
+    expect(sessions[0]?.detached).toBe(1);
+    expect(sessions[0]?.closed).toBe(0);
     expect(sessions[0]?.deleted).toBe(0);
   });
 

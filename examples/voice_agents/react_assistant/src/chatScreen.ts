@@ -1,4 +1,4 @@
-import type { Session, Tools } from "@stream-io/stream-agents";
+import type { Session, SessionState, Tools } from "@stream-io/stream-agents";
 import { AgentChat, agentChatTransport } from "@stream-io/stream-agents/chat";
 import type { VoiceSession } from "@stream-io/stream-agents/video";
 import type { LocalMessage } from "stream-chat";
@@ -114,12 +114,13 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
     });
     let announced = sessionId !== undefined;
     this.stops.push(
-      this.chat.state.subscribe(({ session, usedSessionId }) => {
+      this.chat.state.subscribe(({ session, isUsed }) => {
         if (session !== this.get().session) this.update({ session });
         // A new conversation joins the list once it is asked something or talked to.
-        if (!announced && usedSessionId) {
+        const id = this.chat.id;
+        if (!announced && isUsed && id) {
           announced = true;
-          onStarted(usedSessionId);
+          onStarted(id);
         }
       }),
     );
@@ -183,8 +184,8 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
    *
    * Voice is started on the chat's own session, so the agent joins its call with everything said
    * so far, and what is said on the call is written into the same channel. The session's one
-   * socket stays open the whole time and runs this page's tools, on the call too. The agent
-   * leaving ends voice mode.
+   * socket stays open the whole time and runs this page's tools, on the call too. The
+   * conversation ending ends voice mode.
    */
   async talk(): Promise<void> {
     if (this.get().isVoiceShown) return;
@@ -195,13 +196,19 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
       await session.voice.start();
       const voice = this.deps.voiceOf(session);
       this.update({ voice });
-      const ended = session.state.subscribe(() => {
-        if (session.state.get().kind === "ended") {
-          ended();
+      // The conversation over, the call is too. Told at once of where it is, so a session that
+      // ended while voice started hangs up straight away.
+      let stop: (() => void) | undefined;
+      let over = false;
+      stop = session.state.subscribeWithSelector(connectionOf, ({ connection }) => {
+        if (connection.kind === "disconnected" && !over) {
+          over = true;
+          stop?.();
           this.hangUp();
         }
       });
-      this.stopVoice = ended;
+      if (over) stop();
+      this.stopVoice = stop;
       await voice.join();
     } catch (cause) {
       this.update({ voiceFailure: isDenied(cause) ? "Talking to Juno needs the microphone." : messageOf(cause) });
@@ -275,3 +282,6 @@ function isDenied(cause: unknown): boolean {
   }
   return cause instanceof Error && /permission|not allowed|denied/i.test(cause.message);
 }
+
+/** Where a session's socket is, for a selector. */
+const connectionOf = ({ connection }: SessionState) => ({ connection });
