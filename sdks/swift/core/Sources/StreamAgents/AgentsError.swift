@@ -112,8 +112,12 @@ extension AgentsError: LocalizedError {
             return "could not read the router's answer: \(what)"
         case .configuration(let what):
             return what
-        case .reported(_, _, let message):
-            return message
+        case .reported(let code, let context, let message):
+            guard message.isEmpty else { return message }
+            // A frame with no sentence for a person still says something, so a banner showing
+            // this is never blank.
+            return "the agent reported a failure" + (context.isEmpty ? "" : " in \(context)")
+                + (code.isEmpty ? "" : " (\(code))")
         }
     }
 }

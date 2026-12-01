@@ -248,6 +248,22 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(message == "the voice is unknown")
     }
 
+    /// What a reported failure says for a person, which a banner shows: the agent's sentence, or
+    /// what the frame does say when it has none, never nothing.
+    @Test(arguments: [
+        (#"{"type":"error","context":"tts","error":"the voice is unknown"}"#, "the voice is unknown"),
+        (#"{"type":"error","context":"llm","code":"rate_limited"}"#, "the agent reported a failure in llm (rate_limited)"),
+        (#"{"type":"error","code":"prompt_injection"}"#, "the agent reported a failure (prompt_injection)"),
+        (#"{"type":"error"}"#, "the agent reported a failure"),
+    ])
+    func aReportedFailureAlwaysSaysSomething(frame: String, description: String) throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(frame))
+
+        #expect(conversation.failure?.localizedDescription == description)
+    }
+
     @Test func anEventThisSDKHasNeverHeardOfChangesNothing() throws {
         var conversation = Conversation()
         conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
