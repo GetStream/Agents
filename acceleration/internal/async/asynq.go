@@ -507,9 +507,10 @@ func (b *AsynqBackend) StopClaiming() {
 	b.stopLocked((*asynq.Server).Stop)
 }
 
-// stopLocked stops the schedulers, then calls stop on every worker server and waits for all of
-// them. They stop at the same time because an idle server takes up to 1.5 s to stop, and a
-// router closes its listener only after the last one has.
+// stopLocked shuts down each scope's scheduler, calls stop on every worker server and waits until
+// all of them have stopped. The servers stop at the same time. An idle server takes up to 1.5 s
+// to stop, and the router closes its listener only when every server has stopped, so stopping
+// them one after another would add those waits up.
 func (b *AsynqBackend) stopLocked(stop func(*asynq.Server)) {
 	var stopping sync.WaitGroup
 	for _, sc := range []*asynqScope{b.shard, b.global} {
