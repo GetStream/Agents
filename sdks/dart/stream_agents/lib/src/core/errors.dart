@@ -96,9 +96,10 @@ final class RouterException extends AgentsException {
   /// day, and on a 503 that will pass. Null when the response named no wait.
   final int? retryAfterSeconds;
 
-  /// A 403 with code `server_side_only`, which is what a device gets for a path or a field only
-  /// a backend may use. Other 403s, such as a suspended account or an app that admits no
-  /// guests, would turn a backend away too.
+  /// Whether this is a 403 with code `server_side_only`: a path or a field only a backend may use.
+  ///
+  /// Other 403s, such as a suspended account or an app that admits no guests, would turn a
+  /// backend away too.
   bool get isServerSideOnly => status == 403 && code == 'server_side_only';
 
   @override

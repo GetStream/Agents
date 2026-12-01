@@ -546,15 +546,16 @@ final class AgentSession {
     if (told) {
       return;
     }
-    // An opening still under way is over before the stop: the router carries an ended
-    // conversation on when it is watched again.
+    // An opening still under way is over before the stop, so it cannot start the conversation
+    // again after it.
     await _starting?.then((_) {}, onError: (_) {});
     await _stopQuietly();
   }
 
-  /// Closes this device's socket and leaves the session running on the router, for a
-  /// conversation followed here that somebody else started, such as a call's screen following a
-  /// conversation a chat holds. [close] still stops it.
+  /// Closes this device's socket and leaves the session running on the router.
+  ///
+  /// For a conversation followed here that something else holds, such as a call's screen
+  /// following a conversation a chat holds. [close] still stops it.
   Future<void> detach() {
     _phase = _Phase.closing;
     return _hangUp();

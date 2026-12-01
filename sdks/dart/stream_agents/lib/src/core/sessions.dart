@@ -406,9 +406,10 @@ final class Responses {
 }
 
 /// Opens a conversation on its call or in writing, whatever [options] say, as
-/// [Sessions.create] does. One on its call is always followed, whatever
-/// [SessionOptions.watch] says: the transcript and the agent's requests for the camera come
-/// over its socket.
+/// [Sessions.create] does.
+///
+/// One on its call is always followed, whatever [SessionOptions.watch] says: the transcript and
+/// the agent's requests for the camera come over its socket.
 Future<AgentSession> openSession(
   Sessions sessions,
   SessionOptions options, {

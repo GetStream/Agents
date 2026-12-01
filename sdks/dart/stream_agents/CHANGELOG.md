@@ -9,11 +9,25 @@
 - `VoiceState.isJoining` and `isEnded` are removed. A join is under way until `voice.join()`
   returns; after `leave` or `end`, `join` joins nothing and sets `VoiceState.failure` to a
   `StateError` saying why.
-  returns, and after `leave` or `end` the voice session joins nothing.
 - `sessions.create` opens the session and follows it, as `chat` and `voice` do: it returns an
   `AgentSession` once the socket is open, and answers the device's tools. It returned a `Session`
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with
   `startVoice` false and true.
+- `voice` follows the session and declares its tools whatever `SessionOptions.watch` says.
+- `session.close()` never throws: it lets go of everything here, then tells the router as a best
+  effort. A session whose socket did not carry the close, one the router ended included, is
+  stopped with a request once an opening under way is over, which can take the 15 seconds a
+  socket has to open. Closing a deleted session sends nothing.
+- `sessions.create`, `chat` and `voice` stop the session when its socket cannot open for any
+  reason, such as the token provider throwing, not only when the router refuses it.
+- `RouterException.isServerSideOnly` is true only for a 403 with code `server_side_only`; a
+  suspended account or an app that admits no guests is a 403 that is not.
+- A socket the router closes with no code ends the session normally: `failure` stays null, as
+  for 1000.
+- An empty, `.` or `..` id throws an `ArgumentError` before anything is sent.
+- A tool call's `duration` is zero when `duration_ms` is no number a `Duration` holds, rather
+  than throwing; `LiveReasoning` ignores a window at an offset no thinking could reach.
+- The session socket's URL carries `X-Stream-Client`, so the router counts it under the SDK.
 
 ✅ Added
 
@@ -22,7 +36,8 @@
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go
   through `responses.create`, and `say`, `interrupt`, `events` and `addTools` throw a
   `StateError` saying so.
-
+- `session.detach()` - closes this device's socket and leaves the session running, for a
+  screen following a conversation something else holds.
 - `StreamAgents.scheduledTasks` - list, change, pause, resume and delete the user's scheduled tasks.
 - `session.interrupt(requestId:)` - stops only the reply answering that request.
 - `session.say(text, interrupt: true)` - stops what the agent is saying first.
