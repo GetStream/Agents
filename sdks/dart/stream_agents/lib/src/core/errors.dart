@@ -166,7 +166,7 @@ final class SocketClosedException extends AgentsException {
 final class FellBehindException extends AgentsException {
   const FellBehindException(this.events);
 
-  /// How many events it was behind when its stream ended.
+  /// How many events it held, unread, when its stream ended.
   final int events;
 
   @override

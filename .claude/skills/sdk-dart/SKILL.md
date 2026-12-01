@@ -100,8 +100,8 @@ testable without a network, and it is where new event handling goes.
 that falls that far behind with `FellBehindException`, after the events it holds, rather than
 buffering without bound or finishing as though the session had. `on()` is not bounded: its
 subscriber is sent only its kind, and its handler runs as each event arrives. Never one shared
-broadcast stream property. Answering a tool call does not depend on anybody listening: it happens inside
-`AgentSession`'s own read loop.
+broadcast stream property. Answering a tool call does not depend on anybody listening: it
+happens inside `AgentSession`'s own read loop.
 
 ## The socket
 

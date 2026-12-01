@@ -57,8 +57,8 @@
 
 🔄 Changed
 
-- `session.on(kind, handler)` calls its handler for every event, however far a paused
-  subscription fell behind, where it used to stop after 256.
+- `session.on(kind, handler)` calls its handler for every event of its kind, however far a
+  paused subscription fell behind, where it used to stop once 256 events of any kind waited.
 
 ✅ Added
 
