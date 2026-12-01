@@ -116,14 +116,14 @@ func (s *CreateSessionControllerSuite) TestAMissingSettingIsLoggedAndNotTold() {
 
 // What Stream answered is in the cause alone, and the log is the one place it is told.
 func (s *CreateSessionControllerSuite) TestAnUnkeptSessionIsLoggedWithWhatStreamAnswered() {
-	unkept := &session.UnkeptError{Refusal: session.ErrNoStreamKeys, Cause: errors.New("no such key")}
+	unkept := &session.UnkeptError{Refusal: session.ErrNoStreamKeys, Cause: fmt.Errorf("no such key: %w", session.ErrNotConfigured)}
 
 	s.answers(s.device, unkept, 400, "invalid_request", "not_configured",
 		"a session that is not incognito cannot be opened on this deployment: open the session with incognito: true")
 
 	s.Contains(s.logged.String(), `level=WARN msg="a session that is not incognito has no Stream app to be kept in" `+
 		`app_id=app-1 request_id=request-1`)
-	s.Contains(s.logged.String(), `cause="no such key"`)
+	s.Contains(s.logged.String(), `cause="no such key: session: not configured"`)
 	s.Equal(1, strings.Count(s.logged.String(), "\n"), "an unkept session is logged once")
 }
 
