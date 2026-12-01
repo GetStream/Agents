@@ -57,9 +57,6 @@ const (
 	// Reading a URL is not on anybody's conversation, so it can wait for the crawl that a
 	// search could not.
 	crawlTimeoutMs = 12_000
-	// liveMaxAgeHours is the oldest cached copy a read accepts: none. Left out, Exa answers
-	// from its cache whatever its age, and reading a page again writes the old page back.
-	liveMaxAgeHours = 0
 )
 
 // errorBodyLimit caps how much of a failed response is read into an error message.
@@ -273,7 +270,7 @@ type contentsRequest struct {
 	URLs             []string `json:"urls"`
 	Text             bool     `json:"text"`
 	LivecrawlTimeout int      `json:"livecrawlTimeout"`
-	// MaxAgeHours is always sent: zero is the value that asks for the live page.
+	// Zero fetches the page live. Omitted, Exa serves its cached copy of any age.
 	MaxAgeHours int `json:"maxAgeHours"`
 }
 
@@ -307,7 +304,7 @@ func (p *Provider) Read(ctx context.Context, url string) (search.Page, error) {
 		URLs:             []string{url},
 		Text:             true,
 		LivecrawlTimeout: crawlTimeoutMs,
-		MaxAgeHours:      liveMaxAgeHours,
+		MaxAgeHours:      0,
 	}, &decoded)
 	if err != nil {
 		return search.Page{}, err

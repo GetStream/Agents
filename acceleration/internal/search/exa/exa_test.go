@@ -172,8 +172,6 @@ func (s *ExaSuite) TestReadingAPageReturnsItAsMarkdown() {
 }
 
 func (s *ExaSuite) TestReadingAPageAsksForItLiveRatherThanFromExasCache() {
-	// Exa answers from its cache, whatever its age, unless the request says how old a copy
-	// may be, so a page read again would come back as it was the first time.
 	s.answer(http.StatusOK, "contents_pricing.json")
 
 	_, err := s.provider.Read(s.ctx, "https://example.com/pricing")
