@@ -104,6 +104,9 @@ Never return `errors.New` for a client error, and never import `internal/api`.
 - `Deps` is an interface in the resource's controller package, as `sessions/controller/deps.go` is.
   A method goes on it only when more than one resource needs it: who made the request, the config it
   names, or a layer. Logic of one operation stays beside its controller, as an unexported method of it.
+- The resource's own `Deps` (`sessions/deps.go`) embeds the `Deps` of each of its controller packages
+  and asserts `var _ Deps = deps.Deps{}`, so the feature's dependencies read in one place and a method
+  `deps.Deps` lacks fails the build. It cannot be the controllers' type: the resource package imports them.
 - The getter of a required layer (`Sessions`, `Logger`) panics when the layer was not wired. It panics
   when it is called, never when `Deps` is built, because `openapi.yaml` is rendered from an empty
   `Server`. The controller does not check it.

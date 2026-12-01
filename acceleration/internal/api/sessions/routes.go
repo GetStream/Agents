@@ -7,8 +7,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 )
 
-var _ controller.Deps = deps.Deps{}
-
 // Register mounts the session operations on api.
 func Register(api *humabind.API, d deps.Deps) {
 	api = api.With(RequireSessions(d.SessionManager))
