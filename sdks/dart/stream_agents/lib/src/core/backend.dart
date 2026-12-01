@@ -323,9 +323,10 @@ final class Backend {
     return true;
   }
 
-  /// Refuses a path with an empty, `.` or `..` segment, which is what an id like that makes:
-  /// encoding leaves it as it is, and the URL would then name another path of the router, with
-  /// this caller's credentials.
+  /// Refuses a path with an empty, `.` or `..` segment, which is what an id like that makes.
+  ///
+  /// Encoding leaves such a segment as it is, and the URL would then name another path of the
+  /// router, with this caller's credentials.
   void _requirePath(String path) {
     for (final segment in path.split('/').skip(1)) {
       if (segment.isEmpty || segment == '.' || segment == '..') {

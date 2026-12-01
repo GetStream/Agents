@@ -1977,7 +1977,7 @@ void main() {
       expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
     });
 
-    test('closing with the router out of reach lets go here, and does not throw', () async {
+    test('closing with the router out of reach does not throw, the second time either', () async {
       router.answer('POST /v1/agents/sessions/s1/stop', const Answer.hangUp());
       final chat = await agents.chat();
       final socket = await router.socket();
@@ -1987,8 +1987,21 @@ void main() {
       await chat.close();
       await chat.close();
 
-      expect(chat.state, ConversationState.ended);
       expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
+    });
+
+    test('closing with the router out of reach still ends the conversation here', () async {
+      router.answer('POST /v1/agents/sessions/s1/stop', const Answer.hangUp());
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: agents.backend,
+        sessions: agents.sessions,
+      );
+
+      // Only what closing leaves behind is checked here.
+      await chat.close().catchError((Object _) {});
+
+      expect(chat.state, ConversationState.ended);
     });
 
     test('a session whose socket could not get a token is stopped, not left running', () async {
@@ -2027,23 +2040,26 @@ void main() {
       expect(router.upgrades, isEmpty);
     });
 
-    test(
-      'voice follows its conversation and declares its tools even when asked not to watch',
-      () async {
-        final call = await agents.voice(
-          SessionOptions(
-            watch: false,
-            tools: [AgentTool(name: 'now', description: 'The time.', run: (_) async => 'noon')],
-          ),
-        );
+    test('voice follows its conversation even when asked not to watch', () async {
+      final call = await agents.voice(const SessionOptions(watch: false));
 
-        expect(call.isConnected, isTrue);
-        expect(router.upgrades, hasLength(1));
-        final created = jsonDecode(router.last('POST /v1/agents/sessions').body) as Map;
-        expect((created['tools'] as List).map((tool) => (tool as Map)['name']), ['now']);
-        await call.close();
-      },
-    );
+      expect(call.isConnected, isTrue);
+      expect(router.upgrades, hasLength(1));
+      await call.close();
+    });
+
+    test('voice declares its tools even when asked not to watch', () async {
+      final call = await agents.voice(
+        SessionOptions(
+          watch: false,
+          tools: [AgentTool(name: 'now', description: 'The time.', run: (_) async => 'noon')],
+        ),
+      );
+
+      final created = jsonDecode(router.last('POST /v1/agents/sessions').body) as Map;
+      expect((created['tools'] as List).map((tool) => (tool as Map)['name']), ['now']);
+      await call.close();
+    });
 
     test('closing a session whose socket closed with no code stops it with a request', () async {
       router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));

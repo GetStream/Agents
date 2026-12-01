@@ -87,6 +87,7 @@ final class StreamAgents {
       openSession(sessions, options, voice: false);
 
   /// Puts an agent on the session's own call, `agent:<session id>`, and follows it.
+  ///
   /// [Sessions.create] with [SessionOptions.startVoice] and [SessionOptions.watch] true,
   /// whatever [options] say.
   ///

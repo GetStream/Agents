@@ -70,10 +70,16 @@ void main() {
   });
 
   group('Backend', () {
-    test('refuses an id that is empty or a dot segment before anything is sent', () async {
+    test('refuses an id that is empty or a dot segment before any request', () async {
       for (final id in ['', '.', '..']) {
         await expectLater(agents.sessions.get(id), throwsArgumentError, reason: '"$id"');
         await expectLater(agents.scheduledTasks.get(id), throwsArgumentError, reason: '"$id"');
+      }
+      expect(router.arrived, isEmpty);
+    });
+
+    test('refuses an id that is empty or a dot segment before opening a socket', () async {
+      for (final id in ['', '.', '..']) {
         final session = AgentSession(
           Session(id: id, createdAt: DateTime.utc(2026)),
           backend: agents.backend,
@@ -81,7 +87,6 @@ void main() {
         );
         await expectLater(session.start(), throwsArgumentError, reason: '"$id"');
       }
-      expect(router.arrived, isEmpty);
       expect(router.upgrades, isEmpty);
     });
 
