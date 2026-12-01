@@ -7,11 +7,21 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
+
+// FloorControlOr is what a caller sent in place of stored: left out keeps it, sent replaces
+// it whole, and empty is no choice again, which the router's default rules.
+func FloorControlOr(stored store.FloorControl, sent *schema.FloorControl) store.FloorControl {
+	if sent == nil {
+		return stored
+	}
+	return store.FloorControl{Model: schema.Value(sent.Model), MaxWaitMs: schema.Value(sent.MaxWaitMs)}
+}
 
 // RenderedFloorControl renders a stored choice for the wire, the opt-out included, and nothing
 // for none chosen: an agent reads back what it stored.
@@ -24,6 +34,49 @@ func RenderedFloorControl(stored store.FloorControl) *schema.FloorControl {
 		rendered.MaxWaitMs = new(stored.MaxWaitMs)
 	}
 	return rendered
+}
+
+// FloorRefusal is why a floor control sent is refused, if it is: end_of_turn, which it
+// replaced; what the schema says, held here too for the socket's start frame, which no schema
+// checks; and stream/chorus-asr on a router without a chorus-asr server. Only what is sent is
+// held to the router: a stored choice a write leaves out stays as it is, and its sessions ask
+// nothing of a router without a server.
+func FloorRefusal(audioFloor *audiofloor.Client, sent *schema.FloorControl, endOfTurn any) (apierr.APIError, bool) {
+	if endOfTurn != nil {
+		return apierr.ErrEndOfTurn, true
+	}
+	if sent == nil {
+		return apierr.APIError{}, false
+	}
+	chosen := FloorControlOr(store.FloorControl{}, sent)
+	switch {
+	case chosen.Model == "" && sent.MaxWaitMs != nil:
+		return apierr.InvalidRequest("floor_control.model is required: name stream/chorus-asr, or flow-controller, or send {} for the router's default"), true
+	case chosen.Model != "" && chosen.Model != store.FloorControlChorusASR && chosen.Model != store.FloorControlFlowController:
+		return apierr.InvalidRequest(fmt.Sprintf("floor_control.model is %q: stream/chorus-asr is the one model there is, and flow-controller keeps the flow controller", chosen.Model)), true
+	case chosen.Model == store.FloorControlFlowController && sent.MaxWaitMs != nil:
+		return apierr.InvalidRequest("floor_control.max_wait_ms is stream/chorus-asr's: the flow controller has no wait to choose"), true
+	case sent.MaxWaitMs != nil && *sent.MaxWaitMs < 1:
+		return apierr.InvalidRequest("floor_control.max_wait_ms is a number of milliseconds above 0"), true
+	case session.FloorModeOf(chosen).Asks() && audioFloor == nil:
+		return apierr.ErrNoChorusASR, true
+	}
+	return apierr.APIError{}, false
+}
+
+// SessionFloorRefusal is why a new session's request is refused for what it sends of
+// floor_control, if it is: held to what a config's write is.
+func SessionFloorRefusal(ctx context.Context, audioFloor *audiofloor.Client, logger *slog.Logger, sent *schema.FloorControl, endOfTurn any) (apierr.APIError, bool) {
+	if failure, refused := FloorRefusal(audioFloor, sent, endOfTurn); refused {
+		return failure, true
+	}
+	if sent == nil {
+		return apierr.APIError{}, false
+	}
+	if _, message, ok := FloorComplaint(ctx, audioFloor, logger, FloorControlOr(store.FloorControl{}, sent), store.FloorControl{}); !ok {
+		return apierr.InvalidRequest(message), true
+	}
+	return apierr.APIError{}, false
 }
 
 // maxWaitCheck bounds asking the chorus-asr server what it publishes while an agent is

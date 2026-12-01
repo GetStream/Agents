@@ -1,6 +1,6 @@
 # internal/api/agentconfig
 
-This package finds the agent config a request names (`Resolve`) and turns config fields from a request into what the store keeps.
+This package finds the agent config a request names (`Resolve`) and turns config fields from a request into what the store keeps. It also checks the `floor_control` in a request and says why it is refused (`FloorRefusal`, `SessionFloorRefusal`, `FloorComplaint`).
 
 Every command below runs from `acceleration/`.
 
