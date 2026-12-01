@@ -19,8 +19,8 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 - `apierr/`: the `APIError` type, its constructors, and shared codes and `ErrX` values.
 - `refusal/`: turns an error returned by a session, a turn or routing into the answer the caller reads.
 - `callapp/`: which Stream app a call is in, and whether a session acting in an app may name that call.
-- `agentconfig/`: finds the agent config a request names, and reads config fields from a request.
 - `userteams/`: reads an end user's teams from Stream, and says which agent configs those teams let them open.
+- `agentconfig/`: finds the agent config a request names, and reads config fields from a request.
 
 ## Controllers
 
