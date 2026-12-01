@@ -311,3 +311,46 @@ func isClosed(done <-chan struct{}) bool {
 		return false
 	}
 }
+
+// AsynqSchedulerStopSuite stops a backend whose scheduler enqueues a task every second.
+type AsynqSchedulerStopSuite struct {
+	suite.Suite
+}
+
+func TestAsynqSchedulerStopSuite(t *testing.T) {
+	suite.Run(t, new(AsynqSchedulerStopSuite))
+}
+
+// Defect: StopClaiming leaves the scheduler running, so a router that was told to stop keeps
+// putting its periodic tasks into the queue.
+func (s *AsynqSchedulerStopSuite) TestStopClaimingStopsTheScheduler() {
+	reg := async.NewRegistry()
+	h := &asynqPeriodicHandler{}
+	async.Register(reg, h)
+	s.Require().NoError(async.RegisterPeriodic(reg, "@every 1s", asynqPeriodicTask{}))
+	cfg := config.Defaults().Async
+	cfg.Scheduler.Enabled = true
+	conn := async.QueueRedis(config.Redis{Addr: redisAddrOrSkip(s.T())}, nil)
+	prefix := "test-sched-stop-" + rand.Text() + ":"
+	queue := prefix + string(async.QueueMaintenance)
+	backend, err := async.NewAsynqBackend(async.AsynqOptions{
+		Config: cfg, Registry: reg, GlobalRedis: conn, ShardRedis: conn, QueuePrefix: prefix,
+		CheckInterval: 50 * time.Millisecond, Metrics: async.NewMetrics(nil),
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() {
+		_ = backend.Inspector(async.ScopeShard).DeleteQueue(queue, true)
+		s.NoError(backend.Close())
+	})
+	s.Require().NoError(backend.Start(s.T().Context()))
+	s.Require().Eventually(func() bool { return h.ran.Load() >= 1 }, 5*time.Second, 10*time.Millisecond)
+
+	backend.StopClaiming()
+	insp := backend.Inspector(async.ScopeShard)
+	_, err = insp.DeleteAllPendingTasks(queue)
+	s.Require().NoError(err)
+	s.Never(func() bool {
+		info, err := insp.GetQueueInfo(queue)
+		return err != nil || info.Pending > 0
+	}, 2500*time.Millisecond, 50*time.Millisecond, "the scheduler still enqueues")
+}
