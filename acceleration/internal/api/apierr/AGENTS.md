@@ -1,6 +1,6 @@
 # internal/api/apierr
 
-This package holds `APIError`, the failure the API answers a request with, and the `{"error": ...}` envelope it is sent in. It also holds the constructors, codes and `ErrX` values that code outside `internal/api` needs. `Of` reads an `APIError` out of a value, also when the value is a type that embeds one.
+This package holds `APIError`, the failure the API answers a request with, and the `{"error": ...}` envelope it is sent in. It also holds the functions that build one (`InvalidRequest`, `NotFound`), some error codes, and shared failures such as `ErrUnknownSession`. `Of` reads an `APIError` out of a value, also when the value is a type that embeds one.
 
 Every command below runs from `acceleration/`.
 
