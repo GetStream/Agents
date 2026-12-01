@@ -170,9 +170,9 @@ public class AgentSession internal constructor(
      * subscribed before this returns, so it misses nothing sent after.
      *
      * A handler that throws, an `Error` such as `TODO()`'s included, is not called again for that
-     * event, and goes on hearing the next ones: what it threw is written to the standard error
-     * stream, which Android shows in logcat, and neither stops the session nor crashes the app. So
-     * does a `CancellationException` of the handler's own, such as the one `withTimeout` throws:
+     * event, and goes on hearing the next ones: what it threw is written to logcat, tagged
+     * `StreamAgents`, and neither stops the session nor crashes the app. So does a
+     * `CancellationException` of the handler's own, such as the one `withTimeout` throws:
      * only cancelling the returned job, or closing the session, ends the subscription. Catch inside
      * the handler to deal with a failure yourself.
      */
@@ -187,8 +187,7 @@ public class AgentSession internal constructor(
                     currentCoroutineContext().ensureActive()
                     // The session's scope has no handler of its own, so a throw left to escape
                     // here would reach the thread's and crash the app over one handler's mistake.
-                    System.err.println("a handler of ${kind.wire} events threw, and goes on hearing them")
-                    e.printStackTrace()
+                    warn("a handler of ${kind.wire} events threw, and goes on hearing them", e)
                 }
             }
         }
@@ -482,8 +481,7 @@ public class AgentSession internal constructor(
      * while it is carrying the conversation, and over HTTP when it is not, such as before
      * [start], while it starts, after [detach], or once the socket stopped. Telling it is a best
      * effort: offline, or with the router refusing, this still returns, the failure is written to
-     * the standard error stream, and the router ends the session once nobody has watched it for a
-     * while.
+     * logcat, and the router ends the session once nobody has watched it for a while.
      */
     public suspend fun close() {
         val was = synchronized(lifecycle) {
@@ -512,7 +510,7 @@ public class AgentSession internal constructor(
             // A 404 is a session already gone, which is what closing wanted; anything else leaves
             // it to the router's own timeout, as nothing here watches it any more.
             if (!(e is AgentsException.Http && e.status == 404)) {
-                System.err.println("session ${session.id} was let go of, but the router could not be told to stop it: $e")
+                warn("session ${session.id} was let go of, but the router could not be told to stop it", e)
             }
         }
     }

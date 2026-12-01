@@ -257,7 +257,7 @@ public class Backend(
     } catch (e: Exception) {
         // Nothing reaches the app through Stream's own clients, so why is written where it shows,
         // logcat: such as a guest renewed into somebody new, whom setUser has to be given.
-        System.err.println("a token for Stream Chat or Video could not be had, so it is empty: $e")
+        warn("a token for Stream Chat or Video could not be had, so it is empty", e)
         ""
     }
 
@@ -326,8 +326,8 @@ public class Backend(
     /**
      * Disconnects one client built here once it has opened. One that never opened has nothing to
      * disconnect, and its opener was told why. One that fails to disconnect, a cancellation of its
-     * own included, is written to the standard error stream, where it shows in logcat, and the
-     * clients after it are disconnected all the same: nobody else is waiting to hear of it.
+     * own included, is written to logcat, and the clients after it are disconnected all the same:
+     * nobody else is waiting to hear of it.
      */
     private suspend fun goodbye(entry: Built) {
         val client = try {
@@ -342,9 +342,9 @@ public class Backend(
             entry.disconnect(client)
         } catch (e: CancellationException) {
             currentCoroutineContext().ensureActive()
-            System.err.println("a Stream client could not be disconnected: $e")
+            warn("a Stream client could not be disconnected", e)
         } catch (e: Exception) {
-            System.err.println("a Stream client could not be disconnected: $e")
+            warn("a Stream client could not be disconnected", e)
         }
     }
 

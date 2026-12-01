@@ -55,19 +55,11 @@ class StreamClientsTest {
     }
 
     @Test
-    fun `a token Chat or Video cannot be given says why on the standard error stream`() = runTest {
+    fun `a token Chat or Video cannot be given is empty rather than thrown`() = runTest {
         val backend = Backend(apiKey = "key")
         backend.setUser(User("john")) { throw AgentsException.Configuration("pass the new guest to setUser") }
-        val written = java.io.ByteArrayOutputStream()
-        val before = System.err
-        System.setErr(java.io.PrintStream(written, true))
-        try {
-            assertEquals("", backend.refreshedStreamToken(refused = ""))
-        } finally {
-            System.setErr(before)
-        }
 
-        assertTrue("pass the new guest to setUser" in written.toString(), written.toString())
+        assertEquals("", backend.refreshedStreamToken(refused = ""))
     }
 
     @Test
@@ -293,7 +285,7 @@ class StreamClientsTest {
     }
 
     @Test
-    fun `signing out goes on past a client that failed to disconnect, and says so`() = runTest {
+    fun `signing out goes on past a client that failed to disconnect`() = runTest {
         val backend = signedIn("john")
         val video = Peers()
         val failing: suspend (Peer) -> Unit = { throw java.util.concurrent.CancellationException("the socket was already gone") }
@@ -301,22 +293,13 @@ class StreamClientsTest {
         backend.shared("chat", Peers().open, failing)
         backend.shared("feeds", Peers().open, refusing)
         val left = backend.shared("video", video.open, video.disconnect)
-        val written = java.io.ByteArrayOutputStream()
-        val before = System.err
-        System.setErr(java.io.PrintStream(written, true))
-        try {
-            backend.clearUser()
-            backend.setUser(User("jane"), "token-for-jane")
-            withContext(Dispatchers.Default) {
-                withTimeout(2_000) { backend.shared("video", video.open, video.disconnect) }
-            }
-        } finally {
-            System.setErr(before)
+        backend.clearUser()
+        backend.setUser(User("jane"), "token-for-jane")
+        withContext(Dispatchers.Default) {
+            withTimeout(2_000) { backend.shared("video", video.open, video.disconnect) }
         }
 
         assertFalse(left.connected, "a client after the one that failed was never disconnected")
-        assertTrue("the socket was already gone" in written.toString(), written.toString())
-        assertTrue("offline" in written.toString(), written.toString())
     }
 
     @Test
