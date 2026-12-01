@@ -332,7 +332,7 @@ void main() {
       await voice.end();
     });
 
-    test('a mute set while a join is under way is kept when the join fails', () async {
+    test('a mute set while the token is being fetched outlasts the join failing', () async {
       final asked = Completer<void>();
       final token = Completer<String>();
       final keyed = StreamAgents(
@@ -371,7 +371,29 @@ void main() {
 
       await voice.join();
 
-      expect(voice.state.value.failure, isA<StateError>());
+      expect(
+        voice.state.value.failure,
+        isA<StateError>().having((e) => e.message, 'message', contains('session has ended')),
+      );
+      keyed.close();
+    });
+
+    test('a join once its session socket dropped still tries to join', () async {
+      final keyed = StreamAgents(
+        url: router.url,
+        customerId: 'acme',
+        apiKey: 'stream-key',
+        userId: 'ada',
+        token: () async => throw const HttpException('backend unavailable'),
+      );
+      final voice = await VoiceSession.attach(keyed, 'voice-1');
+      await router.sockets.single.close(1011, 'internal error');
+      await _until(() => voice.session.failure != null);
+
+      await voice.join();
+
+      expect(voice.state.value.failure, isA<HttpException>());
+      await voice.end();
       keyed.close();
     });
 
