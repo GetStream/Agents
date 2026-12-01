@@ -358,6 +358,23 @@ void main() {
       keyed.close();
     });
 
+    test('a join once its session has ended joins nothing, and says why', () async {
+      final keyed = StreamAgents(
+        url: router.url,
+        customerId: 'acme',
+        apiKey: 'stream-key',
+        userId: 'ada',
+        token: () async => throw const HttpException('backend unavailable'),
+      );
+      final voice = await VoiceSession.attach(keyed, 'voice-1');
+      await voice.session.close();
+
+      await voice.join();
+
+      expect(voice.state.value.failure, isA<StateError>());
+      keyed.close();
+    });
+
     test('leaving a session this device started ends it', () async {
       final voice = await VoiceSession.start(agents);
 

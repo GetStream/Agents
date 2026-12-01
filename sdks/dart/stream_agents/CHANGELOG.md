@@ -15,6 +15,8 @@
   joined. It was dropped before, and `join` always turned the microphone on.
 - A `VoiceSession` whose session ends while the call is joined, closed from another screen or
   ended by the router, leaves the call, and `VoiceState.failure` is a `StateError` saying so.
+- `VoiceSession.join` once its session has ended joins nothing, and sets `VoiceState.failure` to
+  a `StateError` saying so. It joined the call before.
 - A `VoiceSession` whose session socket dropped while the call is joined keeps the call, since
   the agent may still be on it, and `VoiceState.failure` is the session's failure.
 - `sessions.create` opens the session and follows it, as `chat` and `voice` do: it returns an

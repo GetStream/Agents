@@ -145,7 +145,8 @@ final class VoiceSession {
   /// A join while one is under way, or once joined, does nothing. After [leave] or [end] it
   /// joins nothing and sets [VoiceState.failure] to a [StateError]; start or attach a new
   /// voice session instead. Leaving while a join is under way wins: the call it joined is left
-  /// again. A join that failed can be tried again.
+  /// again. A join that failed can be tried again. Once [session] has ended it joins nothing,
+  /// and sets [VoiceState.failure] to a [StateError] saying so.
   Future<void> join({bool camera = false}) async {
     final next = _phase.join();
     if (next == null) {
@@ -158,9 +159,13 @@ final class VoiceSession {
       }
       return;
     }
+    if (_sessionEnded()) {
+      return;
+    }
     _phase = next;
     final generation = next.generation;
     Object? error;
+    video.Call? dialed;
     video.Call? published;
     var muted = false;
     try {
@@ -168,9 +173,10 @@ final class VoiceSession {
         callType: video.StreamCallType.fromString(session.session.callType),
         id: session.session.callId,
       );
-      if (!_phase.isCurrent(generation)) {
+      if (!_phase.isCurrent(generation) || _sessionEnded()) {
         return;
       }
+      dialed = joined;
       muted = _state.value.isMuted;
       // `join` creates the call too: which of the agent and this device arrives first is a
       // race.
@@ -202,6 +208,10 @@ final class VoiceSession {
       }
     } on Exception catch (exception) {
       error = exception;
+      // Stream Video leaves a call whose join failed, but not one that threw.
+      if (dialed != null && !identical(dialed, published)) {
+        await dialed.leave();
+      }
     } finally {
       // A join a leave overtook reports nothing: leaving is what was asked for.
       if (_phase.failed(generation) case final idle?) {
@@ -214,8 +224,22 @@ final class VoiceSession {
     // Muted or unmuted while the call was being joined, which [setMuted] could only remember:
     // the call ends as the last word on it said, or shows what it joined with when that fails.
     if (published != null && _state.value.isMuted != muted) {
-      await _setMicrophone(published, muted: _state.value.isMuted, failedShows: muted);
+      try {
+        await _setMicrophone(published, muted: _state.value.isMuted, failedShows: muted);
+      } on Exception catch (exception) {
+        _state.value = _state.value._with(isMuted: muted, failure: exception);
+      }
     }
+  }
+
+  /// Whether [session] ended normally, so there is no conversation left to join; if so,
+  /// [VoiceState.failure] says so.
+  bool _sessionEnded() {
+    if (session.connection.value case Disconnected(failure: null)) {
+      _state.value = _state.value._with(failure: _ended());
+      return true;
+    }
+    return false;
   }
 
   /// Turns this device's microphone on or off. The agent stays on the call either way.
@@ -288,14 +312,12 @@ final class VoiceSession {
         _state.value = _state.value._with(failure: failure);
         return;
       }
-      unawaited(
-        _leave(
-          closeSession: false,
-          because: StateError('this session has ended; start or attach a voice session again'),
-        ),
-      );
+      unawaited(_leave(closeSession: false, because: _ended()));
     }
   }
+
+  StateError _ended() =>
+      StateError('this session has ended; start or attach a voice session again');
 
   Future<void> _leave({required bool closeSession, Object? because}) async {
     // A leave of its own is not the session ending under the call.
