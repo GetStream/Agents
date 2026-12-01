@@ -39,10 +39,12 @@ extension SessionChat on AgentSession {
     );
     final connected = client.state.currentUser?.id;
     final user = backend.user;
-    if (connected != null && user != null && connected != user.id) {
+    // With nobody set, a client still connected is the last user's, who signed out.
+    if (connected != null && connected != user?.id) {
       throw StateError(
-        'the chat client is connected as $connected but setUser named ${user.id}: connect it '
-        'as the same user, or the conversation is somebody else\'s',
+        'the chat client is connected as $connected but '
+        '${user == null ? 'no user is set' : 'setUser named ${user.id}'}: connect it as the '
+        'user setUser names, or the conversation is somebody else\'s',
       );
     }
     return client.channel(cid.substring(0, colon), id: cid.substring(colon + 1));

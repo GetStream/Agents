@@ -52,8 +52,8 @@
 - `StreamCredentials` are equal when the key, the user and the token are, so a renewed token is
   a new credential. They were equal only to themselves.
 - `useChat` and `useVideo` keep the app's client whoever `setUser` names next. A client connected
-  as somebody other than the user set is refused by `session.chat()` and `VoiceSession.join()`
-  rather than when it is handed over.
+  as somebody other than the user set, or still connected once no user is set, is refused by
+  `session.chat()` and `VoiceSession.join()` rather than when it is handed over.
 
 ✅ Added
 

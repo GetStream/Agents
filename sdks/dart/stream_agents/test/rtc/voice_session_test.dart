@@ -165,6 +165,29 @@ void main() {
       keyed.close();
     });
 
+    test('a video client still connected once the user signed out joins no call', () async {
+      final keyed = StreamAgents(url: router.url, customerId: 'acme', apiKey: 'stream-key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+      final adas = video.StreamVideo.create(
+        'stream-key',
+        user: video.User.regular(userId: 'ada'),
+        // A token shaped as one, unsigned: nothing here reaches Stream.
+        userToken: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyX2lkIjoiYWRhIn0.c2ln',
+        options: video.StreamVideoOptions(autoConnect: false),
+      );
+      keyed
+        ..useVideo(adas)
+        ..clearUser();
+      final voice = await VoiceSession.attach(keyed, 'voice-1');
+
+      await expectLater(voice.join(), throwsStateError);
+
+      expect(voice.call, isNull);
+      await voice.end();
+      await adas.dispose();
+      keyed.close();
+    });
+
     test('leaves the microphone and camera alone before joining', () async {
       final voice = await VoiceSession.attach(agents, 'voice-1');
 

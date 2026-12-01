@@ -296,10 +296,12 @@ final class VoiceSession {
       disconnect: (client) => client.dispose(),
     );
     final user = backend.user;
-    if (user != null && client.currentUser.id != user.id) {
+    // With nobody set, the client is still the last user's, who signed out.
+    if (client.currentUser.id != user?.id) {
       throw StateError(
-        'the video client is connected as ${client.currentUser.id} but setUser named '
-        '${user.id}: connect it as the same user, or the call is somebody else\'s',
+        'the video client is connected as ${client.currentUser.id} but '
+        '${user == null ? 'no user is set' : 'setUser named ${user.id}'}: connect it as the '
+        'user setUser names, or the call is somebody else\'s',
       );
     }
     return client;
