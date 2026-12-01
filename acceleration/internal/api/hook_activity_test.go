@@ -18,7 +18,9 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chat"
+	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
@@ -629,4 +631,157 @@ func (s *CallHooksSuite) TestADeliveryThatFailsBesideALiveAgentCountsNoRefusal()
 	row := s.counted(activity.AreaHooksIn, store.AuditSourceAPI)
 	s.Equal(int64(2), row.requests)
 	s.Equal(int64(0), row.refused, "a delivery beside a live agent counted refused")
+}
+
+// queuesMessages has the router queue message hooks, as it does when it runs the async worker,
+// and answer each one before the hook is answered.
+func (s *RouterSuite) queuesMessages() *asynctest.Runner {
+	runner := asynctest.New(s.T())
+	chatinboundtasks.Register(runner.Registry(), chatinboundtasks.Deps{Dispatcher: s.router})
+	original := s.router.async
+	s.router.async = runner
+	s.T().Cleanup(func() { s.router.async = original })
+	return runner
+}
+
+// countedOnceInAll is countedOnce once everything the suite's record held is written, so a second
+// count written late is seen too.
+func (s *RouterSuite) countedOnceInAll() {
+	s.countedOnce(activity.AreaHooksIn, store.AuditSourceAPI)
+	s.activityWritten()
+	s.Equal(int64(1), s.counted(activity.AreaHooksIn, store.AuditSourceAPI).requests)
+}
+
+// writesQueued delivers a message.new for the suite's channel that the router queues and answers.
+// Its message has an id of its own, since a queued message is answered once by its id.
+func (s *MessageHooksSuite) writesQueued(custom string) {
+	runner := s.queuesMessages()
+	s.Require().Equal(http.StatusOK, s.signedly("/v1/chat/hooks/stream", s.writingOwnID(custom)))
+	s.Require().Len(runner.RawRecords(), 1, "the message was not queued")
+}
+
+// writingOwnID is writing with a message id of the test's own.
+func (s *MessageHooksSuite) writingOwnID(custom string) string {
+	return strings.Replace(s.writing(custom), `"message-1"`, `"message-`+s.utils.uuid()+`"`, 1)
+}
+
+// Defect: in deployment mode, a queued message counted under nobody, since the worker that finds
+// its customer runs after the hook's request is counted.
+func (s *MessageHooksSuite) TestAQueuedMessageInALinkedThreadIsCountedUnderTheThreadsApp() {
+	s.channelID = conversation.ThreadChannelPrefix + s.utils.uuid()
+	_, err := s.store.ChannelThreads.Link(context.Background(), &store.ChannelThread{
+		ChannelID: s.channelID, CustomerID: s.customerID(), ConnectorID: "slack", ProviderUnitID: "T1",
+		ThreadKey: "C1:" + s.utils.uuid(), ConnectionID: "connection-" + s.utils.uuid(), ThreadParts: map[string]string{},
+	})
+	s.Require().NoError(err)
+
+	s.writesQueued("")
+
+	s.countedOnceInAll()
+}
+
+// Defect: a queued message counted each time its worker tries it, the tries that nothing took
+// included.
+func (s *MessageHooksSuite) TestAQueuedMessageTriedAgainIsCountedOnceWhenItIsTaken() {
+	body := s.writingOwnID(s.namesConfig())
+	task := chatinboundtasks.DispatchMessage{
+		StreamAppPK: suiteStreamApp, MessageID: "message-" + s.utils.uuid(), Deployment: true, Body: []byte(body),
+	}
+	// No worker waits yet, so nothing takes the message.
+	s.Require().ErrorIs(s.router.AnswerAsyncChatInbound(context.Background(), task), errChatInboundUnsettled)
+	s.activityWritten()
+	s.Require().Equal(int64(0), s.counted(activity.AreaHooksIn, store.AuditSourceAPI).requests)
+	worker := s.workerOf(s.customerID())
+
+	s.Require().NoError(s.router.AnswerAsyncChatInbound(context.Background(), task))
+	s.handed(worker)
+
+	s.countedOnceInAll()
+}
+
+// Defect: a queued message handed to the node with the customer's worker counted by both nodes,
+// or by neither.
+func (s *MessageHooksSuite) TestAQueuedMessageHandedToAnotherNodesWorkerIsCountedOnce() {
+	worker := s.serverClient.on(s.otherNodeDispatching(dispatch.NewPool())).opens("/v1/dispatch")
+	s.await(worker, "ready")
+
+	s.writesQueued(s.namesConfig())
+	s.await(worker, "message")
+
+	s.countedOnceInAll()
+}
+
+// runsOnAnotherNode opens a session of the app on the suite's channel on another node.
+func (s *MessageHooksSuite) runsOnAnotherNode() {
+	model := "vision/vision-model"
+	s.serverClient.on(s.otherNode()).createSession(CreateSessionRequest{
+		AgentId: &s.channelID, Llm: &model, Incognito: pointerTo(true),
+	})
+	s.Require().Eventually(func() bool {
+		nodes, err := s.router.directory.NodesByAgent(context.Background(), s.channelID, func(string, int64) bool { return true })
+		return err == nil && nodes[s.customerID()] != ""
+	}, settleFor, 10*time.Millisecond, "the directory never said which node runs the session")
+}
+
+// Defect: a queued message handed to the node running its session counted under nobody, in a
+// channel only one customer's session runs on.
+func (s *MessageHooksSuite) TestAQueuedMessageToASessionOnAnotherNodeIsCountedOnce() {
+	s.runsOnAnotherNode()
+	asked := len(s.vision.requests())
+
+	s.writesQueued("")
+	s.askedOf(s.vision, asked)
+
+	s.countedOnceInAll()
+}
+
+// Defect: a queued message handed to the node running its session counted under nobody, in a
+// channel that names its customer.
+func (s *MessageHooksSuite) TestAQueuedMessageToTheSessionOfTheCustomerItsChannelNamesOnAnotherNodeIsCountedOnce() {
+	s.runsOnAnotherNode()
+	asked := len(s.vision.requests())
+
+	s.writesQueued(s.ownedBy(s.customerID()))
+	s.askedOf(s.vision, asked)
+
+	s.countedOnceInAll()
+}
+
+// Defect: a queued message handed to the node running its session counted under nobody, in a
+// channel whose customer the store names.
+func (s *MessageHooksSuite) TestAQueuedMessageToTheSessionOfTheCustomerItsCallsAreOnAnotherNodeIsCountedOnce() {
+	s.ran(s.holds())
+	s.runsOnAnotherNode()
+	asked := len(s.vision.requests())
+
+	s.writesQueued("")
+	s.askedOf(s.vision, asked)
+
+	s.countedOnceInAll()
+}
+
+// Defect: a message hook that is not queued, carried to the node running its session, counted
+// under nobody or by both nodes.
+func (s *MessageHooksSuite) TestAMessageToASessionOnAnotherNodeIsCountedOnce() {
+	s.runsOnAnotherNode()
+	asked := len(s.vision.requests())
+
+	s.Require().Equal(http.StatusOK, s.wrote(""))
+	s.askedOf(s.vision, asked)
+
+	s.countedOnceInAll()
+}
+
+// Defect: a queued message from a customer's own app counted when it arrives and again when its
+// worker answers it.
+func (s *AppHooksSuite) TestAQueuedMessageFromACustomersOwnAppIsCountedOnce() {
+	worker, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1})
+	defer release()
+	runner := s.queuesMessages()
+
+	s.Require().Equal(http.StatusOK, s.fromApp(s.appPath(chat.MessageHookPath), s.message(s.config(s.customerID()))))
+	s.Require().Len(runner.RawRecords(), 1, "the message was not queued")
+	s.True(s.reaches(worker.Messages()))
+
+	s.countedOnceInAll()
 }
