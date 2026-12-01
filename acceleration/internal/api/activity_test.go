@@ -16,6 +16,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -175,6 +176,20 @@ func (s *ActivitySuite) TestARequestRefusedBeforeItsRouteIsCountedAsRefusedWithI
 	s.Equal(s.errorCode(payload), row.code)
 }
 
+// Defect: a request refused for usage categories that break the rule counted under no app,
+// although its key proved which app made it.
+func (s *ActivitySuite) TestARequestNamingInvalidUsageCategoriesIsCountedAsRefusedUnderItsApp() {
+	status, payload := s.serverClient.with(clientHeader, store.AuditSourceSDK).
+		with(auth.UsageCategoriesHeader, "not a category!").call(http.MethodGet, "/v1/agents/skills", nil)
+	s.Require().Equal(http.StatusBadRequest, status)
+
+	row := s.countedOnce(activity.AreaDashboardReads, store.AuditSourceSDK)
+	s.Equal(int64(1), row.refused)
+	s.Equal(codeInvalidUsageCategories, row.code)
+	s.Equal(s.errorCode(payload), row.code)
+	s.Equal(s.app.organization.ID, row.org)
+}
+
 // Defect: the code of an APIError an operation returned, which Huma writes itself, left out.
 func (s *ActivitySuite) TestARefusalAnOperationReturnedIsCountedWithItsCode() {
 	status, payload := s.serverClient.with(clientHeader, store.AuditSourceSDK).
@@ -284,6 +299,55 @@ func (s *ActivitySuite) refusedSocket(start map[string]any) map[string]any {
 	connection := s.serverClient.with(clientHeader, store.AuditSourceSDK).opens("/v1/agents/socket")
 	s.Require().NoError(connection.WriteJSON(start))
 	return s.await(connection, "error")
+}
+
+// browserSocket opens the session socket as a browser does, with no X-Stream-Client header and
+// the client named in the query, and waits for the error frame a hello is refused with, so the
+// socket has been served by the time the test reads its row.
+func (s *ActivitySuite) browserSocket(client string) {
+	connection := s.client.with(clientHeader, "").opens("/v1/agents/socket?X-Stream-Client=" + client)
+	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "hello"}))
+	s.await(connection, "error")
+}
+
+// Defect: a browser's socket, which cannot send headers, counted as the API although the SDK
+// named itself in the query.
+func (s *ActivitySuite) TestABrowserSocketNamingTheSDKInItsQueryIsCountedAsTheSDK() {
+	s.browserSocket("stream-agents-js-v0.9.0-browser")
+
+	s.countedOnce(activity.AreaConversations, store.AuditSourceSDK)
+	s.Equal(int64(0), s.counted(activity.AreaConversations, store.AuditSourceAPI).requests)
+}
+
+// Defect: the query read for the path asked, not the route pattern served, so a socket whose
+// path holds an id (a session's events) stayed counted as the API.
+func (s *ActivitySuite) TestASessionEventsSocketNamingTheSDKInItsQueryIsCountedAsTheSDK() {
+	status, _ := s.client.with(clientHeader, "").call(http.MethodGet,
+		"/v1/agents/sessions/sess-nobody/events?X-Stream-Client=stream-agents-js-v0.9.0-browser", nil)
+	s.Require().Less(status, http.StatusInternalServerError)
+
+	s.countedOnce(activity.AreaConversations, store.AuditSourceSDK)
+	s.Equal(int64(0), s.counted(activity.AreaConversations, store.AuditSourceAPI).requests)
+}
+
+// Defect: a model stream's query not read, so a browser's /v1/{modality}/stream stayed counted as
+// the API.
+func (s *ActivitySuite) TestAModelStreamSocketNamingTheSDKInItsQueryIsCountedAsTheSDK() {
+	status, _ := s.client.with(clientHeader, "").call(http.MethodGet,
+		"/v1/stt/stream?X-Stream-Client=stream-agents-js-v0.9.0-browser", nil)
+	s.Require().Less(status, http.StatusInternalServerError)
+
+	s.countedOnce(activity.AreaModelAPI, store.AuditSourceSDK)
+	s.Equal(int64(0), s.counted(activity.AreaModelAPI, store.AuditSourceAPI).requests)
+}
+
+// Defect: a client named in a socket's query stored as sent, or a name nobody knows counted as
+// some client rather than the API.
+func (s *ActivitySuite) TestABrowserSocketNamingAClientNobodyKnowsIsCountedAsTheAPI() {
+	s.browserSocket("anything-else")
+
+	s.countedOnce(activity.AreaConversations, store.AuditSourceAPI)
+	s.Equal(int64(0), s.counted(activity.AreaConversations, "anything-else").requests)
 }
 
 // Defect: a socket refused in a frame, after its 101, counted as answered.
