@@ -402,6 +402,30 @@ void main() {
       expect(chat.turns.map((turn) => turn.text), ['Where is order 1042?']);
     });
 
+    test('a question whose client fails to decode the answer stays for it', () async {
+      router.answer(
+        'POST /v1/agents/sessions/s1/responses',
+        Answer(202, responseJson('r1', status: 'running')),
+      );
+      final decoding = _DecodingClient();
+      addTearDown(decoding.close);
+      final decoded = StreamAgents(url: router.url, customerId: 'acme', httpClient: decoding);
+      addTearDown(decoded.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: decoded.backend,
+        sessions: decoded.sessions,
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
+
+      expect(router.last('POST /v1/agents/sessions/s1/responses').json, isNotNull);
+      expect(chat.turns.map((turn) => turn.text), ['Where is order 1042?']);
+    });
+
     test('a question whose token the app could not renew after a refusal is taken back', () async {
       router.answer(
         'POST /v1/agents/sessions/s1/responses',
@@ -2502,6 +2526,22 @@ final class _LateClient extends http.BaseClient {
     } finally {
       _connected.complete();
     }
+  }
+
+  @override
+  void close() => _inner.close();
+}
+
+/// A client that sends each request and then fails to decode the answer, as an interceptor
+/// that reads responses can.
+final class _DecodingClient extends http.BaseClient {
+  final _inner = http.Client();
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final response = await _inner.send(request);
+    await response.stream.drain<void>();
+    throw const FormatException('the answer is not what this client expected');
   }
 
   @override

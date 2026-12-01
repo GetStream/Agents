@@ -133,11 +133,13 @@ final class HttpWire implements Wire {
         '$operation got no answer within ${answering.inSeconds} seconds',
         sent: request.sent,
       );
-    } on FormatException {
-      // A request the HTTP client refused to build, such as a header value with a newline,
-      // which asking again cannot fix.
-      rethrow;
     } on Exception catch (error, stack) {
+      // A request the HTTP client refused to build, such as a header value with a newline,
+      // which asking again cannot fix. One thrown once the request was sent, such as by an
+      // app's client decoding the answer, is a transport failure like any other.
+      if (error is FormatException && !request.sent) {
+        rethrow;
+      }
       // Anything else the HTTP client throws, such as a failed TLS handshake, which it does not
       // wrap.
       Error.throwWithStackTrace(TransportException.internal(error, sent: request.sent), stack);
