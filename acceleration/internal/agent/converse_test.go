@@ -633,6 +633,30 @@ func (s *ConverseSuite) TestATurnQueuedAcrossANewTranscriberIsNotDroppedByItsFir
 	s.Equal("book a table", s.converse.queued.candidate.Text)
 }
 
+func (s *ConverseSuite) TestATurnQueuedByARulingMadeAcrossANewTranscriberIsNotDroppedByItsFirstUtterance() {
+	// The transcriber is replaced while the ruling is in flight, and the ruling then queues the
+	// turn: the queue keeps no number of the old transcriber's.
+	s.build(DuplexOptions{})
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table",
+	}, s.quiet())
+	ready := s.held()
+	s.Require().Equal(ActAsk, s.converse.Settled(ready, s.talking()).Kind)
+	s.converse.renumbered(caller.ID)
+	s.Require().Equal([]ActionKind{ActQueue}, kinds(s.converse.Ruled(harness.Decided{
+		CandidateID: ready.ID, Disposition: harness.Respond, Floor: harness.Continue,
+	}, s.talking())))
+
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeFinal, Utterance: 1, Text: "what name did I tell you",
+	}, s.talking())
+
+	s.converse.mu.Lock()
+	defer s.converse.mu.Unlock()
+	s.Require().NotNil(s.converse.queued, "the queued turn is still owed an answer")
+	s.Equal("book a table", s.converse.queued.candidate.Text)
+}
+
 func (s *ConverseSuite) TestAQueuedTurnKeepsItsNumberWhenAnotherParticipantGetsANewTranscriber() {
 	// The caller adds to the queued turn in the same utterance, the transcriber writing its
 	// start differently, so only the number says it is the same utterance.

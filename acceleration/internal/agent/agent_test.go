@@ -4613,6 +4613,31 @@ func (s *AgentSuite) stopsIn(participant stt.Participant, utterance int64) {
 	s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the stop was not acted on")
 }
 
+// The transcriber fails over while the flow controller is ruling on the caller's first turn. The
+// next transcriber's first utterance has that turn's number, and is still a turn.
+func (s *AgentSuite) TestAnUtteranceAfterAFailoverDuringARulingIsAnswered() {
+	s.onFakeClock(func() {
+		s.backup = newStubSTT()
+		s.logs = &logLines{}
+		s.join(true)
+		ruling := make(chan struct{})
+		s.flow.holdCreate = ruling
+		participant := stt.Participant{ID: "alice"}
+		s.speak(participant)
+		s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 1, Text: "My name is Dana.",
+			Language: "en", Confidence: 1})
+		s.eventually(func() bool { return len(s.flow.requests()) == 1 }, "the turn was never put to the flow controller")
+
+		s.transcriberRefuses()
+		close(ruling)
+		s.eventually(func() bool { return len(s.model.requests()) == 1 }, "the turn being ruled on was never answered")
+		s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 1, Text: "What name did I tell you?",
+			Language: "en", Confidence: 1})
+
+		s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the next transcriber's first utterance was never answered")
+	})
+}
+
 // transcriberRefuses has the transcriber refuse the session and the backup take it over: it is
 // the one heard from then on.
 func (s *AgentSuite) transcriberRefuses() {

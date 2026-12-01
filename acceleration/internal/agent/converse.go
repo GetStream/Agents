@@ -789,7 +789,7 @@ func (c *converse) Settled(ready candidate, state floor) Action {
 			// Retrying cadence here used to re-Settle every 700ms for as long as the
 			// overlap Create sat behind a Cerebras generate, so a follow-up never left
 			// the loop. Queue it once; Waiting answers it when the floor is quiet.
-			if !c.cadence.Hold(ready) {
+			if !c.cadence.Hold(&ready) {
 				return Action{}
 			}
 			c.mu.Lock()
@@ -960,7 +960,7 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 		(state.Recovering || ruling.Floor != harness.Stop)
 	var resolved bool
 	if queue {
-		resolved = c.cadence.Hold(ready)
+		resolved = c.cadence.Hold(&ready)
 	} else {
 		resolved = c.cadence.Resolve(ruling.CandidateID, false)
 	}

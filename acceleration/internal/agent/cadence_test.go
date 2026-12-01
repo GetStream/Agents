@@ -734,7 +734,7 @@ func (s *CadenceSuite) TestATurnQueuedAcrossANewTranscriberDoesNotSilenceItsFirs
 	alice := stt.Participant{ID: "alice"}
 	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table"})
 	held := s.ready()
-	s.Require().True(s.cadence.Hold(held))
+	s.Require().True(s.cadence.Hold(&held))
 	s.cadence.Renumbered(alice.ID)
 	s.Require().True(s.cadence.CommitHeld(held.ID))
 
@@ -749,11 +749,67 @@ func (s *CadenceSuite) TestANewTranscribersFirstUtteranceDoesNotReviseAQueuedTur
 	alice := stt.Participant{ID: "alice"}
 	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table"})
 	held := s.ready()
-	s.Require().True(s.cadence.Hold(held))
+	s.Require().True(s.cadence.Hold(&held))
 	s.cadence.Renumbered(alice.ID)
 
 	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what name did I tell you"})
 
 	s.Equal("what name did I tell you", s.ready().Text)
 	s.True(s.cadence.CommitHeld(held.ID), "the queued turn is still queued")
+}
+
+// beforeANewTranscriber has alice say "book a table" in utterance 1, and a new transcriber take
+// over while the flow controller is ruling on it.
+func (s *CadenceSuite) beforeANewTranscriber() (stt.Participant, candidate) {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table"})
+	ruling := s.ready()
+	s.cadence.Renumbered(alice.ID)
+	return alice, ruling
+}
+
+// A ruling that comes back after the transcriber was replaced does not bring the old
+// transcriber's number back: the new transcriber's first utterance is still a turn.
+func (s *CadenceSuite) TestARulingMadeAcrossANewTranscriberDoesNotSilenceItsFirstUtterance() {
+	alice, ruling := s.beforeANewTranscriber()
+	s.Require().True(s.cadence.Resolve(ruling.ID, false))
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what name did I tell you"})
+
+	s.Equal("what name did I tell you", s.ready().Text)
+}
+
+// Nor does a ruling that queues the turn: the new transcriber's first utterance is not taken
+// for a revision of the queued turn.
+func (s *CadenceSuite) TestATurnQueuedByARulingMadeAcrossANewTranscriberIsNotRevisedByItsFirstUtterance() {
+	alice, ruling := s.beforeANewTranscriber()
+	s.Require().True(s.cadence.Hold(&ruling))
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what name did I tell you"})
+
+	s.Equal("what name did I tell you", s.ready().Text)
+	s.True(s.cadence.CommitHeld(ruling.ID), "the queued turn is still queued")
+}
+
+// Words not ruled on yet are still owed an answer when the new transcriber's first utterance
+// has their number, so the turn is both.
+func (s *CadenceSuite) TestWordsNotRuledOnAreNotReplacedByANewTranscribersFirstUtterance() {
+	alice, ruling := s.beforeANewTranscriber()
+
+	superseded, _ := s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "for two people"})
+
+	s.Equal(ruling.ID, superseded)
+	s.Equal("book a table for two people", s.ready().Text)
+}
+
+// Words of a transcriber that numbers nothing are restated, not carried, as they were before it
+// was replaced.
+func (s *CadenceSuite) TestUnnumberedWordsRestatedByANewTranscriberAreSaidOnce() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Text: "book a tab"})
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Text: "Book a table."})
+
+	s.Equal("Book a table.", s.ready().Text)
 }

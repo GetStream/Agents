@@ -386,8 +386,9 @@ func (c *cadence) resolve(candidateID string, wait bool, again time.Duration) bo
 
 // Hold removes a settled candidate from active listening while a reply finishes. The
 // candidate stays owned by its queue so a numbered revision can replace it and Waiting
-// can commit exactly this turn when it is answered.
-func (c *cadence) Hold(ready candidate) bool {
+// can commit exactly this turn when it is answered. It clears ready's utterance number when
+// a new transcriber took over since ready was put (Renumbered).
+func (c *cadence) Hold(ready *candidate) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -399,8 +400,12 @@ func (c *cadence) Hold(ready candidate) bool {
 			current.timer.Stop()
 			current.timer = nil
 		}
+		if current.utterance == 0 {
+			// Renumbered since ready was put.
+			ready.Utterance = 0
+		}
 		current.held = &heldTranscript{
-			candidate:  ready,
+			candidate:  *ready,
 			carried:    current.carried,
 			generation: current.generation,
 			heldAt:     time.Now(),
@@ -507,6 +512,10 @@ func (c *cadence) Repeating(participantID string) string {
 // dropped as a restatement, or taken for a revision of the queued turn, so the caller's next
 // turn goes unanswered. The answered and queued words are kept, and the clock tells a
 // restatement of them, as it does for a transcriber that numbers nothing.
+//
+// Words still being gathered, or put and not ruled on yet, lose their number too, so the
+// ruling does not bring it back (resolve, Hold). They are carried in front of what the new
+// transcriber hears, which would otherwise replace them when it has the same number.
 func (c *cadence) Renumbered(participantID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -514,6 +523,10 @@ func (c *cadence) Renumbered(participantID string) {
 		current.committedUtterance = 0
 		if current.held != nil {
 			current.held.candidate.Utterance = 0
+		}
+		if current.utterance != 0 {
+			current.utterance = 0
+			current.carried = strings.TrimSpace(current.text)
 		}
 	}
 }
