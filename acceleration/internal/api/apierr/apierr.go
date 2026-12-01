@@ -122,7 +122,7 @@ func (e APIError) Status() int {
 // GetStatus is Status, under the name Huma asks for it by.
 func (e APIError) GetStatus() int { return e.Status() }
 
-// apiError is the failure itself, which a type embedding it answers with too (Of).
+// apiError lets Of read the APIError out of a type that embeds it.
 func (e APIError) apiError() APIError { return e }
 
 // Of returns the APIError v answers with: an APIError itself, or a type embedding one
