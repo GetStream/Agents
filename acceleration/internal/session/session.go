@@ -2164,7 +2164,15 @@ func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presenc
 		s.observeTurn(event, &lost)
 		s.remember(event)
 		s.record(event)
-		s.broadcast(event)
+		// An agent the session moved off (swap) leaves while the conversation carries on with
+		// the one it moved onto, and a watcher reads a left as the conversation over: it is
+		// only logged. Close takes neither moving nor commandMu, so the agent it closes can be
+		// one a swap moves off meanwhile: a closing session's left is sent.
+		if _, left := event.(agent.Left); left && s.current() != held && !s.closingNow() {
+			s.recordLog(event)
+		} else {
+			s.broadcast(event)
+		}
 		s.trackToolCall(event)
 		s.name(event)
 	}

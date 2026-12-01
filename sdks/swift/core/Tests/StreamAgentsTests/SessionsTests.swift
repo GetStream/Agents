@@ -51,6 +51,31 @@ import os
         #expect(agents.backend.url == address)
     }
 
+    /// An id or a name that is empty, `.` or `..` names nothing, and in a path it says go nowhere
+    /// or go up: behind a proxy that normalizes paths, withdrawing a tool named `..` would delete
+    /// the session. Such a request is refused before it is sent.
+    @MainActor
+    @Test(arguments: ["", ".", ".."])
+    func anIDThatNamesNothingIsRefusedBeforeItIsSent(id: String) async throws {
+        let server = try SessionServer(answer: .init(status: 204, headers: [:], body: ""))
+        defer { server.listener.cancel() }
+        let backend = Backend(url: try await server.url(), customerID: "acme")
+        let session = AgentSession(backend: backend, session: Self.s1, tools: [])
+
+        do {
+            try await StreamAgents(backend: backend).sessions.delete(id)
+            Issue.record("deleting session \"\(id)\" was sent")
+        } catch AgentsError.configuration(let why) {
+            #expect(why.contains("names nothing"))
+        }
+        do {
+            try await session.remove(toolNamed: id)
+            Issue.record("withdrawing tool \"\(id)\" was sent")
+        } catch AgentsError.configuration(let why) {
+            #expect(why.contains("names nothing"))
+        }
+    }
+
     @Test func aDeleteAnsweredWithNoContentSucceeds() async throws {
         let server = try SessionServer(answer: .init(status: 204, headers: [:], body: ""))
         defer { server.listener.cancel() }
@@ -222,6 +247,37 @@ import os
             #expect(request.path == "/v1/agents/sessions/\(session)/rewind")
             #expect(request.body == ["response_id": .string(response)])
         }
+    }
+
+    /// A tool's call and its result are tied by the `call_id` both carry, and the result says what
+    /// the tool was called with and why it failed: what a screen that replays a turn's tools
+    /// reads. An item that carries nothing more has an empty payload.
+    @Test func aToolsCallAndResultReadWhatTheyCarry() async throws {
+        let server = try SessionServer(
+            answer: .init(
+                status: 200, headers: ["Content-Type": "application/json"],
+                body: #"""
+                    {"items":[
+                      {"response_id":"r1","ordinal":0,"kind":"tool_call","tool_name":"lookup_order","at":"2026-10-27T08:00:00Z",
+                       "payload":{"call_id":"call_1","product":"","sdk":""}},
+                      {"response_id":"r1","ordinal":1,"kind":"tool_result","tool_name":"lookup_order","text":"",
+                       "at":"2026-10-27T08:00:01.25Z",
+                       "payload":{"call_id":"call_1","arguments":"{\"order\":\"1042\"}","tokens":12,"error":"no such order"}},
+                      {"response_id":"r1","ordinal":2,"kind":"answer","text":"I could not find it.","at":"2026-10-27T08:00:02Z"}
+                    ],"has_more":false}
+                    """#))
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+
+        let items = try await agents.sessions.responses("s1").items(responseID: "r1").items
+
+        #expect(items.map(\.kind) == [.toolCall, .toolResult, .answer])
+        #expect(items[0].payload["call_id"] == .string("call_1"))
+        #expect(items[1].payload["call_id"] == items[0].payload["call_id"])
+        #expect(items[1].payload["arguments"] == .string(#"{"order":"1042"}"#))
+        #expect(items[1].payload["error"] == .string("no such order"))
+        #expect(items[1].at == Date(timeIntervalSince1970: 1_793_088_001.25))
+        #expect(items[2].payload.isEmpty)
     }
 
     @Test func everyItemIsReadInOrderAndNoMoreIsAskedForAfterTheLastPage() async throws {
@@ -525,6 +581,27 @@ import os
         }
     }
 
+    /// A refused upgrade carries the router's headers but never its body: how long it asked to be
+    /// given before the socket is tried again is read with the request id.
+    @MainActor
+    @Test func aRefusedSocketSaysHowLongToWait() async throws {
+        let server = try RouterServer(upgrades: [.refuseFor(429, retryAfter: 12)])
+        defer { server.listener.cancel() }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+
+        await session.start()
+        defer { Task { await session.close() } }
+
+        guard case .http(let refused)? = session.failure else {
+            Issue.record("\(String(describing: session.failure)) is not the refusal")
+            return
+        }
+        #expect(refused.status == 429)
+        #expect(refused.retryAfter == 12)
+        #expect(refused.requestID == "req-9")
+    }
+
     /// A refused socket never reads as connected, says why, and starting again follows the
     /// conversation, to a reader that was waiting for it too.
     @MainActor
@@ -553,7 +630,7 @@ import os
 
         #expect(session.isConnected)
         #expect(session.failure == nil)
-        #expect(await events.next()?.string("id") == "c1")
+        #expect(try await events.next()?.string("id") == "c1")
     }
 
     /// What is asked is shown at once, and taken back when the router refused it. A gateway's
@@ -670,7 +747,7 @@ import os
         await session.start()
         defer { Task { await session.close() } }
         var seen: [String] = []
-        while let event = await events.next() {
+        while let event = try await events.next() {
             seen.append(event.type)
             if event.kind == .responded { break }
         }
@@ -844,8 +921,8 @@ import os
         }
         #expect(refused.status == 404)
         #expect(!session.isConnected)
-        #expect(await events.next()?.string("id") == "c1")
-        #expect(await events.next() == nil)
+        #expect(try await events.next()?.string("id") == "c1")
+        #expect(try await events.next() == nil)
         await session.close()
         var requests = server.requests.makeAsyncIterator()
         #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
@@ -971,7 +1048,7 @@ import os
         _ = try await session.responses.create("Where is order 1042?")
         await session.start()
         var markers = 0
-        while let event = await events.next() {
+        while let event = try await events.next() {
             if event.type == "marker" { markers += 1 }
         }
         // Ended by the router, so closing stops it over HTTP, after anything asked.
@@ -1104,7 +1181,7 @@ import os
 
         await session.start()
         defer { Task { await session.close() } }
-        while let event = await events.next(), event.type != "marker" {}
+        while let event = try await events.next(), event.type != "marker" {}
 
         #expect(session.approvals.map(\.id) == waiting)
     }
@@ -1168,8 +1245,8 @@ import os
         #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/stop")
         #expect(session.failure == nil)
         #expect(!session.isConnected)
-        #expect(await events.next()?.string("id") == "c1")
-        #expect(await events.next() == nil)
+        #expect(try await events.next()?.string("id") == "c1")
+        #expect(try await events.next() == nil)
         try await waitUntil { network.stopped }
     }
 
@@ -1195,7 +1272,7 @@ import os
         await session.start()
         defer { Task { await session.close() } }
         var seen: [String] = []
-        while let event = await events.next() {
+        while let event = try await events.next() {
             seen.append(event.type)
             if event.type == "marker" { break }
         }
@@ -1230,7 +1307,7 @@ import os
         await session.start()
         defer { Task { await session.close() } }
         var seen: [String] = []
-        while let event = await events.next() {
+        while let event = try await events.next() {
             seen.append(event.type)
             if event.type == "marker" || event.kind == .toolCall { break }
         }
@@ -1262,7 +1339,7 @@ import os
 
         await session.start()
         defer { Task { await session.close() } }
-        while let event = await events.next(), event.type != "responding" {}
+        while let event = try await events.next(), event.type != "responding" {}
         network.goes()
         try await waitUntil { !session.isConnected }
         try await waitUntil { !waits.given.withLock { $0.isEmpty } }
@@ -1306,10 +1383,10 @@ import os
         await session.start()
         defer { Task { await session.close() } }
         // Where the socket got to is read before the app goes.
-        while let event = await events.next(), event.type != "marker" {}
+        while let event = try await events.next(), event.type != "marker" {}
         app.goesToTheBackground()
         if granted {
-            while let event = await events.next(), event.type != "responding" {}
+            while let event = try await events.next(), event.type != "responding" {}
             #expect(session.isConnected)
             #expect(app.hasTask)
             app.runsOutOfTime()
@@ -1354,7 +1431,7 @@ import os
 
         // A socket opened again is sent a call, not the reply.
         var next = ""
-        while let event = await events.next() {
+        while let event = try await events.next() {
             if event.type == "responding" || event.kind == .toolCall {
                 next = event.type
                 break
@@ -1528,7 +1605,7 @@ import os
         try await waitUntil { released == nil }
         let carried = try #require(try await server.closes.first { @Sendable _ in true }, "the socket is closed")
         #expect(carried.isEmpty, "nothing, such as a close command, is sent to end the session")
-        for await _ in events {}
+        for try await _ in events {}
         _ = try await StreamAgents(backend: backend).sessions.get("s1")
         var requests = server.requests.makeAsyncIterator()
         #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
@@ -1786,6 +1863,8 @@ struct RouterServer {
         case accept
         /// Refused with this status, as the router refuses a token it does not take.
         case refuse(Int)
+        /// Refused with this status, saying how many seconds to wait in `Retry-After`.
+        case refuseFor(Int, retryAfter: Int)
         /// Taken, and the connection dropped once the call is sent, as a network that went away.
         case drop
         /// Taken, and closed with this code and reason once the call is sent, as the router closes
@@ -1922,6 +2001,11 @@ struct RouterServer {
                 let head =
                     "HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))\r\n"
                     + "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            case .refuseFor(let status, let wait):
+                let head =
+                    "HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))\r\n"
+                    + "Retry-After: \(wait)\r\nX-Request-Id: req-9\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in connection.cancel() })
             case .drop:
                 upgrade(connection, key: key, command, close, dropping: true)

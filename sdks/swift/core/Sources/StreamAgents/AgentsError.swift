@@ -25,6 +25,10 @@ public enum AgentsError: Error, Sendable {
     /// named none; `context` is the part of the agent that failed, such as `stt`, `llm`, `tts`
     /// or `edge`, and empty when the router named none; `message` is for a person.
     case reported(code: String, context: String, message: String)
+    /// A reader of `AgentSession.events()` fell this many events behind. It read the ones it
+    /// held, in order, and its stream ended here rather than go on with a hole in it. The
+    /// session goes on, its tool calls answered: `events()` again reads what comes next.
+    case fellBehind(events: Int)
 }
 
 /// A failure the router answered, as its body and headers tell it.
@@ -49,10 +53,14 @@ public struct HTTPFailure: Sendable, Hashable {
     /// The response's `X-Request-Id`, which is what to quote to support: a 500 says only
     /// "something went wrong", and this is how the rest of it is found.
     public let requestID: String
+    /// How long to wait before asking again, in seconds, from the response's `Retry-After`: a
+    /// 429 says it, such as `rate_limited` for a device minting too many guests, and so does a
+    /// 503 the router expects to clear. Nil when the response did not say.
+    public let retryAfter: TimeInterval?
 
     public init(
         status: Int, message: String, type: String = "", code: String = "", docURL: String = "",
-        requestID: String = ""
+        requestID: String = "", retryAfter: TimeInterval? = nil
     ) {
         self.status = status
         self.type = type
@@ -60,6 +68,7 @@ public struct HTTPFailure: Sendable, Hashable {
         self.message = message
         self.docURL = docURL
         self.requestID = requestID
+        self.retryAfter = retryAfter
     }
 }
 
@@ -71,8 +80,19 @@ let maximumFailureBody = 64 << 10
 private let maximumFailureText = 1 << 10
 
 extension HTTPFailure {
+    /// What a failure says: its status, request id and wait, and its body, the router's envelope
+    /// or else its text.
+    init(_ response: HTTPURLResponse, body: Data) {
+        // Seconds, as the router writes it; the HTTP date a header may also hold is not.
+        let wait = response.value(forHTTPHeaderField: "Retry-After")
+            .flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        self.init(
+            status: response.statusCode, requestID: response.value(forHTTPHeaderField: "X-Request-Id") ?? "",
+            body: body, retryAfter: wait.map(TimeInterval.init))
+    }
+
     /// What a failure's body says: the router's envelope, or else its text.
-    init(status: Int, requestID: String, body: Data) {
+    init(status: Int, requestID: String, body: Data, retryAfter: TimeInterval? = nil) {
         let detail =
             (try? JSONDecoder().decode([String: RawJSON].self, from: body))?["error"]?
             .dictionaryValue ?? [:]
@@ -85,13 +105,13 @@ extension HTTPFailure {
                 message: text.isEmpty
                     ? HTTPURLResponse.localizedString(forStatusCode: status)
                     : String(text.prefix(maximumFailureText)),
-                requestID: requestID)
+                requestID: requestID, retryAfter: retryAfter)
             return
         }
         self.init(
             status: status, message: message, type: detail["type"]?.stringValue ?? "",
             code: detail["code"]?.stringValue ?? "", docURL: detail["doc_url"]?.stringValue ?? "",
-            requestID: requestID)
+            requestID: requestID, retryAfter: retryAfter)
     }
 }
 
@@ -118,6 +138,8 @@ extension AgentsError: LocalizedError {
             // this is never blank.
             return "the agent reported a failure" + (context.isEmpty ? "" : " in \(context)")
                 + (code.isEmpty ? "" : " (\(code))")
+        case .fellBehind(let events):
+            return "a reader of the session's events fell \(events) behind, so its stream ended; the session goes on"
         }
     }
 }

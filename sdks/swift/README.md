@@ -42,8 +42,8 @@ agents.setUser(User(id: "jlahey")) { completion in
 
 // In writing. No call is joined, nothing is transcribed or spoken. It opens watched: the
 // socket is open when this returns, so session.turns grows as the reply streams in, the
-// session's tools run here, and every event is on session.events(), an AsyncStream of its own
-// for each caller.
+// session's tools run here, and every event is on session.events(), a stream of its own for
+// each caller (`for try await event in session.events()`).
 let session = try await agents.agent("myagent").sessions.create()
 let turn = try await session.responses.create("What are your opening hours?")
 // session.responses.items(responseID: turn.id) reads back what the agent did.
@@ -58,6 +58,11 @@ let asked = try await quiet.responses.create("And on Sundays?")
 // Out loud. The agent joins a call and so does this device.
 let voice = try await VoiceSession.start(agents: agents, agent: "myagent")
 await voice.join()
+
+// Or a chat moved onto its call, on the chat's own session and socket.
+try await session.startVoice()
+let onCall = try VoiceSession(session)
+await onCall.join()
 
 // The Stream Chat channel the session is kept in.
 let channel = try await session.chat()
@@ -121,6 +126,17 @@ Ask with `session.responses.create`, from `AIComposerView`'s send; its stop butt
 this phone's tools. `agents.chat(...)` opens one the same way, held in writing, and
 `agents.voice(...)` opens a `VoiceSession`, as `VoiceSession.start` does; both take the same
 `SessionOptions`.
+
+A chat moved onto its call with `session.startVoice()` is joined with `VoiceSession(session)`,
+which throws `AgentsError.configuration` while voice is off. It is the chat's own session, so
+its socket goes on running the tools and holding `approvals`, and is resumed as a text session's
+is. What `leave()` does to the session depends on how the voice session came: one from `start`
+is closed, ending it; one from `attach`, which follows the session on a socket of its own, stops
+following it and leaves it running; one from `VoiceSession(session)` is left as it was, still
+followed, since the chat goes on. `end()` closes it in every case. A router from before #2845
+sends the session the `left` of the agent voice moved it off, so right after `startVoice()` its
+`state` reads `.ended` until the next event: run the router from #2845 on, or do not take that
+for the call ending.
 
 A session's socket that drops is opened again by itself and carries on after the last event
 it read, a call's too: `isConnected` is false meanwhile, and `events()` reads on. That covers the router
@@ -335,6 +351,24 @@ the router refuses their token, so an app left running past the day a token last
 `GuestOptions(fresh: true)` is a "not me" button, and `forgetGuest(store:)` is signing out.
 With no user set the guest is asked for anonymously; a router that admits no anonymous callers,
 Stream's hosted one for now, throws `.configuration`, and your backend mints the guest instead.
+
+### When the app has a type of the same name
+
+The module and its client are both `StreamAgents`, as Stream Video's module and client are both
+`StreamVideo`. So in an app, `StreamAgents.Session` names a member of the `StreamAgents` struct,
+which has none of that name, and does not compile. That matters only when the app has a type of
+its own named like one of the SDK's, such as `Session`, `Page`, `Response`, `Router`, `Agent` or
+`Turn`: the app's type wins everywhere in its own module. With Swift 6.4 (Xcode 27), a module
+selector names the SDK's:
+
+```swift
+struct Session { /* the app's own */ }
+
+let page: StreamAgents::Page<StreamAgents::Session> = try await agents.sessions.query()
+```
+
+With an older compiler, rename the app's type, or keep the code that uses the SDK's in a module of
+its own that does not see the app's.
 
 ## What is deliberately not here
 
