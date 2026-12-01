@@ -124,6 +124,10 @@ The HTTP test lives in `internal/api` as `<resource>_<operation>_test.go`
 (`session_create_test.go` tests `sessions/controller/create_session.go`): `RouterSuite` is
 declared in `package api` (`router_suite_test.go`) and cannot be embedded from a subpackage.
 
+Once `Deps` is a struct of real layers, a unit test in the controller package may call
+`Handle` with a zero `Deps{}` (or with only the layers the path needs) to pin a refusal that
+answers before any layer is used; a fake or stub of a layer is never allowed.
+
 See the `go-testing` skill.
 
 After changing an operation, regenerate `api/openapi.yaml` and the generated clients as
