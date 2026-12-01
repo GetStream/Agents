@@ -237,6 +237,22 @@ class ConversationTest {
     }
 
     @Test
+    fun `skills a restarted router lost are let go`() {
+        val resumed = Conversation().after(
+            """{"type":"delegated","task_id":"k1","skill":"lookup_order","turn_id":"t1"}""",
+            """{"type":"resumed","cursor":"c9","complete":false}""",
+        )
+        assertEquals(Conversation.State.Idle, resumed.state)
+
+        // Nothing will settle the task, so the next reply leaves the agent waiting, not working.
+        val replied = resumed.after(
+            """{"type":"responding","turn_id":"t2"}""",
+            """{"type":"responded","turn_id":"t2","text":"Anything else?"}""",
+        )
+        assertEquals(Conversation.State.Idle, replied.state)
+    }
+
+    @Test
     fun `skills still working when the agent leaves are let go`() {
         val left = Conversation().after(
             """{"type":"delegated","task_id":"k1","skill":"lookup_order","turn_id":"t1"}""",

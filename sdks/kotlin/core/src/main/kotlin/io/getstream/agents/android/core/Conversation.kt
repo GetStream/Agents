@@ -450,8 +450,9 @@ public class Conversation private constructor(
                 if (!event.missedSome || asked != null && asked !in settledCommands) {
                     this
                 } else {
+                    // A router that restarted settles none of the work it had handed off either.
                     turns.filter { it.isAgent && !it.isDone }
-                        .fold(this) { conversation, turn -> conversation.ended(turn.id, at) }
+                        .fold(delegating(emptyList())) { conversation, turn -> conversation.ended(turn.id, at) }
                         .copy(state = State.Idle)
                 }
             }
