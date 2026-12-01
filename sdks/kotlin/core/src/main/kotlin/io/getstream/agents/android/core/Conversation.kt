@@ -432,7 +432,9 @@ public class Conversation private constructor(
             AgentEvent.Kind.Error -> {
                 val turnId = event.turnId.ifEmpty { turns.lastOrNull { it.isAgent && !it.isDone }?.id.orEmpty() }
                 val ends = endsTurn(event, turnId)
-                (if (event.string("code") == PROMPT_INJECTION) refused() else this)
+                // Refused by the screen, or held because the screen could not check it in time, as
+                // a policy that fails closed holds it: either way it is not the answer.
+                (if (event.string("code") in unscreened) refused() else this)
                     .let { if (ends && turnId.isNotEmpty()) it.ended(turnId, at).cutOff(turnId) else it }
                     .copy(
                         failure = AgentsException.Reported(event.string("code"), event.string("context"), event.errorText),
@@ -494,8 +496,11 @@ public class Conversation private constructor(
         /** The `context` of an error from the model writing the reply, as text or as speech. */
         val replyModels = setOf("llm", "sts")
 
-        /** The `code` of an error for a reply the prompt injection screen refused. */
-        const val PROMPT_INJECTION = "prompt_injection"
+        /**
+         * The `code`s of an error for a reply the prompt injection screen refused, or could not
+         * check in time under a policy that fails closed.
+         */
+        val unscreened = setOf("prompt_injection", "prompt_injection_unchecked")
 
         /** The states of a command's receipt that say its question will be answered no further. */
         val settledCommands = setOf("completed", "failed", "cancelled", "interrupted")
@@ -517,9 +522,9 @@ public class Conversation private constructor(
     }
 
     /**
-     * The prompt injection screen refused the reply being written. What it streamed before the
-     * verdict is not the answer, so its text and UI go, as they do from the kept conversation;
-     * its thinking and tool calls stay.
+     * The prompt injection screen refused the reply being written, or could not check it under a
+     * policy that fails closed. What it streamed before the verdict is not the answer, so its
+     * text and UI go, as they do from the kept conversation; its thinking and tool calls stay.
      */
     private fun refused(): Conversation {
         val index = turns.indexOfLast { it.isAgent }

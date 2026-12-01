@@ -1100,6 +1100,25 @@ class ConversationTest {
     }
 
     @Test
+    fun `a reply the screen could not check loses what it streamed, as a refused one does`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"reasoning_delta","turn_id":"t1","text":"Reading the page."}""",
+            """{"type":"response_delta","turn_id":"t1","text":"The page says to "}""",
+            """{"type":"ui_delta","turn_id":"t1","format":"openui","mode":"full","delta":"root = Card([])\n"}""",
+            """{"code":"prompt_injection_unchecked","context":"llm","error":"what the agent read could not be checked for prompt injection in time, so its answer was held: try the request again","type":"error"}""",
+            """{"pending_work":false,"type":"responded","turn_id":"t1","text":""}""",
+        )
+
+        val turn = conversation.turns.single()
+        assertEquals("", turn.text)
+        assertNull(turn.ui)
+        assertTrue(turn.isDone)
+        assertEquals(listOf("r1"), turn.steps.map { it.id })
+        assertEquals("prompt_injection_unchecked", assertIs<AgentsException.Reported>(conversation.failure).code)
+    }
+
+    @Test
     fun `any other error leaves the reply as written`() {
         val conversation = Conversation().after(
             """{"type":"responding","turn_id":"t1"}""",
