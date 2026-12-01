@@ -428,7 +428,9 @@ final class SessionOptions {
   ///
   /// False opens it without a socket: [tools] are not declared, nothing here answers a call,
   /// and `say`, `interrupt`, `decide`, `events` and `addTools` throw a [StateError]. Turns go
-  /// in through `responses.create` and are read back from `responses.items`.
+  /// in through `responses.create` and are read back from `responses.items`. A session opened
+  /// with `voice()` is followed whatever this says, since the call's transcript and tools are
+  /// what it is for.
   final bool watch;
 
   /// Whether the model is told its config's UI instructions in this session.
