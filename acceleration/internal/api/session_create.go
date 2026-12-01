@@ -19,8 +19,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-// These steps of creating a session live in controller, so a controller can use them too. The delegates spare the
-// call sites here.
+// These steps of creating a session are in package controller, so that a controller can call them. The two methods
+// below call them with the server's own store and logger, so the callers in this package do not pass those.
 
 func (s *Server) logNotConfigured(ctx context.Context, customerID string, err error) {
 	controller.LogNotConfigured(ctx, s.logger, customerID, err)
