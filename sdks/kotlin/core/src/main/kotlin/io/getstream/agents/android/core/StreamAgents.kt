@@ -1,7 +1,6 @@
 package io.getstream.agents.android.core
 
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
+import android.content.Context
 import okhttp3.OkHttpClient
 
 /**
@@ -21,14 +20,30 @@ import okhttp3.OkHttpClient
  * Stream Chat and Stream Video all connect with, and
  * every session shares one client of each.
  */
-public class StreamAgents(public val backend: Backend) : AutoCloseable {
-    /** A client on a [Backend] built from these. See [Backend]. */
+public class StreamAgents(
+    public val backend: Backend,
+    /**
+     * Any context of the app, whose application context is kept. With one, a text session's
+     * socket is let go of when the network goes, and opened again only once it is back, at once.
+     * It is kept for 10 seconds once the app is in the background, so a reply in flight can
+     * finish, then let go of, and opened again when the app is back; a session moved onto a call
+     * keeps it. Without one it is found dropped by the router's healthchecks, and opened again on
+     * the waits alone.
+     */
+    context: Context? = null,
+) : AutoCloseable {
+    /** A client on a [Backend] built from these. See [Backend], and the primary constructor for [context]. */
     public constructor(
         url: String = Backend.DEFAULT_URL,
         customerId: String = "",
         apiKey: String = "",
         okHttpClient: OkHttpClient? = null,
-    ) : this(Backend(url, customerId, apiKey, okHttpClient))
+        context: Context? = null,
+    ) : this(Backend(url, customerId, apiKey, okHttpClient), context)
+
+    init {
+        if (context != null) backend.appContext = context.applicationContext ?: context
+    }
 
     /** Every conversation this caller has, whichever agent holds it. */
     public val sessions: Sessions = Sessions(backend)
@@ -105,35 +120,6 @@ public class StreamAgents(public val backend: Backend) : AutoCloseable {
      */
     public suspend fun voice(options: SessionOptions = SessionOptions()): AgentSession =
         sessions.create(options.copy(startVoice = true, watch = true))
-
-    /**
-     * Follows a session this caller already has open, without creating one.
-     *
-     * Use this after a relaunch, on another screen, or for a fork: it is how a conversation is
-     * carried on. A session opened by somebody else is not found, because reading one is
-     * reading a conversation. One whose socket cannot open throws why, and is left running.
-     *
-     * With [start] false it comes back before its socket opens, which can take seconds while the
-     * router carries an ended conversation on, so a screen can show the conversation's history
-     * meanwhile. [AgentSession.start] then follows it.
-     */
-    public suspend fun attach(
-        sessionId: String,
-        tools: List<AgentTool> = emptyList(),
-        start: Boolean = true,
-    ): AgentSession {
-        val attached = AgentSession(backend, sessions.get(sessionId), tools)
-        if (!start) return attached
-        try {
-            attached.start()
-        } catch (e: Throwable) {
-            // Nothing here follows it, but the session is the caller's to end, so it is let go of
-            // rather than stopped, even when the caller was cancelled.
-            withContext(NonCancellable) { attached.detach() }
-            throw e
-        }
-        return attached
-    }
 
     /**
      * Gets or creates a guest, so somebody can talk to an agent before they sign up.

@@ -90,6 +90,16 @@ export class ConversationState {
     }
   }
 
+  /**
+   * @internal What moved it may be gone, as after a socket that came back without all it missed:
+   * idle, until the next frame says otherwise.
+   */
+  reset(): void {
+    if (this.snapshot.kind !== "ended") {
+      this.change(snapshots.idle);
+    }
+  }
+
   /** @internal The conversation is over: the agent left, it was closed, or its socket dropped. */
   end(): void {
     this.change(snapshots.ended);

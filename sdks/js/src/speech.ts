@@ -308,6 +308,14 @@ export class Speech {
       return;
     }
     this.heardAny = false;
+    this.release();
+  }
+
+  /**
+   * @internal Lets go of every reply held for its voice, as after a socket that came back without
+   * all it missed: the `speaking` that would have let one go may be what was lost.
+   */
+  release(): void {
     let changed = false;
     for (const turn of this.turns.values()) {
       if (turn.state.kind === "holding") {

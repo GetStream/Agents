@@ -84,16 +84,16 @@ struct ConversationList: View {
         let title: String
         let items: [Session]
 
-        /// A day can appear twice: the list is in order of activity, and the days are when
-        /// each conversation started, which is all a `Session` here says.
         var id: String { items.first?.id ?? title }
     }
 
-    /// The conversations under Today, Yesterday and then their week, in the router's order.
+    /// The conversations under Today, Yesterday and then their week, in the router's order: when
+    /// the agent last answered, or when the conversation began if it never has. The days are
+    /// read the same way, so each appears once.
     private var sections: [Day] {
         var days: [Day] = []
         for session in conversations.items {
-            let title = Self.title(for: session.createdAt)
+            let title = Self.title(for: session.lastResponseAt ?? session.createdAt)
             if days.last?.title == title {
                 days[days.count - 1] = Day(title: title, items: days[days.count - 1].items + [session])
             } else {

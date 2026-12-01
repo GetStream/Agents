@@ -66,7 +66,7 @@ describe("production hardening", () => {
   });
 
   it("stops a remote conversation even after its watcher was lost", async () => {
-    const session = await Session.open(api, {});
+    const session = await Session.open(api, {}, { reconnect: false });
     const connection = await router.socket();
     connection.socket.close(1011, "router restarting");
     await session.wait();

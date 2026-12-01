@@ -112,8 +112,9 @@ struct VoiceMode: View {
         ui = chat.makeUI()
         do {
             try await session.startVoice()
-            let voice = try await VoiceSession.attach(
-                agents: Assistant.agents, sessionID: session.id)
+            // On the chat's own session, so the call has the chat's socket, tools and approvals
+            // rather than a second socket of its own.
+            let voice = try VoiceSession(session)
             before = Set(voice.session.turns.map(\.id))
             current.session = voice
             await voice.join()
@@ -124,8 +125,8 @@ struct VoiceMode: View {
     }
 
     /// Leaves the call and takes the agent off it, which carries the conversation on in
-    /// writing. Leaving an attached call keeps the session, and so does not closing the call's
-    /// own `AgentSession`: closing one ends the session, the chat's included.
+    /// writing. Leaving a voice session made on the chat's session leaves only the call: the chat
+    /// keeps following the session, which `end()` would close.
     private func hangUp() async {
         guard !isHangingUp else { return }
         isHangingUp = true

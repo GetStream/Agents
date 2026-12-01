@@ -118,6 +118,7 @@ export {
   NoFrames,
   RouterError,
   SocketClosedError,
+  SocketSilentError,
   StreamAgentsError,
   ToolCallNotYoursError,
   UnnamedTurnError,
@@ -161,6 +162,13 @@ export {
 } from "./ui-catalog.js";
 
 export { ConversationState, type AgentState, type ConversationSnapshot } from "./state.js";
+export {
+  RECONNECT_DEFAULTS,
+  SocketConnection,
+  type ConnectionState,
+  type ReconnectOptions,
+  type Resumption,
+} from "./reconnect.js";
 export { ToolCalls, toolCallTitle, type ToolCallState, type ToolCallStatus } from "./tool-calls.js";
 export {
   Conversation,

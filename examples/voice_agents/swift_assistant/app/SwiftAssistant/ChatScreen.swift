@@ -201,13 +201,17 @@ private final class Composer: AIComposerViewFactory {
         .modifier(Floating(shape: .rect(cornerRadius: AIAppearance.shared.tokens.layout.radius3xl), isInteractive: true))
     }
 
+    // In the send button's colors rather than the system tint, so the two blues match.
     func makeTrailingComposerView(options: AIComposerTrailingViewOptions) -> some View {
-        Button(action: onTalk) {
+        let colors = AIAppearance.shared.colors
+        return Button(action: onTalk) {
             Image(systemName: "waveform")
                 .fontWeight(.semibold)
+                .foregroundStyle(Color(colors.composerSendButtonIcon))
         }
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.circle)
+        .tint(Color(colors.composerSendButtonBackground))
         .accessibilityLabel("Talk to Juno")
     }
 }
