@@ -107,7 +107,7 @@ Never return `errors.New` for a client error, and never import `internal/api`.
   when it is called, never when `Layers` is built, because `openapi.yaml` is rendered from an empty
   `Server`. The controller does not check it.
 - The getter of an optional layer (`Store`, `Stream`, `AudioFloor`) returns nil on a deployment without
-  it. The code that reads it handles nil, and says so when a request needs what is missing.
+  it, and its comment says so. The code that reads the layer handles nil.
 - A resource controller must not import its parent `internal/api` package. Session-only logic
   belongs in `sessions/controller`; behavior shared across resources belongs in the domain or
   a focused leaf package under `internal/api`.
