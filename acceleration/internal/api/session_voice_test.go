@@ -247,6 +247,20 @@ func (s *SessionVoiceSuite) TestCreatingASessionOnACallInAnotherAppIsRefused() {
 	s.Equal(apierr.ErrCallInAnotherApp.Message, failure)
 }
 
+// The lines of a call are looked up by its type and its id. Looked up the other way round, the call would be in no app,
+// and the caller would be told that it is in another one.
+func (s *SessionVoiceSuite) TestCreatingASessionOnACallWhoseLinesAreInASharedAppIsRefused() {
+	s.inOwnApp()
+	call := s.namedCall()
+	s.pinCall(call, 4242)
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions",
+		CreateSessionRequest{StartVoice: pointerTo(true), Call: &call})
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(apierr.ErrCallInSharedApp.Message, failure)
+}
+
 // The session ended, so voice is started on it again from its row alone, as another process
 // would.
 func (s *SessionVoiceSuite) TestASessionCarriedOnFromItsRowGoesBackToTheNamedCall() {

@@ -3,11 +3,15 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
 
@@ -265,8 +269,9 @@ func (s *SessionOwnershipSuite) TestASessionCarriedOnOrForkedWritesAsTheConfigsU
 	}
 }
 
-// A resumed session that took its config's new agent id would open the conversation as another agent, which is refused.
-func (s *SessionOwnershipSuite) TestAResumedSessionKeepsTheAgentIdItWasOpenedUnder() {
+// Opening a conversation as another agent is refused, so a session that took its config's new agent id could not be
+// carried on.
+func (s *SessionOwnershipSuite) TestASessionCarriedOnInAnotherProcessKeepsTheAgentIdItWasOpenedUnder() {
 	identity := AgentIdentity{AgentId: "support-" + s.utils.uuid(), UserId: "support-bot-" + s.utils.uuid(), UserName: "Support"}
 	var config AgentConfig
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
@@ -277,12 +282,26 @@ func (s *SessionOwnershipSuite) TestAResumedSessionKeepsTheAgentIdItWasOpenedUnd
 	renamed.AgentId = "sales-" + s.utils.uuid()
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+config.Id,
 		map[string]any{"identity": renamed}, nil))
+	respondIn(&s.RouterSuite, guest, opened.Id, "hello")
+	s.Require().Eventually(func() bool {
+		row, err := s.store.Sessions.Get(context.Background(), s.customerID(), opened.Id)
+		return err == nil && row.ConversationID != ""
+	}, settleFor, 20*time.Millisecond, "the chat was never kept")
 	guest.stopSession(opened.Id)
 
-	var resumed Session
-	s.Require().Equal(http.StatusOK, guest.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", map[string]any{}, &resumed))
+	_, other := s.otherRouter(nil)
+	ctx := reqctx.WithCustomer(context.Background(), s.customerID())
+	ctx = reqctx.WithKind(ctx, auth.KindGuest)
+	ctx = routing.WithCaller(ctx, routing.Caller{UserID: guest.userID, Verified: true})
+	spec, err := other.reopenedFromRow(ctx, opened.Id)
+	s.Require().NoError(err)
+	spec.Caller, spec.CallerKind = CallerFrom(ctx), KindFrom(ctx)
+	carried, err := other.sessions.Create(ctx, spec)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _, _ = other.sessions.Close(carried.ID(), session.OwnerOf(carried.Spec())) })
 
-	s.Equal(identity.AgentId, resumed.AgentId)
+	s.Equal(identity.AgentId, carried.Spec().AgentID)
+	s.Equal(identity.UserId, carried.Spec().UserID)
 }
 
 // Defect (R1.5): a text session writes its messages as the agent id's Chat user, which the router
