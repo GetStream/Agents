@@ -107,7 +107,7 @@ public final class VoiceSession: ObservableObject {
         sessionID: String,
         tools: [AgentTool] = []
     ) async throws -> VoiceSession {
-        let session = try await agents.attach(sessionID: sessionID, tools: tools)
+        let session = try await agents.sessions.attach(sessionID, tools: tools)
         return VoiceSession(agents: agents, session: session, createdLocally: false)
     }
 
