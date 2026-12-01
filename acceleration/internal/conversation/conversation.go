@@ -419,7 +419,7 @@ type threadOpen struct{}
 
 // RouterOpensThread is ctx carrying the Router's word that it opens the conversation on the
 // thread channel cid itself, having found the channel's channel_threads row
-// (internal/api/threadhooks.go). A conversation id a request names is a session command
+// (internal/api/threadhooks.go and internal/api/sessions/controller/thread.go). A conversation id a request names is a session command
 // channel, as it always was: only a ctx from here opens one on a thread channel, and only on
 // the one channel it names.
 func RouterOpensThread(ctx context.Context, cid string) context.Context {

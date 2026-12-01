@@ -538,7 +538,8 @@ func (s *Server) heldOnThread(ctx context.Context, found session.Found) (bool, e
 	return err == nil, err
 }
 
-// threadConversation lives in controller, so a controller can use it too. The delegate spares the call sites here.
+// threadConversation is in package controller, so that a controller can call it. This method calls it with the
+// server's own store and logger, so the callers in this package do not pass those.
 func (s *Server) threadConversation(ctx context.Context, customerID string, spec *session.Spec) context.Context {
 	return controller.ThreadConversation(ctx, s.store, s.logger, customerID, spec)
 }
