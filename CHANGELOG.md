@@ -2,6 +2,10 @@
 
 ## Features
 
+### The Kotlin SDK names the OS and device in `X-Stream-Client`
+
+Kotlin's `X-Stream-Client` is `stream-agents-kotlin-v<version>|os=Android <release>|api_version=<SDK_INT>|device_model=<manufacturer> <model>`, the fields Stream's Android SDKs send, so the router's access log tells devices apart. The router still counts it as `sdk` by its `stream-agents-` start. The app's name and version are left out, since `core` has no `Context` to read them from.
+
 ### A sync removes the pages its `knowledge/urls.yaml` no longer lists
 
 `knowledge_urls` on a sync is now the whole set of pages the agent's knowledge base is kept filled from, as `knowledge` already is for its files. A page of that knowledge base the sync does not list, whether taken out of `urls.yaml` or subscribed to through `POST /v1/agents/knowledge/urls`, is unsubscribed and its passages removed, and the deletion is on the agent's history. A sync that leaves `knowledge_urls` out, or sends it empty, keeps every page as before, and pages of other knowledge bases are never touched. With `check_changes`, a page added since the last sync that the sync would remove is reported as a conflict.

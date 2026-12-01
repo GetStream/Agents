@@ -1,5 +1,6 @@
 package io.getstream.agents.android.core
 
+import android.os.Build
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.websocket.WebSockets
@@ -98,8 +99,28 @@ public class Backend(
 
         internal const val CLIENT_HEADER: String = "X-Stream-Client"
 
-        /** This SDK and its release, as the router reads it: any client named stream-agents- is an SDK. */
-        internal const val CLIENT: String = "stream-agents-kotlin-v" + BuildConfig.SDK_VERSION
+        /**
+         * This SDK and its release, then the device it runs on in the fields Stream's Android SDKs
+         * send: the router counts any client named stream-agents- as an SDK, and only logs the rest.
+         * The app's name and version are left out, since only a `Context` can read them.
+         */
+        internal val CLIENT: String = client(
+            os = "Android ${Build.VERSION.RELEASE.orEmpty()}",
+            apiLevel = Build.VERSION.SDK_INT,
+            deviceModel = "${Build.MANUFACTURER.orEmpty()} ${Build.MODEL.orEmpty()}",
+        )
+
+        /**
+         * `stream-agents-kotlin-v<release>|os=…|api_version=…|device_model=…`. A field keeps
+         * printable ASCII only, since OkHttp refuses any other character in a header, and no `|`,
+         * which separates the fields.
+         */
+        internal fun client(os: String, apiLevel: Int, deviceModel: String): String =
+            "stream-agents-kotlin-v" + BuildConfig.SDK_VERSION +
+                "|os=" + field(os) + "|api_version=" + apiLevel + "|device_model=" + field(deviceModel)
+
+        private fun field(raw: String): String =
+            raw.map { if (it in ' '..'~' && it != '|') it else '_' }.joinToString("").trim().ifEmpty { "unknown" }
 
         /** This SDK and its release, for the router's request log, in place of OkHttp's own. */
         internal const val USER_AGENT: String = "stream-agents-kotlin/" + BuildConfig.SDK_VERSION
