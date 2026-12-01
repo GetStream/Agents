@@ -144,13 +144,11 @@ void main() {
       await voice.end();
     });
 
-    test('leaves the microphone and camera alone before joining', () async {
+    test('leaves the camera alone before joining', () async {
       final voice = await VoiceSession.attach(agents, 'voice-1');
 
-      await voice.setMuted(true);
       await voice.setCameraEnabled(true);
 
-      expect(voice.state.value.isMuted, isFalse);
       expect(voice.state.value.isCameraEnabled, isFalse);
       await voice.end();
     });
@@ -322,6 +320,41 @@ void main() {
       await voice.end();
       token.completeError(const HttpException('backend unavailable'));
       await joining;
+      keyed.close();
+    });
+
+    test('a mute set before joining is kept', () async {
+      final voice = await VoiceSession.attach(agents, 'voice-1');
+
+      await voice.setMuted(true);
+
+      expect(voice.state.value.isMuted, isTrue, reason: 'a mute before joining was dropped');
+      await voice.end();
+    });
+
+    test('a mute set while a join is under way is kept when the join fails', () async {
+      final asked = Completer<void>();
+      final token = Completer<String>();
+      final keyed = StreamAgents(
+        url: router.url,
+        customerId: 'acme',
+        apiKey: 'stream-key',
+        userId: 'ada',
+        token: () {
+          asked.complete();
+          return token.future;
+        },
+      );
+      final voice = await VoiceSession.attach(keyed, 'voice-1');
+      final joining = voice.join();
+      await asked.future;
+
+      await voice.setMuted(true);
+      token.completeError(const HttpException('backend unavailable'));
+      await joining;
+
+      expect(voice.state.value.isMuted, isTrue);
+      await voice.end();
       keyed.close();
     });
 

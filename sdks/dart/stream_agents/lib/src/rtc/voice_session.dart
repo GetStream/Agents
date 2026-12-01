@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 import 'package:stream_agents/src/core/core.dart';
 
+import 'call_phase.dart';
 import 'camera_jpeg.dart';
 import 'camera_shots.dart';
 
@@ -34,9 +37,13 @@ final class VoiceState {
   final bool isMuted;
   final bool isCameraEnabled;
 
-  /// Why the last join or change failed, or null once one has worked.
+  /// Why the last join or change failed, or why the session stopped under the joined call, or
+  /// null once a join or change has worked.
   ///
-  /// Kept rather than thrown, so a join that nobody awaits still reports why it failed.
+  /// Kept rather than thrown, so a join that nobody awaits still reports why it failed. A
+  /// session that ended normally while the call was joined leaves the call, and this is a
+  /// [StateError] saying so. One whose socket dropped keeps the call, since the agent may still
+  /// be on it, and this is the session's [AgentSession.failure].
   final Object? failure;
 
   bool get isJoined => call != null;
@@ -111,12 +118,12 @@ final class VoiceSession {
   final bool _createdLocally;
   final _state = LiveValueController(const VoiceState());
 
-  /// Counts leaving, so a join that finishes after it leaves the call it joined. Once it is
-  /// more than zero, this device has left or hung up, and the voice session joins nothing.
-  int _left = 0;
+  /// Whether the call is being joined, is joined or was left, which says what a join, a leave
+  /// and a change arriving at each other's awaits may do.
+  CallPhase _phase = const CallPhase();
 
-  /// True while [join] is under way, so a second join returns at once.
-  bool _joining = false;
+  /// Follows [session] while the call is joined, to hang up when it ends.
+  StreamSubscription<Connection>? _following;
   late final _shots = CameraShots(_shot, cameraJpeg);
 
   LiveValue<VoiceState> get state => _state;
@@ -125,11 +132,11 @@ final class VoiceSession {
   /// Joins the call from this device.
   ///
   /// The agent is already there: it joined when the session was created. The microphone is
-  /// on and the speaker is the loudspeaker; the camera is off unless [camera] is true, and
-  /// starts on the back lens, since what an agent is shown is whatever the caller points at.
-  /// Both are join settings rather than changed afterwards, so no front-facing frame is ever
-  /// published. While the camera is on, the agent can look through it, as [setCameraEnabled]
-  /// says.
+  /// on unless [setMuted] turned it off before, and the speaker is the loudspeaker; the camera
+  /// is off unless [camera] is true, and starts on the back lens, since what an agent is shown
+  /// is whatever the caller points at. Both are join settings rather than changed afterwards,
+  /// so no front-facing frame is ever published. While the camera is on, the agent can look
+  /// through it, as [setCameraEnabled] says.
   ///
   /// It joins on the client handed over with `useVideo`, or else on one built from the
   /// agents' key, user and token, which every voice session then shares. Without a key, user
@@ -140,33 +147,36 @@ final class VoiceSession {
   /// voice session instead. Leaving while a join is under way wins: the call it joined is left
   /// again. A join that failed can be tried again.
   Future<void> join({bool camera = false}) async {
-    final state = _state.value;
-    if (_left > 0) {
-      _state.value = state._with(
-        failure: StateError(
-          'this voice session has left its call; start or attach a voice session again',
-        ),
-      );
+    final next = _phase.join();
+    if (next == null) {
+      if (_phase.step == CallStep.leaving || _phase.step == CallStep.ended) {
+        _state.value = _state.value._with(
+          failure: StateError(
+            'this voice session has left its call; start or attach a voice session again',
+          ),
+        );
+      }
       return;
     }
-    if (_joining || state.isJoined) {
-      return;
-    }
-    final left = _left;
-    _joining = true;
+    _phase = next;
+    final generation = next.generation;
+    Object? error;
+    video.Call? published;
+    var muted = false;
     try {
       final joined = (await _client()).makeCall(
         callType: video.StreamCallType.fromString(session.session.callType),
         id: session.session.callId,
       );
-      if (left != _left) {
+      if (!_phase.isCurrent(generation)) {
         return;
       }
+      muted = _state.value.isMuted;
       // `join` creates the call too: which of the agent and this device arrives first is a
       // race.
       final result = await joined.join(
         connectOptions: video.CallConnectOptions(
-          microphone: video.TrackOption.enabled(),
+          microphone: video.TrackOption.fromSetting(enabled: !muted),
           camera: video.TrackOption.fromSetting(enabled: camera),
           cameraFacingMode: video.FacingMode.environment,
           // Remote audio otherwise plays out of the earpiece, and an agent you talk to
@@ -174,52 +184,51 @@ final class VoiceSession {
           speakerDefaultOn: true,
         ),
       );
-      if (left != _left) {
-        if (result is! video.Failure) {
-          await joined.leave();
-        }
+      if (result case video.Failure(error: final failure)) {
+        error = CallFailure(failure.message);
         return;
       }
-      if (result case video.Failure(:final error)) {
-        _state.value = _state.value._with(failure: CallFailure(error.message));
+      final on = _phase.joined(generation);
+      if (on == null) {
+        await joined.leave();
         return;
       }
-      _state.value = _state.value._with(
-        call: joined,
-        isMuted: false,
-        isCameraEnabled: camera,
-        failure: null,
-      );
+      _phase = on;
+      _state.value = _state.value._with(call: joined, isCameraEnabled: camera, failure: null);
+      _following = session.connection.stream.listen(_hangUpWhenEnded);
+      published = joined;
       if (camera) {
         _look(joined);
       }
-    } on Exception catch (error) {
-      if (left == _left) {
-        _state.value = _state.value._with(failure: error);
-      }
+    } on Exception catch (exception) {
+      error = exception;
     } finally {
-      _joining = false;
+      // A join a leave overtook reports nothing: leaving is what was asked for.
+      if (_phase.failed(generation) case final idle?) {
+        _phase = idle;
+        if (error != null) {
+          _state.value = _state.value._with(failure: error);
+        }
+      }
+    }
+    // Muted or unmuted while the call was being joined, which [setMuted] could only remember:
+    // the call ends as the last word on it said, or shows what it joined with when that fails.
+    if (published != null && _state.value.isMuted != muted) {
+      await _setMicrophone(published, muted: _state.value.isMuted, failedShows: muted);
     }
   }
 
   /// Turns this device's microphone on or off. The agent stays on the call either way.
+  ///
+  /// Before the call is joined it says how to join: muted, the microphone is never turned on.
+  /// While the call is being joined, the join ends as the last word on it said.
   Future<void> setMuted(bool muted) async {
     final call = this.call;
     if (call == null) {
+      _state.value = _state.value._with(isMuted: muted);
       return;
     }
-    final result = await call.setMicrophoneEnabled(enabled: !muted);
-    if (!identical(this.call, call)) {
-      // Left while unmuting: turn the microphone back off on the call it left.
-      if (!muted && result is! video.Failure) {
-        await call.setMicrophoneEnabled(enabled: false);
-      }
-      return;
-    }
-    if (_failed(result)) {
-      return;
-    }
-    _state.value = _state.value._with(isMuted: muted, failure: null);
+    await _setMicrophone(call, muted: muted);
   }
 
   /// Turns this device's camera on or off. Turning it back on keeps the back lens.
@@ -265,20 +274,70 @@ final class VoiceSession {
   /// Hangs up: leaves the call and ends the agent session, whoever started it.
   Future<void> end() => _leave(closeSession: true);
 
-  Future<void> _leave({required bool closeSession}) async {
-    _left++;
+  /// Hangs up when [session] stops following the conversation under the joined call.
+  ///
+  /// Ended normally, such as closed from another screen or ended by the router, the
+  /// conversation is over and so is the call: it is left, and [VoiceState.failure] says why. A
+  /// socket that dropped is not proof of that, since the router may still hold the call with
+  /// the agent on it, so the call is kept and only the failure is shown. The agent moving
+  /// between the call and writing sends a `left` that ends the conversation's state but not
+  /// the socket, and is not this.
+  void _hangUpWhenEnded(Connection connection) {
+    if (connection case Disconnected(:final failure)) {
+      if (failure != null) {
+        _state.value = _state.value._with(failure: failure);
+        return;
+      }
+      unawaited(
+        _leave(
+          closeSession: false,
+          because: StateError('this session has ended; start or attach a voice session again'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _leave({required bool closeSession, Object? because}) async {
+    // A leave of its own is not the session ending under the call.
+    unawaited(_following?.cancel());
+    _following = null;
+    _phase = _phase.leave();
     _stopLooking();
     final call = this.call;
-    _state.value = VoiceState(failure: _state.value.failure);
-    if (call != null) {
-      await call.leave();
+    _state.value = VoiceState(failure: because ?? _state.value.failure);
+    try {
+      if (call != null) {
+        await call.leave();
+      }
+      if (closeSession) {
+        await session.close();
+      } else {
+        // ignore: invalid_use_of_internal_member
+        await session.detach();
+      }
+    } finally {
+      _phase = _phase.left();
     }
-    if (closeSession) {
-      await session.close();
-    } else {
-      // ignore: invalid_use_of_internal_member
-      await session.detach();
+  }
+
+  /// Turns [call]'s microphone off when [muted], or on.
+  ///
+  /// Failing, it shows [failedShows] as [VoiceState.isMuted] when given, which is what the call
+  /// still has.
+  Future<void> _setMicrophone(video.Call call, {required bool muted, bool? failedShows}) async {
+    final result = await call.setMicrophoneEnabled(enabled: !muted);
+    if (!identical(this.call, call)) {
+      // Left while unmuting: turn the microphone back off on the call it left.
+      if (!muted && result is! video.Failure) {
+        await call.setMicrophoneEnabled(enabled: false);
+      }
+      return;
     }
+    if (_failed(result)) {
+      _state.value = _state.value._with(isMuted: failedShows);
+      return;
+    }
+    _state.value = _state.value._with(isMuted: muted, failure: null);
   }
 
   Future<video.StreamVideo> _client() {
