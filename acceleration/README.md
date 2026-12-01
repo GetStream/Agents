@@ -2490,7 +2490,8 @@ when missed or failed), a campaign dial under `phone_sms`, and a simulation run 
 from its own client. A caller that sends `X-Stream-Client: router` counts from `api`. A signed MCP event counts under `hooks_in`, and a signed 10DLC report
 on an app's campaign or brand under `phone_sms`. Where every customer writes in the deployment's
 own Stream app, a message hook counts under the customer of its linked thread, of the session
-running in its channel, or of the agent its channel names or last ran. A call hook answered 200 whose agent then cannot answer, its config
+running in its channel on any node, or of the agent its channel names or last ran. Such a hook is
+queued, so it counts once something has taken the message. A try that nothing took counts nothing. A call hook answered 200 whose agent then cannot answer, its config
 gone or its session not opened, adds a refusal with its code to the call's one request; a
 second delivery while the first one's agent is on the call adds none.
 
