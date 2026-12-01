@@ -16,7 +16,7 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 - `humabind/`: turns a controller into a Huma operation and runs global validators.
 - `schema/`: wire types used by more than one resource.
 - `reqctx/`: who a request is from, read from its context.
-- `apierr/`: the `APIError` type and the error envelope.
+- `apierr/`: the `APIError` type, its constructors, and shared codes and `ErrX` values.
 
 ## Controllers
 
@@ -79,12 +79,11 @@ A new resource's `Register` is called from `Server.newAPI` in `openapi.go`, afte
 ## Errors
 
 Return an `apierr.APIError`, so the failure is sent as the `{"error": ...}` envelope with its own
-status and code. Any other error is a 500. A controller imports `internal/api/apierr` for the type.
-The constructors (`invalidRequest`, `notFound`) and the `errX` values are not there yet: they are
-unexported in `internal/api/apierror.go`, and `internal/api` imports `sessions/controller`
-(`session_deps.go`), so a controller cannot import them. Until they move into `apierr`, a controller
-gets its refusals from its dependencies, as `CreateSession` does through `Deps`. Never return
-`errors.New` for a client error, and never import `internal/api`.
+status and code. Any other error is a 500. A controller imports `internal/api/apierr` for the type,
+the constructors (`apierr.InvalidRequest`, `apierr.NotFound`) and the shared values
+(`apierr.ErrUnknownSession`). Some `errX` values are still unexported in `internal/api`, so a controller
+cannot import them. `CreateSession` gets the refusals that need them through `Deps` (`session_deps.go`).
+Never return `errors.New` for a client error, and never import `internal/api`.
 
 ## Dependencies and package direction
 

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -14,13 +15,10 @@ import (
 
 type FloorControl = schema.FloorControl
 
-// errNoChorusASR refuses stream/chorus-asr on a router with no chorus-asr server to ask.
-var errNoChorusASR = notConfigured("floor_control: this router does not take stream/chorus-asr: leave floor_control out, " +
-	"send {}, or name flow-controller")
-
-// errEndOfTurn refuses end_of_turn, which floor_control's max_wait_ms replaced.
-var errEndOfTurn = invalidRequest("end_of_turn is no longer read: send floor_control: " +
-	"{model: stream/chorus-asr, max_wait_ms: N}, where max_wait_ms is how long a caller may wait once they stop")
+var (
+	errNoChorusASR = apierr.ErrNoChorusASR
+	errEndOfTurn   = apierr.ErrEndOfTurn
+)
 
 // floorControlOr is what a caller sent in place of stored: left out keeps it, sent replaces
 // it whole, and empty is no choice again, which the router's default rules.

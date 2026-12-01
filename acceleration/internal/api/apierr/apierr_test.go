@@ -29,19 +29,15 @@ func (s *APIErrSuite) TestEveryErrorTypeIsAnsweredWithItsOwnStatus() {
 
 // A type that is answered with another type's code would send a client down the wrong branch.
 func (s *APIErrSuite) TestATypeHasItsOwnCode() {
-	s.Equal("unauthenticated", ErrorTypeAuthentication.Code())
-	s.Equal("timeout", ErrorTypeTimeout.Code())
-	s.Empty(ErrorType("made_up").Code())
+	s.Equal("unauthenticated", New(ErrorTypeAuthentication, "x").Code)
+	s.Equal("timeout", New(ErrorTypeTimeout, "x").Code)
+	s.Empty(New("made_up", "x").Code)
 }
 
 // A status that gets another status's type would be answered with that other status.
 func (s *APIErrSuite) TestAStatusHasTheTypeAnsweredWithIt() {
-	errorType, ok := TypeOfStatus(http.StatusNotAcceptable)
-	s.True(ok)
-	s.Equal(ErrorTypeNotAcceptable, errorType)
-
-	_, ok = TypeOfStatus(http.StatusTeapot)
-	s.False(ok, "no type is answered with a 418")
+	s.Equal(ErrorTypeNotAcceptable, StatusError(http.StatusNotAcceptable, "x").Type)
+	s.Equal(ErrorTypeInvalidRequest, StatusError(http.StatusTeapot, "x").Type, "no type is answered with a 418")
 }
 
 type failureWithHeaders struct {

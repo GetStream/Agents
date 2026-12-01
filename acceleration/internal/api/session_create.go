@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
@@ -291,20 +292,12 @@ func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (AP
 	return APIError{}, false
 }
 
-// errCallWithoutVoice refuses a call named for a session held in writing.
-var errCallWithoutVoice = invalidRequest("call needs start_voice: a session held in writing is on no call")
-
-// errCallWithPhone refuses a call named for a phone session, which is on its own call.
-var errCallWithPhone = invalidRequest("call cannot be given with phone: a phone session is on its own call, agent:<session id>")
-
-// errCallInAnotherApp refuses a call another Stream app holds than the one the session acts
-// in: the agent would join a call of the same name in its own app, where nobody is.
-var errCallInAnotherApp = invalidRequest("the call is in another Stream app than the one this session acts in")
-
-// errCallInSharedApp refuses a call named by a session that acts in a Stream app shared with
-// other customers: every customer's calls are in that app, so a named call could be anyone's.
-var errCallInSharedApp = forbidden("call can be named only by a session that acts in the customer's own " +
-	"Stream app: this one acts in an app shared with other customers, whose calls are not this customer's to join")
+var (
+	errCallWithoutVoice = apierr.ErrCallWithoutVoice
+	errCallWithPhone    = apierr.ErrCallWithPhone
+	errCallInAnotherApp = apierr.ErrCallInAnotherApp
+	errCallInSharedApp  = apierr.ErrCallInSharedApp
+)
 
 // refuseCall is the failure a new session naming a call is refused with, or nil. The session
 // acts in the app the call is pinned to (callPinApp, as the manager resolves it), so the call

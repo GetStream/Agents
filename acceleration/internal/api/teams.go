@@ -10,6 +10,7 @@ import (
 
 	getstream "github.com/GetStream/getstream-go/v5"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -17,10 +18,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// errTeamsUnreadable refuses a config to an end user whose teams Stream did not tell, in an
-// app that keeps each team's configs to its own users. Opening it anyway would let anybody in
-// while Stream is down, and a 404 would say the config is gone when asking again may work.
-var errTeamsUnreadable = unavailable("could not read the user's teams from Stream; try again shortly")
+var errTeamsUnreadable = apierr.ErrTeamsUnreadable
 
 // errSharedStream is a customer acting in the deployment's shared Stream app, which is not its own.
 var errSharedStream = errors.New("api: the customer has no Stream app of its own to read teams from")

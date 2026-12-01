@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
@@ -38,9 +39,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-// errNoConfigs is what the config and skill paths say on a deployment without a database.
-// They are stored rather than computed, so there is nothing to serve without one.
-var errNoConfigs = notConfigured("agent configs are not available: no database configured")
+var errNoConfigs = apierr.ErrNoConfigs
 
 // errPluginsRetired, errPluginEventsRetired and errMCPServersRetired refuse a save that still
 // names what connectors replaced. A request's unknown fields are ignored (openapi.go), so
@@ -598,11 +597,8 @@ func (s *Server) deleteSkill(ctx context.Context, request *deleteSkillRequest) (
 // errUnknownConfig and errUnknownSkill are what a caller is told about a resource that is not
 // theirs, which is the same thing they are told about one that never existed.
 var (
-	errUnknownConfig = APIError{
-		Type: ErrorTypeNotFound, Code: codeAgentConfigNotFound,
-		Message: "no such agent config",
-	}
-	errUnknownSkill = APIError{Type: ErrorTypeNotFound, Code: codeSkillNotFound, Message: "no such skill"}
+	errUnknownConfig = apierr.ErrUnknownConfig
+	errUnknownSkill  = APIError{Type: ErrorTypeNotFound, Code: codeSkillNotFound, Message: "no such skill"}
 )
 
 // errAgentNameTaken and errSkillNameTaken are a create or a rename to a name that another

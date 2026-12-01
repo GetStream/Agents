@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -24,10 +25,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-// errNoSessions is what every session path says on a deployment that only inspects routing.
-// It is a 404 rather than a 501 because the resource genuinely is not there: this router
-// runs no conversations, so it holds no sessions to find.
-var errNoSessions = notConfigured("this deployment does not run sessions")
+var errNoSessions = apierr.ErrNoSessions
 
 // configFor resolves whichever way the caller addressed the agent.
 //
@@ -553,9 +551,7 @@ func settingsRefused(err error) error {
 var errCardedSessionToNative = APIError{Type: ErrorTypeInvalidRequest, Code: codeCardedSessionToNative,
 	Message: "a session that started with the person's episode cards cannot move onto a speech-to-speech model; start a new session to use one"}
 
-// errUnknownSession is what a caller is told about a session that is not theirs, which is the
-// same thing they are told about one that never existed.
-var errUnknownSession = APIError{Type: ErrorTypeNotFound, Code: codeSessionNotFound, Message: "no such session"}
+var errUnknownSession = apierr.ErrUnknownSession
 
 // errUnknownCommand is what a caller is told about a command this conversation never
 // accepted, which is the same thing they are told about one they may not touch.
