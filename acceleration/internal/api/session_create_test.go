@@ -17,9 +17,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -189,6 +192,29 @@ func (s *SessionCreateSuite) TestAGuestsAndABackendsTimezoneIsRemembered() {
 		zone, err := s.store.Users.GetTimezone(context.Background(), s.customerID(), named.user.userID)
 		s.Require().NoError(err)
 		s.Equal("Asia/Tokyo", zone, string(named.caller.kind))
+	}
+}
+
+// A user whose first row is the one that keeps their zone has the kind their credential proved. Only a guest may be
+// claimed, so a wrong kind would let somebody claim a signed-in user.
+func (s *SessionCreateSuite) TestAUserFirstKnownByTheirTimezoneIsOfTheKindTheirCredentialProved() {
+	for _, row := range []struct {
+		kind   auth.Kind
+		stored string
+	}{
+		{auth.KindGuest, store.UserKindGuest},
+		{auth.KindAuthenticated, store.UserKindAuthenticated},
+		{auth.KindServer, store.UserKindAuthenticated},
+	} {
+		userID := s.utils.uuid()
+		ctx := reqctx.WithKind(routing.WithCaller(context.Background(), routing.Caller{UserID: userID}), row.kind)
+
+		s.router.rememberTimezone(ctx, s.customerID(), session.Spec{Timezone: "Asia/Tokyo"})
+
+		var known string
+		s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+			"SELECT kind FROM users WHERE customer_id = ? AND id = ?", s.customerID(), userID).Scan(&known))
+		s.Equal(row.stored, known, string(row.kind))
 	}
 }
 
