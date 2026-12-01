@@ -813,3 +813,74 @@ func (s *CadenceSuite) TestUnnumberedWordsRestatedByANewTranscriberAreSaidOnce()
 
 	s.Equal("Book a table.", s.ready().Text)
 }
+
+// afterAnAnswer has alice say words the agent answers, and go on in the same utterance, so
+// that the transcriber sends then, the answered words included.
+func (s *CadenceSuite) afterAnAnswer(utterance int64, answered, then string) stt.Participant {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: utterance, Text: answered})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: utterance, Text: then})
+	return alice
+}
+
+// An utterance that goes on after its start was answered is carried without that start, so the
+// agent does not answer it again in front of what the new transcriber hears.
+func (s *CadenceSuite) TestWordsAlreadyAnsweredAreNotCarriedInFrontOfANewTranscribersFirstUtterance() {
+	alice := s.afterAnAnswer(1, "cancel my order", "cancel my order and then")
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "book a table"})
+
+	s.Equal("and then book a table", s.ready().Said())
+}
+
+func (s *CadenceSuite) TestWordsAlreadyAnsweredAreNotCarriedIntoAnotherUtteranceNumber() {
+	alice := s.afterAnAnswer(3, "What's the weather in Porto?", "what's the weather in porto, oh and")
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "Do I need a coat?"})
+
+	s.Equal("oh and Do I need a coat?", s.ready().Said())
+}
+
+func (s *CadenceSuite) TestWordsAlreadyAnsweredAreNotCarriedWhenTheRestIsBeingRuledOn() {
+	alice := s.afterAnAnswer(1, "Play some jazz.", "play some jazz but not")
+	s.Equal("but not", s.ready().Said())
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "too loud"})
+
+	s.Equal("but not too loud", s.ready().Said())
+}
+
+// Nor are they put again when the new transcriber hears nothing more.
+func (s *CadenceSuite) TestWordsAlreadyAnsweredAreNotPutAgainAfterANewTranscriberTookOver() {
+	alice := s.afterAnAnswer(2, "cancel my order", "cancel my order and book a table")
+	s.cadence.Renumbered(alice.ID)
+
+	s.Equal("and book a table", s.ready().Said())
+}
+
+// Words the agent answered in an earlier utterance are the caller's own when they say them
+// again in a later one.
+func (s *CadenceSuite) TestWordsSaidAgainInALaterUtteranceAreStillCarried() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "call Dana"})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 2, Text: "call Dana at home"})
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "not at work"})
+
+	s.Equal("call Dana at home not at work", s.ready().Said())
+}
+
+// A transcriber that numbers nothing cannot say which words it goes on from, so they are put
+// whole, with a new transcriber or without one.
+func (s *CadenceSuite) TestUnnumberedWordsAnsweredBeforeAreStillPutWholeAfterANewTranscriberTookOver() {
+	alice := s.afterAnAnswer(0, "cancel my order", "cancel my order and book a table")
+	s.cadence.Renumbered(alice.ID)
+
+	s.Equal("cancel my order and book a table", s.ready().Said())
+}

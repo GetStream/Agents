@@ -515,11 +515,15 @@ func (c *cadence) Repeating(participantID string) string {
 //
 // Words still being gathered, or put and not ruled on yet, lose their number too, so the
 // ruling does not bring it back (resolve, Hold). They are carried in front of what the new
-// transcriber hears, which would otherwise replace them when it has the same number.
+// transcriber hears, which would otherwise replace them when it has the same number. The start
+// of them the agent already answered is dropped, since only the number told emit which it was.
 func (c *cadence) Renumbered(participantID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if current, ok := c.speakers[participantID]; ok {
+		if current.utterance != 0 && current.utterance == current.committedUtterance {
+			current.text = candidate{Text: current.text, Answered: answeredPrefix(current.committed, current.text)}.Said()
+		}
 		current.committedUtterance = 0
 		if current.held != nil {
 			current.held.candidate.Utterance = 0

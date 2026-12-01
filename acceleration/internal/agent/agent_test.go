@@ -4638,6 +4638,45 @@ func (s *AgentSuite) TestAnUtteranceAfterAFailoverDuringARulingIsAnswered() {
 	})
 }
 
+func (s *AgentSuite) TestWordsAnsweredBeforeAFailoverDuringARulingAreNotAskedAgain() {
+	s.onFakeClock(func() { s.failsOverAfterAnAnswer(1) })
+}
+
+func (s *AgentSuite) TestWordsAnsweredBeforeAFailoverAreNotAskedAgainUnderAnotherNumber() {
+	s.onFakeClock(func() { s.failsOverAfterAnAnswer(3) })
+}
+
+// failsOverAfterAnAnswer has the transcriber keep an utterance open after its answer, and fail
+// over while the words the caller added to it are being ruled on. The reply model is then asked
+// about the added words and the next transcriber's, and not about the answered ones again.
+func (s *AgentSuite) failsOverAfterAnAnswer(utterance int64) {
+	s.backup = newStubSTT()
+	s.logs = &logLines{}
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+	s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeReplacement, Utterance: utterance,
+		Text: "Cancel my order", Language: "en", Confidence: 1})
+	s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "the first turn was never answered")
+	ruling := make(chan struct{})
+	s.flow.holdCreate = ruling
+	asked := len(s.flow.requests())
+	s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeReplacement, Utterance: utterance,
+		Text: "Cancel my order and then", Language: "en", Confidence: 1})
+	s.eventually(func() bool { return len(s.flow.requests()) == asked+1 }, "the added words were never put to the flow controller")
+
+	s.transcriberRefuses()
+	s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 1, Text: "book a table",
+		Language: "en", Confidence: 1})
+	s.eventually(func() bool { return len(s.flow.requests()) >= asked+2 }, "what the next transcriber heard was never put to the flow controller")
+	close(ruling)
+
+	s.eventually(func() bool { return countOf[Spoke](s.reported()) == 2 }, "what the next transcriber heard was never answered")
+	requests := s.model.requests()
+	last := requests[len(requests)-1].Input
+	s.Equal("and then book a table", last[len(last)-1].Content)
+}
+
 // transcriberRefuses has the transcriber refuse the session and the backup take it over: it is
 // the one heard from then on.
 func (s *AgentSuite) transcriberRefuses() {
