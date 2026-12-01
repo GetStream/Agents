@@ -120,11 +120,11 @@ final class TransportException extends AgentsException {
 
   final Object cause;
 
-  /// Whether the request had started going out when it failed, so the router may have acted
-  /// on it.
+  /// Whether the HTTP wire's request may have reached the router.
   ///
-  /// False for one that never left: no connection, a failed TLS handshake, or a token whose
-  /// own request failed.
+  /// Only the HTTP wire sets it false, for one that never left: no connection, a failed TLS
+  /// handshake, a request the HTTP client never read, or a token whose own request failed.
+  /// Every other [TransportException], a socket's included, says true.
   @internal
   final bool sent;
 

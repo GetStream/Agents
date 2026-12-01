@@ -15,19 +15,22 @@
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with
   `startVoice` false and true.
 - `responses.create` takes the question back out of `conversation` only when the router refused
-  it (a `RouterException` with a 4xx) or it never left the device: the token provider threw
-  before the request was sent, or no connection could be opened. After a 5xx, or a connection lost once the question was on its
-  way, the question stays, since the turn may have started and its answer may still arrive. In
-  a browser, or with an `httpClient` that reads the question before connecting or sends a copy
-  of it, every network failure keeps it. It was taken back on any failure before.
+  it (a `RouterException` with a 4xx) or it never left the device: the token provider failed,
+  also when asked again after a 401, or no connection could be opened. After a 5xx, or a
+  connection lost once the question was on its way, the question stays, since the turn may
+  have started and its answer may still arrive. In a browser, or with an `httpClient` that
+  reads the question before connecting or sends a copy of it, every network failure of the
+  question's own request keeps it. It was taken back on any failure before.
 - A line heard on a call that repeats the one before it is shown, so "yes" said twice shows
   twice. Only the echo of a question typed here is skipped.
 - `Conversation.said` clears `failure`, as the next reply and the next line heard already did.
-- Any exception the HTTP client throws, a failed TLS handshake or an app-supplied client's own
-  included, is a `TransportException` with it as `cause`. Only a `ClientException` or
-  a timeout was before; the rest reached the caller as they were.
-- A request that got no answer within 30 seconds is never sent if its connection opens later,
-  with the default client outside a browser.
+- Any `Exception` the HTTP client throws, a failed TLS handshake or an app-supplied client's own
+  included, is a `TransportException` with it as `cause`, except a `FormatException` for a
+  request it would not build, such as a header value with a newline. Only a `ClientException`
+  or a timeout was before; the rest reached the caller as they were. An `Error` an
+  app-supplied client throws still does, and takes the question back.
+- A request that got no answer within 30 seconds, and that the HTTP client had not started
+  sending, is never sent later, and its question is taken back.
 
 ✅ Added
 
