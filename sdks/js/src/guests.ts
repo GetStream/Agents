@@ -73,7 +73,7 @@ export type Guest = Schemas["GuestUser"];
 export async function guestUser(
   client: Client,
   options: GuestUserOptions = {},
-  store: GuestStore | undefined = browserStore(guestStorageKey(client)),
+  store: GuestStore | undefined = browserStore(client),
 ): Promise<Guest> {
   const held = options.fresh ? undefined : read(store);
   if (held && !expired(held)) {
@@ -225,7 +225,8 @@ function expired(guest: Guest): boolean {
 }
 
 /**
- * The browser's own storage, localStorage first.
+ * Where the browser remembers `client`'s guest: the browser's own storage, localStorage first,
+ * under the client's app (`guestStorageKey`), so two apps served from one site are two guests.
  *
  * Both outlive a tab and are shared across them, which is what "the same visitor" means to a
  * person. localStorage is preferred because what is kept is the guest's token and the secret
@@ -235,7 +236,12 @@ function expired(guest: Guest): boolean {
  * the fallback for a page whose localStorage is missing or blocked, and neither is available on
  * a server, where this is undefined and nothing is remembered.
  */
-export function browserStore(key: string = GUEST_STORAGE_KEY): GuestStore | undefined {
+export function browserStore(client: Client): GuestStore | undefined {
+  return storeAt(guestStorageKey(client));
+}
+
+/** The browser's store under `key`, made once per key and storage. */
+function storeAt(key: string): GuestStore | undefined {
   const document = (globalThis as { document?: { cookie: string } }).document;
   const storage = localStorageOf(globalThis as { localStorage?: Storage });
   const host = storage ?? document;

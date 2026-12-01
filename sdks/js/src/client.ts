@@ -14,7 +14,6 @@ import {
   browserStore,
   claimGuestUser,
   forgetGuest,
-  guestStorageKey,
   guestUser,
   type Guest,
   type GuestStore,
@@ -319,7 +318,7 @@ export class Client {
 
   /** Forgets the remembered guest of this client's app, which is what signing in has to do. */
   forgetGuest(store?: GuestStore): void {
-    return forgetGuest(store ?? browserStore(guestStorageKey(this)));
+    return forgetGuest(store ?? browserStore(this));
   }
 
   /**

@@ -17,7 +17,7 @@ import {
   Tools,
   UnnamedTurnError,
 } from "../src/index.js";
-import { GUEST_STORAGE_KEY, guestStorageKey } from "../src/guests.js";
+import { GUEST_STORAGE_KEY, browserStore, guestStorageKey } from "../src/guests.js";
 import { inPage, offPage } from "./device.js";
 import { TestRouter, type Connection } from "./router.js";
 
@@ -1568,6 +1568,17 @@ describe("guest users", () => {
       assert.equal(router.received.length, 1);
       assert.deepEqual(router.last.body, {}, "minted afresh, naming no id");
       assert.equal(items.get(GUEST_STORAGE_KEY), sitewide, "left for a page of the earlier version");
+    });
+
+    it("hands each app the browser store of its own guest", () => {
+      const { items } = page({ https: true });
+      const other = new Client({ url: router.url, customerId: "another" });
+
+      browserStore(api)?.write(JSON.stringify(minted));
+
+      assert.deepEqual(JSON.parse(items.get(guestStorageKey(api)) ?? "{}"), minted);
+      assert.equal(browserStore(other)?.read(), undefined, "another app on the site does not read it");
+      assert.equal(items.get(GUEST_STORAGE_KEY), undefined, "nor does it land under the site-wide key");
     });
 
     it("keeps a guest each for two apps served from one site", async () => {

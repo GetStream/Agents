@@ -11,4 +11,5 @@ export { RouterError, clipped, errorOf, type RouterErrorType } from "./router-er
 export { SocketClosedError } from "./socket-closed-error.js";
 export { StreamAgentsError } from "./stream-agents-error.js";
 export { ToolCallNotShownError } from "./tool-call-not-shown-error.js";
+export { ToolCallNotYoursError } from "./tool-call-not-yours-error.js";
 export { UnnamedTurnError } from "./unnamed-turn-error.js";
