@@ -142,6 +142,11 @@ Never return `errors.New` for a client error, and never import `internal/api`.
   may delegate to the new owner; never copy the implementation into both packages.
 - Payload packages contain transport shapes and their schema validation. They do not import
   controllers or the parent `api` package.
+- A controller never holds the task dispatcher. Background work is started by the domain
+  service that owns it, which enqueues its task (`simulation.Runner.Start`, used by
+  `simulations/controller.RunSimulation`); the task, its handler and `Register` live in
+  `<domain>/tasks/` (see `.claude/skills/go/async.md`). Where `package api` still enqueues a
+  task itself, that work moves to a domain service before its operation becomes a controller.
 
 ## Validation
 
