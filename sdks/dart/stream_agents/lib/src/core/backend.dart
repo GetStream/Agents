@@ -324,6 +324,23 @@ final class Backend {
     return StreamCredentials(apiKey: apiKey, user: who.user, token: await _token());
   }
 
+  /// What a Stream client built here asks for a fresh token with, handed [first] when it was
+  /// connected.
+  ///
+  /// Each call is for the token it handed out last, which Stream said expired: the one held is
+  /// dropped only if it is still that one. One renewed since, for another client sharing it, is
+  /// handed over instead of renewed again.
+  @internal
+  Future<String> Function() streamTokenRenewer(String first) {
+    var handed = first;
+    return () async {
+      if (_fetchedToken == handed) {
+        _dropToken();
+      }
+      return handed = (await streamCredentials()).token;
+    };
+  }
+
   /// Uses [client], the app's own Stream client of this [kind], rather than building one.
   ///
   /// It is never disconnected here, and it stays across [setUser].

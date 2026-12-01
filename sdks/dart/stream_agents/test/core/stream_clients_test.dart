@@ -46,6 +46,31 @@ void main() {
       expect(refreshed.token, 'token-2');
     });
 
+    test('a client renewing a token another client already renewed is handed that one', () async {
+      var asked = 0;
+      final backend = Backend(apiKey: 'key')
+        ..setUser(StreamUser(id: 'john'), token: () async => 'token-${++asked}');
+      final first = (await backend.streamCredentials()).token;
+      final renewChat = backend.streamTokenRenewer(first);
+      final renewVideo = backend.streamTokenRenewer(first);
+
+      final chat = await renewChat();
+      final video = await renewVideo();
+
+      expect([chat, video], ['token-2', 'token-2']);
+    });
+
+    test('a client whose renewed token expired too is handed a fresh one', () async {
+      var asked = 0;
+      final backend = Backend(apiKey: 'key')
+        ..setUser(StreamUser(id: 'john'), token: () async => 'token-${++asked}');
+      final renew = backend.streamTokenRenewer((await backend.streamCredentials()).token);
+
+      await renew();
+
+      expect(await renew(), 'token-3');
+    });
+
     test('two clients refreshing at once fetch one token', () async {
       var asked = 0;
       final backend = Backend(apiKey: 'key')

@@ -281,18 +281,21 @@ final class VoiceSession {
       _kind,
       // `create` rather than the singleton constructor: a library installing Stream Video's
       // singleton would collide with a host that has its own.
-      open: (credentials) async => video.StreamVideo.create(
-        credentials.apiKey,
-        user: video.User.regular(
-          userId: credentials.user.id,
-          name: credentials.user.name,
-          image: credentials.user.image,
-        ),
-        userToken: credentials.token,
-        // Asked when the token expires, which it does an hour in. Asking the agents' token
-        // provider again is what keeps a long call from dropping.
-        tokenLoader: (_) async => (await backend.streamCredentials(refresh: true)).token,
-      ),
+      open: (credentials) async {
+        final renew = backend.streamTokenRenewer(credentials.token);
+        return video.StreamVideo.create(
+          credentials.apiKey,
+          user: video.User.regular(
+            userId: credentials.user.id,
+            name: credentials.user.name,
+            image: credentials.user.image,
+          ),
+          userToken: credentials.token,
+          // Asked when the token expires, which it does an hour in. Asking the agents' token
+          // provider again is what keeps a long call from dropping.
+          tokenLoader: (_) => renew(),
+        );
+      },
       disconnect: (client) => client.dispose(),
     );
     final user = backend.user;

@@ -94,6 +94,9 @@
   being renewed was written back to the store, so the next launch signed them in again. The
   renewal now leaves the store as it is, and the request or `guestUser` call it was for throws a
   `GuestRenewalException`, which `VoiceSession.join` reports in `VoiceState.failure`.
+- Once the token expired, the Stream Chat and Video clients the SDK built each renewed it, the
+  second throwing away the token the first had just been handed. The second now takes it, so an
+  expiry costs one renewal (for a guest, one refresh secret) rather than two.
 
 ## 0.7.0
 

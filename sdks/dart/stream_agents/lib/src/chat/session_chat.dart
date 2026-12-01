@@ -215,12 +215,13 @@ final class LiveUI {
 Future<stream.StreamChatClient> _connect(Backend backend, StreamCredentials credentials) async {
   final client = stream.StreamChatClient(credentials.apiKey);
   String? unused = credentials.token;
+  final renew = backend.streamTokenRenewer(credentials.token);
   try {
     final user = credentials.user;
     await client.connectUserWithProvider(
       stream.User(id: user.id, name: user.name, image: user.image),
       (_) async {
-        final token = unused ?? (await backend.streamCredentials(refresh: true)).token;
+        final token = unused ?? await renew();
         unused = null;
         return token;
       },
