@@ -134,6 +134,83 @@ class ConversationTest {
     }
 
     @Test
+    fun `a reply with work still to come leaves the skills working`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"delegated","task_id":"k1","skill":"lookup_order","prompt":"","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"Let me look that up."}""",
+        )
+
+        assertEquals(Conversation.State.Working(listOf("lookup_order")), conversation.state)
+        assertEquals(false, conversation.turns.single().isDone)
+    }
+
+    @Test
+    fun `after the reply only the last task settling has the agent answer`() {
+        val replied = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"delegated","task_id":"k1","skill":"think","turn_id":"t1"}""",
+            """{"type":"delegated","task_id":"k2","skill":"recall","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment."}""",
+        )
+
+        val first = replied.after("""{"type":"task_settled","task_id":"k1","skill":"think","text":"done","error":""}""")
+        assertEquals(Conversation.State.Working(listOf("recall")), first.state)
+
+        val last = first.after("""{"type":"task_settled","task_id":"k2","skill":"recall","text":"done","error":""}""")
+        assertEquals(Conversation.State.Responding, last.state)
+    }
+
+    @Test
+    fun `two tasks of one skill are told apart by task`() {
+        val both = Conversation().after(
+            """{"type":"delegated","task_id":"k1","skill":"lookup_order"}""",
+            """{"type":"delegated","task_id":"k2","skill":"lookup_order"}""",
+        )
+        assertEquals(Conversation.State.Working(listOf("lookup_order", "lookup_order")), both.state)
+
+        // A request of the same skill refused before it was handed over has no task, and settles
+        // neither of them.
+        val one = both.after(
+            """{"type":"task_settled","task_id":"k1","skill":"lookup_order","text":"done","error":""}""",
+            """{"type":"task_cancelled","task_id":"","skill":"lookup_order","reason":"refused"}""",
+        )
+        assertEquals(Conversation.State.Working(listOf("lookup_order")), one.state)
+
+        assertEquals(Conversation.State.Responding, one.after("""{"type":"task_settled","task_id":"k2","skill":"lookup_order"}""").state)
+    }
+
+    @Test
+    fun `a cancelled task takes only itself away`() {
+        val working = Conversation().after(
+            """{"type":"delegated","task_id":"k1","skill":"think"}""",
+            """{"type":"delegated","task_id":"k2","skill":"recall"}""",
+        )
+
+        val unknown = working.after("""{"type":"task_cancelled","task_id":"k9","skill":"think","reason":"superseded"}""")
+        assertEquals(Conversation.State.Working(listOf("think", "recall")), unknown.state)
+
+        val cancelled = unknown.after("""{"type":"task_cancelled","task_id":"k2","skill":"recall","reason":"superseded"}""")
+        assertEquals(Conversation.State.Working(listOf("think")), cancelled.state)
+    }
+
+    @Test
+    fun `somebody talking while skills work leaves them working`() {
+        val working = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"delegated","task_id":"k1","skill":"lookup_order","turn_id":"t1"}""",
+            """{"type":"hearing"}""",
+        )
+        assertEquals(Conversation.State.Listening, working.state)
+
+        val heard = working.after(
+            """{"type":"interrupted","turn_id":"t1"}""",
+            """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"and the other one?"}""",
+        )
+        assertEquals(Conversation.State.Working(listOf("lookup_order")), heard.state)
+    }
+
+    @Test
     fun `the conversation ends when the agent leaves`() {
         val conversation = Conversation().after("""{"type":"left","at":"2026-09-02T17:05:00Z"}""")
 
