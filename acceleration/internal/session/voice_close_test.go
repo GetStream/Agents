@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
@@ -86,4 +87,26 @@ func (s *SessionSuite) TestAVoiceStartThatWaitedOutAClosePutsNoAgentOnTheCall() 
 	}
 	s.Empty(s.edges, "the call was joined for a session that had ended")
 	s.False(created.Voicing())
+}
+
+func (s *SessionSuite) TestClosingAfterAVoiceStartThatCouldNotBuildItsAgentReturns() {
+	// Catches a voice start whose agent could not be built leaving its run counted: Close
+	// then waits on a run that never started.
+	s.manages()
+	created := s.writes(Spec{})
+	created.build = func(context.Context, Spec) (*agent.Agent, error) {
+		return nil, errors.New("no voice model could be opened")
+	}
+	s.Require().Error(created.StartVoice(s.ctx, Call{}))
+
+	closed := make(chan error, 1)
+	go func() { closed <- created.Close() }()
+	select {
+	case err := <-closed:
+		s.Require().NoError(err)
+	case <-time.After(settleFor):
+		// Let the run go, or the suite's cleanup waits on Close for ever too.
+		created.running.Done()
+		s.FailNow("Close never returned")
+	}
 }
