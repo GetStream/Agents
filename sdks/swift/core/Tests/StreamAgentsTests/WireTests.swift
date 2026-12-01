@@ -40,7 +40,7 @@ import Testing
             .transferred, .pressed, .lookedUp, .backchannel, .interrupted, .overlapDecided,
             .conversationCompacted, .connectorScopeRequired, .error, .left, .said, .speaking, .blocked,
             .modelCall, .modelsChanged, .toolApprovalIgnored, .toolResultIgnored, .connectorUnavailable,
-            .conversationUpdated, .commandAccepted, .commandStopped, .resumed,
+            .conversationUpdated, .commandAccepted, .commandStopped, .resumed, .healthcheck,
         ]
 
         #expect(written.count > 40, "frameOf was not read: \(written.sorted())")

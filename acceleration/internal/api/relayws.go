@@ -241,7 +241,7 @@ func (s *Server) watchRemoteSession(w http.ResponseWriter, r *http.Request, id s
 // direction: this socket is still being read, and the watcher standing for it elsewhere
 // is still wanted. The holder's answer to the refresh says it is still there; once it has
 // gone quiet the socket is closed as a relay that ended, which a resumable client reconnects
-// after, rather than left open carrying heartbeats and nothing else.
+// after, rather than left open carrying healthchecks and nothing else.
 func (s *Server) writeRelayedEvents(
 	ctx context.Context,
 	connection *websocket.Conn,
@@ -255,8 +255,8 @@ func (s *Server) writeRelayedEvents(
 	ping := time.NewTicker(s.relayRefreshEvery)
 	defer ping.Stop()
 	quietWait := s.relayQuietWait
-	heartbeat, stopHeartbeat := s.heartbeats(asked)
-	defer stopHeartbeat()
+	healthcheck, stopHealthcheck := s.healthchecks(asked)
+	defer stopHealthcheck()
 
 	for {
 		select {
@@ -310,8 +310,8 @@ func (s *Server) writeRelayedEvents(
 				s.logger.Debug("could not refresh a relayed watcher", "session", id, "error", err)
 			}
 
-		case <-heartbeat:
-			if err := s.writeHeartbeat(connection); err != nil {
+		case <-healthcheck:
+			if err := s.writeHealthcheck(connection); err != nil {
 				return writeEnd(err, gone)
 			}
 		}

@@ -234,7 +234,7 @@ func documentHandWritten(api huma.API) {
 			"replies. Frames are never attached automatically to conversational turns.\n" +
 			"A watcher that may lose its connection, such as to the router restarting, asks for a " +
 			"resumable socket with `resumable=true`. Its first frame is `resumed`, and every frame " +
-			"after it except `hearing` and `heartbeat` carries a `cursor`. To reconnect, open the socket again with " +
+			"after it except `hearing` and `healthcheck` carries a `cursor`. To reconnect, open the socket again with " +
 			"the same credentials and `cursor` set to the last one received: the frames sent after " +
 			"it are sent again, then the live ones. A session keeps its last 256 frames for this, " +
 			"for as long as it is held: a persistent text session until 5 minutes after its last " +
@@ -256,12 +256,13 @@ func documentHandWritten(api huma.API) {
 			"relayed one is still closed with 1011 as above, which ends it.\n" +
 			"A browser answers the router's WebSocket pings without telling the page, so a page " +
 			"whose network went away without a close cannot tell its socket is dead until TCP gives " +
-			"up, minutes later. A watcher that asks with `heartbeat=true` is sent " +
-			"`{\"type\": \"heartbeat\", \"interval_ms\": 10000}` every `interval_ms` from when it " +
-			"opens, whatever else it is sent. A heartbeat carries no `cursor` and is never sent again " +
-			"to a socket that resumes. A client that has read no frame for two or three intervals " +
-			"treats the socket as gone: it closes it and opens it again, with `cursor` when it asked " +
-			"to resume.",
+			"up, minutes later. A watcher that asks with `healthcheck=true` is sent " +
+			"`{\"type\": \"healthcheck\", \"interval_ms\": 10000}` every `interval_ms` from when it " +
+			"opens, whatever else it is sent. A healthcheck carries no `cursor` and is never sent again " +
+			"to a socket that resumes. A router from before healthchecks ignores `healthcheck=true`, so " +
+			"a client starts watching only once its first healthcheck arrives. From then on, a client " +
+			"that has read no frame for two or three intervals treats the socket as gone: it closes " +
+			"it and opens it again, with `cursor` when it asked to resume.",
 		Parameters: []*huma.Param{
 			{Name: "id", In: "path", Description: "The session, as returned when it was created.", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "interim", In: "query", Description: "Also send `hearing` frames, which are the words as they are revised.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
@@ -271,7 +272,7 @@ func documentHandWritten(api huma.API) {
 			{Name: "resumable", In: "query", Description: "Send `resumed` first and a `cursor` on every frame after it, so the socket can be resumed.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
 			{Name: "cursor", In: "query", Description: "Resume after this frame's `cursor`, sending again what came after it. Implies `resumable`.", Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "request_id", In: "query", Description: "A command to report the receipt of in `resumed`, for a watcher that was waiting on it.", Schema: &huma.Schema{Type: huma.TypeString}},
-			{Name: "heartbeat", In: "query", Description: "Send a `heartbeat` frame every `interval_ms`, so a client that cannot see the WebSocket pings, such as a browser, can tell its socket is dead.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
+			{Name: "healthcheck", In: "query", Description: "Send a `healthcheck` frame every `interval_ms`, so a client that cannot see the WebSocket pings, such as a browser, can tell its socket is dead.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
 		},
 		Responses: map[string]*huma.Response{
 			"101": {Description: "The socket is open"},
