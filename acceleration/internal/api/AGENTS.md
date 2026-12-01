@@ -18,7 +18,7 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 - `reqctx/`: who a request is from, read from its context.
 - `apierr/`: the `APIError` type, its constructors, and shared codes and `ErrX` values.
 - `refusal/`: turns an error returned by a session, a turn or routing into the answer the caller reads.
-- `userteams/`: an end user's teams, and which agent configs they let them open.
+- `userteams/`: reads an end user's teams from Stream, and says which agent configs those teams let them open.
 
 ## Controllers
 
