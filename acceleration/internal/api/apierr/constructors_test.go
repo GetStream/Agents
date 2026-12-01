@@ -65,13 +65,13 @@ func (s *APIErrSuite) TestAnInternalFailureSaysNothingOfWhatFailed() {
 // A client branches on these strings, so a changed one is an API change.
 func (s *APIErrSuite) TestEveryCodeIsSentAsTheStringClientsBranchOn() {
 	for want, code := range map[string]string{
-		"missing_customer":        CodeMissingCustomer,
+		"missing_customer":        codeMissingCustomer,
 		"not_configured":          CodeNotConfigured,
 		"agent_config_not_found":  CodeAgentConfigNotFound,
 		"session_not_found":       CodeSessionNotFound,
 		"invalid_timezone":        CodeInvalidTimezone,
 		"call_unanswered":         CodeCallUnanswered,
-		"tool_not_configured":     CodeToolNotConfigured,
+		"tool_not_configured":     codeToolNotConfigured,
 		"account_suspended":       CodeAccountSuspended,
 		"insufficient_credits":    CodeInsufficientCredits,
 		"top_up_required":         CodeTopUpRequired,

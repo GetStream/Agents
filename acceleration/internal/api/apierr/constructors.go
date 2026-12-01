@@ -9,13 +9,13 @@ import (
 // Codes a failure is told apart by when its type alone does not say enough. Other codes of
 // this kind are still in internal/api.
 const (
-	CodeMissingCustomer     = "missing_customer"
+	codeMissingCustomer     = "missing_customer"
 	CodeNotConfigured       = "not_configured"
 	CodeAgentConfigNotFound = "agent_config_not_found"
 	CodeSessionNotFound     = "session_not_found"
 	CodeInvalidTimezone     = "invalid_timezone"
 	CodeCallUnanswered      = "call_unanswered"
-	CodeToolNotConfigured   = "tool_not_configured"
+	codeToolNotConfigured   = "tool_not_configured"
 	// Admission's refusals about money.
 	CodeAccountSuspended    = "account_suspended"
 	CodeInsufficientCredits = "insufficient_credits"
@@ -99,7 +99,7 @@ func NotConfigured(message string) APIError {
 // ToolNotConfigured is a function a session under an agent config was asked to offer that
 // none of the config's tool groups names.
 func ToolNotConfigured(err error) APIError {
-	return APIError{Type: ErrorTypeInvalidRequest, Code: CodeToolNotConfigured,
+	return APIError{Type: ErrorTypeInvalidRequest, Code: codeToolNotConfigured,
 		Message: strings.TrimPrefix(err.Error(), "session: ") + ": name it in a tool group under tools in agent.yaml or the agent config"}
 }
 

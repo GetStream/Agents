@@ -3,7 +3,7 @@ package apierr
 import "github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 
 var ErrMissingCustomer = APIError{
-	Type: ErrorTypeAuthentication, Code: CodeMissingCustomer,
+	Type: ErrorTypeAuthentication, Code: codeMissingCustomer,
 	Message: "the " + auth.CustomerHeader + " header is required",
 }
 
