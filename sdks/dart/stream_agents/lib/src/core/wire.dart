@@ -148,10 +148,22 @@ final class _Watched extends http.Request {
   _Watched(super.method, super.url);
 
   var _written = false;
+  var _copied = false;
 
-  /// Whether the HTTP client may have sent this request: it started writing it, or it never
-  /// read it at all, as a client that sends a copy built from [bodyBytes] does.
-  bool get sent => _written || !finalized;
+  /// Whether the HTTP client may have sent this request: it started writing it, or read its
+  /// body without finalizing it, as a client that sends a copy does.
+  ///
+  /// One the client failed before reading, such as a closed one, or the wire gave up on before
+  /// then, was never sent.
+  bool get sent => _written || _copied;
+
+  @override
+  Uint8List get bodyBytes {
+    if (!finalized) {
+      _copied = true;
+    }
+    return super.bodyBytes;
+  }
 
   var _abandoned = false;
 

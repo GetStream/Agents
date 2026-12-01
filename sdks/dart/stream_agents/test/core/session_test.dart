@@ -269,6 +269,23 @@ void main() {
       await slowNetwork.open();
 
       expect(router.arrived.where((r) => r.path.endsWith('/responses')), isEmpty);
+      expect(chat.turns, isEmpty);
+    });
+
+    test('a question asked once its client was closed is taken back', () async {
+      final closed = StreamAgents(url: router.url, customerId: 'acme')..close();
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: closed.backend,
+        sessions: closed.sessions,
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
+
+      expect(chat.turns, isEmpty);
     });
 
     test('a question whose token the app could not give is taken back', () async {
