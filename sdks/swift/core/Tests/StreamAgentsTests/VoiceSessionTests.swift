@@ -27,7 +27,7 @@ import Testing
         #expect(returned)
         #expect(await gate.asked == 1)
         #expect(voice.call == nil)
-        #expect(voice.failure is Refused)
+        #expect(Self.refusedToken(voice.failure), "\(String(describing: voice.failure))")
     }
 
     @Test func leavingWhileAJoinIsUnderWayLeavesItWithNothingJoinedOrFailed() async throws {
@@ -43,6 +43,28 @@ import Testing
         #expect(voice.call == nil)
         #expect(voice.failure == nil)
         #expect(!voice.isCameraEnabled)
+    }
+
+    /// A join the SDK cannot make, here with no Stream key to build a video client with, says
+    /// how to set it up, rather than reading as a failure to get through.
+    @Test func aJoinTheSDKCannotMakeSaysHowToSetItUp() async throws {
+        let backend = Backend(url: URL(string: "http://127.0.0.1:9")!, customerID: "test")
+        backend.setUser(User(id: "john"), token: "unread")
+        let session = AgentSession(
+            backend: backend,
+            session: Session(
+                .init(
+                    agentId: "test", callId: "test", callType: "agent", createdAt: Date(), id: "test",
+                    modality: .text, state: .live, text: true, userId: "john")),
+            tools: [])
+        let voice = VoiceSession(agents: StreamAgents(backend: backend), session: session, createdLocally: false)
+
+        await voice.join()
+
+        guard case .configuration? = voice.failure else {
+            Issue.record("\(String(describing: voice.failure)) does not say how to set it up")
+            return
+        }
     }
 
     @Test func aJoinAfterLeavingAsksForNothing() async throws {
@@ -62,7 +84,7 @@ import Testing
         #expect(returned)
         #expect(await gate.asked == 0)
         #expect(voice.call == nil)
-        guard case .configuration? = voice.failure as? AgentsError else {
+        guard case .configuration? = voice.failure else {
             Issue.record("a join after leaving said nothing: \(String(describing: voice.failure))")
             return
         }
@@ -75,7 +97,7 @@ import Testing
         try #require(try await eventually { await gate.asked == 1 })
         await gate.fail()
         await first.value
-        #expect(voice.failure is Refused)
+        #expect(Self.refusedToken(voice.failure), "\(String(describing: voice.failure))")
 
         let again = Task { await voice.join() }
         let askedAgain = try await eventually { await gate.asked == 2 }
@@ -129,6 +151,13 @@ import Testing
                     modality: .text, state: .live, text: true, userId: "john")),
             tools: [])
         return VoiceSession(agents: StreamAgents(backend: backend), session: session, createdLocally: false)
+    }
+
+    /// Whether `failure` is the token gate's refusal, which the join met asking for the token
+    /// Stream Video would connect with: a failure to get through, with the refusal inside.
+    static func refusedToken(_ failure: AgentsError?) -> Bool {
+        guard case .transport(let underlying)? = failure else { return false }
+        return underlying is Refused
     }
 
     /// Waits until `done` holds, for five seconds at most, and says whether it did.

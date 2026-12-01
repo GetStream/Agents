@@ -1,0 +1,134 @@
+# internal/api
+
+New HTTP operations are controllers grouped by resource. They replace `register` in
+`validate.go`, which the operations still in `package api` use; do not add new ones that way.
+
+```text
+<resource>/
+├── routes.go                 paths, verbs and dependency wiring
+├── controller/<operation>.go Spec and Handle for one operation
+└── payload/<resource>.go     wire request and response types
+```
+
+`sessions/` is the reference. Shared controller infrastructure has one home:
+
+- `endpoint/`: the transport-free `Controller`, `Spec` and `Access` types.
+- `humabind/`: turns a controller into a Huma operation and runs global validators.
+- `schema/`: wire types used by more than one resource.
+
+## Controllers
+
+The contract is:
+
+```go
+type Controller[Input, Output any] interface {
+	Spec() Spec
+	Handle(ctx context.Context, in Input) (Output, error)
+}
+```
+
+`Input` and `Output` are the exact types passed to the handler, including pointers. `Spec`
+describes the operation and is read while routes and OpenAPI are built; it must not perform
+work or need runtime dependencies. `Handle` runs per request after decoding, schema validation,
+resolvers and global validators. Returning an error lets the common API error handling choose
+the HTTP response.
+
+- One operation is a struct implementing
+  `endpoint.Controller[*payload.<Operation>Input, *payload.<Operation>Output]`.
+  Keep the compile-time interface assertion beside the struct.
+- `Spec` is plain data and needs no runtime dependencies. It is the single declaration of
+  the operation id, documentation, success status (`0` is 200), access and documented errors.
+  `Spec.Events` is declared but nothing reads it yet.
+- `Spec.Name` is the operationId: camelCase verb and noun (`createSession`). The SDKs and the
+  CLI key on it; the access log uses the PascalCased form (`CreateSession`). Never rename it.
+- Access is server-side by default; set `endpoint.AccessClientAccessible` explicitly when an
+  end user's device may call the operation.
+- What `Spec` cannot say (security, a staff-only or customer-less operation) goes in a
+  `humabind.Option`, which edits the `huma.Operation` after `Spec` is applied.
+  `humabind.ErrorResponse` describes a failure in the shared error shape.
+- `Handle` orchestrates the operation in domain language. It does not register routes, build
+  Huma operations or depend on `api.Server`.
+- Huma reads the body from `Input.Body` and writes `Output.Body`. Path, query and header
+  fields live beside `Body` on the input.
+- `routes.go` contains no behavior. Register each controller with `humabind.Get`, `Post`,
+  `Put`, `Patch` or `Delete`.
+
+`sessions/controller/create_session.go` is the reference implementation; read it rather than
+copying a summary. Its shape:
+
+```go
+type CreateSession struct {
+	Deps Deps
+}
+
+var _ endpoint.Controller[*payload.CreateSessionInput, *payload.CreateSessionOutput] = CreateSession{}
+```
+
+```go
+// sessions/routes.go
+func Register(api *humabind.API, deps controller.Deps) {
+	humabind.Post(api, "/v1/agents/sessions", controller.CreateSession{Deps: deps})
+}
+```
+
+A new resource's `Register` is called from `Server.newAPI` in `openapi.go`, after
+`api.UseValidator(validators...)`: a validator only runs for controllers registered after it.
+
+## Errors
+
+Return an `APIError` so the failure is the `{"error": ...}` envelope with its own status and
+code; any other error is a 500. `APIError` is exported; its constructors (`invalidRequest`,
+`notFound`, the `errX` values) are unexported in `apierror.go`. The barrier is the import
+direction: `internal/api` imports `sessions/controller` (`openapi.go`), not the reverse.
+Until they move to a leaf package, a controller gets its refusals from its dependencies, as
+`CreateSession` does through `Deps`. Never return `errors.New` for a client error, and never
+import `internal/api` to reach them.
+
+## Dependencies and package direction
+
+- Construct dependencies at registration and pass them into the controller. Prefer concrete
+  process-wide layers (the session manager, the store, the Stream clients, the audio floor,
+  the user-teams resolver, the logger); use a narrow consumer-side interface only when
+  substitution is real.
+- Do not add methods to a `Deps` interface merely to proxy package functions or `Server`
+  methods. The current `sessions/controller.Deps` interface and `session_deps.go` adapter are
+  an intermediate step whose only purpose is to detach controllers from `Server`. They are
+  not the final dependency design and not the pattern for new controllers; replace them with
+  the owning process-wide layers as the migration proceeds.
+- A resource controller must not import its parent `internal/api` package. Session-only logic
+  belongs in `sessions/controller`; behavior shared across resources belongs in the domain or
+  a focused leaf package under `internal/api`.
+- Keep one implementation of a behavior. While legacy handlers remain in `package api`, they
+  may delegate to the new owner; never copy the implementation into both packages.
+- Payload packages contain transport shapes and their schema validation. They do not import
+  controllers or the parent `api` package.
+
+## Validation
+
+Validate input as the root `AGENTS.md` «HTTP API» section says: tags, then `Resolve`, then
+`Handle`, with no check repeated in a later layer. The one addition here is that `humabind`
+runs the API's validators (`validateServerSideFields`, which refuses `serverside` fields from
+a client) between `Resolve` and `Handle`, so always register through it.
+
+`TestRequestStructsFollowTheValidationRules` walks every subpackage, payloads included, and
+`TestRequestsFollowTheValidationRules` checks every operation `newAPI` mounts. Neither needs
+extending for a new controller.
+
+## Testing
+
+Never fake a `Deps` to unit-test `Handle`. Test a controller's behavior over HTTP through
+`RouterSuite` (`//go:build integration`, real Postgres and Redis), as `session_create_test.go`
+does; unit tests are for pure helpers, as in `session_create_unit_test.go`.
+
+The HTTP test lives in `internal/api` as `<resource>_<operation>_test.go`
+(`session_create_test.go` tests `sessions/controller/create_session.go`): `RouterSuite` is
+declared in `package api` (`router_suite_test.go`) and cannot be embedded from a subpackage.
+
+Once `Deps` is a struct of real layers, a unit test in the controller package may call
+`Handle` with a zero `Deps{}` (or with only the layers the path needs) to pin a refusal that
+answers before any layer is used; a fake or stub of a layer is never allowed.
+
+See the `go-testing` skill.
+
+After changing an operation, regenerate `api/openapi.yaml` and the generated clients as
+described in the repository root `AGENTS.md`.

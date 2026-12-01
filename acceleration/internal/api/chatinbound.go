@@ -15,11 +15,13 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/redis/rueidis"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound"
 	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 )
 
@@ -306,9 +308,14 @@ func (s *Server) AnswerAsyncChatInbound(ctx context.Context, task chatinboundtas
 	origin.handOver = func(ctx context.Context, address string) (*node.ForwardResponse, error) {
 		return s.handChatInboundToPeer(ctx, address, queued)
 	}
+	ctx, note := activity.WithNote(ctx)
 	if !s.routeArrivingMessage(ctx, origin, event.messageEvent) {
 		return errChatInboundUnsettled
 	}
+	// In shared deployment mode the hook's own request is counted under nobody, since the message's
+	// customer is found here, so the message is counted here. A try that did not settle returned
+	// above, so a message that is tried again is counted once.
+	s.activity.Record(activity.Request{AppID: note.AppID, Area: note.Area, Client: store.AuditSourceAPI, At: time.Now()})
 	return nil
 }
 

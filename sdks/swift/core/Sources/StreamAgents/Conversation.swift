@@ -91,14 +91,29 @@ public struct Conversation: Sendable, Hashable {
     /// What the agent is doing.
     public var state: State = .idle
 
-    /// What the agent reported going wrong, or nil. Errors arrive as events rather than being
-    /// thrown, because nobody is awaiting the socket. The next question, or the next reply,
-    /// clears it.
-    public var failure: String?
+    /// What the agent reported going wrong, as `AgentsError.reported`, or nil. Errors arrive as
+    /// events rather than being thrown, because nobody is awaiting the socket. The next question,
+    /// or the next reply, clears it.
+    public var failure: AgentsError? {
+        reported.map { AgentsError.reported(code: $0.code, context: $0.context, message: $0.message) }
+    }
+
+    /// `failure` as the router sent it, kept as values so the conversation stays `Hashable`.
+    private var reported: Reported?
+
+    private struct Reported: Sendable, Hashable {
+        let code: String
+        let context: String
+        let message: String
+    }
 
     /// The questions typed here that the router has not said it heard yet, by turn id. A
     /// `heard` with the same words is that question coming back, not somebody saying it again.
     private var unheard: Set<String> = []
+
+    /// The lines the agent said as written (`said`), by turn id, until one of their sounds is
+    /// heard: an `interrupted` before then means the caller heard none of it.
+    private var unspoken: Set<String> = []
 
     /// The skills the agent handed work to and has not heard back from, oldest first. Kept apart
     /// from `state`, which a reply or somebody talking changes while they run.
@@ -145,7 +160,7 @@ public struct Conversation: Sendable, Hashable {
         let id = UUID().uuidString
         turns.append(Turn(id: id, speaker: .participant(nil), text: text, at: now))
         unheard.insert(id)
-        failure = nil
+        reported = nil
         return id
     }
 
@@ -181,7 +196,7 @@ public struct Conversation: Sendable, Hashable {
         case .responding:
             state = .responding
             // A reply under way says the last thing that went wrong is past.
-            failure = nil
+            reported = nil
             turns.append(Turn(id: event.turnID, speaker: .agent, text: "", at: now))
             resumedAt[event.turnID] = now
 
@@ -257,6 +272,17 @@ public struct Conversation: Sendable, Hashable {
             }
             state = resting
 
+        case .said:
+            // A line the agent says as written, such as a call's greeting, which a voice reports
+            // in place of `responded`, before any of it is heard. It is the whole turn, and done:
+            // nothing more is written.
+            write(event.text, to: event.turnID, at: now) { $0 = event.text }
+            amend(event.turnID) { $0.isDone = true }
+            unspoken.insert(event.turnID)
+
+        case .speaking:
+            unspoken.remove(event.turnID)
+
         case .delegated:
             delegated.append(Delegation(task: event.string("task_id"), skill: event.string("skill")))
             state = .working(delegated.map(\.skill))
@@ -274,6 +300,13 @@ public struct Conversation: Sendable, Hashable {
             state = delegated.isEmpty ? .responding : .working(delegated.map(\.skill))
 
         case .interrupted:
+            // A line said as written that was cut off before any of it was heard, as when the
+            // voice refused it, was never said: the router takes it back out of what the model
+            // was told, and the transcript does the same.
+            if unspoken.remove(event.turnID) != nil, event.string("synthesis_id").isEmpty {
+                turns.removeAll { $0.id == event.turnID && $0.speaker.isAgent }
+                return
+            }
             resumedAt[event.turnID] = nil
             amend(event.turnID) {
                 $0.settle(at: now)
@@ -285,7 +318,7 @@ public struct Conversation: Sendable, Hashable {
             if event.string("code") == "prompt_injection" {
                 refuseReplyInFlight()
             }
-            failure = event.errorText
+            reported = Reported(code: event.string("code"), context: event.string("context"), message: event.errorText)
 
         case .left:
             delegated = []

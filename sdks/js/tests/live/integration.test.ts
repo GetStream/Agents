@@ -8,8 +8,9 @@ import { StreamChat } from "stream-chat";
 
 import "../../src/chat.js";
 import "../../src/video.js";
-import { Client, Dispatch, Session, signToken, type ChatClient } from "../../src/index.js";
+import { Client, Dispatch, Session, type ChatClient } from "../../src/index.js";
 import { close, conversationModel, eventually, uniqueId, unreachable } from "./target.js";
+import { signToken } from "../../src/backend.js";
 
 /**
  * The SDK as a device holds it, against a real router and a real Stream app.

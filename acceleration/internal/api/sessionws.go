@@ -43,6 +43,12 @@ const pingEvery = 30 * time.Second
 // than the ping interval so one lost ping is not a disconnection.
 const pongWait = 90 * time.Second
 
+// healthcheckEvery is how often a watcher that asked for healthchecks is sent one. A browser
+// answers control pings without telling the page, so a page whose network went away without a
+// close (a sleeping laptop, a change of network) cannot tell the socket is dead until TCP gives
+// up, minutes later. A frame it reads on a schedule lets it notice within a few intervals.
+const healthcheckEvery = 10 * time.Second
+
 // newUpgrader accepts the origins originAllowed accepts, and any request that names none.
 //
 // A request without an Origin header did not come from a browser, so there is no session
@@ -253,18 +259,43 @@ func namesIn(list string) []string {
 //
 // Interim transcripts and decisions arrive several times a second, which is what a person
 // watching a call wants and what an SDK holding a conversation would only have to throw
-// away. Neither is worth sending to somebody who is not reading it.
+// away. Neither is worth sending to somebody who is not reading it. Healthchecks are only for
+// a client that cannot see the control pings, which is a browser.
 type wanted struct {
-	interim   bool
-	decisions bool
+	interim     bool
+	decisions   bool
+	healthcheck bool
 }
 
 func watching(r *http.Request) wanted {
 	asked := r.URL.Query()
 	return wanted{
-		interim:   asked.Get("interim") == "true",
-		decisions: asked.Get("decisions") != "false",
+		interim:     asked.Get("interim") == "true",
+		decisions:   asked.Get("decisions") != "false",
+		healthcheck: asked.Get("healthcheck") == "true",
 	}
+}
+
+// healthchecks ticks every s.healthcheckEvery for a watcher that asked for healthchecks, and never
+// for one that did not: a receive from a nil channel blocks for good.
+func (s *Server) healthchecks(asked wanted) (<-chan time.Time, func()) {
+	if !asked.healthcheck {
+		return nil, func() {}
+	}
+	ticker := time.NewTicker(s.healthcheckEvery)
+	return ticker.C, ticker.Stop
+}
+
+// writeHealthcheck sends one healthcheck. It carries no cursor: it is this socket's, not the
+// session's, so it is not kept for a socket that resumes and takes no place among the frames a
+// session keeps for one. The node that holds the socket writes it, the session's or not, which
+// is the hop a browser cannot see. A relayed socket whose holder gave its watcher back or went
+// quiet is closed with 1011 (writeRelayedEvents), so healthchecks never stand in for a session
+// that can no longer be reached. It names its interval so a client waits for the router's, not
+// one it was built with.
+func (s *Server) writeHealthcheck(connection *websocket.Conn) error {
+	connection.SetWriteDeadline(time.Now().Add(writeWait))
+	return connection.WriteJSON(frame{"type": "healthcheck", "interval_ms": s.healthcheckEvery.Milliseconds()})
 }
 
 func (w wanted) takes(event session.Event) bool {
@@ -299,6 +330,8 @@ func (w wanted) takesFrame(kind string) bool {
 func (s *Server) writeEvents(connection *websocket.Conn, events <-chan session.Event, asked wanted, gone <-chan error, ended ending) socketEnd {
 	ping := time.NewTicker(pingEvery)
 	defer ping.Stop()
+	healthcheck, stopHealthcheck := s.healthchecks(asked)
+	defer stopHealthcheck()
 
 	for {
 		select {
@@ -336,6 +369,11 @@ func (s *Server) writeEvents(connection *websocket.Conn, events <-chan session.E
 		case <-ping.C:
 			connection.SetWriteDeadline(time.Now().Add(writeWait))
 			if err := connection.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return writeEnd(err, gone)
+			}
+
+		case <-healthcheck:
+			if err := s.writeHealthcheck(connection); err != nil {
 				return writeEnd(err, gone)
 			}
 		}
