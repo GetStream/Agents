@@ -279,8 +279,9 @@ func (s *AsynqStopSuite) stopsOnlyAfterBothTasksEnd(releaseFirst, releaseLast fu
 	s.Zero(s.backend.Running())
 }
 
-// waitUntilEveryPoolSleeps waits until each pool polled its empty queue. A pool that has not
-// polled yet stops at once, so there is nothing to wait for.
+// waitUntilEveryPoolSleeps waits until each pool has polled its empty queue and is asleep in
+// that poll. A pool that has not polled yet returns from the stop at once, so a timing check
+// started earlier would pass without timing the wait.
 func (s *AsynqStopSuite) waitUntilEveryPoolSleeps() {
 	pools := 0
 	for q := range async.QueueCatalog {
@@ -300,7 +301,7 @@ func (s *AsynqStopSuite) waitUntilEveryPoolSleeps() {
 			}
 		}
 		return sleeping == pools
-	}, idleSleep, 5*time.Millisecond)
+	}, idleSleep, 5*time.Millisecond, "every asynq pool should be asleep in its poll sleep before the stop is timed; a pool that has not polled yet stops at once")
 }
 
 func isClosed(done <-chan struct{}) bool {
