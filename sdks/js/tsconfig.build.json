@@ -4,7 +4,8 @@
     "outDir": "dist",
     "rootDir": "src",
     "sourceMap": false,
-    "declarationMap": false
+    "declarationMap": false,
+    "stripInternal": true
   },
   "include": ["src/**/*.ts"]
 }

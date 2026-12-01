@@ -155,10 +155,11 @@ const toolReplyEffort = "low"
 
 // raises reports whether asking for effort is a floor this model's own default sits
 // below: a model whose default already thinks harder (Claude's high) keeps it rather
-// than being turned down. ReasoningEfforts are listed weakest first.
+// than being turned down, and one that thinks only when asked is not switched on, since
+// that can be thinking in full. ReasoningEfforts are listed weakest first.
 func raises(model llm.Capabilities, effort string) bool {
 	want := slices.Index(model.ReasoningEfforts, effort)
-	if want < 0 {
+	if want < 0 || model.ThinksOnlyWhenAsked {
 		return false
 	}
 	return slices.Index(model.ReasoningEfforts, model.DefaultEffort) < want

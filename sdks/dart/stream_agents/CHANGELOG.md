@@ -4,6 +4,14 @@
 
 - `AgentImage.detail` is an `ImageDetail` (`auto`, `low`, `high`) rather than a string:
   `detail: 'high'` is now `detail: ImageDetail.high`.
+- `VoiceCallView` and `AgentVideoView` are removed: the package ships no widgets. Draw the
+  call's controls over `voice.state` with `setMuted`, `setCameraEnabled` and `end`, and call
+  `voice.join()` yourself. Render the call's video from `VoiceState.call` with
+  `stream_video_flutter`, added to the app's own dependencies.
+- `VoiceState.isJoining` and `isEnded` are removed. A join is under way until `voice.join()`
+  returns; after `leave` or `end`, `join` joins nothing and sets `VoiceState.failure` to a
+  `StateError` saying why.
+  returns, and after `leave` or `end` the voice session joins nothing.
 - `sessions.create` opens the session and follows it, as `chat` and `voice` do: it returns an
   `AgentSession` once the socket is open, and answers the device's tools. It returned a `Session`
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with
@@ -14,6 +22,8 @@
 - `ToolCall.run` - whether this device is the one to run a tool call; every watcher of a session
   is sent every call.
 - `ImageDetail` - how closely the model looks at an `AgentImage`: `auto`, `low` or `high`.
+- `agents.attach(sessionId, start: false)` - returns before the socket opens, so a screen can
+  show the conversation's channel meanwhile; `session.start()` then opens it.
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go
   through `responses.create`, and `say`, `interrupt`, `events` and `addTools` throw a
   `StateError` saying so.

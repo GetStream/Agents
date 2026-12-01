@@ -38,6 +38,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
@@ -116,7 +117,7 @@ type requestKeyContextKey struct{}
 // The default is that way round because the two mistakes do not cost the same. An
 // operation nobody thought about is refused to a browser, which arrives as a bug report;
 // under the old default it was served to one, which arrives as a breach.
-const clientAccessibleExtension = "x-client-accessible"
+const clientAccessibleExtension = humabind.ClientAccessibleExtension
 
 // Options configures a Server. The store and live client are optional; endpoints that
 // need them report the dependency as unavailable rather than panicking.
@@ -425,9 +426,16 @@ type Server struct {
 	importLineWait   time.Duration
 	forwardTimeout   time.Duration
 	exportWait       time.Duration
-	quota            *quota.Limiter
-	policies         *policy.Enforcer
-	connectors       core.Registry
+	// healthcheckEvery is how often a session socket that asked for healthchecks is sent one.
+	// relayRefreshEvery is how often a relayed socket pings its client and refreshes its holder,
+	// and relayQuietWait how long the holder may leave a refresh unanswered before the socket is
+	// closed. Fields so a test need not wait out the real intervals.
+	healthcheckEvery  time.Duration
+	relayRefreshEvery time.Duration
+	relayQuietWait    time.Duration
+	quota             *quota.Limiter
+	policies          *policy.Enforcer
+	connectors        core.Registry
 	// exporting holds the customers with an export running on this router, one each, and
 	// exports a place for each export running on it, of maxExports.
 	exporting sync.Map
@@ -665,6 +673,9 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		importLineWait:     importLineWait,
 		forwardTimeout:     forwardTimeout,
 		exportWait:         exportWait,
+		healthcheckEvery:   healthcheckEvery,
+		relayRefreshEvery:  pingEvery,
+		relayQuietWait:     pongWait,
 		exports:            make(chan struct{}, maxExports),
 		imports:            make(chan struct{}, maxImports),
 		scheduledPoll:      2 * time.Second,
@@ -1453,7 +1464,12 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 		// The categories are what the request's usage is counted under, so a request naming
 		// ones that break the rule is refused rather than counted under fewer.
 		if errors.Is(err, auth.ErrInvalidUsageCategories) {
-			s.refuseLogged(w, r, APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidUsageCategories,
+			// The credential was good, so the access line names the app and the refusal is
+			// counted under it, which shows staff the app that keeps sending bad categories.
+			ctx := context.WithValue(r.Context(), customerContextKey{}, principal.AppID)
+			ctx = context.WithValue(ctx, organizationContextKey{}, principal.OrganizationID)
+			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
+			s.refuseLogged(w, r.WithContext(ctx), APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidUsageCategories,
 				Message: strings.TrimPrefix(err.Error(), "auth: ")})
 			return
 		}

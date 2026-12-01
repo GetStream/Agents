@@ -3,8 +3,14 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"net/http"
+	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -148,41 +154,93 @@ func TestAQueryIsRefusedForAKeyOrALimitItDoesNotTake(t *testing.T) {
 // TestRequestsFollowTheValidationRules is what keeps the rules in validate.go from eroding:
 // it reads every operation the router registers.
 func TestRequestsFollowTheValidationRules(t *testing.T) {
-	type operationInput struct {
-		operation huma.Operation
-		input     reflect.Type
-	}
-	var operations []operationInput
-	registered = func(operation huma.Operation, input reflect.Type) {
-		operations = append(operations, operationInput{operation, input})
-	}
-	t.Cleanup(func() { registered = nil })
-	(&Server{}).newAPI(chi.NewRouter())
-	registered = nil
-	require.Greater(t, len(operations), 200, "every operation is registered through register")
-
-	for _, one := range operations {
-		name := one.operation.OperationID
-		// Huma skips a body's schema check only when asked to, and a body that is not checked
-		// is checked by hand, which is what the rules replace with tags and Resolve.
-		require.False(t, one.operation.SkipValidateBody, "%s skips validating its body: say what it takes with tags and Resolve", name)
-
-		for _, field := range serverSideFieldsOf(one.input) {
-			switch field.kind {
-			case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:
-			default:
-				t.Errorf("%s: %s is marked %s but is not a pointer, slice, map or interface, so a zero value cannot be told from not sent",
-					name, field.location, serverSideTag)
+	document := (&Server{}).newAPI(chi.NewRouter()).OpenAPI()
+	checked := 0
+	for _, item := range document.Paths {
+		for _, operation := range []*huma.Operation{item.Get, item.Post, item.Put, item.Patch, item.Delete} {
+			if operation == nil || operation.RequestBody == nil {
+				continue
+			}
+			name := operation.OperationID
+			// Huma skips a body's schema check only when asked to, and a body that is not checked
+			// is checked by hand, which is what the rules replace with tags and Resolve.
+			require.False(t, operation.SkipValidateBody, "%s skips validating its body: say what it takes with tags and Resolve", name)
+			for _, content := range operation.RequestBody.Content {
+				if content.Schema == nil || content.Schema.Ref == "" {
+					continue
+				}
+				body := document.Components.Schemas.TypeFromRef(content.Schema.Ref)
+				if body == nil {
+					continue
+				}
+				checked++
+				for _, field := range serverSideFieldsOf(body) {
+					switch field.kind {
+					case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:
+					default:
+						t.Errorf("%s: %s is marked %s but is not a pointer, slice, map or interface, so a zero value cannot be told from not sent",
+							name, field.location, serverSideTag)
+					}
+				}
+				for _, tagged := range taggedServerSide(body, map[reflect.Type]bool{}) {
+					require.Equal(t, "true", tagged.Tag.Get(serverSideTag), `%s: %s must be tagged serverside:"true"`, name, tagged.Name)
+				}
 			}
 		}
-		if body, ok := one.input.FieldByName("Body"); ok && body.Type.Kind() == reflect.Pointer {
-			require.NotEqual(t, "true", body.Tag.Get("required"),
-				"%s: a required body is a value, not a pointer tagged required", name)
-		}
-		for _, tagged := range taggedServerSide(one.input, map[reflect.Type]bool{}) {
-			require.Equal(t, "true", tagged.Tag.Get(serverSideTag), `%s: %s must be tagged serverside:"true"`, name, tagged.Name)
-		}
 	}
+	require.Greater(t, checked, 100, "the bodies of the operations are read")
+}
+
+// TestRequestStructsFollowTheValidationRules checks what Huma's schema registry does not hold: the
+// parameters of a request, and whether its body is a pointer. It reads them from the source.
+func TestRequestStructsFollowTheValidationRules(t *testing.T) {
+	files := token.NewFileSet()
+	marked := 0
+	err := filepath.WalkDir(".", func(path string, _ fs.DirEntry, err error) error {
+		if err != nil || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		file, err := parser.ParseFile(files, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			field, ok := node.(*ast.Field)
+			if !ok || field.Tag == nil {
+				return true
+			}
+			raw, err := strconv.Unquote(field.Tag.Value)
+			require.NoError(t, err)
+			tag, at := reflect.StructTag(raw), files.Position(field.Pos())
+
+			_, pointer := field.Type.(*ast.StarExpr)
+			if pointer && len(field.Names) == 1 && field.Names[0].Name == "Body" && tag.Get("required") == "true" {
+				t.Errorf("%s: a required body is a value, not a pointer tagged required", at)
+			}
+			value, ok := tag.Lookup(serverSideTag)
+			if !ok {
+				return true
+			}
+			marked++
+			if value != "true" {
+				t.Errorf(`%s: the field must be tagged serverside:"true"`, at)
+			}
+			for _, parameter := range []string{"path", "query", "header", "cookie"} {
+				if _, ok := tag.Lookup(parameter); !ok {
+					continue
+				}
+				switch field.Type.(type) {
+				case *ast.ArrayType, *ast.MapType, *ast.InterfaceType:
+				default:
+					t.Errorf("%s: a %s parameter marked %s is not a slice, map or interface, so a zero value cannot be told from not sent", at, parameter, serverSideTag)
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	require.NoError(t, err)
+	require.NotZero(t, marked, "the serverside fields are found")
 }
 
 // taggedServerSide is every field marked serverside in t and the types it holds.

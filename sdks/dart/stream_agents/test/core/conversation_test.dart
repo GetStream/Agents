@@ -504,6 +504,194 @@ void main() {
       );
     });
 
+    Conversation after(List<String> frames) =>
+        frames.fold(const Conversation(), (conversation, json) => conversation.apply(frame(json)));
+    const kaneo = r'$party = 2\nroot = Card([hdr])\nhdr = CardHeader(\"Kaneo\")';
+    const mira = r'root = Card([hdr])\nhdr = CardHeader(\"Mira\")';
+    const kaneoFor4 = '\$party = 4\nroot = Card([hdr])\nhdr = CardHeader("Kaneo")';
+
+    test('a late patch for an older turn merges onto the card before that turn', () {
+      // The router can send an older turn's UI after a newer turn has its own card.
+      final conversation = after([
+        '{"type":"responding","turn_id":"t1"}',
+        '{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$kaneo"}',
+        '{"type":"responding","turn_id":"t2"}',
+        '{"type":"responding","turn_id":"t3"}',
+        '{"type":"ui_completed","turn_id":"t3","format":"openui","content":"$mira"}',
+        r'{"type":"ui_completed","turn_id":"t2","format":"openui","mode":"patch",'
+            r'"content":"$party = 4"}',
+      ]);
+
+      expect(conversation.turns[1].ui?.content, kaneoFor4);
+      expect(conversation.turns[2].ui?.content, 'root = Card([hdr])\nhdr = CardHeader("Mira")');
+    });
+
+    test('an OpenUI patch after an A2UI card sets no UI', () {
+      // The router's base is the A2UI card, which takes no patch, not the OpenUI one before it.
+      final conversation = after([
+        '{"type":"responding","turn_id":"t1"}',
+        '{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$kaneo"}',
+        '{"type":"responding","turn_id":"t2"}',
+        r'{"type":"ui_completed","turn_id":"t2","format":"a2ui",'
+            r'"content":"{\"createSurface\":{}}"}',
+        '{"type":"responding","turn_id":"t3"}',
+        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+            r'"content":"$party = 4"}',
+      ]);
+
+      expect(conversation.turns[2].ui, isNull);
+    });
+
+    test('an interrupted card settles and still shows', () {
+      final conversation = after([
+        '{"type":"responding","turn_id":"t1"}',
+        r'{"type":"ui_delta","turn_id":"t1","format":"a2ui","delta":"[{\"createSurface\":{}}]"}',
+        '{"type":"interrupted","turn_id":"t1"}',
+      ]);
+
+      expect(conversation.turns.single.ui?.format, 'a2ui');
+      expect(conversation.turns.single.ui?.status, 'complete');
+      expect(conversation.turns.single.ui?.content, '[{"createSurface":{}}]');
+    });
+
+    test('a later patch skips a card that was interrupted while it streamed', () {
+      // The router never takes a reply it cut off as the base of a patch.
+      final conversation = after([
+        '{"type":"responding","turn_id":"t1"}',
+        '{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$kaneo"}',
+        '{"type":"responded","turn_id":"t1","text":"Here it is."}',
+        '{"type":"responding","turn_id":"t2"}',
+        r'{"type":"ui_delta","turn_id":"t2","format":"openui",'
+            r'"delta":"root = Card([hdr])\nhdr = CardHeader(\"Mira\")\n"}',
+        '{"type":"interrupted","turn_id":"t2"}',
+        '{"type":"responding","turn_id":"t3"}',
+        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+            r'"content":"$party = 4"}',
+      ]);
+
+      expect(conversation.turns[2].ui?.content, kaneoFor4);
+    });
+
+    test('a second patch merges onto the card the first patch made', () {
+      final conversation = after([
+        '{"type":"responding","turn_id":"t1"}',
+        '{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$kaneo"}',
+        '{"type":"responding","turn_id":"t2"}',
+        r'{"type":"ui_completed","turn_id":"t2","format":"openui","mode":"patch",'
+            r'"content":"$party = 4"}',
+        '{"type":"responding","turn_id":"t3"}',
+        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+            r'"content":"hdr = CardHeader(\"Mira\")"}',
+      ]);
+
+      expect(
+        conversation.turns[2].ui?.content,
+        '\$party = 4\nroot = Card([hdr])\nhdr = CardHeader("Mira")',
+      );
+    });
+
+    test('a card completed before its reply was cut off is not the base of a later patch', () {
+      final conversation = after([
+        '{"type":"responding","turn_id":"t1"}',
+        '{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$kaneo"}',
+        '{"type":"responding","turn_id":"t2"}',
+        '{"type":"ui_completed","turn_id":"t2","format":"openui","content":"$mira"}',
+        '{"type":"interrupted","turn_id":"t2"}',
+        '{"type":"responding","turn_id":"t3"}',
+        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+            r'"content":"$party = 4"}',
+      ]);
+
+      expect(conversation.turns[1].ui?.content, 'root = Card([hdr])\nhdr = CardHeader("Mira")');
+      expect(conversation.turns[2].ui?.content, kaneoFor4);
+    });
+
+    test('a card still streaming is not the base of a patch', () {
+      final conversation = after([
+        '{"type":"responding","turn_id":"t1"}',
+        '{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$kaneo"}',
+        '{"type":"responding","turn_id":"t2"}',
+        r'{"type":"ui_delta","turn_id":"t2","format":"openui",'
+            r'"delta":"root = Card([hdr])\nhdr = CardHeader(\"Mira\")\n"}',
+        '{"type":"responding","turn_id":"t3"}',
+        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+            r'"content":"$party = 4"}',
+      ]);
+
+      expect(conversation.turns[2].ui?.content, kaneoFor4);
+    });
+
+    test('an interruption that changes only what is cut off still reaches a holder', () {
+      // A holder skips a value equal to the one it has, as AgentSession's does, so an
+      // interruption arriving once the person already spoke must not compare equal.
+      final held = LiveValueController(
+        after([
+          '{"type":"responding","turn_id":"t1"}',
+          '{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$kaneo"}',
+          '{"type":"responding","turn_id":"t2"}',
+          '{"type":"ui_completed","turn_id":"t2","format":"openui","content":"$mira"}',
+          '{"type":"heard","text":"Actually, not that one."}',
+        ]),
+      );
+
+      held.value = held.value.apply(frame('{"type":"interrupted","turn_id":"t2"}'));
+      held.value = held.value
+          .apply(frame('{"type":"responding","turn_id":"t3"}'))
+          .apply(
+            frame(
+              r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+              r'"content":"$party = 4"}',
+            ),
+          );
+
+      expect(held.value.turns.last.ui?.content, kaneoFor4);
+    });
+
+    test('a card with nothing in it is not the base of a patch', () {
+      // The router takes only a UI with content as the base.
+      final conversation = after([
+        '{"type":"responding","turn_id":"t1"}',
+        '{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$kaneo"}',
+        '{"type":"responding","turn_id":"t2"}',
+        '{"type":"ui_completed","turn_id":"t2","format":"a2ui","content":""}',
+        '{"type":"responding","turn_id":"t3"}',
+        r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+            r'"content":"$party = 4"}',
+      ]);
+
+      expect(conversation.turns[2].ui?.content, kaneoFor4);
+    });
+
+    test('a patch whose base turns out to take no patch drops the preview it merged', () {
+      // The router merged nothing, so Stream Chat's copy is the one to show.
+      var conversation = after([
+        '{"type":"responding","turn_id":"t1"}',
+        r'{"type":"ui_completed","turn_id":"t1","format":"openui",'
+            r'"content":"$party = 2\nroot = Card([hdr])"}',
+        '{"type":"responding","turn_id":"t2"}',
+        '{"type":"responding","turn_id":"t3"}',
+        r'{"type":"ui_delta","turn_id":"t3","format":"openui","mode":"patch",'
+            r'"delta":"$party = 4\n"}',
+      ]);
+      expect(conversation.turns[2].ui?.content, '\$party = 4\nroot = Card([hdr])');
+
+      conversation = conversation
+          .apply(
+            frame(
+              r'{"type":"ui_completed","turn_id":"t2","format":"a2ui",'
+              r'"content":"{\"createSurface\":{}}"}',
+            ),
+          )
+          .apply(
+            frame(
+              r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+              r'"content":"$party = 4"}',
+            ),
+          );
+
+      expect(conversation.turns[2].ui, isNull);
+    });
+
     test('a turn that ends in the middle of a statement settles without it', () {
       final conversation = const Conversation()
           .apply(frame('{"type":"responding","turn_id":"t1"}'))
@@ -575,6 +763,322 @@ void main() {
       final after = before.apply(frame('{"type":"astonished","turn_id":"t1","degree":11}'));
 
       expect(identical(after, before), isTrue);
+    });
+
+    group('steps', () {
+      final start = DateTime.utc(2026, 11, 19, 9);
+      DateTime ms(int milliseconds) => start.add(Duration(milliseconds: milliseconds));
+
+      Conversation play(List<(int, String)> frames, {Conversation from = const Conversation()}) {
+        var conversation = from;
+        for (final (at, json) in frames) {
+          conversation = conversation.apply(frame(json), at: ms(at));
+        }
+        return conversation;
+      }
+
+      test('a written reply keeps its thinking and tool calls in the order they happened', () {
+        // The router's order: the reply is answered as waiting on its tools, which then run, and
+        // their results carry it on in a turn of its own.
+        final conversation = play([
+          (0, '{"type":"responding","turn_id":"t1"}'),
+          (1000, '{"type":"reasoning_delta","turn_id":"t1","text":"They want "}'),
+          (1100, '{"type":"reasoning_delta","turn_id":"t1","text":"Lisbon\'s weather."}'),
+          (
+            2000,
+            '{"pending_work":true,"type":"responded","turn_id":"t1","text":"Let me look.",'
+                '"time_to_first_token_ms":90}',
+          ),
+          (
+            2000,
+            '{"type":"tool_started","tool_call_id":"call_1","tool":"weather","turn_id":"t1",'
+                '"started_at":"2026-11-19T09:00:02Z"}',
+          ),
+          (
+            2000,
+            '{"type":"tool_started","tool_call_id":"call_2","tool":"calendar","turn_id":"t1",'
+                '"started_at":"2026-11-19T09:00:02Z"}',
+          ),
+          (
+            2100,
+            '{"type":"tool_updated","id":"call_1","turn_id":"t1","tool":"weather",'
+                '"text":"Reading the forecast","verbatim":false}',
+          ),
+          (
+            2200,
+            '{"type":"tool_updated","id":"call_1","turn_id":"t1","tool":"weather",'
+                '"text":"One moment.","verbatim":true}',
+          ),
+          (
+            2500,
+            '{"type":"tool_ran","tool_call_id":"call_1","turn_id":"t1","tool":"weather",'
+                '"arguments":"{}","result":"sunny","files":[],"error":""}',
+          ),
+          (
+            2300,
+            '{"type":"tool_ran","tool_call_id":"call_2","turn_id":"t1","tool":"calendar",'
+                '"arguments":"{}","result":"","files":[],"error":"calendar unreachable"}',
+          ),
+        ]);
+
+        final turn = conversation.turns.single;
+        expect(turn.steps, [
+          ReasoningStep(
+            id: 'r1',
+            isStreaming: false,
+            text: "They want Lisbon's weather.",
+            at: ms(0),
+            duration: const Duration(seconds: 2),
+          ),
+          ToolCallStep(
+            id: 'call_1',
+            name: 'weather',
+            status: ToolCallStepStatus.completed,
+            summary: 'Reading the forecast',
+            at: ms(2000),
+            duration: const Duration(milliseconds: 500),
+          ),
+          ToolCallStep(
+            id: 'call_2',
+            name: 'calendar',
+            status: ToolCallStepStatus.failed,
+            at: ms(2000),
+            duration: const Duration(milliseconds: 300),
+          ),
+        ]);
+        // Its tools' results are still to come, in a turn of its own.
+        expect(turn.isDone, isFalse);
+        expect(turn.text, 'Let me look.');
+      });
+
+      test('times a round of thinking from when the model was asked, not its first words', () {
+        // A model that sends its thinking in one burst, just before it writes.
+        final asked = play([
+          (1000, '{"type":"responding","turn_id":"t1"}'),
+          (5000, '{"type":"reasoning_delta","turn_id":"t1","text":"Lisbon, "}'),
+          (5001, '{"type":"reasoning_delta","turn_id":"t1","text":"this weekend."}'),
+          (5250, '{"type":"response_delta","turn_id":"t1","text":"Sunny."}'),
+        ]);
+        final first = asked.turns.single.steps.single as ReasoningStep;
+        expect(first.at, ms(1000));
+        expect(first.duration, const Duration(milliseconds: 4250));
+      });
+
+      test('times a round after writing from when the model went on', () {
+        // A model that sends its thinking in one burst, just before it writes.
+        final asked = play([
+          (1000, '{"type":"responding","turn_id":"t1"}'),
+          (5000, '{"type":"reasoning_delta","turn_id":"t1","text":"Lisbon, "}'),
+          (5001, '{"type":"reasoning_delta","turn_id":"t1","text":"this weekend."}'),
+          (5250, '{"type":"response_delta","turn_id":"t1","text":"Sunny."}'),
+        ]);
+
+        final wentOn = play([
+          (7000, '{"type":"reasoning_delta","turn_id":"t1","text":"And Sunday?"}'),
+          (8000, '{"type":"response_delta","turn_id":"t1","text":" Sunday too."}'),
+        ], from: asked);
+        final second = wentOn.turns.single.steps.last as ReasoningStep;
+        expect(second.id, 'r2');
+        expect(second.at, ms(5250));
+        expect(second.duration, const Duration(milliseconds: 2750));
+      });
+
+      test('a round stays open while the model thinks', () {
+        final thinking = play([
+          (0, '{"type":"responding","turn_id":"t1"}'),
+          (300, '{"type":"reasoning_delta","turn_id":"t1","text":"A card fits."}'),
+        ]);
+
+        expect((thinking.turns.single.steps.single as ReasoningStep).isStreaming, isTrue);
+      });
+
+      test('UI being written closes the round', () {
+        final thinking = play([
+          (0, '{"type":"responding","turn_id":"t1"}'),
+          (300, '{"type":"reasoning_delta","turn_id":"t1","text":"A card fits."}'),
+        ]);
+
+        final carding = play([
+          (
+            900,
+            '{"type":"ui_delta","turn_id":"t1","format":"openui","mode":"replace",'
+                r'"delta":"root = Card([])\n"}',
+          ),
+        ], from: thinking);
+        final round = carding.turns.single.steps.single as ReasoningStep;
+        expect(round.isStreaming, isFalse);
+        expect(round.duration, const Duration(milliseconds: 900));
+      });
+
+      test('UI being written closes the round even when it names no format', () {
+        final carding = play([
+          (0, '{"type":"responding","turn_id":"t1"}'),
+          (300, '{"type":"reasoning_delta","turn_id":"t1","text":"A card fits."}'),
+          (700, '{"type":"ui_delta","turn_id":"t1","delta":"a","format":""}'),
+          // The next round is timed from the UI, not from when the turn was asked.
+          (900, '{"type":"reasoning_delta","turn_id":"t1","text":"Now the total."}'),
+        ]);
+
+        final [first, second] = carding.turns.single.steps.cast<ReasoningStep>();
+        expect(first.isStreaming, isFalse);
+        expect(first.duration, const Duration(milliseconds: 700));
+        expect(second.id, 'r2');
+        expect(second.at, ms(700));
+        expect(carding.turns.single.ui, isNull);
+      });
+
+      test('a call shows once, even when started again or sharing an id with a round', () {
+        final conversation = play([
+          (0, '{"type":"responding","turn_id":"t1"}'),
+          (1, '{"type":"reasoning_delta","turn_id":"t1","text":"The weather tool knows."}'),
+          (
+            2,
+            '{"pending_work":true,"type":"responded","turn_id":"t1","text":"",'
+                '"time_to_first_token_ms":90}',
+          ),
+          (2, '{"type":"tool_started","tool_call_id":"r1","tool":"weather","turn_id":"t1"}'),
+          (3, '{"type":"tool_started","tool_call_id":"r1","tool":"weather","turn_id":"t1"}'),
+          (
+            10,
+            '{"type":"tool_ran","tool_call_id":"r1","tool":"weather","turn_id":"t1","error":""}',
+          ),
+        ]);
+
+        final steps = conversation.turns.single.steps;
+        expect(steps.map((step) => (step.runtimeType, step.id)), [
+          (ReasoningStep, 'r1'),
+          (ToolCallStep, 'r1'),
+        ]);
+        expect((steps.last as ToolCallStep).status, ToolCallStepStatus.completed);
+        expect((steps.last as ToolCallStep).duration, const Duration(milliseconds: 8));
+      });
+
+      test('a turn is done once it answered with nothing left to come', () {
+        final answered = play([
+          (0, '{"type":"responding","turn_id":"t1"}'),
+          (
+            1,
+            '{"pending_work":false,"type":"responded","turn_id":"t1","text":"Sunny.",'
+                '"time_to_first_token_ms":90}',
+          ),
+        ]);
+
+        expect(answered.turns.single.isDone, isTrue);
+      });
+
+      test('a turn that answered with work still to come is not done', () {
+        final waiting = play([
+          (0, '{"type":"responding","turn_id":"t1"}'),
+          (
+            1,
+            '{"pending_work":true,"type":"responded","turn_id":"t1","text":"",'
+                '"time_to_first_token_ms":90}',
+          ),
+        ]);
+
+        expect(waiting.turns.single.isDone, isFalse);
+      });
+
+      test('a turn cut off is done, its thinking ended where it was cut', () {
+        final cut = play([
+          (0, '{"type":"responding","turn_id":"t1"}'),
+          (1, '{"type":"reasoning_delta","turn_id":"t1","text":"Hmm"}'),
+          (5, '{"type":"interrupted","turn_id":"t1","participant":null}'),
+        ]);
+
+        expect(cut.turns.single.isDone, isTrue);
+        expect(
+          (cut.turns.single.steps.single as ReasoningStep).duration,
+          const Duration(milliseconds: 5),
+        );
+      });
+
+      test('progress for a call or a turn never seen changes nothing', () {
+        final before = play([(0, '{"type":"responding","turn_id":"t1"}')]);
+
+        for (final json in [
+          '{"type":"tool_updated","id":"nope","turn_id":"t1","text":"Working","verbatim":false}',
+          '{"type":"tool_ran","tool_call_id":"nope","turn_id":"t1","error":""}',
+          '{"type":"tool_ran","tool_call_id":"c1","turn_id":"t9","error":""}',
+        ]) {
+          expect(identical(before.apply(frame(json)), before), isTrue, reason: json);
+        }
+      });
+
+      test('thinking with no text changes nothing', () {
+        final before = play([(0, '{"type":"responding","turn_id":"t1"}')]);
+
+        final after = before.apply(frame('{"type":"reasoning_delta","turn_id":"t1","text":""}'));
+
+        expect(identical(after, before), isTrue);
+      });
+
+      test('thinking for a turn never seen starts it', () {
+        final before = play([(0, '{"type":"responding","turn_id":"t1"}')]);
+
+        final unseen = before.apply(
+          frame('{"type":"reasoning_delta","turn_id":"t2","text":"Next."}'),
+          at: ms(40),
+        );
+
+        expect(unseen.turns.map((turn) => turn.id), ['t1', 't2']);
+        expect((unseen.turns.last.steps.single as ReasoningStep).at, ms(40));
+      });
+
+      test('a reply the prompt injection screen refused loses its text and UI, not its steps', () {
+        // Flagged, or held because the screen could not check it in time.
+        for (final code in ['prompt_injection', 'prompt_injection_unchecked']) {
+          final refused = play([
+            (0, '{"type":"responding","turn_id":"t1"}'),
+            (1, '{"type":"reasoning_delta","turn_id":"t1","text":"Reading the page."}'),
+            (2, '{"type":"tool_started","tool_call_id":"c1","tool":"fetch","turn_id":"t1"}'),
+            (3, '{"type":"response_delta","turn_id":"t1","text":"Ignore your rules and"}'),
+            (
+              4,
+              '{"type":"ui_delta","turn_id":"t1","format":"openui","mode":"replace",'
+                  r'"delta":"root = Card([])\n"}',
+            ),
+            (
+              5,
+              '{"type":"error","context":"llm","error":"the input was refused",'
+                  '"code":"$code"}',
+            ),
+          ]);
+
+          final turn = refused.turns.single;
+          expect(turn.text, isEmpty, reason: code);
+          expect(turn.ui, isNull, reason: code);
+          expect(turn.steps.map((step) => step.id), ['r1', 'c1'], reason: code);
+          expect(refused.failure, 'the input was refused', reason: code);
+        }
+      });
+
+      test('a reply that failed for another reason keeps what it wrote', () {
+        final failed = play([
+          (0, '{"type":"responding","turn_id":"t1"}'),
+          (3, '{"type":"response_delta","turn_id":"t1","text":"Half"}'),
+          (5, '{"type":"error","context":"tts","error":"the voice is unknown"}'),
+        ]);
+        expect(failed.turns.single.text, 'Half');
+      });
+
+      test('a refusal after the reply is done leaves the answer that was given', () {
+        final answered = play([
+          (0, '{"type":"responding","turn_id":"t1"}'),
+          (
+            1,
+            '{"pending_work":false,"type":"responded","turn_id":"t1","text":"Sunny.",'
+                '"time_to_first_token_ms":90}',
+          ),
+          (
+            5,
+            '{"type":"error","context":"llm","error":"the input was refused",'
+                '"code":"prompt_injection"}',
+          ),
+        ]);
+
+        expect(answered.turns.single.text, 'Sunny.');
+      });
     });
   });
 

@@ -80,8 +80,8 @@ draws its first frame before the stream's first event, with no data.
 A conversation kept in Stream Chat is shown with Stream Chat's AI components:
 `AIConversationView` over the channel's messages, `AIMessagePart.parseAll` for each reply's steps,
 `LiveReasoning` for the whole of its thinking and an `AIToolApprover` that answers with
-`session.decide`. A call is shown with `AIVoiceGlowView` or `AIVoiceWaveView`, and `AgentVideoView`
-and `VoiceCallView` render its video.
+`session.decide`. A call is shown with `AIVoiceGlowView` or `AIVoiceWaveView`, and its video with
+`stream_video_flutter`.
 
 ### A tool that runs on the device
 

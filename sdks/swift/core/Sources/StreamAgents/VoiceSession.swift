@@ -13,6 +13,17 @@ extension StreamAgents {
     public func use(_ video: StreamVideo) {
         backend.give(kind, video)
     }
+
+    /// Puts an agent on a new session's own call, `agent:<session id>`, and follows it, which is
+    /// `VoiceSession.start`. `join()` puts this device on the same call.
+    public func voice(agent: String? = nil, tools: [AgentTool] = []) async throws -> VoiceSession {
+        try await VoiceSession.start(agents: self, agent: agent, tools: tools)
+    }
+
+    /// Puts an agent on a new session's own call, configured in full.
+    public func voice(_ options: SessionOptions) async throws -> VoiceSession {
+        try await VoiceSession.start(agents: self, options)
+    }
 }
 
 /// A spoken conversation: the agent on a call, and this device on the same call.
@@ -34,7 +45,12 @@ public final class VoiceSession: ObservableObject {
     public let session: AgentSession
 
     /// The Stream call this device is on, once it has joined.
-    @Published public private(set) var call: Call?
+    @Published public private(set) var call: Call? {
+        didSet { joined.withLock { $0 = call } }
+    }
+
+    /// `call`, held where `deinit`, which is not on the main actor, can read it.
+    private let joined = AllocatedUnfairLock<Call?>(nil)
 
     /// Whether this device's microphone is on.
     @Published public private(set) var isMuted = false
@@ -42,9 +58,10 @@ public final class VoiceSession: ObservableObject {
     /// Whether this device's camera is on.
     @Published public private(set) var isCameraEnabled = false
 
-    /// Why joining failed, or nil. Set rather than thrown because joining happens in a
-    /// `task`, where there is nobody to throw to.
-    @Published public private(set) var failure: (any Error)?
+    /// Why joining, muting or the camera failed, or nil. Set rather than thrown because joining
+    /// happens in a `task`, where there is nobody to throw to. Stream Video's own errors are
+    /// `.transport`, with Stream's error inside.
+    @Published public private(set) var failure: AgentsError?
 
     /// Passes the conversation's changes on as this one's.
     private var following: AnyCancellable?
@@ -60,15 +77,22 @@ public final class VoiceSession: ObservableObject {
     private var phase = CallPhase()
 
     /// Starts an agent on the new session's own call, `agent:<session id>`, follows it, and
-    /// prepares to join it.
+    /// prepares to join it. It opens as `sessions.create` does: watched by the time it returns.
     public static func start(
         agents: StreamAgents,
         agent: String? = nil,
         tools: [AgentTool] = []
     ) async throws -> VoiceSession {
-        var options = SessionOptions(agent: agent)
-        options.tools = tools
+        try await start(agents: agents, SessionOptions(agent: agent, tools: tools))
+    }
+
+    /// Starts an agent on a new session's own call, configured in full: its title, where a
+    /// sign-in goes back to, whether it is incognito, what it remembers. `startVoice` and
+    /// `watch` are always on, since the call and its transcript are what this is for.
+    public static func start(agents: StreamAgents, _ options: SessionOptions) async throws -> VoiceSession {
+        var options = options
         options.startVoice = true
+        options.watch = true
         let session = try await agents.sessions.create(options)
         return VoiceSession(agents: agents, session: session, createdLocally: true)
     }
@@ -92,6 +116,13 @@ public final class VoiceSession: ObservableObject {
         self.session = session
         self.createdLocally = createdLocally
         following = session.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+    }
+
+    /// Nobody holds the voice session any more, so nothing else would hang up: the call is
+    /// left, and `session`, released with it, closes its socket. The session is left running,
+    /// as `leave()` leaves one this device attached to.
+    deinit {
+        joined.withLock { $0 }?.leave()
     }
 
     /// Joins the call from this device.
@@ -168,8 +199,8 @@ public final class VoiceSession: ObservableObject {
             isCameraEnabled = camera
             failure = nil
         } catch {
-            if phase.failed(generation), !(error is CancellationError) {
-                failure = error
+            if phase.failed(generation), let failure = AgentsError(reporting: error) {
+                self.failure = failure
             }
         }
     }
@@ -190,8 +221,8 @@ public final class VoiceSession: ObservableObject {
             }
             isMuted = muted
         } catch {
-            if phase.isCurrent(generation) {
-                failure = error
+            if phase.isCurrent(generation), let failure = AgentsError(reporting: error) {
+                self.failure = failure
             }
         }
     }
@@ -224,8 +255,8 @@ public final class VoiceSession: ObservableObject {
             }
             isCameraEnabled = enabled
         } catch {
-            if phase.isCurrent(generation) {
-                failure = error
+            if phase.isCurrent(generation), let failure = AgentsError(reporting: error) {
+                self.failure = failure
             }
         }
     }

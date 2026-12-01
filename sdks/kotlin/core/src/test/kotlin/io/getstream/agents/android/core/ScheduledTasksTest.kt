@@ -89,11 +89,13 @@ class ScheduledTasksTest {
     }
 
     @Test
-    fun `an unknown state cannot be asked for, and is never sent`() = runTest {
-        assertFailsWith<AgentsException.Configuration> {
-            agents.scheduledTasks.list(ScheduledTaskQuery(state = ScheduledTask.State.Unknown))
-        }
-        assertTrue(router.requests.isEmpty())
+    fun `a state the router added later can be asked for by its name`() = runTest {
+        router.answer = { Reply(200, pageJson(listOf(taskJson(state = "snoozed")))) }
+
+        val page = agents.scheduledTasks.list(ScheduledTaskQuery(state = ScheduledTask.State("snoozed")))
+
+        assertEquals(listOf("snoozed"), router.requests.single().query["state"])
+        assertEquals(ScheduledTask.State("snoozed"), page.items.single().state)
     }
 
     @Test
@@ -174,7 +176,7 @@ class ScheduledTasksTest {
     }
 
     @Test
-    fun `a state, maker or trigger the SDK never heard of is unknown rather than a crash`() = runTest {
+    fun `a state, maker or trigger the router added later keeps its name rather than crashing`() = runTest {
         router.answer = { arrived ->
             if (arrived.path.endsWith("/runs")) Reply(200, pageJson(listOf(runJson(state = "queued", trigger = "webhook"))))
             else Reply(200, taskJson(state = "archived", createdBy = "dashboard"))
@@ -183,10 +185,11 @@ class ScheduledTasksTest {
         val task = agents.scheduledTasks.get("t1")
         val run = agents.scheduledTasks.runs("t1").items.single()
 
-        assertEquals(ScheduledTask.State.Unknown, task.state)
-        assertEquals(ScheduledTask.CreatedBy.Unknown, task.createdBy)
-        assertEquals(ScheduledTaskRun.State.Unknown, run.state)
-        assertEquals(ScheduledTaskRun.Trigger.Unknown, run.trigger)
+        assertEquals("archived", task.state.wire)
+        assertEquals("dashboard", task.createdBy.wire)
+        assertEquals("queued", run.state.wire)
+        assertEquals("webhook", run.trigger.wire)
+        assertTrue(task.state !in listOf(ScheduledTask.State.Active, ScheduledTask.State.Paused, ScheduledTask.State.Completed, ScheduledTask.State.Failed))
     }
 
     @Test
