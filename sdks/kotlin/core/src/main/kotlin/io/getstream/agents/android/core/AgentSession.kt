@@ -686,6 +686,13 @@ public class AgentSession internal constructor(
                 reconnected = true
             } catch (e: AgentsException) {
                 return stopped(e)
+            } catch (e: CancellationException) {
+                // Closed or let go of here, which says nothing went wrong.
+                throw e
+            } catch (e: Exception) {
+                // Anything else the socket ended with, which nothing here can carry on from, is
+                // published as the one failure type, not left to end the session unseen.
+                return stopped(AgentsException.reporting(e))
             }
         }
     }
