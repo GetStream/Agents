@@ -584,8 +584,9 @@ final class AgentSession {
   Future<void> _stopQuietly() async {
     try {
       await _stop();
-    } on Object {
-      // Offline or refused; see above.
+    } on Exception {
+      // Offline, refused or with no token to send; see above. An error is a mistake in code,
+      // so it is not dropped.
     }
   }
 

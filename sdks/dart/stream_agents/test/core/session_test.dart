@@ -2018,6 +2018,19 @@ void main() {
       });
     });
 
+    test('closing passes on a mistake in the token provider', () async {
+      final keyed = StreamAgents(url: router.url, apiKey: 'key', token: () => throw TypeError());
+      addTearDown(keyed.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: keyed.backend,
+        sessions: keyed.sessions,
+      );
+
+      await expectLater(chat.close(), throwsA(isA<TypeError>()));
+      expect(chat.state, ConversationState.ended);
+    });
+
     test('closing with the router out of reach still ends the conversation here', () async {
       router.answer('POST /v1/agents/sessions/s1/stop', const Answer.hangUp());
       final chat = AgentSession(
