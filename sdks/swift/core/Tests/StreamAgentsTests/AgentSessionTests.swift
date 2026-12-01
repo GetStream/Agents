@@ -537,7 +537,6 @@ import os
           modality: .text, state: .live, text: true, userId: "jlahey")),
       tools: [refund])
     await session.start()
-    defer { Task { await session.close() } }
     let forged = #"{"order_id":"B-9"}"#
 
     for (writtenBy, target) in [("jlahey", ""), ("someone-else", ""), ("agent-7", "someone-else")] {
@@ -559,6 +558,9 @@ import os
     #expect(try await Self.decoded(commands.next())["tool_call_id"] == .string("c1"), "nothing was sent before")
     #expect(try await Self.decoded(commands.next())["tool_call_id"] == .string("c1"))
     #expect(ran.withLock { $0 } == ["A-1042"])
+    // Closed before the test ends rather than after, so its socket is gone before the tests
+    // that wait for a socket's close frame run on.
+    await session.close()
   }
 
   @Test func aCallShownFromTheConversationAllowedIsAnsweredOnItsTurnAndRunsHere() async throws {
