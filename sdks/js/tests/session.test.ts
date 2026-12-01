@@ -5,10 +5,12 @@ import {
   CallNotHeldError,
   Client,
   ConfigurationError,
+  EventsOverrunError,
   Conversation,
   RouterError,
   Session,
   Socket,
+  ToolCallNotYoursError,
   ToolOutput,
   Tools,
   branchErrorOf,
@@ -218,6 +220,20 @@ describe("Session", () => {
     assert.equal(connection.path, "/v1/agents/sessions/sess_1/events");
     assert.equal(connection.query.get("customer_id"), "local");
     await session.close();
+  });
+
+  it("lets go of a conversation on detach without ending it for everyone else watching", async () => {
+    const [session, connection] = await opened();
+    const sent: string[] = [];
+    connection.socket.on("message", (data) => sent.push(String(data)));
+    const gone = new Promise((resolve) => connection.socket.once("close", resolve));
+
+    await session.detach();
+    await gone;
+
+    assert.deepEqual(sent, [], "no close frame, which would end the session for every watcher");
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 0);
+    assert.equal(session.live, false);
   });
 
   it("asks for interim speech only when told to", async () => {
@@ -432,6 +448,28 @@ describe("Session", () => {
     connection.send({ type: "tool_cancel", id: "call_1" });
 
     assert.deepEqual(await connection.next(), { type: "tool_result", tool_call_id: "call_1", error: "slow was cancelled" });
+    await session.close();
+  });
+
+  it("aborts the signal a running tool was handed when the model cancels it, so its work can stop", async () => {
+    let handed: AbortSignal | undefined;
+    const tools = new Tools().register({
+      name: "slow",
+      description: "Take a while",
+      run: (_input, context) => {
+        handed = context.signal;
+        return new Promise(() => undefined);
+      },
+    });
+    const [session, connection] = await opened(tools);
+
+    connection.send({ type: "tool_call", id: "call_1", name: "slow", arguments: "{}" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(handed?.aborted, false);
+    connection.send({ type: "tool_cancel", id: "call_1" });
+
+    assert.equal((await connection.next())["error"], "slow was cancelled");
+    assert.equal(handed?.aborted, true);
     await session.close();
   });
 
@@ -753,6 +791,65 @@ describe("Session", () => {
     await session.close();
   });
 
+  it("shows the same words heard again, from the same person or another, since only a typed question waits for its echo", () => {
+    const conversation = new Conversation(true);
+    const john = { id: "p1", user_id: "john", name: "John" };
+    const jane = { id: "p2", user_id: "jane", name: "Jane" };
+
+    conversation.said("Book the 7pm table", 1);
+    conversation.observe({ type: "heard", text: "Book the 7pm table", participant: john }, 2);
+    conversation.observe({ type: "heard", text: "Yes", participant: john }, 3);
+    conversation.observe({ type: "heard", text: "Yes", participant: john }, 4);
+    conversation.observe({ type: "heard", text: "Sounds good", participant: john }, 5);
+    conversation.observe({ type: "heard", text: "Sounds good", participant: jane }, 6);
+
+    assert.deepEqual(
+      conversation.get().turns.map((turn) => [turn.text, turn.participant?.userId]),
+      [
+        ["Book the 7pm table", "john"],
+        ["Yes", "john"],
+        ["Yes", "john"],
+        ["Sounds good", "john"],
+        ["Sounds good", "jane"],
+      ],
+      "the typed question once, named by its echo, and every line spoken after it",
+    );
+  });
+
+  it("shows words said on a call that match a question typed earlier in writing, which nothing echoed", () => {
+    const conversation = new Conversation(true);
+    const john = { id: "p1", user_id: "john", name: "John" };
+
+    conversation.said("Yes", 1);
+    conversation.observe({ type: "responding", turn_id: "t1" }, 2);
+    conversation.observe({ type: "responded", turn_id: "t1", text: "Booked." }, 3);
+    conversation.observe({ type: "heard", text: "Yes", participant: john }, 4);
+
+    assert.deepEqual(
+      conversation.get().turns.map((turn) => [turn.speaker, turn.text]),
+      [
+        ["participant", "Yes"],
+        ["agent", "Booked."],
+        ["participant", "Yes"],
+      ],
+    );
+  });
+
+  it("keeps one turn for a reply whose words came before its responding, so the rest is not split off", () => {
+    const conversation = new Conversation(true);
+
+    conversation.observe({ type: "response_delta", turn_id: "t1", text: "Two " }, 1);
+    conversation.observe({ type: "responding", turn_id: "t1" }, 2);
+    conversation.observe({ type: "response_delta", turn_id: "t1", text: "meetings " }, 3);
+    conversation.observe({ type: "responding", turn_id: "t1" }, 4);
+    conversation.observe({ type: "response_delta", turn_id: "t1", text: "today." }, 5);
+
+    assert.deepEqual(
+      conversation.get().turns.map((turn) => [turn.speaker, turn.id, turn.text]),
+      [["agent", "t1", "Two meetings today."]],
+    );
+  });
+
   it("shows a typed question at once, and once, when the router hears it back", async () => {
     const [session, connection] = await opened();
     router.serve("POST", "/v1/agents/sessions/sess_1/responses", {
@@ -815,7 +912,7 @@ describe("Session", () => {
     await session.close();
   });
 
-  it("ends a reader that falls too far behind rather than leave a hole in what it reads", async () => {
+  it("tells a reader that fell too far behind, rather than leave a hole or look like the conversation ended", async () => {
     const [session, connection] = await opened();
     const slow = session.events();
     const started = slow.next();
@@ -830,11 +927,45 @@ describe("Session", () => {
     }
 
     let read = 0;
-    for await (const event of slow) {
-      read++;
-      assert.notEqual(event.kind, "say", "nothing after the hole");
+    await assert.rejects(async () => {
+      for await (const event of slow) {
+        read++;
+        assert.notEqual(event.kind, "say", "nothing after the hole");
+      }
+    }, EventsOverrunError);
+    assert.equal(read, 256, "what it held is read first");
+    assert.equal(session.live, true, "the conversation goes on");
+    await session.close();
+  });
+
+  it("reports a handler that throws without ending the process or the handlers after it", async () => {
+    const [session, connection] = await opened();
+    const reported: unknown[] = [];
+    const global = globalThis as { reportError?: ((error: unknown) => void) | undefined };
+    const before = global.reportError;
+    global.reportError = (error) => reported.push(error);
+    const heard: string[] = [];
+    session.on("heard", () => {
+      throw new Error("the page's mistake");
+    });
+    session.on("heard", (event) => heard.push(event.kind));
+    try {
+      connection.send({ type: "heard", text: "hello" });
+      connection.send({ type: "say", text: "marker" });
+      for await (const event of session.events()) {
+        if (event.kind === "say") break;
+      }
+    } finally {
+      if (before) {
+        global.reportError = before;
+      } else {
+        delete global.reportError;
+      }
     }
-    assert.equal(read, 256);
+
+    assert.deepEqual(heard, ["heard"]);
+    assert.match(String(reported[0]), /the page's mistake/);
+    assert.equal(session.live, true);
     await session.close();
   });
 
@@ -1193,6 +1324,24 @@ describe("Session", () => {
         session.say("still there?");
         assert.deepEqual(await connection.next(), { type: "say", text: "still there?" });
         assert.deepEqual(ran, ["A-1042"]);
+        await session.close();
+      });
+
+      it("refuses a call the conversation shows waiting for somebody else, and sends nothing", async () => {
+        const page = new Client({ url: router.url, customerId: "local", apiKey: "vak_live_x" });
+        await page.setUser({ id: "bob" }, "token-for-bob");
+        const opening = Session.open(page, { start_voice: true }, { tools: refunds() });
+        const connection = await router.socket();
+        const session = await opening;
+
+        assert.throws(
+          () => session.decide("call_1", { allowed: true, call: { ...shown, targetUserId: "ana" } }),
+          (raised: unknown) => raised instanceof ToolCallNotYoursError && raised.waitsFor === "ana",
+        );
+        session.say("still there?");
+
+        assert.deepEqual(await connection.next(), { type: "say", text: "still there?" });
+        assert.deepEqual(ran, []);
         await session.close();
       });
 
@@ -1893,6 +2042,107 @@ describe("Session", () => {
     // A closed session's socket refuses an interrupt, so the button would reject if still attached.
     await stopButton();
     assert.deepEqual(stopEvents(), ["ai_indicator.stop", "ai_indicator.stop"]);
+  });
+
+  it("keeps the app's own stop working under the session's, and gives exactly that back when the session lets go", async () => {
+    router.serve("POST", "/v1/agents/sessions", {
+      status: 201,
+      body: {
+        id: "sess_1",
+        conversation_id: "agent:support-1",
+        user_id: "john",
+        agent_id: "john",
+        state: "live",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    router.serve("POST", QUERY_PATH, channelPage([]));
+    const chat = await chatClient(router.url);
+    api.use({ chat: chat as never });
+    // The client hands every caller the same channel object, so the app's stop is on the one the session opens.
+    const shared = chat.channel("agent", "support-1") as { stopAIResponse(): Promise<void> };
+    let appStops = 0;
+    const appStop = async (): Promise<void> => {
+      appStops++;
+    };
+    shared.stopAIResponse = appStop;
+    const [session, connection] = await opened();
+    const { channel } = await session.chat();
+    assert.equal(channel, shared);
+
+    await shared.stopAIResponse();
+
+    assert.deepEqual(await connection.next(), { type: "interrupt" });
+    assert.equal(appStops, 1, "what the app's button did still happens");
+    await session.detach();
+    assert.equal(shared.stopAIResponse, appStop, "the app's own, not Stream Chat's");
+  });
+
+  it("gives the stop button back to the session that held the channel before, and lets go once the socket ends", async () => {
+    router.serve("POST", "/v1/agents/sessions", {
+      status: 201,
+      body: {
+        id: "sess_1",
+        conversation_id: "agent:support-1",
+        user_id: "john",
+        agent_id: "john",
+        state: "live",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    router.serve("POST", QUERY_PATH, channelPage([]));
+    router.serve("POST", EVENT_PATH, { status: 201, body: { event: { type: "ai_indicator.stop" }, duration: "1ms" } });
+    api.use({ chat: (await chatClient(router.url)) as never });
+    const [first, firstConnection] = await opened();
+    const { channel } = await first.chat();
+    await watch(channel);
+    const interrupts: string[] = [];
+    firstConnection.socket.on("message", (data) => interrupts.push(String(data)));
+    const [second] = await opened();
+    await second.chat();
+    const stopButton = () => (channel as { stopAIResponse(): Promise<void> }).stopAIResponse();
+    const stopEvents = () => router.requestsTo("POST", EVENT_PATH).length;
+
+    await second.detach();
+    await stopButton();
+
+    await until(() => interrupts.length === 1, "the first session's hook was not given back");
+    assert.deepEqual(JSON.parse(interrupts[0]!), { type: "interrupt" });
+    assert.equal(stopEvents(), 1);
+
+    firstConnection.socket.close(1011, "router restarting");
+    await first.wait();
+    // A socket that has ended refuses an interrupt, so a hook left attached would reject.
+    await stopButton();
+    assert.equal(stopEvents(), 2);
+    assert.equal(Object.hasOwn(channel as object, "stopAIResponse"), false, "Stream Chat's own again");
+  });
+
+  it("puts Stream Chat's own stop back once both sessions on a channel let go, whichever goes first", async () => {
+    router.serve("POST", "/v1/agents/sessions", {
+      status: 201,
+      body: {
+        id: "sess_1",
+        conversation_id: "agent:support-1",
+        user_id: "john",
+        agent_id: "john",
+        state: "live",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    router.serve("POST", QUERY_PATH, channelPage([]));
+    api.use({ chat: (await chatClient(router.url)) as never });
+    const [first] = await opened();
+    const { channel } = await first.chat();
+    await watch(channel);
+    const [second] = await opened();
+    await second.chat();
+
+    // The one underneath goes first, then the one on top: nothing of either is left behind.
+    await first.detach();
+    await second.detach();
+
+    assert.equal(Object.hasOwn(channel as object, "stopAIResponse"), false, "Stream Chat's own again");
   });
 
   it("opens the channel on the chat client the app handed over, and leaves it connected", async () => {

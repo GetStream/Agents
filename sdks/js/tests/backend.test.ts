@@ -14,13 +14,12 @@ import {
   DEFAULT_URL,
   Socket,
   VERSION,
-  regionUrl,
-  signToken,
   type BackendOptions,
   type WebSocketInit,
 } from "../src/index.js";
 import * as root from "../src/index.js";
 import { TestRouter, claimsOf } from "./router.js";
+import { regionUrl, signToken } from "../src/backend.js";
 
 /** The client a request from Node and one from a page name themselves as. */
 const NODE_CLIENT = `stream-agents-js-v${VERSION}-node`;

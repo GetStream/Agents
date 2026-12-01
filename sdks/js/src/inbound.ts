@@ -1,3 +1,4 @@
+import { DEFAULT_CALL_TYPE } from "./edge.js";
 import { type Frame, text } from "./socket.js";
 
 /** A call that arrived, as the router hands it to a worker. */
@@ -66,7 +67,9 @@ export function callOf(frame: Frame): InboundCall {
   const at = whenOf(frame["at"]);
   return {
     callId: text(frame, "call_id"),
-    callType: text(frame, "call_type") || "default",
+    // The router places every call it dispatches as an agent call, and names it so; a frame
+    // that leaves the type out means that one, not Stream's own "default".
+    callType: text(frame, "call_type") || DEFAULT_CALL_TYPE,
     sessionId: text(frame, "session_id"),
     calledNumber: text(frame, "called_number"),
     callerNumber: text(frame, "caller_number"),
