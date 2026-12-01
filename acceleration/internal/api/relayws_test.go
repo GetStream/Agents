@@ -5,6 +5,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -291,6 +292,115 @@ func (s *RelayedSessionSuite) TestAnAttachThatCannotBeAnsweredLeavesNothingPendi
 	s.router.relayed.mu.Unlock()
 	s.False(pending, "the attach it could not answer is still pending")
 	s.router.relayed.dropProxy(answered)
+}
+
+func (s *RelayedSessionSuite) TestTheRouterAsksAHolderEveryThirtySecondsAndWaitsNinety() {
+	s.Equal(30*time.Second, s.router.relayRefreshEvery, "the spec says the holder is asked every 30 seconds")
+	s.Equal(90*time.Second, s.router.relayQuietWait, "the spec says a holder unheard from for 90 seconds is gone")
+}
+
+func (s *RelayedSessionSuite) TestASocketWhoseHolderWentQuietIsClosedSoItCanResume() {
+	s.checkHoldersQuickly()
+	holding, holder, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
+	opened := s.serverClient.on(holding).createSession(CreateSessionRequest{Incognito: pointerTo(true), Llm: pointerTo("llm-flow")})
+	watching := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events?resumable=true")
+	s.await(watching, "resumed")
+
+	// Its subscriptions end while its sessions go on, as a node that crashed or lost Redis does:
+	// it sends no Closed.
+	ctx, cancel := context.WithTimeout(s.T().Context(), 5*time.Second)
+	defer cancel()
+	s.Require().NoError(holder.Close(ctx))
+
+	s.Require().NoError(watching.SetReadDeadline(time.Now().Add(settleFor)))
+	for {
+		var received map[string]any
+		if err := watching.ReadJSON(&received); err != nil {
+			s.True(websocket.IsCloseError(err, websocket.CloseInternalServerErr), "the socket is told the relay ended: %v", err)
+			return
+		}
+	}
+}
+
+func (s *RelayedSessionSuite) TestASocketWhoseHolderIsStillThereOutlastsTheQuietWait() {
+	s.checkHoldersQuickly()
+	holding, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
+	opened := s.serverClient.on(holding).createSession(CreateSessionRequest{Incognito: pointerTo(true), Llm: pointerTo("llm-flow")})
+	watching := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events?resumable=true")
+	defer watching.Close()
+
+	s.typesWithin(watching, 3*s.router.relayQuietWait)
+}
+
+func (s *RelayedSessionSuite) TestASocketWhoseHolderNeverAnswersRefreshesIsNotTakenForGone() {
+	s.checkHoldersQuickly()
+	s.olderHolder()
+
+	watching := s.serverClient.opens("/v1/agents/sessions/" + s.utils.uuid() + "/events")
+	defer watching.Close()
+
+	s.typesWithin(watching, 3*s.router.relayQuietWait)
+}
+
+func (s *RelayedSessionSuite) TestOnlyARefreshThatAsksForAnAnswerIsAnswered() {
+	opened := s.inWriting(CreateSessionRequest{})
+	bus, watcher := s.router.relayed.bus, s.utils.uuid()
+	answers := make(chan relay.Response, 4)
+	_, err := bus.Subscribe(s.T().Context(), bus.Events(), func(payload []byte) {
+		var response relay.Response
+		if json.Unmarshal(payload, &response) == nil && response.Watcher == watcher && response.Type != relay.Frame {
+			answers <- response
+		}
+	})
+	s.Require().NoError(err)
+	request := relay.Request{Node: "edge-" + s.utils.uuid(), Session: opened.Id, Watcher: watcher,
+		Owner: relay.Owner{CustomerID: s.customerID(), Kind: string(auth.KindServer)}}
+	attach := request
+	attach.Type = relay.Attach
+	s.Require().NoError(bus.Publish(s.T().Context(), bus.Commands(), attach))
+	s.Require().True((<-answers).AnswersRefresh, "the holder says it answers refreshes")
+	defer s.router.relayed.dropProxy(watcher)
+
+	silent, asking := request, request
+	silent.Type, asking.Type, asking.AnswerRefresh = relay.Refresh, relay.Refresh, true
+	s.Require().NoError(bus.Publish(s.T().Context(), bus.Commands(), silent))
+	s.Require().NoError(bus.Publish(s.T().Context(), bus.Commands(), asking))
+
+	// Taken in order on one subscription and answered in order, so the first answer is to the
+	// first refresh that got one.
+	select {
+	case answer := <-answers:
+		s.Equal(relay.Refreshed, answer.Type)
+	case <-time.After(settleFor):
+		s.Fail("the refresh that asked for an answer got none")
+	}
+	s.Never(func() bool { return len(answers) > 0 }, 200*time.Millisecond, 10*time.Millisecond,
+		"a refresh that asked for nothing was answered, which a node from before Refreshed would pass to its client")
+}
+
+// checkHoldersQuickly has the suite's node refresh its relayed sockets' holders every 50 ms and
+// close a socket whose holder has not answered for 500 ms, for this test.
+func (s *RelayedSessionSuite) checkHoldersQuickly() {
+	every, wait := s.router.relayRefreshEvery, s.router.relayQuietWait
+	s.router.relayRefreshEvery, s.router.relayQuietWait = 50*time.Millisecond, 500*time.Millisecond
+	s.T().Cleanup(func() { s.router.relayRefreshEvery, s.router.relayQuietWait = every, wait })
+}
+
+// olderHolder answers every attach on the suite's bus as a node from before Refreshed does: it
+// says nothing of refreshes, and never answers one.
+func (s *RelayedSessionSuite) olderHolder() {
+	bus := s.router.relayed.bus
+	_, err := bus.Subscribe(s.T().Context(), bus.Commands(), func(payload []byte) {
+		var request relay.Request
+		if json.Unmarshal(payload, &request) != nil || request.Type != relay.Attach {
+			return
+		}
+		_ = bus.Publish(context.WithoutCancel(s.T().Context()), bus.Events(), relay.Response{
+			Type: relay.Attached, Node: "older-" + request.Node, Watcher: request.Watcher,
+			Owner: relay.Owner{CustomerID: request.Owner.CustomerID, UserID: request.Owner.UserID}.Key(),
+		})
+	})
+	s.Require().NoError(err)
 }
 
 // relayGoroutines counts the goroutines labelled node=label that run the api or relay

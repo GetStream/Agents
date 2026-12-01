@@ -400,7 +400,7 @@ func (s *Server) forwardedMessage(ctx context.Context, origin hookOrigin, event 
 		return false, false
 	}
 
-	address, err := s.answeringNode(ctx, origin, event)
+	customerID, address, err := s.answeringNode(ctx, origin, event)
 	if errors.Is(err, store.ErrAmbiguousHook) {
 		s.logger.Warn("not answering a message in a channel more than one customer's sessions run on",
 			"channel", event.ChannelID, "stream_app", origin.app, "error", err)
@@ -414,6 +414,9 @@ func (s *Server) forwardedMessage(ctx context.Context, origin hookOrigin, event 
 	if address == "" || address == s.directory.Address() {
 		return false, false
 	}
+	// The message is counted on this node, since a node counts no hook a peer handed it
+	// (recordActivity).
+	s.noteMessageCustomer(ctx, origin, customerID)
 
 	ctx, cancel := context.WithTimeout(ctx, s.forwardTimeout)
 	defer cancel()
@@ -432,37 +435,38 @@ func (s *Server) forwardedMessage(ctx context.Context, origin hookOrigin, event 
 	return true, false
 }
 
-// answeringNode is the node running the session that answers a message, among the sessions in
-// the hook's app (origin.owns), by customer as liveSessionOn picks one here: the hook's
-// customer's, and in the deployment's app the customer's the channel names or else the store
-// does. While neither does, it is the only customer's writing as the agent, and
-// store.ErrAmbiguousHook when there are more.
-func (s *Server) answeringNode(ctx context.Context, origin hookOrigin, event messageEvent) (string, error) {
+// answeringNode is the node running the session that answers a message, and the session's
+// customer, among the sessions in the hook's app (origin.owns), by customer as liveSessionOn
+// picks one here: the hook's customer's, and in the deployment's app the customer's the channel
+// names or else the store does. While neither does, it is the only customer's writing as the
+// agent, and store.ErrAmbiguousHook when there are more.
+func (s *Server) answeringNode(ctx context.Context, origin hookOrigin, event messageEvent) (customerID, address string, err error) {
 	if !origin.deployment {
-		return s.directory.NodeByAgent(ctx, origin.customer, origin.app, event.ChannelID)
+		address, err = s.directory.NodeByAgent(ctx, origin.customer, origin.app, event.ChannelID)
+		return origin.customer, address, err
 	}
 	nodes, err := s.directory.NodesByAgent(ctx, event.ChannelID, origin.owns)
 	if err != nil || len(nodes) == 0 {
-		return "", err
+		return "", "", err
 	}
 	if owner, stamped := event.ChannelCustom[conversation.CustomerField]; stamped {
 		customer, _ := owner.(string)
-		return nodes[customer], nil
+		return customer, nodes[customer], nil
 	}
 	owner, known, err := s.storedOwnerOf(ctx, origin, event)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if known {
-		return nodes[owner], nil
+		return owner, nodes[owner], nil
 	}
 	if len(nodes) > 1 {
-		return "", store.ErrAmbiguousHook
+		return "", "", store.ErrAmbiguousHook
 	}
-	for _, address := range nodes {
-		return address, nil
+	for customer, address := range nodes {
+		return customer, address, nil
 	}
-	return "", nil
+	return "", "", nil
 }
 
 // forwardedToWorkers hands a hook to another node with a worker waiting for the customer,

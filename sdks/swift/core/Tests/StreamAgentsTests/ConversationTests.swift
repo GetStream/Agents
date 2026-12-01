@@ -50,6 +50,48 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.turns.map(\.text) == ["Sure."])
     }
 
+    /// On a call a line the agent says as written, its greeting above all, comes as `said` in
+    /// place of `responded`, and is the agent's turn like any reply.
+    @Test func aLineTheAgentSaysAsWrittenIsItsTurn() throws {
+        var conversation = Conversation()
+
+        conversation.apply(
+            try event(
+                #"{"type":"said","turn_id":"say-1764500000000000001","text":"Hi, this is the travel desk. Where to?","purpose":"greeting"}"#
+            ))
+        conversation.apply(
+            try event(#"{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"Lisbon"}"#))
+        conversation.apply(try event(#"{"type":"said","turn_id":"say-1764500000000000002","text":"One moment."}"#))
+
+        #expect(conversation.turns.map(\.text) == ["Hi, this is the travel desk. Where to?", "Lisbon", "One moment."])
+        #expect(conversation.turns.map(\.speaker.isAgent) == [true, false, true])
+        #expect(conversation.turns.first?.id == "say-1764500000000000001")
+        #expect(conversation.turns.filter(\.speaker.isAgent).map(\.isDone) == [true, true])
+    }
+
+    /// A line the voice would not say is cut off before any of it is heard, and is taken out
+    /// again, as the router takes it out of what the model was told. One cut off once it was
+    /// being heard stays, as a reply cut off does.
+    @Test func aLineNobodyHeardIsTakenBackAndOneCutOffStays() throws {
+        var conversation = Conversation()
+
+        conversation.apply(
+            try event(#"{"type":"said","turn_id":"say-1","text":"Hi, this is the travel desk.","purpose":"greeting"}"#))
+        conversation.apply(try event(#"{"type":"interrupted","turn_id":"say-1","participant":{}}"#))
+        conversation.apply(try event(#"{"type":"said","turn_id":"say-2","text":"Our hours are nine to five."}"#))
+        conversation.apply(
+            try event(
+                #"{"type":"speaking","turn_id":"say-2","synthesis_id":"s1","text":"Our hours are nine to five.","at":"2026-11-30T10:00:00Z","delay_ms":0}"#
+            ))
+        conversation.apply(
+            try event(
+                #"{"type":"interrupted","turn_id":"say-2","participant":{"id":"p1","user_id":"u1","name":"Alice"},"synthesis_id":"s1","heard_ms":800}"#
+            ))
+
+        #expect(conversation.turns.map(\.text) == ["Our hours are nine to five."])
+        #expect(conversation.turns.first?.isDone == true)
+    }
+
     @Test func whatWasHeardOnACallBecomesAParticipantTurn() throws {
         var conversation = Conversation()
 
@@ -197,7 +239,29 @@ private func event(_ json: String) throws -> AgentEvent {
         conversation.apply(
             try event(#"{"type":"error","context":"tts","error":"the voice is unknown"}"#))
 
-        #expect(conversation.failure == "the voice is unknown")
+        guard case .reported(let code, let context, let message)? = conversation.failure else {
+            Issue.record("\(String(describing: conversation.failure)) is not what the agent reported")
+            return
+        }
+        #expect(code.isEmpty)
+        #expect(context == "tts", "which part of the agent failed")
+        #expect(message == "the voice is unknown")
+    }
+
+    /// What a reported failure says for a person, which a banner shows: the agent's sentence, or
+    /// what the frame does say when it has none, never nothing.
+    @Test(arguments: [
+        (#"{"type":"error","context":"tts","error":"the voice is unknown"}"#, "the voice is unknown"),
+        (#"{"type":"error","context":"llm","code":"rate_limited"}"#, "the agent reported a failure in llm (rate_limited)"),
+        (#"{"type":"error","code":"prompt_injection"}"#, "the agent reported a failure (prompt_injection)"),
+        (#"{"type":"error"}"#, "the agent reported a failure"),
+    ])
+    func aReportedFailureAlwaysSaysSomething(frame: String, description: String) throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(frame))
+
+        #expect(conversation.failure?.localizedDescription == description)
     }
 
     @Test func anEventThisSDKHasNeverHeardOfChangesNothing() throws {
@@ -500,7 +564,13 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(refused.ui == nil)
         #expect(refused.isDone)
         #expect(refused.steps.map(\.id) == ["r1"])
-        #expect(conversation.failure == "policy: the input reads as a prompt injection")
+        guard case .reported(let code, let context, let message)? = conversation.failure else {
+            Issue.record("\(String(describing: conversation.failure)) is not what the agent reported")
+            return
+        }
+        #expect(code == "prompt_injection", "a program branches on the code, not the words")
+        #expect(context == "llm")
+        #expect(message == "policy: the input reads as a prompt injection")
     }
 
     @Test func aReplyKeepsWhatItWroteWhenSomethingElseFails() throws {

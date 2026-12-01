@@ -20,6 +20,9 @@ type Identity struct {
 
 // Deps is what the session controllers need from the router. When a method returns an error,
 // the controller answers the request with it.
+//
+// It is a migration adapter that detaches the controllers from api.Server, not the pattern for
+// new controllers, which take the owning process-wide layers directly.
 type Deps interface {
 	// Identity returns an error when the request names no customer.
 	Identity(ctx context.Context) (Identity, error)

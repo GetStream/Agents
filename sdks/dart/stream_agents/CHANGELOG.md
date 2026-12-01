@@ -1,6 +1,6 @@
 ## Upcoming
 
-🔄 Changed
+💥 Breaking
 
 - The user is set on the client rather than built into it. `StreamAgents(...)` and `Backend(...)`
   take no `userId` or `token`: build the client once, then `setUser(StreamUser(id:, name:,
