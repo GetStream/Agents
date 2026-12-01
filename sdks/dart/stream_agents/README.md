@@ -266,7 +266,7 @@ time a session joins, and reuses it for that user's calls on the same `StreamAge
 - `LiveReasoning` - an agent's reasoning, put back together from the channel's live updates
 - `VoiceSession`, `VoiceState` - the call and its state
 - `AgentsException` - what a failed call throws: `RouterException`, `TransportException` and
-  the others
+  the others, and the `FellBehindException` a listener of `events()` gets when it falls behind
 
 ## License
 

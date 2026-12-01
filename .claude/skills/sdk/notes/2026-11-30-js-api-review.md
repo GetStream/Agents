@@ -8,7 +8,7 @@ The JavaScript SDK fixed these after a review of its public API (`fix/sdk-js-too
 - **A backend verifies a token before claiming the guest it names.** JS adds `verifyUserToken`; `claimGuestUser` with a bare guest id is no proof.
 - **A token valid for ever is refused** (`validitySeconds: Infinity` signed `"exp": null`).
 - **A dispatch worker drains hosted calls before it lets the socket go**, because the router fails every waiting call the moment the worker disconnects. JS keeps serving for up to `graceMs` (10 s) while hosted calls finish.
-- **An events reader that falls behind is told**, with an error, rather than ended as though the conversation had.
+- **An events reader that falls behind is told**, with an error, rather than ended as though the conversation had. Swift (`AgentsError.fellBehind`) and Dart (`FellBehindException`) do too.
 - **An inbound call with no `call_type` is an `agent` call**, the type the router places calls as, not Stream's `default`.
 
 The Go SDK holds no client session, guest store or chat; of these only the path segments, the token lifetime, the tool signal (Go has a context already) and the dispatch drain apply to it.

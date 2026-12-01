@@ -96,8 +96,10 @@ The state machine is an **immutable value**, `Conversation`, with `apply(event)`
 next value (or `this` when nothing changed, so equality skips a rebuild). That is what makes it
 testable without a network, and it is where new event handling goes.
 
-`AgentSession.events()` hands each caller its own bounded stream (256), and finishes a listener
-that falls that far behind rather than buffering without bound. Never one shared broadcast
+`AgentSession.events()` hands each caller its own bounded stream (256), and ends a listener
+that falls that far behind with `FellBehindException`, after the events it holds, rather than
+buffering without bound or finishing as though the session had. `on()` is not bounded: its
+handler runs as each event arrives. Never one shared broadcast
 stream property. Answering a tool call does not depend on anybody listening: it happens inside
 `AgentSession`'s own read loop.
 
@@ -146,7 +148,8 @@ it is wrapped and the SDK's semver is not the schema's.
 
 `sealed class AgentsException implements Exception`: `RouterException` (status, message, the
 operation; `isServerSideOnly` on a 403 `server_side_only`), `TransportException` (no answer at all),
-`UnreadableException` (an answer that is not what the spec says), `SocketClosedException`.
+`UnreadableException` (an answer that is not what the spec says), `SocketClosedException`,
+`FellBehindException` (a listener of `events()` 256 behind).
 Callers `switch` over it exhaustively. Never classify by parsing a message. Argument mistakes
 are `ArgumentError`, thrown before any I/O.
 

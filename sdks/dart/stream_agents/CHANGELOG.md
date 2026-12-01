@@ -44,6 +44,11 @@
 - A tool call's `duration` is zero when `duration_ms` is no number a `Duration` holds, rather
   than throwing; `LiveReasoning` ignores a window at an offset no thinking could reach.
 - The session socket's URL carries `X-Stream-Client`, so the router counts it under the SDK.
+- `AgentsException` has a fifth case, `FellBehindException`, so a `switch` over it with no
+  `default` needs it. A listener of `session.events()` that falls 256 events behind reads the
+  ones it holds, in order, and then gets a `FellBehindException` (`events` says how many) where
+  its stream used to end as though the conversation had. The session goes on, and `events()`
+  again reads what comes next.
 
 🔄 Changed
 
@@ -52,9 +57,13 @@
   speech-to-speech session, or the retry of a request id already taken), and it used to read
   every turn in the session as that one's. Read `items()` with no id for the whole session, or
   follow `session.events()`.
+- `session.on(kind, handler)` calls its handler for every event, however far a paused
+  subscription fell behind, where it used to stop after 256.
 
 ✅ Added
 
+- `FellBehindException` - what a listener of `session.events()` that fell 256 events behind
+  gets after the events it held.
 - `ToolCall.run` - whether this device is the one to run a tool call; every watcher of a session
   is sent every call.
 - `ImageDetail` - how closely the model looks at an `AgentImage`: `auto`, `low` or `high`.
