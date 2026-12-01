@@ -77,7 +77,9 @@ and a fetch started for the previous user is never kept. `Backend.shared(kind, o
 disconnect:)` holds one built client per `kind:apiKey:user.id`: sessions asking at once share one
 opening, which starts at once so it opens as the user it is kept under, and one that failed to
 open is opened again. Built clients stay connected across `setUser` and `clearUser` until
-`StreamAgents.disconnect()`. `Backend.give` holds the app's own client by kind, kept whoever
+`StreamAgents.disconnect()`. Unlike Kotlin's, and as in Swift, `clearUser` keeps `Backend.guests`,
+so a guest set again after signing out is still renewed through their store; only `forgetGuest`
+clears the store, and a renewal for a guest set before it writes nothing back. `Backend.give` holds the app's own client by kind, kept whoever
 signs in, which `disconnect()` never touches. Beside a `customerId` the key is Stream's alone
 and the router is reached by customer id.
 
