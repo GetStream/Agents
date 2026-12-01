@@ -298,7 +298,7 @@ func (s *Server) createCallToken(ctx context.Context, request *createCallTokenRe
 		}
 	}
 	bound, err := s.streamForApp(ctx, customerID, pin, false)
-	if failure, refused := refusal(err, callElsewhere, callReadOnly); refused {
+	if failure, refused := callRefusal(err, callElsewhere, callReadOnly); refused {
 		return nil, failure
 	}
 	if err != nil {
@@ -359,7 +359,7 @@ func (s *Server) createChatToken(ctx context.Context, request *createChatTokenRe
 	}
 
 	bound, err := s.agentStream(ctx, customerID, agentID)
-	if failure, refused := refusal(err,
+	if failure, refused := callRefusal(err,
 		"that agent's conversation is kept in a Stream app this customer no longer acts in",
 		"that agent's conversation is kept in the router's shared Stream app, where this app no longer mints tokens"); refused {
 		return nil, failure
@@ -553,9 +553,9 @@ func elsewhere(err error) bool {
 	return errors.Is(err, streamapp.ErrStreamAppMoved) || errors.Is(err, streamapp.ErrStreamAppDisconnected)
 }
 
-// refusal is what work pinned to an app answers when nothing is to be minted for it: no
+// callRefusal is what work pinned to an app answers when nothing is to be minted for it: no
 // Stream app at all, an app the customer left, or one it may only read there.
-func refusal(err error, left, readOnly string) (APIError, bool) {
+func callRefusal(err error, left, readOnly string) (APIError, bool) {
 	switch {
 	case errors.Is(err, errNoStream):
 		return errNoStreamKeys, true
