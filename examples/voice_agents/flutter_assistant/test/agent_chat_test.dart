@@ -1033,6 +1033,8 @@ stream.Message _agentReply({
 }) => stream.Message(
   id: id,
   text: text,
+  // The session's agent, `agent_id` in `sessionJson`, writes its replies.
+  user: stream.User(id: 'a1'),
   attachments: attachments,
   extraData: {'ai_generated': true, ...extraData},
 );

@@ -79,6 +79,9 @@ final class TestRouter {
   /// session would.
   bool refuseSockets = false;
 
+  /// Refuses the upgrades it holds true for.
+  bool Function(Arrived upgrade)? refuseSocketsWith;
+
   /// The socket the SDK opened [index]th, once it has.
   Future<TestSocket> socket([int index = 0]) async {
     await until(() => _open.length > index);
@@ -101,7 +104,7 @@ final class TestRouter {
 
     if (WebSocketTransformer.isUpgradeRequest(request)) {
       upgrades.add(seen);
-      if (refuseSockets) {
+      if (refuseSockets || (refuseSocketsWith?.call(seen) ?? false)) {
         request.response
           ..statusCode = 404
           ..headers.contentType = ContentType.json

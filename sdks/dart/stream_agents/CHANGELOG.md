@@ -14,6 +14,11 @@
   `AgentSession` once the socket is open, and answers the device's tools. It returned a `Session`
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with
   `startVoice` false and true.
+- `session.start()` - a socket the router refused leaves the session as it was: the conversation
+  does not end, `connection` stays not started with no `failure`, `events()` listeners stay, and
+  calling `start()` again tries again. Before, it ended the conversation and every later
+  `start()` threw the same error. A refused socket is dialled once more with a fresh token
+  before `start()` throws, since an expired token is the likeliest reason for it.
 
 ✅ Added
 
@@ -32,6 +37,17 @@
   while it runs, such as "Comparing 40 flights", otherwise its display title, such as "Checking
   the weather", falling back to the tool's name.
 - `session.toolCallsForTurn(turnId)` - the calls one agent turn made, to show under its message.
+- `session.shownToolCall(messages, toolCallId)` - the tool call the agent's own reply in the
+  channel shows waiting for this user, for `decideShown`. A card another member posted, or one
+  asking somebody else, is never read, so its arguments never reach a tool on this device.
+- `ConnectorScopeRequired.authorizationUrl` - what an app opens to finish a connector step-up, in
+  a session opened with a `returnUrl` in the app's own scheme.
+
+🐞 Fixed
+
+- `session.start()` - off the web, a router that cannot be reached throws a `TransportException`
+  and can be started again. It threw the platform's own exception, and the session never
+  started.
 
 ## 0.7.0
 

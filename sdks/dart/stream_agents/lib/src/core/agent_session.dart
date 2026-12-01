@@ -145,8 +145,8 @@ final class AgentSession {
   Future<void>? _closing;
   bool _detached = false;
 
-  /// Where the conversation is in its life. It starts once, unless it never got as far as the
-  /// socket, and once closed or detached it stays so.
+  /// Where the conversation is in its life. It starts once, unless its socket never opened,
+  /// and once closed or detached it stays so.
   _Phase _phase = _Phase.idle;
 
   /// What the router holds this session by, which addresses it and its socket.
@@ -186,8 +186,12 @@ final class AgentSession {
   /// Opens the socket and starts following the conversation. Calling it again, even while it
   /// is opening, opens nothing more, and after [close] it opens nothing at all.
   ///
-  /// Throws, and reports it on [connection], when the socket cannot be opened, and throws a
-  /// [StateError] for a session opened with `watch: false`.
+  /// Throws a [TransportException] when the socket cannot be opened, and a [StateError] for a
+  /// session opened with `watch: false`. A socket that never opened, such as one the router
+  /// refused, leaves the conversation as it was, so calling this again tries again. A refused
+  /// socket is dialled once more with a fresh token before this throws, since an expired token
+  /// is the likeliest reason for it. One that stopped once open is not opened again: nothing
+  /// resumes where it left off, so attach to the session again instead.
   Future<void> start() {
     _watched();
     return _starting ??= _start();
@@ -199,14 +203,9 @@ final class AgentSession {
       return;
     }
     _phase = _Phase.connecting;
-    final Uri uri;
+    final Stream<AgentEvent>? events;
     try {
-      uri = await _backend.socketUri('/v1/agents/sessions/${Uri.encodeComponent(id)}/events', {
-        // Decisions arrive several times a second and are for somebody watching a call, not
-        // for an app holding one.
-        'decisions': 'false',
-        if (interim) 'interim': 'true',
-      });
+      events = await _open();
     } on Object {
       // Nothing was opened, so starting again may work.
       _starting = null;
@@ -215,20 +214,11 @@ final class AgentSession {
       }
       rethrow;
     }
-    if (_phase != _Phase.connecting) {
+    if (events == null) {
       return;
     }
-    final socket = _socket = SessionSocket(uri);
-
-    final Stream<AgentEvent> events;
-    try {
-      events = await socket.open();
-    } on AgentsException catch (error) {
-      _stopped(error);
-      rethrow;
-    }
     if (_phase != _Phase.connecting) {
-      await socket.close();
+      await _socket?.close();
       return;
     }
     _phase = _Phase.connected;
@@ -239,6 +229,36 @@ final class AgentSession {
           _stopped(error is AgentsException ? error : TransportException(error)),
       onDone: () => _stopped(null),
     );
+  }
+
+  /// Opens the socket, or returns null when the session was closed or detached while its
+  /// token was fetched.
+  ///
+  /// A refused upgrade is dialled once more, unless the session was closed meanwhile, with the
+  /// token it sent dropped so a fresh one is asked for. A second refusal is not the token's age.
+  Future<Stream<AgentEvent>?> _open({bool redialled = false}) async {
+    final uri = await _backend.socketUri('/v1/agents/sessions/${Uri.encodeComponent(id)}/events', {
+      // Decisions arrive several times a second and are for somebody watching a call, not
+      // for an app holding one.
+      'decisions': 'false',
+      if (interim) 'interim': 'true',
+    });
+    if (_phase != _Phase.connecting) {
+      return null;
+    }
+    final socket = _socket = SessionSocket(uri);
+    try {
+      return await socket.open();
+    } on TransportException catch (error) {
+      final sent = {'Authorization': 'Bearer ${uri.queryParameters['token']}'};
+      if (redialled ||
+          error.cause is! RefusedUpgrade ||
+          _phase != _Phase.connecting ||
+          !expireBackendToken(_backend, sent)) {
+        rethrow;
+      }
+      return _open(redialled: true);
+    }
   }
 
   /// Everything the conversation did from now on, until it ends.

@@ -180,6 +180,12 @@ Otherwise the SDK connects a `StreamChatClient` with the agents' API key, user a
 first time a session asks, and reuses it for that user's sessions on the same `StreamAgents`.
 `agents.disconnect()` closes the client the SDK connected and leaves the app's own alone.
 
+An approval card tapped in that channel is answered with
+`session.decideShown(shown, allowed: allowed)`, where `shown` is
+`session.shownToolCall(channel.state!.messages, toolCallId)`. `shownToolCall` reads the call
+only from a reply the agent wrote, still waiting and asking this user, since anybody in the
+channel can post a card, and an allowed call runs with the arguments it shows.
+
 Asking an incognito session for its channel throws a `StateError`, since it keeps none.
 
 Show an incognito session from its socket instead: `session.turnMessages` is the conversation in
@@ -250,6 +256,12 @@ agents.useVideo(yourStreamVideo);
 Otherwise the SDK connects a `StreamVideo` with the agents' API key, user and token the first
 time a session joins, and reuses it for that user's calls on the same `StreamAgents`.
 `agents.disconnect()` closes the client the SDK connected and leaves the app's own alone.
+
+An approval card tapped in that channel is answered with
+`session.decideShown(shown, allowed: allowed)`, where `shown` is
+`session.shownToolCall(channel.state!.messages, toolCallId)`. `shownToolCall` reads the call
+only from a reply the agent wrote, still waiting and asking this user, since anybody in the
+channel can post a card, and an allowed call runs with the arguments it shows.
 
 ## Main types
 

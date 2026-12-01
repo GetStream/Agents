@@ -181,8 +181,12 @@ final class AgentEvent {
   /// event is not one. The old grant keeps working until the step-up succeeds, and the same
   /// call works afterwards in the same session.
   ///
-  /// An app cannot finish the step-up yet: `launchUrl` takes `handoffToken` only from a page on
-  /// the dashboard's origin, as for a `connector_authorization` attachment.
+  /// The person grants it as they sign in to a connector: in a session opened with a
+  /// `SessionOptions.returnUrl` in the app's own scheme, open
+  /// [ConnectorScopeRequired.authorizationUrl] in a web authentication sheet whose callback is
+  /// that scheme, and the router carries the consent back to the app. In a session opened
+  /// without one, the launch page waits for a page of the dashboard to hand it the token, so an
+  /// app cannot finish it.
   ConnectorScopeRequired? get connectorScopeRequired =>
       kind == AgentEventKind.connectorScopeRequired
       ? ConnectorScopeRequired(
@@ -227,6 +231,10 @@ final class ConnectorScopeRequired {
   final String launchUrl;
   final String handoffToken;
   final DateTime? expiresAt;
+
+  /// What an app opens to grant it: [launchUrl] with [handoffToken] in its fragment, which no
+  /// server and no Referer sees. Null when [launchUrl] is not a URL.
+  Uri? get authorizationUrl => Uri.tryParse('$launchUrl#handoff_token=$handoffToken');
 }
 
 /// A request from the model to run one of the caller's functions.

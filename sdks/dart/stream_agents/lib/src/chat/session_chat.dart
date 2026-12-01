@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:stream_chat/stream_chat.dart' as stream;
@@ -46,6 +47,66 @@ extension SessionChat on AgentSession {
       disconnect: (client) => client.dispose(),
     );
     return client.channel(cid.substring(0, colon), id: cid.substring(colon + 1));
+  }
+
+  /// Tool call [toolCallId] as the newest reply the agent wrote among [messages] shows it
+  /// waiting for this person, ready for [AgentSession.decideShown], or null when none does.
+  ///
+  /// Only a message whose author is the session's agent, [Session.agentId], counts, and only an
+  /// `ai_tool_call` step still `awaiting_approval` that asks the user [Backend.userId] names, or
+  /// nobody in particular. Anybody in the channel can post a message carrying a tool call step,
+  /// so the name and arguments an allowed call runs with are read from the agent's own reply,
+  /// never from whichever card was tapped. Null too when the session names no agent or the
+  /// backend no user.
+  ///
+  /// [messages] are the channel's, oldest first, as Stream Chat keeps them.
+  ShownToolCall? shownToolCall(List<stream.Message> messages, String toolCallId) {
+    final agentId = session.agentId;
+    final userId = backend.userId;
+    if (agentId.isEmpty || userId.isEmpty) {
+      return null;
+    }
+    for (final message in messages.reversed) {
+      if (message.user?.id != agentId) {
+        continue;
+      }
+      for (final attachment in message.attachments) {
+        // Stream Chat lifts a step's `id` out of the attachment's custom data.
+        final step = {'id': attachment.id, ...attachment.extraData};
+        if (attachment.rawType != 'ai_tool_call' ||
+            step['id'] != toolCallId ||
+            step['status'] != 'awaiting_approval') {
+          continue;
+        }
+        if (step['target_user_id'] case final String target
+            when target.isNotEmpty && target != userId) {
+          continue;
+        }
+        final runtime = message.extraData['support_runtime'];
+        return ShownToolCall(
+          id: toolCallId,
+          name: switch (step['name']) {
+            final String name => name,
+            _ => '',
+          },
+          // Kept as JSON on the step, and left off one too long to show.
+          arguments: switch (step['arguments']) {
+            null => null,
+            final String json => json,
+            final Object value => jsonEncode(value),
+          },
+          requestId: switch (runtime) {
+            {'command_id': final String id} => id,
+            _ => '',
+          },
+          turnId: switch (runtime) {
+            {'turn_id': final String id} => id,
+            _ => '',
+          },
+        );
+      }
+    }
+    return null;
   }
 }
 

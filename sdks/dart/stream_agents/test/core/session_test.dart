@@ -2022,6 +2022,99 @@ void main() {
         expect(router.upgrades, isEmpty);
         expect(chat.connection.value, const Disconnected());
       });
+
+      test('opens when started again after its socket was refused', () async {
+        router.refuseSockets = true;
+        await expectLater(chat.start(), throwsA(isA<TransportException>()));
+
+        router.refuseSockets = false;
+        await chat.start();
+
+        expect(chat.isConnected, isTrue);
+        await chat.close();
+      });
+
+      test('a refused socket does not end the conversation', () async {
+        router.refuseSockets = true;
+
+        await expectLater(chat.start(), throwsA(isA<TransportException>()));
+
+        expect(chat.state, isNot(ConversationState.ended));
+      });
+
+      test(
+        'a listener from before a refused socket hears the conversation once it opens',
+        () async {
+          final heard = chat.events().map((event) => event.type).first;
+          router.refuseSockets = true;
+          await expectLater(chat.start(), throwsA(isA<TransportException>()));
+
+          router.refuseSockets = false;
+          await chat.start();
+          (await router.socket()).send('{"type":"responding","turn_id":"t1"}');
+
+          expect(await heard.timeout(const Duration(seconds: 5)), 'responding');
+          await chat.close();
+        },
+      );
+
+      test('a router it cannot reach is a TransportException', () async {
+        final unreachable = StreamAgents(url: Uri.parse('http://127.0.0.1:9'), customerId: 'acme');
+        addTearDown(unreachable.close);
+        final held = AgentSession(
+          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          backend: unreachable.backend,
+          sessions: unreachable.sessions,
+        );
+
+        await expectLater(held.start(), throwsA(isA<TransportException>()));
+      });
+
+      test('a refused socket with no token to renew is dialled once', () async {
+        router.refuseSockets = true;
+
+        await expectLater(chat.start(), throwsA(isA<TransportException>()));
+
+        expect(router.upgrades, hasLength(1));
+      });
+
+      group('with a token', () {
+        late AgentSession held;
+        var minted = 0;
+
+        setUp(() {
+          minted = 0;
+          final keyed = StreamAgents(
+            url: router.url,
+            apiKey: 'key',
+            token: () async => 'token-${++minted}',
+          );
+          addTearDown(keyed.close);
+          held = AgentSession(
+            Session(id: 's1', createdAt: DateTime.utc(2026)),
+            backend: keyed.backend,
+            sessions: keyed.sessions,
+          );
+        });
+
+        test('a socket refused for its token opens with a fresh one', () async {
+          router.refuseSocketsWith = (upgrade) => upgrade.query['token'] == 'token-1';
+
+          await held.start();
+
+          expect(held.isConnected, isTrue);
+          expect(router.upgrades.last.query['token'], 'token-2');
+          await held.close();
+        });
+
+        test('a socket refused again is not dialled a third time', () async {
+          router.refuseSockets = true;
+
+          await expectLater(held.start(), throwsA(isA<TransportException>()));
+
+          expect(router.upgrades.map((upgrade) => upgrade.query['token']), ['token-1', 'token-2']);
+        });
+      });
     });
 
     test(
