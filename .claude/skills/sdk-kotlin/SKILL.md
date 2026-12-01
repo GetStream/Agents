@@ -48,9 +48,27 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   and a `/` in it must not become a path.
 - One read loop per socket. Answering a tool call happens in that loop, never in a collector of
   `events()`, so nobody collecting cannot stall a tool.
-- **No automatic reconnection, on purpose.** `respond` and `tool_result` are not idempotent and
-  the protocol has no cursor to resume from. The socket reports `SocketClosed` and the caller
-  decides. Adding reconnection means adding resume semantics to the router first.
+- **A text session's socket is resumed** (`AgentSession.reconnect`), as the [sdk](../sdk/SKILL.md)
+  skill's paragraph on resuming `watchSession` describes; a call's is not, since the call ends
+  with the router, and drops as before with `SocketClosed` in `failure`. `start()` opens a text
+  session's socket with `resumable=true`; `read` keeps the last `cursor` a frame carried (not
+  every frame has one, and a reconnected socket's `resumed` names the newest frame before the
+  missed ones follow, so its cursor is taken only when `complete` is false) and skips the
+  `resumed` a first socket starts with. On any close but 1000 or 1005, or a connection lost
+  without one (`SocketClosed` 1006), it reopens with the cursor and the `request_id` of the last
+  question asked through `responses`, until it opens, a 4xx refuses it (`SessionSocket.open`
+  tries a 401 once more with a fresh token; a 429 is not a refusal), or the session is closed or
+  detached. No time limit. The waits are the SDK's own: at once, then 1 s doubling to 25 s, from
+  zero on every reconnect. Nothing cuts a wait short: `core` has no `Context`, so no network or
+  lifecycle callback. Nothing is resent; meanwhile `isConnected` is false, `events()` collectors
+  collect on, approvals wait and tools run, and a result that could not be sent (`deliver`) waits
+  in `unsent` for the socket that carries on, since the router never resends a call from before
+  the cursor. A reconnected socket's `resumed` reaches `events()`; when `complete` is false,
+  `approvals` is emptied (a restarted router asks again about the calls it still waits on),
+  `Conversation` finishes the reply in flight when the receipt is settled or absent, and one
+  `interrupted` question is asked once more under a new request id (`Responses.ask`) if it was
+  asked within five minutes; `close()` waits for that request, and for the read loop, before it
+  stops the session. Missed turns are not read back into `conversation`.
 - Credentials go in handshake headers, never the query string, where they end up in logs.
 - A tool that throws is answered with `error`, never dropped. What it says is `toolFailure`:
   `StreamAgents.onToolError` (held on `Backend`, so every session of the client reads it when

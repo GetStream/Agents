@@ -96,8 +96,17 @@ that closes it in `onCleared`. Closing stops the session and keeps what it recor
 remembered; `detach()` lets go of it without stopping it, for a screen that only follows a
 conversation others are watching too; `delete()` (or `agents.sessions.delete(id)`) deletes it,
 turns and memories included. Always do one of the three: nothing ends a session for you, and
-one that is dropped keeps its socket open and stays a watcher on the router until the socket
-drops or the process ends.
+one that is dropped keeps its socket open, a text session's opened again when it drops, and
+stays a watcher on the router until the session ends or the process does.
+
+A text session's socket that drops, because the network went, the app was in the background or
+the router restarted, is opened again by itself and carries on after the last event it read:
+`isConnected` is false meanwhile, `failure` stays null, `events()` collects on, approvals wait
+and tools keep running. It is tried at once, then at waits growing to 25 seconds, with no time
+limit. A question the router stopped answering on its way down is asked once more, which a
+conversation kept in Stream Chat shows as the person's message a second time. It stops when
+the session ends, when it is closed or detached, or for good when the router refuses it back,
+which `failure` says. A call's socket is not opened again; attach to the session again.
 
 The channel from `chat(context)` is what Stream Chat's AI components show: the reply
 streaming in, its reasoning and tool calls, and the approvals waiting on the person. On a call,
