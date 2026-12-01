@@ -16,7 +16,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
@@ -390,14 +389,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerSimulations(api)
 	s.registerCalls(api)
 	s.registerReviews(api)
-	sessions.Register(api, deps.Layers{
-		SessionManager:   s.sessions,
-		Database:         s.store,
-		StreamClients:    s.stream,
-		AudioFloorClient: s.audioFloor,
-		UserTeams:        s.userTeams,
-		Log:              s.logger,
-	})
+	sessions.Register(api, s.deps())
 	s.registerRuns(api)
 	s.registerGuests(api)
 	s.registerSessions(api)

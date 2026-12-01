@@ -27,24 +27,24 @@ func TestLayersSuite(t *testing.T) {
 
 // A nil session manager that got through would fail far from here, with no word on which layer is missing.
 func (s *LayersSuite) TestAMissingSessionManagerPanicsAndIsNamed() {
-	s.PanicsWithValue("deps: the session manager is not wired: set Layers.SessionManager", func() { Layers{}.Sessions() })
+	s.PanicsWithValue("deps: the session manager is not wired: set Deps.SessionManager", func() { Deps{}.Sessions() })
 }
 
 // A nil logger that got through would panic only on the rare path that logs.
 func (s *LayersSuite) TestAMissingLoggerPanicsAndIsNamed() {
-	s.PanicsWithValue("deps: the logger is not wired: set Layers.Log", func() { Layers{}.Logger() })
+	s.PanicsWithValue("deps: the logger is not wired: set Deps.Log", func() { Deps{}.Logger() })
 }
 
 // A deployment without a database, Stream or a chorus-asr server still opens sessions. A panic would break it.
 func (s *LayersSuite) TestALayerADeploymentMayLackIsNil() {
-	s.Nil(Layers{}.Store())
-	s.Nil(Layers{}.Stream())
-	s.Nil(Layers{}.AudioFloor())
+	s.Nil(Deps{}.Store())
+	s.Nil(Deps{}.Stream())
+	s.Nil(Deps{}.AudioFloor())
 }
 
 // A getter that answered nothing would turn a feature off on a deployment that has it.
 func (s *LayersSuite) TestALayerIsTheOneThatWasWired() {
-	layers := Layers{
+	layers := Deps{
 		SessionManager: new(session.Manager), Database: new(store.Store), StreamClients: new(streamapp.Clients),
 		AudioFloorClient: new(audiofloor.Client), Log: slog.New(slog.DiscardHandler),
 	}
@@ -65,7 +65,7 @@ func (s *LayersSuite) TestIdentityIsTheAppTheCallerTheirKindAndWhetherTheyAreABa
 		ServerSide: true,
 	}
 
-	identity, err := Layers{}.Identity(reqctx.WithIdentity(s.T().Context(), expected))
+	identity, err := Deps{}.Identity(reqctx.WithIdentity(s.T().Context(), expected))
 
 	s.Require().NoError(err)
 	s.Equal(expected, identity)
@@ -73,7 +73,7 @@ func (s *LayersSuite) TestIdentityIsTheAppTheCallerTheirKindAndWhetherTheyAreABa
 
 // A request with no customer would act for an app named "".
 func (s *LayersSuite) TestARequestWithNoCustomerHasNoIdentity() {
-	identity, err := Layers{}.Identity(reqctx.WithServerSide(s.T().Context(), true))
+	identity, err := Deps{}.Identity(reqctx.WithServerSide(s.T().Context(), true))
 
 	s.Equal(apierr.ErrMissingCustomer, err)
 	s.Zero(identity)
@@ -83,7 +83,7 @@ func (s *LayersSuite) TestARequestWithNoCustomerHasNoIdentity() {
 func (s *LayersSuite) TestAnAgentWithoutADatabaseIsNotConfigured() {
 	id := "cfg_1"
 
-	_, err := Layers{}.ConfigFor(s.T().Context(), "app-1", &id, nil)
+	_, err := Deps{}.ConfigFor(s.T().Context(), "app-1", &id, nil)
 
 	s.Equal(apierr.ErrNoConfigs, err)
 }
@@ -94,7 +94,7 @@ func (s *LayersSuite) TestAnAgentIsLookedUpInTheWiredDatabase() {
 	id := "cfg_1"
 	device := routing.WithCaller(s.T().Context(), routing.Caller{UserID: "anya", Verified: true})
 
-	_, err := Layers{Database: new(store.Store), UserTeams: new(userteams.Resolver)}.ConfigFor(device, "app-1", &id, nil)
+	_, err := Deps{Database: new(store.Store), UserTeams: new(userteams.Resolver)}.ConfigFor(device, "app-1", &id, nil)
 
 	s.Equal(apierr.ErrTeamsUnreadable, err)
 }

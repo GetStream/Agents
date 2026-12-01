@@ -49,7 +49,7 @@ func (s *CreateSessionControllerSuite) SetupTest() {
 
 // controller runs on a deployment that has only a logger.
 func (s *CreateSessionControllerSuite) controller() CreateSession {
-	return CreateSession{Deps: deps.Layers{Log: s.logger}}
+	return CreateSession{Deps: deps.Deps{Log: s.logger}}
 }
 
 // A request without a customer would open a session that nobody pays for and nobody owns.
@@ -81,7 +81,7 @@ func (s *CreateSessionControllerSuite) TestASessionThatNamesNoCallIsNotRefusedFo
 func (s *CreateSessionControllerSuite) TestACallWhoseAppCannotBeReadIsAFailure() {
 	call := payload.CreateSessionRequest{Call: &payload.SessionCall{Type: "default", Id: "call-1"}, StartVoice: new(true)}
 
-	err := CreateSession{Deps: deps.Layers{Database: s.closedStore()}}.refuseCall(s.server, "app-1", call)
+	err := CreateSession{Deps: deps.Deps{Database: s.closedStore()}}.refuseCall(s.server, "app-1", call)
 
 	s.Error(err)
 	_, answered := apierr.Of(err)

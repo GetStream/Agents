@@ -14,7 +14,7 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 
 - `endpoint/`: the transport-free `Controller`, `Spec` and `Access` types.
 - `humabind/`: turns a controller into a Huma operation and runs the validators.
-- `deps/`: `Layers`, which holds what one process runs on and implements the `Deps` a resource's controllers read.
+- `deps/`: `Deps`, which holds what one process runs on and implements the `Deps` a resource's controllers read.
 - `schema/`: wire types used by more than one resource, and helpers for their optional fields (`ptr.go`).
 - `reqctx/`: who a request is from, read from its context.
 - `apierr/`: the `APIError` type, its constructors, and shared codes and `ErrX` values.
@@ -73,9 +73,9 @@ var _ endpoint.Controller[*payload.CreateSessionInput, *payload.CreateSessionOut
 
 ```go
 // sessions/routes.go
-func Register(api *humabind.API, layers deps.Layers) {
-	api = api.With(RequireSessions(layers.SessionManager))
-	humabind.Post(api, "/v1/agents/sessions", controller.CreateSession{Deps: layers})
+func Register(api *humabind.API, d deps.Deps) {
+	api = api.With(RequireSessions(d.SessionManager))
+	humabind.Post(api, "/v1/agents/sessions", controller.CreateSession{Deps: d})
 }
 ```
 
@@ -97,14 +97,15 @@ Never return `errors.New` for a client error, and never import `internal/api`.
 
 ## Dependencies and package direction
 
-- Construct dependencies at registration and pass them into the controller. `Server.newAPI` fills
-  `deps.Layers` (`openapi.go`) with the process-wide layers (the session manager, the store, the Stream
-  clients, the audio floor, the user-teams resolver, the logger).
+- Construct dependencies at registration and pass them into the controller. `Server.deps`
+  (`deps.go`) builds `deps.Deps` from the process-wide layers (the session manager, the store, the Stream
+  clients, the audio floor, the user-teams resolver, the logger), and `Server.newAPI` passes it to each
+  resource's `Register`.
 - `Deps` is an interface in the resource's controller package, as `sessions/controller/deps.go` is.
   A method goes on it only when more than one resource needs it: who made the request, the config it
   names, or a layer. Logic of one operation stays beside its controller, as an unexported method of it.
 - The getter of a required layer (`Sessions`, `Logger`) panics when the layer was not wired. It panics
-  when it is called, never when `Layers` is built, because `openapi.yaml` is rendered from an empty
+  when it is called, never when `Deps` is built, because `openapi.yaml` is rendered from an empty
   `Server`. The controller does not check it.
 - The getter of an optional layer (`Store`, `Stream`, `AudioFloor`) returns nil on a deployment without
   it, and its comment says so. The code that reads the layer handles nil.
@@ -138,7 +139,7 @@ The HTTP test lives in `internal/api` as `<resource>_<operation>_test.go`
 declared in `package api` (`router_suite_test.go`) and cannot be embedded from a subpackage.
 
 A unit test in the controller package may call `Handle`, or an unexported method of the controller,
-with a `deps.Layers` that holds only the layers the path needs, to pin a refusal. A stub of the
+with a `deps.Deps` that holds only the layers the path needs, to pin a refusal. A stub of the
 `Deps` interface, or a fake or stub of a layer, is never allowed. `sessions/controller/create_session_test.go` does this.
 
 See the `go-testing` skill.

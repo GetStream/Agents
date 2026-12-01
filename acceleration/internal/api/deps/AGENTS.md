@@ -1,6 +1,6 @@
 # internal/api/deps
 
-This package holds `Layers`, the struct `Server.newAPI` fills with what one process runs on. It implements the `Deps` interface that `sessions/controller` declares.
+This package holds `Deps`, the struct with what one process runs on. `Server.deps` (`internal/api/deps.go`) builds it. It implements the `Deps` interface that `sessions/controller` declares.
 
 Every command below runs from `acceleration/`.
 
