@@ -231,7 +231,8 @@ func (s *Server) createAuthorization(ctx context.Context, request *createAuthori
 		return nil, err
 	}
 	if s.connectorSecrets == nil || s.credentials == nil {
-		return nil, notConfigured("consents cannot be started: connectors are not enabled on this deployment")
+		return nil, notConfigured("consents cannot be started: connectors are not enabled on this deployment").
+			because("connectors are not enabled on this deployment")
 	}
 	var returnURL string
 	if request.Body != nil {
@@ -239,7 +240,7 @@ func (s *Server) createAuthorization(ctx context.Context, request *createAuthori
 	}
 	if returnURL != "" {
 		if err := checkReturnURL(returnURL); err != nil {
-			return nil, invalidRequest("return_url: " + err.Error())
+			return nil, invalidRequest("return_url: " + err.Error()).because("the return_url is not one a consent may return to")
 		}
 	}
 	begun, err := s.consents().begin(ctx, connection, nil, returnURL)
@@ -393,11 +394,12 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	// otherwise be found out only after the user approved it.
 	public := strings.TrimRight(c.publicURL, "/")
 	if public == "" {
-		return Authorization{}, notConfigured("this deployment is not set up to start consents")
+		return Authorization{}, notConfigured("this deployment is not set up to start consents").because("the deployment has no public URL for consents")
 	}
 	scheme, found := c.registry.Schemes[connection.AuthScheme]
 	if !found {
-		return Authorization{}, invalidRequest(fmt.Sprintf("auth_scheme %q is not one this deployment has", connection.AuthScheme))
+		return Authorization{}, invalidRequest(fmt.Sprintf("auth_scheme %q is not one this deployment has", connection.AuthScheme)).
+			because("this deployment does not have the auth_scheme")
 	}
 	// Every consent runs on the connector's latest revision, whatever the connection reads
 	// now: a pending one made before a fix, or one connected on a revision marked broken
@@ -444,7 +446,8 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 		return Authorization{}, err
 	}
 	if begun.Done {
-		return Authorization{}, invalidRequest(fmt.Sprintf("auth_scheme %q needs no consent", connection.AuthScheme))
+		return Authorization{}, invalidRequest(fmt.Sprintf("auth_scheme %q needs no consent", connection.AuthScheme)).
+			because("the auth_scheme needs no consent")
 	}
 	state, err := authorizeState(begun.AuthorizeURL)
 	if err != nil {

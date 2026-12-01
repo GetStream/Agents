@@ -22,7 +22,8 @@ var errNoConnections = notConfigured("connections are not available: no database
 
 // errConnectorsOff is the answer to a create on a deployment with no scheme registered, which is
 // what cmd/router builds with connectors.enabled off (newConnectorRegistry).
-var errConnectorsOff = notConfigured("connections cannot be created: connectors are not enabled on this deployment")
+var errConnectorsOff = notConfigured("connections cannot be created: connectors are not enabled on this deployment").
+	because("connectors are not enabled on this deployment")
 
 // errNoSuchConnection is the one answer for a connection the caller may not have: none was
 // made, it is another app's, another user's, or it was deleted. One answer, so a guessed id
