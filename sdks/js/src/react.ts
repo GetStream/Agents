@@ -14,7 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { AgentChat, AgentChatMessage } from "./agent-chat.js";
 import type { Dispatch } from "./dispatch.js";
 import type { Session, SessionEvent } from "./session.js";
-import type { AgentChatState, DispatchState, SessionState, ToolCall, VoiceState } from "./state-types.js";
+import type { AgentChatState, DispatchState, SessionState, ToolCall } from "./state-types.js";
 import { Tools, type Tool } from "./tools.js";
 
 /** What a selector picks: an object or an array of values, each compared by identity. */
@@ -22,18 +22,36 @@ type Selection = Readonly<Record<string, unknown>> | readonly unknown[];
 
 /**
  * What `selector` picks of a `StateStore`, re-rendering only when one of the values it picks
- * changed. Declare `selector` outside the component, or memoise it, and have it return the
- * state's own fields rather than something made from them: a new object or array made on each
- * call would read as changed every time.
+ * changed. Have it return the state's own fields rather than something made from them: a new
+ * object or array made on each call would read as changed every time. It may be written inline:
+ * the latest one is used, and the store is subscribed to once, not on every render.
  */
 export function useStateStore<T extends Record<string, unknown>, O extends Selection>(
   store: StateStore<T>,
   selector: (value: T) => O,
 ): O {
-  const subscribe = useCallback(
-    (changed: () => void) => {
+  const latest = useRef(selector);
+  latest.current = selector;
+  const { subscribe, read } = useMemo(() => selecting(store, latest), [store]);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+/**
+ * @internal What `useStateStore` hands `useSyncExternalStore`. Every change of the store is
+ * told, and `read` decides whether what the latest selector picks changed, counting what went
+ * as well as what came, so a selector that changed since, or a selection that shrank, is never
+ * mistaken for the same: the store's own `subscribeWithSelector` compares against what it last
+ * gave the old selector, and only by the keys the new selection has.
+ */
+export function selecting<T extends Record<string, unknown>, O extends Selection>(
+  store: StateStore<T>,
+  latest: { readonly current: (value: T) => O },
+): { subscribe: (changed: () => void) => () => void; read: () => O } {
+  let held: O | undefined;
+  return {
+    subscribe: (changed) => {
       let told = false;
-      return store.subscribeWithSelector(selector, () => {
+      return store.subscribe(() => {
         // The store tells a new handler at once of the value React has already read.
         if (told) {
           changed();
@@ -41,20 +59,15 @@ export function useStateStore<T extends Record<string, unknown>, O extends Selec
         told = true;
       });
     },
-    [store, selector],
-  );
-  const read = useMemo(() => {
-    let held: O | undefined;
-    return (): O => {
-      const picked = selector(store.getLatestValue());
+    read: () => {
+      const picked = latest.current(store.getLatestValue());
       // The same object until a value in it changed, as `useSyncExternalStore` needs.
       if (held === undefined || !sameSelection(held, picked)) {
         held = picked;
       }
       return held;
-    };
-  }, [store, selector]);
-  return useSyncExternalStore(subscribe, read, read);
+    },
+  };
 }
 
 function sameSelection(a: Selection, b: Selection): boolean {
@@ -88,12 +101,14 @@ export function useDispatchState<O extends Selection>(dispatch: Dispatch, select
 }
 
 /**
- * What `selector` picks of a call's state, re-rendering only when that changed: the call, what
- * the agent is doing, and whether this device's microphone and camera are on.
+ * What `selector` picks of a call's state (`VoiceState`, from the `/video` entry), re-rendering
+ * only when that changed: the call, what the agent is doing, and whether this device's
+ * microphone and camera are on. Typed by the voice session it is given, so this entry's types
+ * need no `@stream-io/video-client`.
  */
-export function useVoiceState<O extends Selection>(
-  voice: { readonly state: StateStore<VoiceState> },
-  selector: (state: VoiceState) => O,
+export function useVoiceState<S extends Record<string, unknown>, O extends Selection>(
+  voice: { readonly state: StateStore<S> },
+  selector: (state: S) => O,
 ): O {
   return useStateStore(voice.state, selector);
 }
@@ -124,17 +139,20 @@ export function useAgentChatSessionState<M extends AgentChatMessage, O extends S
   chat: AgentChat<M>,
   selector: (state: SessionState) => O,
 ): O | undefined {
+  const latest = useRef(selector);
+  latest.current = selector;
   const subscribe = useCallback(
     (changed: () => void) => {
-      // The session's own changes, and the conversation moving to another session or to none.
-      const stopSession = chat.subscribeToSession(selector, changed);
+      // Every change of the session's state, whichever session that is, and the conversation
+      // moving to another session or to none: `read` decides what changed for `selector`.
+      const stopSession = chat.subscribeToSession((state) => ({ state }), changed);
       const stopChat = chat.state.subscribeWithSelector(({ session }) => ({ session }), changed);
       return () => {
         stopSession();
         stopChat();
       };
     },
-    [chat, selector],
+    [chat],
   );
   const read = useMemo(() => {
     let held: { session: Session; picked: O } | undefined;
@@ -144,14 +162,14 @@ export function useAgentChatSessionState<M extends AgentChatMessage, O extends S
         held = undefined;
         return undefined;
       }
-      const picked = selector(session.state.getLatestValue());
+      const picked = latest.current(session.state.getLatestValue());
       // The same object until the session or a value in what was picked changed.
       if (held?.session !== session || !sameSelection(held.picked, picked)) {
         held = { session, picked };
       }
       return held.picked;
     };
-  }, [chat, selector]);
+  }, [chat]);
   return useSyncExternalStore(subscribe, read, read);
 }
 

@@ -1,4 +1,4 @@
-import { AgentChatStore } from '@stream-io/stream-agents/chat';
+import { StateStore } from '@stream-io/state-store';
 import type { LocalMessage } from 'stream-chat';
 import type { AIMessage } from 'stream-chat-expo/ai-components';
 
@@ -15,7 +15,11 @@ jest.mock('stream-chat-expo/ai-components', () => jest.requireActual('./sdkMock'
 jest.mock('../agent/agents', () => ({ crewBackend: jest.fn() }));
 
 const chatWith = (id?: string) =>
-  ({ id, state: new AgentChatStore({ usedSessionId: undefined as string | undefined }) }) as unknown as Chat;
+  ({ id, state: new StateStore<{ isUsed: boolean; session: object | undefined }>({ isUsed: false, session: undefined }) }) as unknown as Chat;
+
+/** A session, as far as telling one conversation from another goes. */
+const s1 = { id: 's1' } as never;
+const s2 = { id: 's2' } as never;
 
 const message = (fields: Partial<LocalMessage>) => ({ id: 'm1', ...fields }) as LocalMessage;
 
@@ -70,14 +74,17 @@ describe('whenUsed', () => {
     const fresh = chatWith();
     const used = jest.fn();
     whenUsed(fresh, used);
-    fresh.state.partialNext({ usedSessionId: 's1' });
-    fresh.state.partialNext({ usedSessionId: 's1' });
+    fresh.state.partialNext({ isUsed: true, session: s1 });
+    fresh.state.partialNext({ isUsed: true, session: s1 });
+    expect(used).toHaveBeenCalledTimes(1);
+    // The same conversation reopened after a drop: a new object, the same id, already listed.
+    fresh.state.partialNext({ isUsed: true, session: { id: 's1' } as never });
     expect(used).toHaveBeenCalledTimes(1);
 
     const carriedOn = chatWith('s2');
     const listed = jest.fn();
     whenUsed(carriedOn, listed);
-    carriedOn.state.partialNext({ usedSessionId: 's2' });
+    carriedOn.state.partialNext({ isUsed: true, session: s2 });
     expect(listed).not.toHaveBeenCalled();
   });
 });

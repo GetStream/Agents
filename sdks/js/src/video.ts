@@ -14,5 +14,4 @@ import { registerVideo } from "./stream.js";
 
 registerVideo(StreamVideoClient);
 
-export { VoiceSession, type VoiceStatus } from "./voice-session.js";
-export type { VoiceState } from "./state-types.js";
+export { VoiceSession, type VoiceState, type VoiceStatus } from "./voice-session.js";

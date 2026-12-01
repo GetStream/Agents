@@ -1,20 +1,17 @@
-import { useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, Text } from 'react-native';
 
-import type { Session } from '@stream-io/stream-agents';
+import type { Session, SessionState } from '@stream-io/stream-agents';
 import { useStateStore } from 'stream-chat-expo';
 
 import { type Chat, type ChatState, chatStore } from '../agent/conversation';
 import { useAppContext } from '../contexts/AppContext';
 
 const sessionSelector = ({ session }: ChatState) => ({ session });
+const failureSelector = ({ failure }: SessionState) => ({ failure });
 
 const Failure = ({ session }: { session: Session }) => {
   const { retry } = useAppContext();
-  const failure = useSyncExternalStore(
-    session.conversation.subscribe,
-    () => session.conversation.get().failure,
-  );
+  const { failure } = useStateStore(session.state, failureSelector);
   if (!failure) return null;
   return (
     <Pressable accessibilityRole='button' onPress={retry} style={styles.failure}>

@@ -156,8 +156,10 @@ function monotonic(): number {
  * if no `speaking` has come `SPEECH_GRACE_MS` after it was first known to be coming. Speech
  * for a turn let go of does not take it back: the page has shown the text in full by then.
  *
- * The agent leaving the call (`left`), the voice being stopped, or the session ending
- * forgets that it was on the call, so a reply in writing afterwards is not held.
+ * The voice being stopped, or the session ending, forgets that it was on the call, so a reply
+ * in writing afterwards is not held. An agent leaving the call (`left`) lets go of what waits
+ * for its voice; whether a later reply is held is the session's to say, which knows whether
+ * the agent is on the call.
  *
  * The session feeds it from the frames it reads, beside `events()` rather than through it,
  * so reading events is unaffected. Times are on the store's clock, `performance.now()`, and
@@ -287,11 +289,13 @@ export class Speech {
       case "interrupted":
         this.interrupted(frame);
         return;
-      case "joined":
-        this.voiceChanged(true);
-        return;
       case "left":
-        this.voiceChanged(false);
+        // An agent left the call: what waits for its voice is let go of. Whether the next reply
+        // is held is the session's to say (`voice`), not this frame's: switching to voice, the
+        // agent taking over joins before the one it took over from leaves, so `left` arrives
+        // with an agent on the call, and `joined` arrives for an agent in writing too.
+        this.heardAny = false;
+        this.release();
         return;
     }
   }

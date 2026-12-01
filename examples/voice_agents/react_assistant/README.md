@@ -6,9 +6,8 @@ Stream token are all swift_assistant's, as they are for the [Android app](../and
 Only the page is here.
 
 ```
-package.json     React and Vite over @stream-io/stream-agents (0.5.0 and up, for its
-                 AgentChat, with stream-chat 10) and stream-chat-react's AI components
-                 (15.0.1 and up)
+package.json     React and Vite over @stream-io/stream-agents (linked from sdks/js, with
+                 stream-chat 10) and stream-chat-react's AI components (15.0.1 and up)
 connected.html   where a connector's sign-in comes back to
 src/             the page
 tests/           its pure parts (captions, the glow's phases, photos, days) and the chat screen
@@ -42,6 +41,7 @@ it answers no browser of another origin. Tell the page the Stream key in `.env.l
 git ignores:
 
 ```bash
+npm run sdk   # builds the SDK in sdks/js, which this app links
 echo "VITE_STREAM_API_KEY=<the router's STREAM_API_KEY>" > .env.local
 npm install
 npm run dev
@@ -93,8 +93,7 @@ npm run build     # types, then the bundle
 - **Incognito chat** is the dashed bubble at the top right of a new chat. Its session is created
   with `incognito: true`, so it has no channel, isn't listed or put in the URL, and Juno learns
   nothing from it; `AgentChat` shows it from the session's socket, reasoning and tool calls
-  included. Leaving it, or picking another conversation, ends it for good. It needs
-  `@stream-io/stream-agents` 0.5.0 or later.
+  included. Leaving it, or picking another conversation, ends it for good.
 - **Interactive replies**: the gear in the top bar picks how Juno answers, as the iOS app's
   settings do: in text, or with interactive UI written in [A2UI](https://a2ui.org) or
   [OpenUI](https://openui.com). It is the

@@ -174,7 +174,7 @@ export class Client {
    * Held weakly, so a session nobody else holds, such as one never watched or closed, is not
    * kept alive by the client it was opened on.
    */
-  private readonly followers = new Set<WeakRef<UserFollower>>();
+  private readonly followers = new Set<{ deref(): UserFollower | undefined }>();
   /** How many followers there may be before the ones gone are swept out. */
   private sweepAt = 64;
 
@@ -287,7 +287,9 @@ export class Client {
       }
       this.sweepAt = Math.max(64, this.followers.size * 2);
     }
-    const held = new WeakRef(follower);
+    // Hermes, React Native's engine, has no WeakRef: there a follower is held until it lets go,
+    // which a session does when it ends.
+    const held = typeof WeakRef === "function" ? new WeakRef(follower) : { deref: () => follower };
     this.followers.add(held);
     return () => {
       this.followers.delete(held);

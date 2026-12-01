@@ -199,6 +199,26 @@ describe("session.state", () => {
     assert.deepEqual(left.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
   });
 
+  it("answers each request about the session with its own answer, not one that arrived late", async () => {
+    const [session] = await opened();
+    let releaseFirst = (): void => undefined;
+    const first = new Promise<void>((resolve) => (releaseFirst = resolve));
+    router.serve("PATCH", "/v1/agents/sessions/sess_1", async (request, calls) => {
+      const title = (request.body as { title: string }).title;
+      if (calls === 0) await first;
+      return { body: { ...WRITTEN, title } };
+    });
+
+    const older = session.update({ title: "first" });
+    await until(() => router.requestsTo("PATCH", "/v1/agents/sessions/sess_1").length === 1);
+    await session.update({ title: "second" });
+    releaseFirst();
+    await older;
+
+    assert.equal(session.state.getLatestValue().session.title, "second", "the newer request's answer stands");
+    await session.close();
+  });
+
   it("goes on reading the socket when a page's handler throws", async () => {
     const reported: unknown[] = [];
     const global = globalThis as { reportError?: ((error: unknown) => void) | undefined };
@@ -250,6 +270,22 @@ describe("session.state", () => {
     assert.deepEqual(waiting, [1, 0], "told of the call waiting, then of it answered, in that order");
     assert.deepEqual(session.state.getLatestValue().approvals, []);
     await session.close();
+  });
+
+  it("does not run a call the model took back that was only shown in the conversation", async () => {
+    const ran: string[] = [];
+    const [session, connection] = await opened({ tools: refunds(ran) });
+    // Never asked on this socket: shown from the channel, then taken back.
+    connection.send({ type: "tool_cancel", id: "call_9" });
+    connection.send({ type: "heard", text: "marker" });
+    await until(() => session.state.getLatestValue().turns.length === 1);
+
+    session.decide("call_9", { allowed: true, call: { name: "refund", arguments: "{}" } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.deepEqual(ran, []);
+    await session.close();
+    assert.deepEqual(await connection.next(), { type: "close" }, "nothing was sent for the call");
   });
 
   it("does not run a call the model took back, when the conversation still shows it waiting", async () => {
@@ -364,6 +400,33 @@ describe("session.state", () => {
       assert.deepEqual(unwatched.state.getLatestValue().connection, { kind: "disconnected", reason: "signed_out" });
     });
 
+    it("follows who is signed in where there is no WeakRef, as on Hermes", async () => {
+      const page = new Client({ url: router.url, customerId: "local" });
+      const global = globalThis as { WeakRef?: unknown };
+      const weakRef = global.WeakRef;
+      const told: string[] = [];
+      // Only the client is asked here: Node's own fetch needs WeakRef.
+      delete global.WeakRef;
+      try {
+        page.onUser({ followUser: (userId) => told.push(userId) });
+        await page.setUser({ id: "john" }, "token-for-john");
+        page.clearUser();
+      } finally {
+        global.WeakRef = weakRef;
+      }
+      assert.deepEqual(told, ["john", ""]);
+    });
+
+    it("hands out no channel or call of a session let go of before its person signed out", async () => {
+      const [page, session] = await openedAs("john");
+      await session.detach();
+
+      await page.setUser({ id: "jane" }, "token-for-jane");
+
+      await assert.rejects(session.chat(), /opened as john, who has since signed out/);
+      await assert.rejects(session.video(), /opened as john, who has since signed out/);
+    });
+
     it("keeps a session when the same person hands over a new token", async () => {
       const [page, session, connection] = await openedAs("john");
 
@@ -460,6 +523,51 @@ describe("session.state", () => {
 
       assert.equal(seen[0]?.turns[0]?.text, "Lunch ", "before it says it is away again");
       assert.equal(seen[0]?.connection.kind, "connected");
+      await session.close();
+    });
+
+    it("tells a reader reading along every event of a whole replay, rather than taking it to have fallen behind", async () => {
+      const session = await dropped();
+      const second = await router.socket();
+      await until(() => session.state.getLatestValue().connection.kind === "connected");
+      const kinds: string[] = [];
+      let failure: unknown;
+      const reading = (async () => {
+        try {
+          for await (const event of session.events()) {
+            kinds.push(event.kind);
+            if (event.kind === "heard" && event.frame["cursor"] === "e1.257") return;
+          }
+        } catch (cause) {
+          failure = cause;
+        }
+      })();
+
+      // The router replays as much as it keeps, 256 frames.
+      second.send({ type: "resumed", cursor: "e1.257", complete: true });
+      for (let seq = 2; seq <= 257; seq++) {
+        second.send({ type: "heard", text: `line ${seq}`, cursor: `e1.${seq}` });
+      }
+      await reading;
+
+      assert.equal(failure, undefined);
+      assert.equal(kinds.filter((kind) => kind === "heard").length, 256);
+      await session.close();
+    });
+
+    it("publishes what an incomplete resume still sent as one value", async () => {
+      const session = await dropped();
+      const second = await router.socket();
+      await until(() => session.state.getLatestValue().connection.kind === "connected");
+      const seen = values(session);
+
+      // The router kept only the last two of what was missed.
+      second.send({ type: "resumed", cursor: "e1.9", complete: false });
+      second.send({ type: "heard", text: "one", cursor: "e1.8" });
+      second.send({ type: "heard", text: "two", cursor: "e1.9" });
+      await until(() => session.state.getLatestValue().turns.filter((turn) => turn.speaker === "participant").length === 2);
+
+      assert.equal(seen.length, 1);
       await session.close();
     });
 
