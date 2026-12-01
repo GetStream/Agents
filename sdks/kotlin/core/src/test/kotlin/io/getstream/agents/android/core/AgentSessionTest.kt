@@ -25,6 +25,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -1907,6 +1908,46 @@ class AgentSessionTest {
         after.await()
         assertEquals(2, asked().size, "a question was asked again twice")
         chat.close()
+    }
+
+    @Test
+    fun `a session closed as the router says it stopped answering is not carried on by the question asked again`() = runBlocking {
+        val chat = agents.chat()
+        val asked = { router.requests.count { it.path == "/v1/agents/sessions/s1/responses" } }
+        chat.responses.create("What's on today?")
+        val first = router.requests.single { it.path.endsWith("/responses") }.body.let { Json.parseToJsonElement(it).jsonObject }["request_id"]!!.jsonPrimitive.content
+        router.script.send(Script.Close(1012, "the router is restarting"))
+        until { router.handshakes.size == 2 }
+
+        // Closing waits on a question being asked again: one stands in for it, so that the close
+        // below is held past its look at what is being asked while the `resumed` is still read.
+        val inFlight = Job()
+        AgentSession::class.java.getDeclaredField("askingAgain").apply { isAccessible = true }.set(chat, inFlight)
+        val isClosing = AgentSession::class.java.getDeclaredField("closing").apply { isAccessible = true }
+        val test = this
+        lateinit var closing: Job
+        // Unconfined, so the reading thread waits here, after the `resumed` is taken and before
+        // the question would be asked again, until the session is closing.
+        val reading = launch(Dispatchers.Unconfined) {
+            chat.events().first { it.kind == AgentEvent.Kind.Resumed }
+            closing = test.launch(Dispatchers.Default) { chat.close() }
+            val until = System.nanoTime() + 5_000_000_000
+            while (!(isClosing.get(chat) as Boolean) && System.nanoTime() < until) Thread.yield()
+        }
+        router.script.send(
+            Script.Send("""{"type":"resumed","cursor":"c5","complete":false,"command":{"request_id":"$first","state":"interrupted"}}"""),
+        )
+        try {
+            withTimeout(5.seconds) { reading.join() }
+            delay(500)
+        } finally {
+            inFlight.complete()
+        }
+        withTimeout(5.seconds) { closing.join() }
+        delay(200)
+
+        assertEquals(1, asked(), "the session the person closed was carried on")
+        assertEquals(Conversation.State.Ended, chat.conversation.value.state)
     }
 
     @Test

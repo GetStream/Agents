@@ -85,7 +85,8 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   `approvals` is emptied (a restarted router asks again about the calls it still waits on),
   `Conversation` finishes the reply in flight when the receipt is settled or absent, and one
   `interrupted` question is asked once more under a new request id (`Responses.ask`) if it was
-  asked within five minutes; `close()` waits for that request, and for the read loop, before it
+  asked within five minutes; it is launched holding `lifecycle`, and not at all once `close()`
+  has set `closing`, so `close()` waits for any that started, and for the read loop, before it
   stops the session. Missed turns are not read back into `conversation`.
 - **A silent socket is a dropped one.** OkHttp answers the router's pings but a connection that
   went away without a close reads as open until TCP gives up. `SessionSocket`'s read loop

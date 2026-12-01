@@ -146,7 +146,7 @@ public class AgentSession internal constructor(
 
     /**
      * The question being asked again, which closing waits for before it stops the session: the
-     * router carries an ended conversation on when it is asked something.
+     * router carries an ended conversation on when it is asked something. Set holding [lifecycle].
      */
     @Volatile private var askingAgain: Job? = null
 
@@ -868,16 +868,20 @@ public class AgentSession internal constructor(
         awaiting = Awaiting(request.requestId.orEmpty(), Clock.System.now(), again = null)
         // Asked on nobody's behalf, so nobody to throw to: if it fails, the reply stays as the
         // router left it, interrupted, which the transcript shows. Not cancellable, so that
-        // closing, which waits for it, stops the session only once the router has it.
-        val asking = scope.launch {
-            withContext(NonCancellable) {
-                try {
-                    responses.ask(request)
-                } catch (_: Exception) {
+        // closing, which waits for it, stops the session only once the router has it. Started
+        // holding [lifecycle], so a session closing is never asked again, and one closed after
+        // finds it to wait for.
+        val asking = synchronized(lifecycle) {
+            if (closing) return
+            scope.launch {
+                withContext(NonCancellable) {
+                    try {
+                        responses.ask(request)
+                    } catch (_: Exception) {
+                    }
                 }
-            }
+            }.also { askingAgain = it }
         }
-        askingAgain = asking
         asking.join()
         askingAgain = null
     }
