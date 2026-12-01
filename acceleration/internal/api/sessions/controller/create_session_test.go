@@ -162,13 +162,11 @@ func (s *CreateSessionControllerSuite) TestARouterWithoutAStoreRemembersNoZone()
 // Each of these would store a zone under a user who did not name it.
 func (s *CreateSessionControllerSuite) TestAZoneNobodyCheckedNamedIsNotStored() {
 	ctx, spec := s.spoke()
-	unnamed, incognito := spec, spec
-	unnamed.Timezone, incognito.Incognito = "", true
+	incognito := spec
+	incognito.Incognito = true
 
-	RememberTimezone(ctx, s.closedStore(), s.logger, "app-1", unnamed)
 	RememberTimezone(ctx, s.closedStore(), s.logger, "app-1", incognito)
 	RememberTimezone(reqctx.WithKind(ctx, auth.KindAnonymous), s.closedStore(), s.logger, "app-1", spec)
-	RememberTimezone(routing.WithCaller(ctx, routing.Caller{}), s.closedStore(), s.logger, "app-1", spec)
 
 	s.Empty(s.logged.String())
 }

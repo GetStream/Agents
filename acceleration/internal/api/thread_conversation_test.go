@@ -105,3 +105,12 @@ func (s *ThreadConversationSuite) TestAnIDNoThreadChannelHasIsLeftAsItIs() {
 	s.leftAsItIs(s.backend, s.customerID(), spec)
 	s.leftAsItIs(s.device, s.customerID(), spec)
 }
+
+// A thread id with no row reads back an empty customer. A call that names no app must not match it.
+func (s *ThreadConversationSuite) TestACallNamingNoAppDoesNotOwnAThreadWithNoRow() {
+	spec := s.asked()
+	spec.AgentID = conversation.ThreadChannelPrefix + s.utils.uuid()
+
+	s.leftAsItIs(s.device, "", spec)
+	s.leftAsItIs(s.backend, "", spec)
+}
