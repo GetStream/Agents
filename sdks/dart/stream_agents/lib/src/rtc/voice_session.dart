@@ -209,8 +209,15 @@ final class VoiceSession {
     } finally {
       // Joined but not published, because it threw, failed or lost to a leave: left again
       // rather than kept open with its microphone on and nobody to hang it up.
+      // Before the phase lets a join be tried again, so a retry is not dialled while this
+      // call is still being left. One whose leave threw is reported, unless the join already
+      // failed for a reason of its own.
       if (dialed != null && !identical(dialed, published)) {
-        await dialed.leave();
+        try {
+          await dialed.leave();
+        } on Exception catch (exception) {
+          error ??= exception;
+        }
       }
       // A join a leave overtook reports nothing: leaving is what was asked for.
       if (_phase.failed(generation) case final idle?) {
