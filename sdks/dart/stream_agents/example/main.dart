@@ -81,6 +81,7 @@ class _ExampleState extends State<Example> {
         }
       }),
     );
+    await voice.join();
   });
 
   Future<void> _once(Future<void> Function() action) async {
@@ -132,7 +133,29 @@ class _ExampleState extends State<Example> {
                       ),
                     ),
             ),
-            if (voice != null) VoiceCallView(voice: voice),
+            if (voice != null)
+              StreamBuilder<VoiceState>(
+                stream: voice.state.stream,
+                initialData: voice.state.value,
+                builder: (context, snapshot) {
+                  final state = snapshot.requireData;
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (state.failure case final failure?) Text('$failure'),
+                      OverflowBar(
+                        children: [
+                          TextButton(
+                            onPressed: state.isJoined ? () => voice.setMuted(!state.isMuted) : null,
+                            child: Text(state.isMuted ? 'Unmute' : 'Mute'),
+                          ),
+                          TextButton(onPressed: voice.end, child: const Text('Hang up')),
+                        ],
+                      ),
+                    ],
+                  );
+                },
+              ),
             OverflowBar(
               children: [
                 TextButton(onPressed: _busy ? null : _ask, child: const Text('Ask')),

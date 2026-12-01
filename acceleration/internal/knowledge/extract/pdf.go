@@ -404,7 +404,7 @@ func (e *Extractor) readPDF(ctx context.Context, data []byte) (Document, error) 
 		return Document{}, fail(Corrupt, PDF, fmt.Errorf("the pages cannot be counted: %w", err))
 	}
 	if count.PageCount > e.options.MaxPages {
-		return Document{}, fail(TooLarge, PDF, fmt.Errorf("the PDF has %d pages, more than the %d allowed", count.PageCount, e.options.MaxPages))
+		return Document{}, fail(TooLarge, PDF, PageLimit{fmt.Errorf("the PDF has %d pages, more than the %d allowed", count.PageCount, e.options.MaxPages)})
 	}
 
 	pages := make([]pdfPage, 0, count.PageCount)

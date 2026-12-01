@@ -267,7 +267,7 @@ func (s *FloorControlSuite) TestASessionChoosesItsFloorControlServerSide() {
 	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
 		status, failure := device.failure(http.MethodPost, "/v1/agents/sessions", request)
 		s.Equal(http.StatusForbidden, status, "%s", device.kind)
-		s.Equal(errDeviceFloorControl.Message, failure, "%s", device.kind)
+		s.Equal(deviceRefusal("floor_control").Message, failure, "%s", device.kind)
 	}
 	for _, refused := range []any{
 		CreateSessionRequest{ConfigId: &agent.ID, FloorControl: chorusASRFloor(100)},

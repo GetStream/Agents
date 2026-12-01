@@ -1,9 +1,10 @@
 import type { Turn } from "./conversation.js";
-import { RouterError } from "./errors.js";
+import { ConversationClosedError, RouterError, ToolCallNotShownError, reportListenerError } from "./errors/index.js";
 import { LiveUI } from "./live-ui.js";
 import { LiveReasoning } from "./reasoning.js";
 import type { CreateResponseOptions, ImageSource, UIAction } from "./responses.js";
 import { messageField } from "./message-field.js";
+import type { ConnectionState } from "./reconnect.js";
 import type { Session, ToolDecision } from "./session.js";
 import { TurnMessages } from "./turn-messages.js";
 
@@ -15,6 +16,9 @@ export const AGENT_CHAT_PAGE_SIZE = 30;
  * components' `useStateStore(store, selector)` reads. Its own here, since this package has no
  * runtime dependencies: `subscribe` calls the handler at once, and `subscribeWithSelector` calls
  * it again only when one of the values the selector picks changed.
+ *
+ * `getLatestValue` and `subscribe` are bound, so a page can hand them to `useSyncExternalStore`
+ * as they are.
  */
 export class AgentChatStore<T extends Readonly<Record<string, unknown>>> {
   private value: T;
@@ -24,10 +28,14 @@ export class AgentChatStore<T extends Readonly<Record<string, unknown>>> {
     this.value = value;
   }
 
-  getLatestValue(): T {
-    return this.value;
-  }
+  readonly getLatestValue = (): T => this.value;
 
+  /**
+   * Tells each handler of `value`. A handler that throws is reported rather than thrown again,
+   * so the handlers after it still hear and the code that set the value, such as stream-chat's
+   * event dispatch, carries on. A handler that sets another value tells every handler of that
+   * one itself, so the handlers left are not then handed this older one after it.
+   */
   next(value: T): void {
     if (Object.is(value, this.value)) {
       return;
@@ -35,19 +43,26 @@ export class AgentChatStore<T extends Readonly<Record<string, unknown>>> {
     const previous = this.value;
     this.value = value;
     for (const handler of [...this.handlers]) {
-      handler(value, previous);
+      try {
+        handler(value, previous);
+      } catch (cause) {
+        reportListenerError(cause);
+      }
+      if (this.value !== value) {
+        return;
+      }
     }
   }
 
   readonly partialNext = (partial: Partial<T>): void => this.next({ ...this.value, ...partial });
 
-  subscribe(handler: (value: T, previous: T | undefined) => void): () => void {
+  readonly subscribe = (handler: (value: T, previous: T | undefined) => void): (() => void) => {
     handler(this.value, undefined);
     this.handlers.add(handler);
     return () => {
       this.handlers.delete(handler);
     };
-  }
+  };
 
   readonly subscribeWithSelector = <O extends Readonly<Record<string, unknown>> | readonly unknown[]>(
     selector: (value: T) => O,
@@ -66,10 +81,12 @@ export class AgentChatStore<T extends Readonly<Record<string, unknown>>> {
   };
 }
 
+/** Whether two selections hold the same values, counting keys too: one that shrank changed. */
 function sameSelection(a: object, b: object): boolean {
   const before = a as Record<string, unknown>;
   const after = b as Record<string, unknown>;
-  return Object.keys(after).every((key) => Object.is(before[key], after[key]));
+  const keys = Object.keys(after);
+  return keys.length === Object.keys(before).length && keys.every((key) => Object.is(before[key], after[key]));
 }
 
 /**
@@ -102,21 +119,32 @@ export interface AgentChatState<M extends AgentChatMessage = AgentChatMessage> e
   readonly messages: readonly M[];
   /** Whether the channel holds messages older than those loaded. */
   readonly hasOlderMessages: boolean;
-  /** Whether the first page of messages is in. A new conversation has none to wait for. */
+  /**
+   * Whether the first page of messages is in, or there is none to wait for: a new conversation,
+   * an incognito one once its session opens, and one whose session couldn't open, which `failure`
+   * then says why of.
+   */
   readonly isLoaded: boolean;
   /** Bumped each time more of a reply's live thinking arrives, which `reasoning` holds. */
   readonly reasoningVersion: number;
   /** The message whose live thinking arrived last, which is the one to show afresh. */
   readonly reasoningMessageId: string | undefined;
   /**
-   * Why the channel couldn't be read again after the connection came back, or undefined. The
-   * messages are as they were until it reads again.
+   * Why the conversation couldn't be read, or undefined: its session couldn't open before its first
+   * page was in, or the channel couldn't be read again after the connection came back. The
+   * messages are as they were until it reads again, which asking for the session again tries.
    */
   readonly failure: Error | undefined;
   /** The session the conversation is held in, once something needed it. */
   readonly session: Session | undefined;
   /** What the agent is doing, or undefined. */
   readonly activity: AgentActivity | undefined;
+  /**
+   * Where the session's socket is, for a banner: `reconnecting` or `offline` while it comes back
+   * after a drop, `disconnected` once it could not, after which the next question carries the
+   * conversation on in a new session. Undefined until a session opens.
+   */
+  readonly connection: ConnectionState | undefined;
   /**
    * The conversation's session id once something was asked in it. A new conversation joins a
    * list of conversations then, and not before.
@@ -186,7 +214,16 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
   private readonly stops: (() => void)[] = [];
   private stopFollowingSession: (() => void) | undefined;
   private opening: Promise<Session> | undefined;
+  /** The session `opening` resolved to, once it has: the one a reopen replaces when it drops. */
+  private opened: Session | undefined;
   private asked = false;
+  /**
+   * Whether the router took a question in this conversation, or may have: one that timed out or
+   * met a router failure may still be answered. The conversation then isn't empty.
+   */
+  private accepted = false;
+  /** Questions on their way to the router, any of which it may yet take. */
+  private sending = 0;
   private closed = false;
 
   constructor({ sessionId, open, pageSize = AGENT_CHAT_PAGE_SIZE }: AgentChatOptions) {
@@ -202,6 +239,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       failure: undefined,
       session: undefined,
       activity: undefined,
+      connection: undefined,
       usedSessionId: undefined,
     });
   }
@@ -232,17 +270,38 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
    */
   session(): Promise<Session> {
     if (this.closed) {
-      return Promise.reject(new Error("The conversation was closed"));
+      return Promise.reject(new ConversationClosedError());
     }
-    if (this.dropped()) {
+    // Only the session the last opening gave counts as dropped: the state still holds it while
+    // its replacement opens, and everybody asking meanwhile waits on that one rather than each
+    // opening another, whose socket nobody would follow or close.
+    if (this.opened && !this.opened.live) {
+      this.opened = undefined;
       this.opening = undefined;
     }
-    this.opening ??= this.open().catch((error: unknown) => {
-      this.opening = undefined;
-      throw error;
-    });
+    if (!this.opening) {
+      const opening: Promise<Session> = this.open().then(
+        (session) => {
+          if (this.opening === opening) {
+            this.opened = session;
+          }
+          return session;
+        },
+        (error: unknown) => {
+          if (this.opening === opening) {
+            this.opening = undefined;
+            this.failedToOpen(error);
+          }
+          throw error;
+        },
+      );
+      this.opening = opening;
+    }
     return this.opening;
   }
+
+  /** Whether this chat opened its channel itself, through `session.chat()`, rather than being handed it. */
+  private chatOpened = false;
 
   /**
    * Follows a channel the conversation is kept in before its session opens, such as one from a
@@ -294,16 +353,23 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
   async send(text: string, options: AgentChatSendOptions = {}): Promise<void> {
     // A session that can't open was never asked anything, and stays unasked.
     const session = await this.use();
+    this.sending += 1;
     try {
       await session.responses.create(text, responseOptions(options));
+      this.accepted = true;
     } catch (error) {
-      // A question that may have reached the router keeps its session: the router may be
-      // answering it, and asking again under the same request id is answered once, there.
-      if (!mayHaveReachedRouter(error)) {
+      this.sending -= 1;
+      // A question that may have reached the router keeps its session, now and after a later
+      // question is refused: the router may be answering it, and asking again under the same
+      // request id is answered once, there.
+      if (mayHaveReachedRouter(error)) {
+        this.accepted = true;
+      } else {
         await this.discardUnusedSession();
       }
       throw error;
     }
+    this.sending -= 1;
   }
 
   /**
@@ -327,20 +393,23 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       return;
     }
     const session = await this.session();
-    session.interrupt();
+    await session.interrupt();
   }
 
   /**
    * Answers a tool call the conversation shows waiting for the person, such as an approval card's
    * Allow or Not now. The call is read from the loaded messages, so one asked before the session
-   * was opened here, after a restart or on another device, is answered too. Rejects when neither
-   * the session nor a loaded message has the call waiting, so the card can offer to try again.
+   * was opened here, after a restart or on another device, is answered too. Only a reply the
+   * agent wrote counts: anybody else in the channel can post a message carrying a step, and its
+   * arguments would otherwise reach a tool here. Rejects when neither the session nor a loaded
+   * message has the call waiting, so the card can offer to try again, and with
+   * `ToolCallNotYoursError` when the call waits for somebody else, whose it is to answer.
    */
   async decide(toolCallId: string, answer: { allowed: boolean; summary?: string }): Promise<void> {
     const session = await this.session();
-    const shown = callShown(this.state.getLatestValue().messages, toolCallId);
+    const shown = callShown(this.state.getLatestValue().messages, toolCallId, session.created.agent_id);
     if (!shown.call && !session.approvals.some((request) => request.id === toolCallId)) {
-      throw new Error(`No loaded message shows the tool call ${toolCallId} waiting for an answer`);
+      throw new ToolCallNotShownError(toolCallId);
     }
     session.decide(toolCallId, { ...answer, ...shown });
   }
@@ -362,8 +431,12 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
   }
 
   /**
-   * Stops following the channel and lets the session go: deleted when it was a new conversation's
-   * that nothing was asked in, closed otherwise. Safe to call twice.
+   * Stops following the channel and lets the session go, which is what a chat screen unmounting
+   * does: a new conversation's that nothing was asked in is deleted, so it isn't listed; one kept
+   * in Stream Chat is let go of (`Session.detach`), so it goes on for the person's other pages
+   * and devices, and the router ends it once nobody watches; an incognito one, which nothing
+   * can come back to, and one on a call, which the router keeps going while voice is on, are
+   * ended. Safe to call twice.
    */
   async close(): Promise<void> {
     if (this.closed) {
@@ -380,21 +453,26 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       return;
     }
     const unused = this.sessionId === undefined && !this.asked;
-    await (unused ? opened.delete() : opened.close()).catch(() => undefined);
+    // One on a call is ended too: the router keeps a call going for as long as it is on, watched
+    // or not, so letting go of it would leave the agent on the line.
+    const letGo = opened.conversationId && !opened.voice.started;
+    await (unused ? opened.delete() : letGo ? opened.detach() : opened.close()).catch(() => undefined);
   }
 
   /**
    * Deletes the session a new conversation was given when the question that created it failed
    * before anything was written, so the router doesn't list an empty conversation. The next
-   * question creates another.
+   * question creates another. Not while the router took another question, or may yet: its
+   * channel can lag behind, so an empty one does not say the conversation is.
    */
   private async discardUnusedSession(): Promise<void> {
     const { messages, session } = this.state.getLatestValue();
-    if (this.sessionId !== undefined || !session || messages.length > 0) {
+    if (this.sessionId !== undefined || !session || messages.length > 0 || this.accepted || this.sending > 0) {
       return;
     }
     this.asked = false;
     this.opening = undefined;
+    this.opened = undefined;
     this.stopFollowingSession?.();
     this.stopFollowingSession = undefined;
     // The next question creates another conversation, in a channel of its own.
@@ -405,44 +483,61 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       session: undefined,
       usedSessionId: undefined,
       activity: undefined,
+      connection: undefined,
       messages: [],
       hasOlderMessages: false,
     });
     await session.delete().catch(() => undefined);
   }
 
-  /** Whether the open session's socket has stopped carrying the conversation. */
-  private dropped(): boolean {
-    const { session } = this.state.getLatestValue();
-    return session !== undefined && !session.live;
+  /**
+   * Says why a conversation still waiting for its first page has none coming, so a page stops
+   * showing it loading. A new conversation, or one already shown, has nothing to wait for: the
+   * question that needed the session rejects with why instead.
+   */
+  private failedToOpen(error: unknown): void {
+    if (this.closed || this.state.getLatestValue().isLoaded) {
+      return;
+    }
+    this.state.partialNext({ isLoaded: true, failure: error instanceof Error ? error : new Error(String(error)) });
   }
 
   private async open(): Promise<Session> {
     const opened = this.id;
     const session = await this.openSession(opened);
     if (this.closed) {
-      // The person moved on while it opened. A conversation created for them was never used.
-      await (opened === undefined ? session.delete() : session.close()).catch(() => undefined);
-      throw new Error("The conversation was closed");
+      // The person moved on while it opened. A conversation created for them was never used,
+      // and one carried on goes on for whoever else is in it.
+      await (opened === undefined ? session.delete() : session.detach()).catch(() => undefined);
+      throw new ConversationClosedError();
     }
     // An incognito session keeps no channel: its messages are made from its socket instead.
     if (!this.reader && session.conversationId) {
       try {
         const { channel } = await session.chat();
         await this.follow(channel);
+        this.chatOpened = true;
       } catch (error) {
-        // A session whose conversation can't be read is no use; let it go, to open again.
-        await (opened === undefined ? session.delete() : session.close()).catch(() => undefined);
+        // A session whose conversation can't be read is no use here; let go of it, to open again.
+        await (opened === undefined ? session.delete() : session.detach()).catch(() => undefined);
         throw error;
       }
+    } else if (session.conversationId && this.chatOpened) {
+      // The channel is followed already, opened on a session before this one. Opening it on this
+      // session too is what has the channel's stop button stop this one's reply rather than the
+      // dropped one's; it is the same channel, on the client's one Stream Chat. One the app
+      // handed to `follow` may be on a Stream Chat of its own, which this would not reach, so it
+      // is left alone. The conversation reads without it, so it opens without it too.
+      await session.chat().catch(() => undefined);
     }
     if (this.closed) {
-      // Closed while its channel opened: nothing more is asked of it.
-      await (opened === undefined ? session.delete() : session.close()).catch(() => undefined);
-      throw new Error("The conversation was closed");
+      // Closed while its channel opened: nothing more is asked of it here.
+      await (opened === undefined ? session.delete() : session.detach()).catch(() => undefined);
+      throw new ConversationClosedError();
     }
     this.followSession(session);
-    this.state.partialNext({ session });
+    // An incognito conversation's messages are its session's, so they are in once it opens.
+    this.state.partialNext(session.conversationId ? { session } : { session, isLoaded: true, failure: undefined });
     return session;
   }
 
@@ -471,13 +566,31 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
         });
       }
     };
+    const connected = () => {
+      const connection = session.connection.get();
+      if (connection === this.state.getLatestValue().connection) {
+        return;
+      }
+      this.state.partialNext({ connection });
+      // Back without all it missed: what the channel's own socket did not bring is read again.
+      if (connection.kind === "connected" && connection.resumed?.complete === false) {
+        this.reader?.readLatest().catch((error: unknown) => {
+          if (!this.closed) {
+            this.state.partialNext({ failure: error instanceof Error ? error : new Error(String(error)) });
+          }
+        });
+      }
+    };
     const stopState = session.state.subscribe(update);
     const stopConversation = session.conversation.subscribe(update);
+    const stopConnection = session.connection.subscribe(connected);
     this.stopFollowingSession = () => {
       stopState();
       stopConversation();
+      stopConnection();
     };
     update();
+    connected();
   }
 }
 
@@ -521,9 +634,24 @@ function sameActivity(a: AgentActivity | undefined, b: AgentActivity | undefined
  * A tool call as a reply shows it waiting for the person: its `ai_tool_call` step, and the
  * request and turn the router wrote the reply for (`support_runtime`). Nothing when no loaded
  * message shows the call waiting, such as once it was answered.
+ *
+ * Only a message the agent wrote, `agentId`, is read, as the router reads a turn of the agent's
+ * (`readsAsWritten`): a channel can hold other people, and a step one of them posted would run a
+ * tool here with arguments they chose.
  */
-function callShown(messages: readonly AgentChatMessage[], id: string): Pick<ToolDecision, "call"> {
+function callShown(
+  messages: readonly AgentChatMessage[],
+  id: string,
+  agentId: string | undefined,
+): Pick<ToolDecision, "call"> {
+  if (!agentId) {
+    return {};
+  }
   for (const message of messages) {
+    const author = messageField(message, "user") as { id?: unknown } | undefined;
+    if (author?.id !== agentId) {
+      continue;
+    }
     const attachments = messageField(message, "attachments");
     // An attachment's own fields are under its `custom` in stream-chat 10, as a message's are.
     const step = (Array.isArray(attachments) ? (attachments as unknown[]) : []).find(
@@ -542,10 +670,12 @@ function callShown(messages: readonly AgentChatMessage[], id: string): Pick<Tool
     const turnId = runtime?.["turn_id"];
     // Kept as JSON on the step, and left off one too long to show.
     const args = messageField(step, "arguments");
+    const target = messageField(step, "target_user_id");
     return {
       call: {
         name,
         ...(args === undefined ? {} : { arguments: typeof args === "string" ? args : JSON.stringify(args) }),
+        ...(typeof target === "string" && target ? { targetUserId: target } : {}),
         ...(typeof requestId === "string" && requestId ? { requestId } : {}),
         ...(typeof turnId === "string" && turnId ? { turnId } : {}),
       },
@@ -755,3 +885,4 @@ function readerV9(channel: ChannelV9, pageSize: number, events: ReaderEvents): C
 function mayHaveReachedRouter(error: unknown): boolean {
   return error instanceof RouterError && (error.status === 0 || error.status >= 500);
 }
+

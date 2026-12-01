@@ -111,6 +111,33 @@ func (DispatchSetting) Schema(registry huma.Registry) *huma.Schema {
 		"customer's own dispatch worker.", string(Enabled), string(Disabled))
 }
 
+// Resolve refuses retired fields and any patched field that breaks a rule no tag can say.
+func (p *AgentConfigPatch) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
+	found := problems(retiredProblems(prefix, p.Plugins, p.PluginEvents, p.McpServers)...)
+	name := "kept"
+	if p.Name != nil {
+		name = *p.Name
+	}
+	if message, ok := configComplaint(ctx.Context(), AgentConfigRequest{
+		Name:           name,
+		Mode:           p.Mode,
+		Region:         p.Region,
+		Keyterms:       p.Keyterms,
+		Sandbox:        p.Sandbox,
+		SandboxOptions: p.SandboxOptions,
+		Harness:        p.Harness,
+		Guardrail:      p.Guardrail,
+		VisibleTools:   p.VisibleTools,
+		Connectors:     p.Connectors,
+		Dispatch:       p.Dispatch,
+		ChatChannels:   p.ChatChannels,
+		Identity:       p.Identity,
+	}); !ok {
+		found = append(found, invalid(prefix, "", message, nil))
+	}
+	return found
+}
+
 type patchAgentConfigRequest struct {
 	ID   string `path:"id" doc:"The config, as returned when it was created."`
 	Body AgentConfigPatch
@@ -121,7 +148,7 @@ type agentConfigResponse struct {
 }
 
 func (s *Server) registerConfigPatch(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "patchAgentConfig",
 		Method:      http.MethodPatch,
 		Path:        "/v1/agents/configs/{id}",
@@ -152,9 +179,6 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 		return nil, errNoConfigs
 	}
 	patch := request.Body
-	if err := retiredComplaint(patch.Plugins, patch.PluginEvents, patch.McpServers); err != nil {
-		return nil, err
-	}
 	config, err := s.store.AgentConfigs.Get(ctx, customerID, request.ID)
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
@@ -164,23 +188,6 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 	heard := config.Models.STT
 	was := sandboxOfConfig(config)
 
-	if message, ok := configComplaint(ctx, AgentConfigRequest{
-		Name:           override(config.Name, patch.Name),
-		Mode:           patch.Mode,
-		Region:         patch.Region,
-		Keyterms:       patch.Keyterms,
-		Sandbox:        patch.Sandbox,
-		SandboxOptions: patch.SandboxOptions,
-		Harness:        patch.Harness,
-		Guardrail:      patch.Guardrail,
-		VisibleTools:   patch.VisibleTools,
-		Connectors:     patch.Connectors,
-		Dispatch:       patch.Dispatch,
-		ChatChannels:   patch.ChatChannels,
-		Identity:       patch.Identity,
-	}); !ok {
-		return nil, invalidRequest(message)
-	}
 	if message, ok := s.residencyComplaint(patch.RoutingPolicy); !ok {
 		return nil, invalidRequest(message)
 	}

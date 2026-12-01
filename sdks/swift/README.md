@@ -29,8 +29,16 @@ is new after that. The examples reach the package by path, so they build against
 ## Using them
 
 ```swift
+import StreamAgents
+import StreamChat   // for Token
+
 let agents = StreamAgents(apiKey: "your_api_key")
-agents.setUser(User(id: "jlahey")) { try await yourBackend.agentToken() }
+agents.setUser(User(id: "jlahey")) { completion in
+    Task {
+        do { completion(.success(try Token(rawValue: try await yourBackend.agentToken()))) }
+        catch { completion(.failure(error)) }
+    }
+}
 
 // In writing. No call is joined, nothing is transcribed or spoken. It opens watched: the
 // socket is open when this returns, so session.turns grows as the reply streams in, the
@@ -58,7 +66,8 @@ let channel = try await session.chat()
 `StreamAgents(apiKey:)` reaches Stream's hosted router in the nearest healthy region; pass `url:` for another router. To pin one
 region, pass `url: try Backend.regionURL("europe-west4")`. The token
 comes from a closure because your backend mints it and it expires: it is asked for once, then
-again after a 401. The key goes in the query string and the token in the `Authorization`
+again after a 401. The closure is Stream Chat's `TokenProvider`, so the one you hand
+`ChatClient.connectUser` works here as it is; naming its `Token` needs `import StreamChat`. The key goes in the query string and the token in the `Authorization`
 header, never in a URL. A router running locally with nothing in front of it is reached by
 customer id instead: `StreamAgents(url: URL(string: "http://localhost:8080")!, customerID: "acme")`.
 
@@ -109,8 +118,20 @@ reply and its id: every reply numbers its steps from `r1`. The same events contr
 
 Ask with `session.responses.create`, from `AIComposerView`'s send; its stop button is
 `session.interrupt()`. A session from `sessions.create` is watched already, so its socket runs
-this phone's tools. `agents.chat(...)` and `agents.voice(...)` open one too, without its
-socket: call `start()` on it once you are reading its `events()`.
+this phone's tools. `agents.chat(...)` opens one the same way, held in writing, and
+`agents.voice(...)` opens a `VoiceSession`, as `VoiceSession.start` does; both take the same
+`SessionOptions`.
+
+A session's socket that drops is opened again by itself and carries on after the last event
+it read, a call's too: `isConnected` is false meanwhile, and `events()` reads on. That covers the router
+restarting, a connection that went quiet (the router's healthchecks stopped coming), and the network
+going, where it waits for the network to come back. In the background the socket is kept for as
+long as iOS gives the app to finish what it was doing, then let go, and opened again when the app
+comes back; a session on a call keeps it. A question the router stopped
+answering on its way down is asked once more, which a conversation kept in Stream Chat shows as
+the person's message a second time. It stops when the session ends, or for good when the router
+refuses it back, which `failure` says. A call's socket also stops when the router goes down,
+which takes the call with it, or once the call ended while the socket was away.
 
 An incognito session has no channel, so `chat()` throws. Show it from its socket instead:
 `session.turnMessages` is the conversation in the same shape, one reply per question with its
@@ -228,12 +249,12 @@ let next = try await sessions.query(
 let found = try await sessions.search("pricing", filter: .projectID("a"))
 
 try await session.update(title: "Pricing questions")      // nil leaves a field as it is
-_ = try await sessions.update(page.items[0].id, title: "Old pricing")
+try await sessions.update(page.items[0].id, title: "Old pricing")
 
 try await session.pin()                                     // session.session.pinnedAt says when
 try await sessions.unpin(page.items[0].id)                  // by id, for one read back from a query
 
-try await agents.close(sessionID: page.items[0].id)         // stops it, keeps the transcript
+try await sessions.close(page.items[0].id)                  // stops it, keeps the transcript
 try await sessions.delete(page.items[0].id)                 // and this deletes it
 ```
 
@@ -266,12 +287,12 @@ let found = try await router.search("perioperative antibiotic guidance")
 the `id` of a `Response`, not the `turnID` a socket event carries:
 
 ```swift
-let turns = try await agents.responses(sessionID: session.id).items
-try await agents.rewind(sessionID: session.id, to: turns[0].id)
+let turns = try await agents.sessions.responses(session.id).list().items
+try await agents.sessions.responses(session.id).rewind(to: turns[0].id)
 let branch = try await session.fork(ForkOptions(responseID: turns[0].id))
 ```
 
-Follow the fork with `attach(sessionID:)`. It keeps the parent's overwrites, or runs on the
+Follow the fork with `sessions.attach(_:)`. It keeps the parent's overwrites, or runs on the
 config it names: models are the backend's to choose, and the router refuses a device that names them.
 
 A session, typed or spoken, is kept in Stream Chat unless it is `incognito`, and a conversation
@@ -287,8 +308,8 @@ is told when it comes due, is the backend's:
 
 ```swift
 let page = try await agents.scheduledTasks.list()
-_ = try await agents.scheduledTasks.update(page.items[0].id, next: .in("PT15M"))   // snooze
-_ = try await agents.scheduledTasks.pause(page.items[0].id)
+try await agents.scheduledTasks.update(page.items[0].id, next: .in("PT15M"))   // snooze
+try await agents.scheduledTasks.pause(page.items[0].id)
 ```
 
 A task runs on the user's clock. A session is opened in the device's zone, `TimeZone.current`,
@@ -309,7 +330,8 @@ agents.setUser(guest)
 
 A remembered guest whose token has expired comes back as the same guest with the refresh secret
 the store keeps beside it. It works once, so the store keeps what each answer hands back; one
-lost or already spent gets a new guest.
+lost or already spent gets a new guest. A guest passed to `setUser` is renewed the same way once
+the router refuses their token, so an app left running past the day a token lasts carries on.
 `GuestOptions(fresh: true)` is a "not me" button, and `forgetGuest(store:)` is signing out.
 With no user set the guest is asked for anonymously; a router that admits no anonymous callers,
 Stream's hosted one for now, throws `.configuration`, and your backend mints the guest instead.
@@ -339,7 +361,7 @@ caller a device. It is sent even against a local router with no proxy in front, 
 router would otherwise assume a caller is a backend.
 
 **Somebody else's conversation.** A session belongs to whoever opened it, so `sessions.query()`
-only ever lists this caller's own and `attach(sessionID:)` does not find one opened elsewhere. On a
+only ever lists this caller's own and `sessions.attach(_:)` does not find one opened elsewhere. On a
 deployment verifying tokens, that boundary is the `user_id` the token names; a caller with no
 token is anonymous, and an anonymous claim to a signed-in user's name reaches nothing.
 

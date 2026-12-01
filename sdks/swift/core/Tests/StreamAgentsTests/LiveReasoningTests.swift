@@ -1,3 +1,4 @@
+import StreamCore
 import Testing
 
 @testable import StreamAgents
@@ -64,5 +65,29 @@ import Testing
         #expect(reasoning[message: "first", step: "r1"] == "Looking up the order history and the return policy.")
         #expect(reasoning[message: "second", step: "r1"] == "Refund it.")
         #expect(reasoning[message: "third", step: "r1"] == "Checking which of the two orders arrived damaged, then the refund window.")
+    }
+
+    @Test func aWindowInAMessagesExtraDataIsRead() {
+        var reasoning = LiveReasoning()
+
+        reasoning.read(Self.window(at: 0, "The order was "), of: "reply")
+        reasoning.read(Self.window(at: 14, "delivered unopened."), of: "reply")
+
+        #expect(reasoning[message: "reply", step: "r1"] == "The order was delivered unopened.")
+    }
+
+    /// Any member of a channel can put a window on their own message, so an offset no thinking
+    /// reaches is ignored rather than converted, which trapped on one past what an Int holds.
+    @Test(arguments: [1e300, -1e300, Double(Int32.max) + 1, -14, 2.5])
+    func aWindowWhoseOffsetNoThinkingReachesIsIgnored(offset: Double) {
+        var reasoning = LiveReasoning()
+
+        reasoning.read(Self.window(at: offset, "forged"), of: "reply")
+
+        #expect(reasoning[message: "reply", step: "r1"] == nil)
+    }
+
+    private static func window(at offset: Double, _ text: String) -> [String: RawJSON] {
+        ["reasoning": .dictionary(["id": .string("r1"), "offset": .number(offset), "text": .string(text)])]
     }
 }

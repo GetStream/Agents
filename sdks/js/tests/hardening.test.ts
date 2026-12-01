@@ -18,9 +18,10 @@ import {
   type GuestStore,
   type Schemas,
 } from "../src/index.js";
-import { loadFolder, parseDeclaration, parseSkill } from "../src/node.js";
+import { loadFolder } from "../src/node.js";
 import * as stream from "../src/stream.js";
 import { TestRouter } from "./router.js";
+import { parseDeclaration, parseSkill } from "../src/folder.js";
 
 const row: Schemas["Session"] = {
   id: "session-1",
@@ -65,7 +66,7 @@ describe("production hardening", () => {
   });
 
   it("stops a remote conversation even after its watcher was lost", async () => {
-    const session = await Session.open(api, {});
+    const session = await Session.open(api, {}, { reconnect: false });
     const connection = await router.socket();
     connection.socket.close(1011, "router restarting");
     await session.wait();

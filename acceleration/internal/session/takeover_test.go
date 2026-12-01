@@ -40,18 +40,21 @@ func (s *SessionSuite) sharedConversation() (*chattest.Server, Spec) {
 // Only a signed-in member ends the session another member stopped watching: a member is known
 // by user id, and a user id is the member's own only for a signed-in caller.
 func (s *SessionSuite) TestOnlyASignedInMemberTakesOverASharedConversation() {
+	// A guest is read as a member by id, and a channel with no owner kind recorded reads the
+	// guest holding the owner's id as the owner, so those two are told it is open.
 	for _, opener := range []struct {
-		name  string
-		user  string
-		kind  auth.Kind
-		takes bool
+		name    string
+		user    string
+		kind    auth.Kind
+		takes   bool
+		refused error
 	}{
-		{"a signed-in member", "bob", auth.KindAuthenticated, true},
-		{"a signed-in user who is no member", "carol", auth.KindAuthenticated, false},
-		{"an anonymous caller with a member's id", "bob", auth.KindAnonymous, false},
-		{"a guest with a member's id", "bob", auth.KindGuest, false},
-		{"a guest with the owner's id", "alice", auth.KindGuest, false},
-		{"a caller of no kind with a member's id", "bob", "", false},
+		{"a signed-in member", "bob", auth.KindAuthenticated, true, nil},
+		{"a signed-in user who is no member", "carol", auth.KindAuthenticated, false, persistent.ErrNotYours},
+		{"an anonymous caller with a member's id", "bob", auth.KindAnonymous, false, persistent.ErrNotYours},
+		{"a guest with a member's id", "bob", auth.KindGuest, false, persistent.ErrAlreadyOpen},
+		{"a guest with the owner's id", "alice", auth.KindGuest, false, persistent.ErrAlreadyOpen},
+		{"a caller of no kind with a member's id", "bob", "", false, persistent.ErrNotYours},
 	} {
 		s.Run(opener.name, func() {
 			_, spec := s.sharedConversation()
@@ -66,7 +69,7 @@ func (s *SessionSuite) TestOnlyASignedInMemberTakesOverASharedConversation() {
 				s.Equal(Ended, alice.State())
 				return
 			}
-			s.Require().ErrorIs(err, persistent.ErrAlreadyOpen)
+			s.Require().ErrorIs(err, opener.refused)
 			s.NotEqual(Ended, alice.State())
 		})
 	}
@@ -99,7 +102,7 @@ func (s *SessionSuite) TestAnUnverifiedCallerLeavesTheSessionABackendOpenedForTh
 
 	_, err = s.manager.Create(s.ctx, spec)
 
-	s.Require().ErrorIs(err, persistent.ErrAlreadyOpen)
+	s.Require().ErrorIs(err, persistent.ErrNotYours)
 	s.NotEqual(Ended, backend.State())
 }
 
@@ -187,7 +190,7 @@ func (s *SessionSuite) TestATakeOverReadsASessionsOwnerWhileItsTimeoutIsSet() {
 	}()
 	for range 20 {
 		_, err = s.manager.Create(s.ctx, spec)
-		s.ErrorIs(err, persistent.ErrAlreadyOpen)
+		s.ErrorIs(err, persistent.ErrNotYours)
 	}
 	close(stop)
 	<-stopped

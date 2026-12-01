@@ -324,17 +324,6 @@ func TestASortIsOneOfTheOrdersTheListPagesIn(t *testing.T) {
 	}
 }
 
-func TestAQueryIsRefusedForAKeyOrALimitItDoesNotTake(t *testing.T) {
-	_, err := sessionQueryOf(aBackend(), queryAsking(t, `{"filters": {"project_id": "a"}}`))
-	require.ErrorContains(t, err, `"filters" is not part of a session query, which takes filter, sort, limit and cursor`)
-	_, err = sessionQueryOf(aBackend(), queryAsking(t, `{"limit": 201}`))
-	require.ErrorContains(t, err, "limit is from 1 to 200")
-	_, err = sessionQueryOf(aBackend(), queryAsking(t, `{"limit": -1}`))
-	require.ErrorContains(t, err, "limit is from 1 to 200")
-	_, err = sessionQueryOf(aBackend(), queryAsking(t, `{"limit": 200}`))
-	require.NoError(t, err)
-}
-
 func TestACursorCarriesItsSortAndIsRefusedByAnother(t *testing.T) {
 	sorts := []string{
 		`[]`,

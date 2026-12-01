@@ -145,6 +145,16 @@ func (e *ClientRemovedError) Error() string {
 	return "oauth2code: the " + whose + " OAuth client for this connector was removed; the connection needs a reconnect"
 }
 
+// ClientError is a preregistered client the scheme cannot use as it is: it changed during the
+// consent, or has no secret its authentication needs. Reason is written for whoever
+// configures the connector's client, and quotes no URL. It is not ManifestError, which is the
+// connector's own manifest, and not ClientRemovedError, which needs a reconnect.
+type ClientError struct {
+	Reason string
+}
+
+func (e *ClientError) Error() string { return "oauth2code: " + e.Reason }
+
 // clientSecret is c with the secret the token request needs: a preregistered client's is
 // looked up again, so the attempt never carried it.
 func (s *Scheme) clientSecret(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, c client) (client, error) {
@@ -168,11 +178,11 @@ func (s *Scheme) clientSecret(ctx context.Context, ref core.ConnectionRef, m cor
 		}
 	}
 	if found.ID != c.ID {
-		return client{}, fmt.Errorf("oauth2code: the %s client changed during the consent; start it again", c.RegistrationMethod)
+		return client{}, &ClientError{Reason: fmt.Sprintf("the %s client changed during the consent; start it again", c.RegistrationMethod)}
 	}
 	c.Secret = found.Secret
 	if c.AuthMethod != core.AuthNone && c.Secret == "" {
-		return client{}, fmt.Errorf("oauth2code: the %s client has no secret for %s", c.RegistrationMethod, c.AuthMethod)
+		return client{}, &ClientError{Reason: fmt.Sprintf("the %s client has no secret for %s", c.RegistrationMethod, c.AuthMethod)}
 	}
 	return c, nil
 }

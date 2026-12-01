@@ -35,24 +35,12 @@ func (s *Server) generateImage(ctx context.Context, request *generateImageReques
 	if s.streams == nil || s.streams.Image == nil {
 		return nil, errNoImages
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if request.Body.Model != nil {
-		return nil, errTopLevelModel
-	}
 
 	drawing, err := imageRequestOf(request.Body)
 	if err != nil {
-		return nil, invalidRequest(err.Error())
-	}
-	if err := drawing.Validate(); err != nil {
-		return nil, invalidRequest(err.Error())
+		return nil, err
 	}
 	tags := tagsSent(request.Body.Tags)
-	if err := tags.Validate(); err != nil {
-		return nil, invalidRequest(err.Error())
-	}
 
 	sent := value(request.Body.Options)
 	generation, err := s.streams.Image.Generate(ctx, imagerouter.Request{
@@ -76,8 +64,17 @@ func (s *Server) generateImage(ctx context.Context, request *generateImageReques
 	return &generateImageResponse{Body: imageGenerationOf(generation, err)}, nil
 }
 
+// Resolve refuses what an image request may not hold, before anything is drawn.
+func (r *ImageGenerationRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	drawing, err := imageRequestOf(*r)
+	if err == nil {
+		err = drawing.Validate()
+	}
+	return problems(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", err), tagsProblem(prefix, r.Tags))
+}
+
 // imageRequestOf reads what to draw out of the request.
-func imageRequestOf(body *ImageGenerationRequest) (imagegen.Request, error) {
+func imageRequestOf(body ImageGenerationRequest) (imagegen.Request, error) {
 	sent := value(body.Options)
 	if sent.N != nil && *sent.N < 1 {
 		return imagegen.Request{}, stack.Wrap(fmt.Errorf("n must be between 1 and %d", imagegen.MaxImages))
@@ -142,7 +139,7 @@ func imageGenerationOf(generation imagerouter.Generation, failure error) ImageGe
 
 // registerImages declares the operations served in images.go.
 func (s *Server) registerImages(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "generateImage",
 		Method:      http.MethodPost,
 		Path:        "/v1/image/generations",
@@ -167,7 +164,7 @@ func (s *Server) registerImages(api huma.API) {
 }
 
 type generateImageRequest struct {
-	Body *ImageGenerationRequest `required:"true"`
+	Body ImageGenerationRequest
 }
 
 type generateImageResponse struct {
@@ -262,6 +259,6 @@ type ImageGenerationRequest struct {
 	Prompt  string             `json:"prompt" doc:"What to draw, in the caller's own words." example:"A yellow watering can beside a seedling, flat illustration, no text"`
 	Tags    *map[string]string `json:"tags,omitempty"`
 
-	// Model is never accepted: it is read only to refuse it (errTopLevelModel).
+	// Model is never accepted: it is read only to refuse it (topLevelModelProblem).
 	Model any `json:"model,omitempty" hidden:"true"`
 }

@@ -6,6 +6,11 @@ import io.getstream.agents.android.core.generated.AgentResponsePage
 import io.getstream.agents.android.core.generated.CreateResponseRequest
 import io.getstream.agents.android.core.generated.RewindSessionRequest
 import io.ktor.http.HttpMethod
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -27,19 +32,38 @@ private const val ITEM_PAGE = 200
  */
 public class Responses internal constructor(
     private val backend: Backend,
+    /** The session whose turns these are. */
     public val sessionId: String,
-    /** Shows what was asked in a live transcript, before the router has started on it. */
-    private val asked: (String) -> Unit = {},
+    /**
+     * Shows what was asked in a live transcript, before the router has started on it, and names
+     * the turn it is shown as.
+     */
+    private val asked: (String) -> String? = { null },
+    /** Takes the turn [asked] showed back out, once it is certain it started nothing. */
+    private val takeBack: (String) -> Unit = {},
+    /**
+     * Tells the [AgentSession] asking which question it is waiting on, by the request id it was
+     * sent with, and how to ask it again under a request id of its own, should the router stop
+     * answering it on its way down.
+     */
+    private val asking: (String, () -> CreateResponseRequest) -> Unit = { _, _ -> },
 ) {
     /**
      * Asks the agent something and names the turn it answers as.
      *
      * It returns as soon as the agent has started answering rather than when it has finished,
      * so the result is a handle on an answer in progress: [items] with its id reads what has
-     * been written down so far. From [AgentSession.responses] the question shows in
-     * [AgentSession.conversation] at once. Every question carries a fresh request id, so a
-     * retry of the same request starts no second turn. In a conversation kept in Stream Chat,
-     * [images] are data URIs, which the router shows on the person's message.
+     * been written down so far. The question carries a request id of its own, so the request
+     * sent again after a refused token starts no second turn; calling this again asks again. In a
+     * conversation kept in Stream Chat, [images] are data URIs, which the router shows on the
+     * person's message.
+     *
+     * From [AgentSession.responses] the question shows in [AgentSession.conversation] at once. If
+     * this throws because the router refused it (a 4xx), or before it left the device (the app's
+     * token provider failing, no connection to be had, or the caller cancelled while its token was
+     * fetched), it is taken back out; a gateway's 5xx, a connection lost midway or a cancellation
+     * once it was sent may come after the turn started, so then it stays. It is sent once: OkHttp
+     * does not send it again on a connection that drops before the answer.
      *
      * [maxOutputTokens] caps this answer, reasoning included, and [reasoningEffort] is how long
      * the model may think first, one of the efforts the session's model accepts. Both cover the
@@ -56,23 +80,48 @@ public class Responses internal constructor(
         reasoningEffort: String? = null,
         uiAction: Map<String, Any?>? = null,
     ): AgentResponse {
-        val request = CreateResponseRequest(
-            text = text,
-            images = images.ifEmpty { null }?.map { it.schema },
-            maxOutputTokens = maxOutputTokens,
-            reasoningEffort = reasoningEffort,
-            requestId = UUID.randomUUID().toString(),
-            uiAction = uiAction?.mapValues { (_, value) -> value.toJsonElement() },
-        )
-        asked(text)
-        val created = backend.post(
-            path(),
-            CreateResponseRequest.serializer(),
-            request,
-            ResponseSchema.serializer(),
-        )
+        // Each one is the question under a request id of its own.
+        val question = {
+            CreateResponseRequest(
+                text = text,
+                images = images.ifEmpty { null }?.map { it.schema },
+                maxOutputTokens = maxOutputTokens,
+                reasoningEffort = reasoningEffort,
+                requestId = UUID.randomUUID().toString(),
+                uiAction = uiAction?.mapValues { (_, value) -> value.toJsonElement() },
+            )
+        }
+        val request = question()
+        val shown = asked(text)
+        asking(request.requestId!!, question)
+        // Whether the question may have reached the router: until it goes out, any failure,
+        // the app's token provider throwing or the caller going away included, started nothing.
+        var left = false
+        val created = try {
+            send(request) { left = it }
+        } catch (e: Throwable) {
+            if (shown != null && (!left || startedNothing(e))) takeBack(shown)
+            throw e
+        }
         return AgentResponse.of(created)
     }
+
+    /** Asks [request] as it is, shown nowhere, as a question the router stopped answering is asked again. */
+    internal suspend fun ask(request: CreateResponseRequest) {
+        send(request) {}
+    }
+
+    private suspend fun send(request: CreateResponseRequest, leaving: (Boolean) -> Unit): Read<ResponseSchema> =
+        backend.send(
+            HttpMethod.Post,
+            path(),
+            ResponseSchema.serializer().kept,
+            body = wire.encodeToString(CreateResponseRequest.serializer(), request),
+            // Never sent again by OkHttp on a dropped connection, so a failure to connect is
+            // one that never reached the router, rather than a resend's after it did.
+            once = true,
+            leaving = leaving,
+        )!!
 
     /**
      * A page of the turns so far, oldest first. Pass its [Page.nextCursor] as [cursor] for the
@@ -82,8 +131,8 @@ public class Responses internal constructor(
      * went back to.
      */
     public suspend fun list(limit: Int? = null, cursor: String? = null): Page<AgentResponse> {
-        val page = backend.get(path(), AgentResponsePage.serializer(), queryOf("limit" to limit, "cursor" to cursor))
-        return Page(page.items.map(AgentResponse::of), page.hasMore, page.nextCursor?.ifEmpty { null })
+        val page = backend.get(path(), AgentResponsePage.serializer().kept, queryOf("limit" to limit, "cursor" to cursor))
+        return Page(page.items(page.schema.items).map(AgentResponse::of), page.schema.hasMore, page.schema.nextCursor?.ifEmpty { null })
     }
 
     /**
@@ -95,10 +144,10 @@ public class Responses internal constructor(
     public suspend fun items(responseId: String? = null, limit: Int? = null, cursor: String? = null): Page<ResponseItem> {
         val page = backend.get(
             path("items"),
-            AgentResponseItemPage.serializer(),
+            AgentResponseItemPage.serializer().kept,
             queryOf("response_id" to responseId, "limit" to limit, "cursor" to cursor),
         )
-        return Page(page.items.map(ResponseItem::of), page.hasMore, page.nextCursor?.ifEmpty { null })
+        return Page(page.items(page.schema.items).map(ResponseItem::of), page.schema.hasMore, page.schema.nextCursor?.ifEmpty { null })
     }
 
     /**
@@ -144,6 +193,25 @@ public class Responses internal constructor(
     public suspend fun rewind(to: ResponseItem): Unit = rewind(to.responseId)
 
     private fun path(vararg rest: String) = listOf("v1", "agents", "sessions", sessionId, "responses") + rest
+}
+
+/**
+ * Whether a question that failed certainly started no turn: the router refused it, or it never
+ * left the device. A 5xx can come from a gateway after the router started the turn, and a
+ * connection lost midway may have carried the request there.
+ *
+ * Never leaving covers a connection refused, timed out ([ConnectException], which Ktor's connect
+ * timeout is too) or never found, and a TLS handshake that failed or a certificate that did not
+ * match, since a request goes out only over a connection that is through both.
+ */
+internal fun startedNothing(error: Throwable): Boolean = when (error) {
+    is AgentsException.Http -> error.status in 400..499
+    is AgentsException.Configuration -> true
+    is AgentsException.Transport -> error.cause.let {
+        it is ConnectException || it is UnknownHostException || it is NoRouteToHostException ||
+            it is SSLHandshakeException || it is SSLPeerUnverifiedException
+    }
+    else -> false
 }
 
 /** Plain values (maps, lists, strings, numbers, booleans) as JSON, for a [Responses.create] ui action. */

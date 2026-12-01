@@ -221,6 +221,15 @@ func (s *DocumentsSuite) TestABackendCannotForkAPersonsConversationWithTheirFile
 	s.Equal(http.StatusBadRequest, status, "a person's conversation is theirs to fork, file and all")
 }
 
+func (s *DocumentsSuite) TestAnotherPersonForkingAConversationWithAFileIsToldThereIsNoSuchSession() {
+	opened := s.opening(s.client)
+	s.ask(s.client, opened, "Read this "+s.utils.uuid(), s.docx("medical.docx", "blood type O negative "+s.utils.uuid()))
+
+	status, body := s.data.createUser().call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork", ForkSessionRequest{})
+
+	s.assertUnknownSession(status, body)
+}
+
 func (s *DocumentsSuite) TestAReopenedConversationReadsItsFileAgain() {
 	opened := s.opening(s.client)
 	phrase := "the warranty covers two years " + s.utils.uuid()

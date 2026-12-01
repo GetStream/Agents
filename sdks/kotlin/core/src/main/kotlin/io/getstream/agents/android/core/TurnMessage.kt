@@ -91,14 +91,23 @@ public data class TurnMessage(
                         steps += Step("ai_reasoning", fields)
                     }
                     is TurnStep.ToolCall -> {
-                        val waiting = approvals.firstOrNull { it.id == step.id }
-                            ?.takeIf { step.status == TurnStep.ToolCall.Status.Running }
+                        // As the router keeps a call's step in Chat: the title its tool was
+                        // declared with, where it is, how it is going while it runs, how long it
+                        // took once it ended, and what a declined one shows.
+                        val call = step.call
+                        val finished = call.status.isFinished
+                        val waiting = approvals.firstOrNull { it.id == call.id }?.takeIf { !finished }
                         val fields = buildMap {
-                            put("id", step.id)
-                            put("name", step.name)
-                            put("status", if (waiting != null) "awaiting_approval" else step.status.wire)
-                            if (step.summary.isNotEmpty()) put("summary", step.summary)
-                            step.duration?.let { put("duration_ms", it.inWholeMilliseconds) }
+                            put("id", call.id)
+                            put("name", call.tool)
+                            put("status", if (waiting != null) "awaiting_approval" else status(call.status))
+                            if (call.displayTitle.isNotEmpty()) put("display_title", call.displayTitle)
+                            if (!finished && call.progress.isNotEmpty()) {
+                                put("summary", call.progress)
+                            } else if (call.status == AgentEvent.ToolCallState.Status.Cancelled && call.rejectedAt != null && call.error.isNotEmpty()) {
+                                put("summary", call.error)
+                            }
+                            if (finished) put("duration_ms", call.durationMs)
                             if (waiting != null) {
                                 put("target_user_id", userId)
                                 put("approval", approval(waiting))
@@ -119,6 +128,18 @@ public data class TurnMessage(
                 reasoning = reasoning,
                 customData = if (ui == null) emptyMap() else mapOf("ai_ui" to ui.customData),
             )
+        }
+
+        /**
+         * A call's status as a kept step's: `running` until it ends, then how it ended. A status
+         * the router added later is passed on, which Stream's views read as still in progress.
+         */
+        private fun status(status: AgentEvent.ToolCallState.Status): String = when (status) {
+            AgentEvent.ToolCallState.Status.InProgress, AgentEvent.ToolCallState.Status.Waiting -> "running"
+            AgentEvent.ToolCallState.Status.Success -> "completed"
+            AgentEvent.ToolCallState.Status.Failed -> "failed"
+            AgentEvent.ToolCallState.Status.Cancelled -> "cancelled"
+            else -> status.wire
         }
 
         /** The question a waiting call asks, as its step in Stream Chat holds it. */

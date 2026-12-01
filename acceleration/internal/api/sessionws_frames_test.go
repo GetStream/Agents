@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -467,6 +468,37 @@ func TestAnErrorFrameForATurnTheScreenRefusedNamesTheRefusal(t *testing.T) {
 		require.JSONEq(t, `"prompt_injection"`, string(mustField(t, raw, "code")), name)
 		require.JSONEq(t, `"llm"`, string(mustField(t, raw, "context")), name)
 		require.JSONEq(t, `"policy: the input reads as a prompt injection"`, string(mustField(t, raw, "error")), name)
+	}
+}
+
+func TestAnErrorFrameForAnImageTheScreenCannotReadSaysSo(t *testing.T) {
+	unreadable := fmt.Errorf("%w: %w", policy.ErrPromptInjection, policy.ErrScreenImages)
+	for name, err := range map[string]error{
+		"as the screen gave it": unreadable,
+		"wrapped on its way":    fmt.Errorf("agent: %w", unreadable),
+	} {
+		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
+		raw := marshalled(t, sent, ok)
+		require.JSONEq(t, `"prompt_injection"`, string(mustField(t, raw, "code")), name)
+		require.JSONEq(t, `"policy: the prompt injection screen can't read images, so input with an image is refused. `+
+			`Send the input without images, or turn off prompt_injection in your policy"`, string(mustField(t, raw, "error")), name)
+	}
+}
+
+func TestAnErrorFrameForATurnTheScreenCouldNotCheckNamesNoInjection(t *testing.T) {
+	unchecked := fmt.Errorf("%w: %w: %w", policy.ErrPromptInjection, policy.ErrScreenUnchecked, policy.ErrScreenUnavailable)
+	for name, err := range map[string]error{
+		"as the screen gave it": unchecked,
+		"wrapped on its way":    fmt.Errorf("agent: %w", unchecked),
+		"beside a routing refusal of the classifier": fmt.Errorf("%w: %w: %w", policy.ErrPromptInjection, policy.ErrScreenUnchecked,
+			fmt.Errorf("%w: it allows none of internalvendor/judge-model", routing.ErrModelNotAllowed)),
+		"beside a request refusal of the classifier": fmt.Errorf("%w: %w: %w", policy.ErrPromptInjection, policy.ErrScreenUnchecked,
+			routing.Refused(fmt.Errorf("routing: internalvendor/judge-model does not take realtime"))),
+	} {
+		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
+		raw := marshalled(t, sent, ok)
+		require.JSONEq(t, `"prompt_injection_unchecked"`, string(mustField(t, raw, "code")), name)
+		require.JSONEq(t, strconv.Quote(screenUncheckedMessage), string(mustField(t, raw, "error")), name)
 	}
 }
 

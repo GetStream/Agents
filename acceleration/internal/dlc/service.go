@@ -306,8 +306,8 @@ func (s *Service) Review(ctx context.Context, id, decision, notes, reviewer stri
 }
 
 // Hook takes a vendor's report on a brand or a campaign, verified, and moves whichever use
-// cases it is about. A report on a campaign is counted as its use case's app's phone work. One on
-// a brand is not, and has the brand's app's waiting use cases registered. A report on an
+// cases it is about. A report is counted as the phone work of the app whose use case or brand it
+// is about. One on a brand has the brand's app's waiting use cases registered. A report on an
 // approved use case's campaign the vendor failed (suspended) records the vendor's status and
 // leaves the use case approved.
 func (s *Service) Hook(ctx context.Context, header http.Header, body []byte) error {
@@ -349,6 +349,7 @@ func (s *Service) brandReported(ctx context.Context, brandID string) error {
 	if err != nil {
 		return err
 	}
+	activity.NoteCustomer(ctx, profile.CustomerID, activity.AreaPhoneSMS)
 	// An app holds a handful of use cases; past the first page, Run's passes reach the rest.
 	held, err := s.store.UseCases.Select(ctx, profile.CustomerID, store.DLCLimit(pollPageSize), nil)
 	if err != nil {
@@ -613,7 +614,7 @@ func (s *Service) campaignUnanswered(ctx context.Context, useCase store.UseCase,
 	}
 	// Another router may be settling it too: only the one holding the lock goes on, and it reads
 	// the use case again, as another may have settled it between this one's read and its lock.
-	return s.store.UseCases.WithSettleLock(ctx, useCase, func() error {
+	err := s.store.UseCases.WithSettleLock(ctx, useCase, func() error {
 		current, err := s.store.UseCases.GetByID(ctx, useCase.ID)
 		if err != nil {
 			return err
@@ -635,6 +636,13 @@ func (s *Service) campaignUnanswered(ctx context.Context, useCase store.UseCase,
 			"vendor", s.registrar.Name(), "vendor_campaign_id", campaign.ID)
 		return s.registered(ctx, useCase, campaign, *requestedAt)
 	})
+	if errors.Is(err, store.ErrSettleSlotsBusy) {
+		// Busy slots are load, not a failure: the next poll settles this campaign.
+		s.logger.Warn("left a lost campaign to the next poll: its app's lock slots are busy", "use_case", useCase.ID,
+			"vendor", s.registrar.Name())
+		return nil
+	}
+	return err
 }
 
 // unanswered hands a use case whose brand or campaign registration was not answered to the app

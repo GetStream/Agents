@@ -72,9 +72,6 @@ func (s *Server) analyzeReviews(ctx context.Context, request *analyzeReviewsRequ
 	if s.streams == nil || s.streams.LLM == nil {
 		return nil, notConfigured("reviews cannot be analysed: this deployment routes no language model")
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	if !request.Body.To.After(request.Body.From) {
 		return nil, invalidRequest("to must be after from")
 	}
@@ -202,7 +199,7 @@ func reviewsRead(calls []store.Call) string {
 
 // registerReviews declares the operations served in reviews.go.
 func (s *Server) registerReviews(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "analyzeReviews",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/calls/reviews/analysis",
@@ -220,7 +217,7 @@ func (s *Server) registerReviews(api huma.API) {
 }
 
 type analyzeReviewsRequest struct {
-	Body *AnalyzeReviewsRequest `required:"true"`
+	Body AnalyzeReviewsRequest
 }
 
 type analyzeReviewsResponse struct {

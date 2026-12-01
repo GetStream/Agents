@@ -67,12 +67,12 @@ final class Disconnected extends Connection {
 /// Tool calls are answered in that loop too, so answering one never depends on anybody
 /// listening to anything.
 final class AgentSession {
+  @internal
   AgentSession(
     Session session, {
     required this._backend,
     required this._sessions,
     List<AgentTool> tools = const [],
-    this.interim = false,
     this._watch = true,
   }) : _session = session,
        _tools = {for (final tool in tools.reversed) tool.name: tool};
@@ -89,9 +89,6 @@ final class AgentSession {
   ///
   /// What is asked here shows in [conversation] at once, before the router has answered.
   late final Responses responses = heldResponses(_sessions, session.id, asking: _asked);
-
-  /// Also report what somebody is part way through saying, as `hearing` events.
-  final bool interim;
 
   /// Takes pictures with this device's camera when the agent asks to see, or null to leave
   /// the asking to somebody else.
@@ -145,6 +142,10 @@ final class AgentSession {
   Future<void>? _closing;
   bool _detached = false;
 
+  /// Where the conversation is in its life. It starts once, unless it never got as far as the
+  /// socket, and once closed or detached it stays so.
+  _Phase _phase = _Phase.idle;
+
   /// What the router holds this session by, which addresses it and its socket.
   String get id => session.id;
 
@@ -190,20 +191,27 @@ final class AgentSession {
   }
 
   Future<void> _start() async {
+    // Closed or detached before it started.
+    if (_phase != _Phase.idle) {
+      return;
+    }
+    _phase = _Phase.connecting;
     final Uri uri;
     try {
       uri = await _backend.socketUri('/v1/agents/sessions/${Uri.encodeComponent(id)}/events', {
         // Decisions arrive several times a second and are for somebody watching a call, not
         // for an app holding one.
         'decisions': 'false',
-        if (interim) 'interim': 'true',
       });
     } on Object {
       // Nothing was opened, so starting again may work.
       _starting = null;
+      if (_phase == _Phase.connecting) {
+        _phase = _Phase.idle;
+      }
       rethrow;
     }
-    if (_closing != null) {
+    if (_phase != _Phase.connecting) {
       return;
     }
     final socket = _socket = SessionSocket(uri);
@@ -215,10 +223,11 @@ final class AgentSession {
       _stopped(error);
       rethrow;
     }
-    if (_closing != null) {
+    if (_phase != _Phase.connecting) {
       await socket.close();
       return;
     }
+    _phase = _Phase.connected;
     _connection.value = Connection.connected;
     _pump = events.listen(
       _apply,
@@ -446,12 +455,6 @@ final class AgentSession {
   /// Takes the agent off this session's call; the conversation goes on in writing.
   Future<Session> stopVoice() async => _session = await _sessions.stopVoice(id);
 
-  /// Goes back to a response and carries on from there.
-  ///
-  /// The transcript shown here still has the later turns; read it back from [responses]
-  /// after this if it should not.
-  Future<void> rewind(String responseId) => responses.rewind(responseId);
-
   /// Renames, relabels, pins or unpins this conversation, and returns [session] as it now is.
   ///
   /// A field left null is left as it is. [custom] replaces the labels whole, and an empty map
@@ -493,7 +496,6 @@ final class AgentSession {
       backend: _backend,
       sessions: _sessions,
       tools: _tools.values.toList(),
-      interim: interim,
       watch: _watch,
     ).._unsettled.addAll(_unsettled),
   );
@@ -510,6 +512,7 @@ final class AgentSession {
   Future<void> close() => _closing ??= _close();
 
   Future<void> _close() async {
+    _phase = _Phase.closing;
     final socket = _socket;
     if (isConnected && socket != null) {
       try {
@@ -531,6 +534,7 @@ final class AgentSession {
   @internal
   Future<void> detach() {
     _detached = true;
+    _phase = _Phase.closing;
     return _hangUp();
   }
 
@@ -793,6 +797,7 @@ final class AgentSession {
   }
 
   void _stopped(AgentsException? failure) {
+    _phase = _Phase.closed;
     if (_connection.value is Disconnected) {
       return;
     }
@@ -809,6 +814,8 @@ final class AgentSession {
     _toolCalls.close();
   }
 }
+
+enum _Phase { idle, connecting, connected, closing, closed }
 
 /// The tool the router asks for frames with. Answered by the session, never offered to the
 /// model as one of the app's tools.

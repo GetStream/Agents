@@ -12,7 +12,7 @@ type deleteSessionRequest struct {
 }
 
 func (s *Server) registerSessionDelete(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteSession",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/sessions/{id}",

@@ -20,6 +20,19 @@ const started = {
 };
 
 describe("ToolCalls", () => {
+  it("answers one shared empty list for every turn that called nothing, so a list asking per message holds nothing per turn", () => {
+    const calls = new ToolCalls();
+    calls.observe(started);
+
+    const quiet = calls.forTurn("turn-2");
+
+    assert.deepEqual(quiet, []);
+    assert.equal(calls.forTurn("turn-3"), quiet, "nothing kept for either turn");
+    assert.equal(calls.forTurn("turn-1"), calls.forTurn("turn-1"), "a turn with calls is still the same array");
+    calls.observe({ ...started, tool_call_id: "call-2", turn_id: "turn-2" });
+    assert.deepEqual(calls.forTurn("turn-2").map((call) => call.tool_call_id), ["call-2"]);
+  });
+
   it("keeps the last state of each call, in the order they started", () => {
     const calls = new ToolCalls();
     calls.observe(started);

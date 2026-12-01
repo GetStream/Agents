@@ -493,7 +493,8 @@ type LookedUp struct {
 	TurnID string
 	Query  string
 	// Documents is how many passages bore on the question. Zero means the knowledge base
-	// had nothing, which is why the agent said it did not know.
+	// had nothing, which is why the agent said it did not know. A passage the prompt
+	// injection screen withheld is not counted, since the model never read it.
 	Documents int
 }
 

@@ -83,6 +83,16 @@ type remoteSocket struct {
 	// detached is set before closed when the holder gave back the watcher standing for this
 	// socket while the session went on.
 	detached atomic.Bool
+	// answersRefresh is set when the holder said it answers refreshes, and heard is when it last
+	// did, in Unix nanoseconds. A holder that crashed or lost the bus sends no Closed, so its
+	// silence is the only sign this socket will carry nothing more.
+	answersRefresh atomic.Bool
+	heard          atomic.Int64
+}
+
+// holderQuiet is whether the holder said it answers refreshes and has answered none for wait.
+func (r *remoteSocket) holderQuiet(wait time.Duration) bool {
+	return r.answersRefresh.Load() && time.Since(time.Unix(0, r.heard.Load())) > wait
 }
 
 func (r *remoteSocket) close() { r.once.Do(func() { close(r.closed) }) }
@@ -107,6 +117,8 @@ type proxyWatcher struct {
 	seen time.Time
 	// closing is set before a close command that ends the session is applied (closesSession).
 	closing atomic.Bool
+	// key is the session's owner key, which an answer to the socket's node is filtered on.
+	key string
 }
 
 // newRelayed starts both subscriptions and returns once they are live, so a session
@@ -227,7 +239,9 @@ func (s *Server) watchRemoteSession(w http.ResponseWriter, r *http.Request, id s
 //
 // The ping and the refresh share a tick because they say the same thing in each
 // direction: this socket is still being read, and the watcher standing for it elsewhere
-// is still wanted.
+// is still wanted. The holder's answer to the refresh says it is still there; once it has
+// gone quiet the socket is closed as a relay that ended, which a resumable client reconnects
+// after, rather than left open carrying healthchecks and nothing else.
 func (s *Server) writeRelayedEvents(
 	ctx context.Context,
 	connection *websocket.Conn,
@@ -238,8 +252,11 @@ func (s *Server) writeRelayedEvents(
 	gone <-chan error,
 	ended ending,
 ) socketEnd {
-	ping := time.NewTicker(pingEvery)
+	ping := time.NewTicker(s.relayRefreshEvery)
 	defer ping.Stop()
+	quietWait := s.relayQuietWait
+	healthcheck, stopHealthcheck := s.healthchecks(asked)
+	defer stopHealthcheck()
 
 	for {
 		select {
@@ -282,10 +299,20 @@ func (s *Server) writeRelayedEvents(
 			if err := connection.WriteMessage(websocket.PingMessage, nil); err != nil {
 				return writeEnd(err, gone)
 			}
+			if socket.holderQuiet(quietWait) {
+				s.logger.Debug("closing a relayed socket whose holder went quiet", "session", id)
+				closeBeforeReader(connection, websocket.CloseInternalServerErr, "the relay to the session ended", gone)
+				return socketEnd{cause: relayEnded, code: websocket.CloseInternalServerErr}
+			}
 			if err := state.bus.Publish(ctx, state.bus.Commands(), relay.Request{
-				Type: relay.Refresh, Node: state.bus.Node(), Session: id, Watcher: watcher,
+				Type: relay.Refresh, Node: state.bus.Node(), Session: id, Watcher: watcher, AnswerRefresh: true,
 			}); err != nil {
 				s.logger.Debug("could not refresh a relayed watcher", "session", id, "error", err)
+			}
+
+		case <-healthcheck:
+			if err := s.writeHealthcheck(connection); err != nil {
+				return writeEnd(err, gone)
 			}
 		}
 	}
@@ -352,7 +379,15 @@ func (s *Server) serveRelayRequest(ctx context.Context, state *relayed, payload 
 	case relay.Attach:
 		s.attachProxy(ctx, state, request)
 	case relay.Refresh:
-		state.refresh(request.Watcher)
+		key, held := state.refresh(request.Watcher)
+		if !held || !request.AnswerRefresh {
+			return
+		}
+		if err := state.bus.Publish(ctx, state.bus.Events(), relay.Response{
+			Type: relay.Refreshed, Node: state.bus.Node(), Owner: key, Watcher: request.Watcher,
+		}); err != nil {
+			s.logger.Debug("could not answer a relayed watcher's refresh", "session", request.Session, "error", err)
+		}
 	case relay.Detach:
 		state.dropProxy(request.Watcher)
 	case relay.Command:
@@ -442,6 +477,7 @@ func (s *Server) holdProxyFor(ctx context.Context, state *relayed, request relay
 		seat:     seat,
 		commands: make(chan json.RawMessage, remoteCommands),
 		seen:     time.Now(),
+		key:      key,
 	}
 	if !state.holdProxy(request.Watcher, proxy) {
 		// The socket asked twice, which a retried attach is, and the watcher already attached
@@ -454,10 +490,11 @@ func (s *Server) holdProxyFor(ctx context.Context, state *relayed, request relay
 	// Answered before any frame is published, so the asking node holds the key its
 	// filter is keyed on before there is anything to filter.
 	if err := state.bus.Publish(ctx, state.bus.Events(), relay.Response{
-		Type:    relay.Attached,
-		Node:    state.bus.Node(),
-		Owner:   key,
-		Watcher: request.Watcher,
+		Type:           relay.Attached,
+		Node:           state.bus.Node(),
+		Owner:          key,
+		Watcher:        request.Watcher,
+		AnswersRefresh: true,
 	}); err != nil {
 		s.logger.Error("could not answer an attach", "session", request.Session, "error", err)
 		state.dropProxy(request.Watcher)
@@ -581,7 +618,7 @@ func (r *relayed) deliver(payload []byte) {
 	// itself be filtered on it. There is one per socket, where there are many frames a
 	// second.
 	if response.Type == relay.Attached {
-		r.attach(response.Watcher, response.Owner)
+		r.attach(response.Watcher, response.Owner, response.AnswersRefresh)
 		return
 	}
 	// Nor can the answer that the holder could not decide, which is the other one an attach gets.
@@ -600,6 +637,10 @@ func (r *relayed) deliver(payload []byte) {
 		return
 	}
 
+	if response.Type == relay.Refreshed {
+		socket.heard.Store(time.Now().UnixNano())
+		return
+	}
 	if response.Type == relay.Closed {
 		if response.Halted {
 			socket.halted.Store(true)
@@ -621,12 +662,14 @@ func (r *relayed) deliver(payload []byte) {
 
 // attach records that the holder answered, putting the key in the filter before the
 // handler is let go, so that no frame can arrive before the filter would pass it.
-func (r *relayed) attach(watcher, owner string) {
+func (r *relayed) attach(watcher, owner string, answersRefresh bool) {
 	r.mu.Lock()
 	socket := r.sockets[watcher]
 	if socket != nil && socket.owner == "" {
 		socket.owner = owner
 		r.filter.Add(owner)
+		socket.heard.Store(time.Now().UnixNano())
+		socket.answersRefresh.Store(answersRefresh)
 	}
 	r.mu.Unlock()
 	if socket == nil {
@@ -744,13 +787,18 @@ func (r *relayed) queueCommand(watcher string, payload json.RawMessage) {
 	}
 }
 
-func (r *relayed) refresh(watcher string) {
+// refresh records that a watcher's socket is still open, and says the session's owner key
+// when this node holds the watcher.
+func (r *relayed) refresh(watcher string) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if held, found := r.proxies[watcher]; found {
-		held.seen = time.Now()
+	held, found := r.proxies[watcher]
+	if !found {
+		return "", false
 	}
+	held.seen = time.Now()
+	return held.key, true
 }
 
 // expired names the watchers whose sockets have not been heard from for longer than a

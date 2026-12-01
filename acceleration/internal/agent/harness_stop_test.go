@@ -121,7 +121,7 @@ func (s *AgentSuite) TestAToolsPictureAsThePipelineStopsIsNotHandedToAClearedHar
 	requested := harness.ToolRequested{TurnID: "r1", Call: llm.ToolCall{ID: "photo-1", Name: "photograph_room", Arguments: "{}"}}
 	ctx, cancel := s.agent.prepareTool(requested)
 
-	s.NotPanics(func() { s.agent.executeTool(ctx, cancel, requested) })
+	s.NotPanics(func() { s.agent.executeTool(ctx, cancel, requested, nil) })
 }
 
 // waitingOnALockIn reports whether a goroutine running function waits on a mutex.

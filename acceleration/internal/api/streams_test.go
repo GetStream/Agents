@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -593,6 +594,41 @@ func (s *StreamsSuite) TestAnotherCustomersModelIsNotOneThisCustomerCanName() {
 	s.Contains(refused["error"], "not one of this customer's models")
 }
 
+// brokenKeyModel stores a custom model whose key was sealed for another row, so opening it fails.
+func (s *StreamsSuite) brokenKeyModel() string {
+	name := "broken-" + s.utils.uuid()
+	sealed, err := s.sealer.SealWithAAD("sk-own", []byte(s.utils.uuid()))
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.CustomModels.Insert(context.Background(), &store.CustomModel{
+		CustomerID: s.customerID(), Name: name, BaseURL: "https://8.8.8.8/v1", Model: "acme/tuned-27b",
+		APIKeySealed: sealed, KEKVersion: s.sealer.CurrentVersion(),
+	}))
+	return name
+}
+
+func (s *StreamsSuite) TestAPriorityListWhoseModelKeyFailsToOpenAnswersSomethingWentWrong() {
+	broken := s.brokenKeyModel()
+
+	answering := s.start("/v1/llm/stream", frame{"target": "custom/" + broken, "llm": frame{"providers": []string{
+		"custom/" + broken, "custom/not-there-" + s.utils.uuid()}}})
+
+	failed := s.nextFrame(answering)
+	s.Equal("error", failed["type"])
+	s.Equal(somethingWentWrong, failed["error"], "the key's failure is the router's, and a refused entry beside it does not make it the caller's")
+}
+
+func (s *StreamsSuite) TestAPriorityListOfModelsTheCustomerDoesNotHoldIsRefusedWithTheirNames() {
+	first, second := "not-there-"+s.utils.uuid(), "gone-"+s.utils.uuid()
+
+	answering := s.start("/v1/llm/stream", frame{"target": "custom/" + first,
+		"llm": frame{"providers": []string{"custom/" + first, "custom/" + second}}})
+
+	refused := s.nextFrame(answering)
+	s.Equal("error", refused["type"])
+	s.Contains(refused["error"], "custom/"+first+`" is not one of this customer's models`)
+	s.Contains(refused["error"], "custom/"+second+`" is not one of this customer's models`)
+}
+
 func (s *StreamsSuite) TestAPictureAModelCannotSeeIsRefusedRatherThanSentAnyway() {
 	answering := s.start("/v1/llm/stream", frame{"target": "llm-flow"})
 	s.Equal("started", s.nextFrame(answering)["type"])
@@ -882,6 +918,30 @@ func (s *StreamsSuite) TestAPictureThatCannotBeReadIsRefusedInItsOwnWords() {
 	refused := s.nextConversationFrame(conversation)
 	s.Equal("error", refused["type"])
 	s.Equal("llm: image_url must be a base64 data URI", refused["error"])
+}
+
+func (s *StreamsSuite) TestAFrameThatIsNotAnImageIsRefusedAsAnInvalidImage() {
+	conversation, _ := s.converse(frame{"target": "stub/stub-sts"})
+	page := base64.StdEncoding.EncodeToString([]byte("<!doctype html><html><body>Not found</body></html>"))
+
+	s.Require().NoError(conversation.WriteJSON(frame{"type": "frame", "image_url": "data:image/png;base64," + page}))
+
+	refused := s.nextConversationFrame(conversation)
+	s.Equal("error", refused["type"])
+	s.Equal(codeInvalidImage, refused["code"])
+}
+
+func (s *StreamsSuite) TestAToolResultImageThatIsNotAnImageIsRefusedAsAnInvalidImage() {
+	conversation, model := s.converse(frame{"target": "stub/stub-sts"})
+	s.calling(conversation, model, "c1")
+	page := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString([]byte("<!doctype html><html><body>Not found</body></html>"))
+
+	s.Require().NoError(conversation.WriteJSON(frame{"type": "tool_result", "tool_call_id": "c1",
+		"output": []map[string]any{{"type": "image_url", "image_url": map[string]any{"url": page}}}}))
+
+	refused := s.nextConversationFrame(conversation)
+	s.Equal("error", refused["type"])
+	s.Equal(codeInvalidImage, refused["code"])
 }
 
 func (s *StreamsSuite) TestAToolResultThatIsNotContentIsRefusedInItsOwnWords() {
