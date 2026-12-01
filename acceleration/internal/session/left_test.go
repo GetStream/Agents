@@ -139,6 +139,44 @@ func (s *SessionSuite) TestALateLeftOfTheAgentACallRefusedIsNotToldToAWatcherOnc
 	s.Equal(1, lefts, "a watcher was told the agent left more than once")
 }
 
+func (s *SessionSuite) TestAWatcherIsToldTheAgentLeftOnceWhenTheSessionClosesWhileVoiceStartsJoining() {
+	// Catches the Left of the agent a closing session took off the call it was joining being
+	// told to a watcher as well as the Left of the agent in writing: the watcher is told the
+	// agent left twice.
+	s.manages()
+	created := s.writes(Spec{})
+	events := s.watches(created)
+	edge := newJoiningEdge()
+	s.opens = edge
+	started := make(chan error, 1)
+	go func() { started <- created.StartVoice(s.ctx, Call{}) }()
+	select {
+	case <-edge.entered:
+	case <-time.After(settleFor):
+		s.FailNow("voice never began to join the call")
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- created.Close() }()
+	s.Require().Eventually(created.closingNow, settleFor, time.Millisecond, "the session never began to close")
+	close(edge.allowed)
+	select {
+	case err := <-closed:
+		s.Require().NoError(err)
+	case <-time.After(settleFor):
+		s.FailNow("the session never closed")
+	}
+	s.Require().Error(<-started)
+
+	lefts := 0
+	for event := range events {
+		if _, ok := event.(agent.Left); ok {
+			lefts++
+		}
+	}
+	s.Equal(1, lefts, "a watcher was not told the agent left exactly once")
+}
+
 func (s *SessionSuite) TestAWatcherIsToldTheAgentLeftWhenTheSessionClosesAfterVoiceStarted() {
 	// Catches a session that ends on the agent voice started on with no Left sent: every Left
 	// dropped, or the one of an agent taken for one voice moved off.
