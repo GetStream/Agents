@@ -12,14 +12,15 @@ import (
 	"github.com/redis/rueidis"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynqbackend"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 )
 
-// RedisRuntime wraps a real Redis-backed async.AsynqBackend isolated by a unique per-test
+// RedisRuntime wraps a real Redis-backed asynqbackend.AsynqBackend isolated by a unique per-test
 // queue prefix (safe on both standalone Redis and Redis Cluster, without DB number
 // collisions).
 type RedisRuntime struct {
-	Backend  *async.AsynqBackend
+	Backend  *asynqbackend.AsynqBackend
 	Prefix   string
 	Registry *async.Registry
 }
@@ -40,8 +41,8 @@ func Redis(t testing.TB, redisCfg config.Redis, shared rueidis.Client, reg *asyn
 	cfg.Worker.ShutdownTimeout = 5 * time.Second
 	cfg.Scheduler.Enabled = false
 
-	conn := async.QueueRedis(redisCfg, shared)
-	backend, err := async.NewAsynqBackend(async.AsynqOptions{
+	conn := asynqbackend.QueueRedis(redisCfg, shared)
+	backend, err := asynqbackend.NewAsynqBackend(asynqbackend.AsynqOptions{
 		Config:        cfg,
 		Registry:      reg,
 		GlobalRedis:   conn,

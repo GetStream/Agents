@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynqbackend"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/campaign"
 	chathooks "github.com/GetStream/Vision-Agents/acceleration/internal/chat"
@@ -118,7 +119,7 @@ func (s *DrainSuite) TestTheDrainWaitsForAChatAnswerInFlight() {
 	cfg.Backend = config.AsyncBackendInProcess
 	cfg.Worker.Enabled = true
 	cfg.Worker.Queues = []string{"all"}
-	rt, err := async.New(async.RuntimeOptions{Config: cfg, Registry: reg, Logger: slog.New(slog.DiscardHandler)})
+	rt, err := asynqbackend.New(asynqbackend.RuntimeOptions{Config: cfg, Registry: reg, Logger: slog.New(slog.DiscardHandler)})
 	s.Require().NoError(err)
 	s.Require().NoError(rt.Start(s.ctx))
 	s.T().Cleanup(func() { _ = rt.Close() })

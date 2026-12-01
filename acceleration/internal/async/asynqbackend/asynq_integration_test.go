@@ -1,6 +1,6 @@
 //go:build integration
 
-package async_test
+package asynqbackend_test
 
 import (
 	"context"
@@ -21,6 +21,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynqbackend"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	_ "github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
@@ -133,8 +134,8 @@ func TestAsynqSchedulerRunsStartupPassImmediately(t *testing.T) {
 	cfg.Scheduler.Enabled = true
 
 	prefix := "test-sched-" + time.Now().Format("150405.000") + ":"
-	conn := async.QueueRedis(config.Redis{Addr: addr}, nil)
-	backend, err := async.NewAsynqBackend(async.AsynqOptions{
+	conn := asynqbackend.QueueRedis(config.Redis{Addr: addr}, nil)
+	backend, err := asynqbackend.NewAsynqBackend(asynqbackend.AsynqOptions{
 		Config:        cfg,
 		Registry:      reg,
 		GlobalRedis:   conn,
@@ -176,7 +177,7 @@ func (asynqHeldGlobalTask) Scope() async.Scope { return async.ScopeGlobal }
 // to idleSleep after it polls an empty queue, and it can only stop when that sleep ends.
 type AsynqStopSuite struct {
 	suite.Suite
-	backend *async.AsynqBackend
+	backend *asynqbackend.AsynqBackend
 	// releaseShard and releaseGlobal let the held task of a scope end.
 	releaseShard, releaseGlobal func()
 }
@@ -192,7 +193,7 @@ func TestAsynqStopSuite(t *testing.T) {
 }
 
 func (s *AsynqStopSuite) SetupTest() {
-	conn := async.QueueRedis(config.Redis{Addr: redisAddrOrSkip(s.T())}, nil)
+	conn := asynqbackend.QueueRedis(config.Redis{Addr: redisAddrOrSkip(s.T())}, nil)
 	shard, global := make(chan struct{}), make(chan struct{})
 	s.releaseShard = sync.OnceFunc(func() { close(shard) })
 	s.releaseGlobal = sync.OnceFunc(func() { close(global) })
@@ -211,7 +212,7 @@ func (s *AsynqStopSuite) SetupTest() {
 		cfg.Worker.QueueConcurrency[string(q)] = 1
 	}
 	prefix := "test-stop-" + rand.Text() + ":"
-	backend, err := async.NewAsynqBackend(async.AsynqOptions{
+	backend, err := asynqbackend.NewAsynqBackend(asynqbackend.AsynqOptions{
 		Config: cfg, Registry: reg, GlobalRedis: conn, ShardRedis: conn, QueuePrefix: prefix,
 		CheckInterval: checkInterval, Metrics: async.NewMetrics(nil),
 	})
@@ -331,10 +332,10 @@ func (s *AsynqSchedulerStopSuite) TestStopClaimingStopsTheScheduler() {
 	s.Require().NoError(async.RegisterPeriodic(reg, "@every 1s", asynqPeriodicTask{}))
 	cfg := config.Defaults().Async
 	cfg.Scheduler.Enabled = true
-	conn := async.QueueRedis(config.Redis{Addr: redisAddrOrSkip(s.T())}, nil)
+	conn := asynqbackend.QueueRedis(config.Redis{Addr: redisAddrOrSkip(s.T())}, nil)
 	prefix := "test-sched-stop-" + rand.Text() + ":"
 	queue := prefix + string(async.QueueMaintenance)
-	backend, err := async.NewAsynqBackend(async.AsynqOptions{
+	backend, err := asynqbackend.NewAsynqBackend(asynqbackend.AsynqOptions{
 		Config: cfg, Registry: reg, GlobalRedis: conn, ShardRedis: conn, QueuePrefix: prefix,
 		CheckInterval: 50 * time.Millisecond, Metrics: async.NewMetrics(nil),
 	})

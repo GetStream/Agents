@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynqbackend"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
@@ -509,7 +510,7 @@ func (d *chatInbounds) keys(router *RouterSuite) {
 	router.chatInboundKeys = []ed25519.PublicKey{public(d.current), public(d.previous)}
 }
 
-func (d *chatInbounds) newAsyncRuntime(router *RouterSuite, start bool) *async.Runtime {
+func (d *chatInbounds) newAsyncRuntime(router *RouterSuite, start bool) *asynqbackend.Runtime {
 	d.queuedCount.Store(0)
 	reg := async.NewRegistry()
 	chatinboundtasks.Register(reg, chatinboundtasks.Deps{Dispatcher: router.router})
@@ -519,7 +520,7 @@ func (d *chatInbounds) newAsyncRuntime(router *RouterSuite, start bool) *async.R
 	cfg.Worker.Enabled = true
 	cfg.Worker.Queues = []string{"all"}
 	cfg.Scheduler.Enabled = false
-	rt, err := async.New(async.RuntimeOptions{
+	rt, err := asynqbackend.New(asynqbackend.RuntimeOptions{
 		Config:   cfg,
 		Registry: reg,
 		Logger:   slog.New(slog.DiscardHandler),

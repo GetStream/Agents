@@ -27,6 +27,7 @@ import (
 	"github.com/hibiken/asynq"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynqbackend"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/blob"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
@@ -119,7 +120,7 @@ type Options struct {
 type Service struct {
 	store      *store.Store
 	dispatcher async.Dispatcher
-	owned      *async.AsynqBackend
+	owned      *asynqbackend.AsynqBackend
 	bucket     *blob.Bucket
 	extractor  *extract.Extractor
 	knowledge  *metered.Knowledge
@@ -177,7 +178,7 @@ func New(options Options) (*Service, error) {
 		if options.Queue != "" && options.Queue != defaultQueue {
 			prefix = options.Queue + ":"
 		}
-		backend, err := async.NewAsynqBackend(async.AsynqOptions{
+		backend, err := asynqbackend.NewAsynqBackend(asynqbackend.AsynqOptions{
 			Config:        cfg,
 			Registry:      reg,
 			ShardRedis:    options.Redis,
@@ -196,7 +197,7 @@ func New(options Options) (*Service, error) {
 }
 
 // Start begins reading queued files when Service owns a standalone worker (test mode).
-// When wired via Options.Dispatcher, the shared async.Runtime owns worker lifecycle.
+// When wired via Options.Dispatcher, the shared asynqbackend.Runtime owns worker lifecycle.
 func (s *Service) Start() error {
 	if s.owned == nil {
 		return nil

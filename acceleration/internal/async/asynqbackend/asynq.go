@@ -1,4 +1,4 @@
-package async
+package asynqbackend
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"github.com/hibiken/asynq"
 	"github.com/redis/rueidis"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 )
 
@@ -52,7 +53,7 @@ func ShardRedis(redis config.Redis) config.Redis {
 // AsynqOptions configures the Redis-backed asynq runtime.
 type AsynqOptions struct {
 	Config      config.Async
-	Registry    *Registry
+	Registry    *async.Registry
 	GlobalRedis asynq.RedisConnOpt
 	ShardRedis  asynq.RedisConnOpt
 	// QueuePrefix optionally prefixes every Redis queue name (used by asynctest.Redis
@@ -60,18 +61,18 @@ type AsynqOptions struct {
 	QueuePrefix string
 	// CheckInterval overrides asynq polling and default retry intervals (used in tests).
 	CheckInterval time.Duration
-	Metrics       *Metrics
+	Metrics       *async.Metrics
 	Logger        *slog.Logger
 }
 
 type asynqScope struct {
-	scope      Scope
+	scope      async.Scope
 	conn       asynq.RedisConnOpt
 	client     *asynq.Client
 	inspector  *asynq.Inspector
 	servers    []*asynq.Server
 	scheduler  *asynq.Scheduler
-	queues     map[Queue]int
+	queues     map[async.Queue]int
 	wireQueues []string
 }
 
@@ -79,10 +80,10 @@ type asynqScope struct {
 // global Redis instances, per-queue concurrency groups, and cron scheduling.
 type AsynqBackend struct {
 	cfg       config.Async
-	registry  *Registry
+	registry  *async.Registry
 	prefix    string
 	checkInt  time.Duration
-	metrics   *Metrics
+	metrics   *async.Metrics
 	logger    *slog.Logger
 	global    *asynqScope
 	shard     *asynqScope
@@ -106,7 +107,7 @@ func NewAsynqBackend(opts AsynqOptions) (*AsynqBackend, error) {
 		opts.Logger = slog.Default()
 	}
 	if opts.Metrics == nil {
-		opts.Metrics = DefaultMetrics()
+		opts.Metrics = async.DefaultMetrics()
 	}
 	globalConn := opts.GlobalRedis
 	shardConn := opts.ShardRedis
@@ -130,17 +131,17 @@ func NewAsynqBackend(opts AsynqOptions) (*AsynqBackend, error) {
 	}
 
 	var err error
-	if b.global, err = b.buildScope(ScopeGlobal, globalConn); err != nil {
+	if b.global, err = b.buildScope(async.ScopeGlobal, globalConn); err != nil {
 		return nil, err
 	}
 	if sameRedis {
 		// Still track shard queues distinctly when global & shard share one Redis.
-		if b.shard, err = b.buildScope(ScopeShard, shardConn); err != nil {
+		if b.shard, err = b.buildScope(async.ScopeShard, shardConn); err != nil {
 			_ = b.global.closeClients()
 			return nil, err
 		}
 	} else {
-		if b.shard, err = b.buildScope(ScopeShard, shardConn); err != nil {
+		if b.shard, err = b.buildScope(async.ScopeShard, shardConn); err != nil {
 			_ = b.global.closeClients()
 			return nil, err
 		}
@@ -148,24 +149,24 @@ func NewAsynqBackend(opts AsynqOptions) (*AsynqBackend, error) {
 	return b, nil
 }
 
-func (b *AsynqBackend) wireQueue(q Queue) string {
+func (b *AsynqBackend) wireQueue(q async.Queue) string {
 	return b.prefix + string(q)
 }
 
-func (b *AsynqBackend) scopeEnabled(scope Scope) bool {
+func (b *AsynqBackend) scopeEnabled(scope async.Scope) bool {
 	switch b.cfg.Scope {
 	case "", config.AsyncScopeBoth:
 		return true
 	case config.AsyncScopeShard:
-		return scope == ScopeShard
+		return scope == async.ScopeShard
 	case config.AsyncScopeGlobal:
-		return scope == ScopeGlobal
+		return scope == async.ScopeGlobal
 	default:
 		return false
 	}
 }
 
-func (b *AsynqBackend) buildScope(scope Scope, conn asynq.RedisConnOpt) (*asynqScope, error) {
+func (b *AsynqBackend) buildScope(scope async.Scope, conn asynq.RedisConnOpt) (*asynqScope, error) {
 	sc := &asynqScope{
 		scope:     scope,
 		conn:      conn,
@@ -175,7 +176,7 @@ func (b *AsynqBackend) buildScope(scope Scope, conn asynq.RedisConnOpt) (*asynqS
 	if !b.cfg.Worker.Enabled || !b.scopeEnabled(scope) {
 		return sc, nil
 	}
-	queues, err := ParseQueues(b.cfg.Worker.Queues, scope)
+	queues, err := async.ParseQueues(b.cfg.Worker.Queues, scope)
 	if err != nil {
 		_ = sc.closeClients()
 		return nil, err
@@ -183,9 +184,9 @@ func (b *AsynqBackend) buildScope(scope Scope, conn asynq.RedisConnOpt) (*asynqS
 	// When the global and shard scopes share one Redis (a single-shard deployment), two servers
 	// would poll the same queue names, for example webhooks and maintenance. So the shard
 	// server runs the queues that exist in both scopes and the global server skips them.
-	if b.sameRedis && scope == ScopeGlobal {
+	if b.sameRedis && scope == async.ScopeGlobal {
 		for q := range queues {
-			if QueueSupportsScope(q, ScopeShard) {
+			if async.QueueSupportsScope(q, async.ScopeShard) {
 				delete(queues, q)
 			}
 		}
@@ -195,7 +196,7 @@ func (b *AsynqBackend) buildScope(scope Scope, conn asynq.RedisConnOpt) (*asynqS
 		sc.wireQueues = append(sc.wireQueues, b.wireQueue(q))
 	}
 
-	groups := SplitQueueGroups(queues, b.cfg.Worker.QueueConcurrency, b.cfg.Worker.Concurrency)
+	groups := async.SplitQueueGroups(queues, b.cfg.Worker.QueueConcurrency, b.cfg.Worker.Concurrency)
 	for _, grp := range groups {
 		wireWeights := make(map[string]int, len(grp.Queues))
 		for q, w := range grp.Queues {
@@ -212,7 +213,7 @@ func (b *AsynqBackend) buildScope(scope Scope, conn asynq.RedisConnOpt) (*asynqS
 			ShutdownTimeout: shutdownTimeout,
 			LogLevel:        asynq.WarnLevel,
 			RetryDelayFunc: func(n int, err error, t *asynq.Task) time.Duration {
-				if delay, ok := RetryDelayOf(err); ok {
+				if delay, ok := async.RetryDelayOf(err); ok {
 					return delay
 				}
 				if b.checkInt > 0 {
@@ -237,21 +238,21 @@ func (sc *asynqScope) closeClients() error {
 	return errors.Join(sc.inspector.Close(), sc.client.Close())
 }
 
-func (b *AsynqBackend) forScope(scope Scope) *asynqScope {
-	if scope == ScopeGlobal {
+func (b *AsynqBackend) forScope(scope async.Scope) *asynqScope {
+	if scope == async.ScopeGlobal {
 		return b.global
 	}
 	return b.shard
 }
 
 // EnqueueRaw implements Dispatcher.
-func (b *AsynqBackend) EnqueueRaw(ctx context.Context, taskType string, payload []byte, scope Scope, opts EnqueueOptions) (TaskInfo, error) {
+func (b *AsynqBackend) EnqueueRaw(ctx context.Context, taskType string, payload []byte, scope async.Scope, opts async.EnqueueOptions) (async.TaskInfo, error) {
 	if !b.registry.Has(taskType) {
-		return TaskInfo{}, fmt.Errorf("%w: %q", ErrUnknownTaskType, taskType)
+		return async.TaskInfo{}, fmt.Errorf("%w: %q", async.ErrUnknownTaskType, taskType)
 	}
 	sc := b.forScope(scope)
 	if sc == nil || sc.client == nil {
-		return TaskInfo{}, fmt.Errorf("async: no Redis client configured for scope %s", scope)
+		return async.TaskInfo{}, fmt.Errorf("async: no Redis client configured for scope %s", scope)
 	}
 	wireQ := b.wireQueue(opts.Queue)
 	aopts := []asynq.Option{
@@ -287,28 +288,38 @@ func (b *AsynqBackend) EnqueueRaw(ctx context.Context, taskType string, payload 
 			}
 		}
 	}
-	if err != nil {
-		return TaskInfo{}, err
+	// Callers match async's errors, which know nothing of asynq; asynq's own
+	// stay in the chain for code in this package.
+	switch {
+	case errors.Is(err, asynq.ErrTaskIDConflict):
+		return async.TaskInfo{}, fmt.Errorf("%w: %w", async.ErrTaskIDConflict, err)
+	case errors.Is(err, asynq.ErrDuplicateTask):
+		return async.TaskInfo{}, fmt.Errorf("%w: %w", async.ErrDuplicateTask, err)
+	case err != nil:
+		return async.TaskInfo{}, err
 	}
 	b.metrics.ObserveEnqueue(opts.Queue, taskType, scope)
 	return fromAsynqInfo(info, opts.Queue), nil
 }
 
 // TaskState implements Dispatcher.
-func (b *AsynqBackend) TaskState(_ context.Context, scope Scope, queue Queue, taskID string) (TaskState, error) {
+func (b *AsynqBackend) TaskState(_ context.Context, scope async.Scope, queue async.Queue, taskID string) (async.TaskState, error) {
 	sc := b.forScope(scope)
 	if sc == nil || sc.inspector == nil {
-		return StateUnknown, ErrTaskNotFound
+		return async.StateUnknown, async.ErrTaskNotFound
 	}
 	info, err := sc.inspector.GetTaskInfo(b.wireQueue(queue), taskID)
+	if errors.Is(err, asynq.ErrTaskNotFound) {
+		return async.StateUnknown, fmt.Errorf("%w: %w", async.ErrTaskNotFound, err)
+	}
 	if err != nil {
-		return StateUnknown, err
+		return async.StateUnknown, err
 	}
 	return mapAsynqState(info.State), nil
 }
 
 // Cancel implements Dispatcher.
-func (b *AsynqBackend) Cancel(_ context.Context, scope Scope, queue Queue, taskID string) error {
+func (b *AsynqBackend) Cancel(_ context.Context, scope async.Scope, queue async.Queue, taskID string) error {
 	sc := b.forScope(scope)
 	if sc == nil || sc.inspector == nil {
 		return nil
@@ -358,7 +369,7 @@ func (b *AsynqBackend) Start(_ context.Context) error {
 	return nil
 }
 
-func (b *AsynqBackend) buildMux(scope Scope) *asynq.ServeMux {
+func (b *AsynqBackend) buildMux(scope async.Scope) *asynq.ServeMux {
 	mux := asynq.NewServeMux()
 	for _, taskType := range b.registry.TaskTypes() {
 		handler, _, defaultQueue, ok := b.registry.Lookup(taskType)
@@ -374,7 +385,7 @@ func (b *AsynqBackend) buildMux(scope Scope) *asynq.ServeMux {
 			retried, _ := asynq.GetRetryCount(ctx)
 			maxRetry, _ := asynq.GetMaxRetry(ctx)
 			taskID, _ := asynq.GetTaskID(ctx)
-			meta := Meta{
+			meta := async.Meta{
 				TaskID:   taskID,
 				TaskType: tt,
 				Queue:    dq,
@@ -382,9 +393,9 @@ func (b *AsynqBackend) buildMux(scope Scope) *asynq.ServeMux {
 				Retried:  retried,
 				MaxRetry: maxRetry,
 			}
-			err := execute(ctx, h, t.Payload(), meta, b.logger, b.metrics)
-			if err != nil && (IsSkipRetry(err) || meta.Retried >= meta.MaxRetry) {
-				// Terminal failures are already logged, metered, and sent to Sentry by execute().
+			err := async.Execute(ctx, h, t.Payload(), meta, b.logger, b.metrics)
+			if err != nil && (async.IsSkipRetry(err) || meta.Retried >= meta.MaxRetry) {
+				// Terminal failures are already logged, metered, and sent to Sentry by async.Execute.
 				// Returning nil lets asynq delete the task immediately instead of retaining its
 				// payload in Redis's archive for 90 days or blocking future enqueues of its TaskID.
 				return nil
@@ -437,7 +448,7 @@ func (b *AsynqBackend) startScheduler(sc *asynqScope) error {
 			opts.UniqueTTL = 55 * time.Second
 		}
 		if _, err := b.EnqueueRaw(startCtx, entry.TaskType, entry.Payload, entry.Scope, opts); err != nil &&
-			!errors.Is(err, ErrDuplicateTask) && !errors.Is(err, ErrTaskIDConflict) {
+			!errors.Is(err, async.ErrDuplicateTask) && !errors.Is(err, async.ErrTaskIDConflict) {
 			b.logger.Warn("could not enqueue startup periodic task",
 				"task_type", entry.TaskType, "scope", entry.Scope, "error", err)
 		}
@@ -452,8 +463,8 @@ func (b *AsynqBackend) Running() int {
 }
 
 // QueueDepths inspects active queues for Prometheus metrics.
-func (b *AsynqBackend) QueueDepths() []QueueDepth {
-	var out []QueueDepth
+func (b *AsynqBackend) QueueDepths() []async.QueueDepth {
+	var out []async.QueueDepth
 	for _, sc := range []*asynqScope{b.shard, b.global} {
 		if sc == nil || sc.inspector == nil {
 			continue
@@ -469,11 +480,11 @@ func (b *AsynqBackend) QueueDepths() []QueueDepth {
 				if errors.Is(err, asynq.ErrQueueNotFound) ||
 					strings.Contains(err.Error(), "does not exist") ||
 					strings.Contains(err.Error(), "not found") {
-					out = append(out, QueueDepth{Queue: q, Scope: sc.scope})
+					out = append(out, async.QueueDepth{Queue: q, Scope: sc.scope})
 				}
 				continue
 			}
-			out = append(out, QueueDepth{
+			out = append(out, async.QueueDepth{
 				Queue:     q,
 				Scope:     sc.scope,
 				Pending:   info.Pending,
@@ -572,7 +583,7 @@ func (b *AsynqBackend) shutdownLocked() error {
 }
 
 // Inspector returns the underlying asynq.Inspector for scope (used by asynctest.Redis).
-func (b *AsynqBackend) Inspector(scope Scope) *asynq.Inspector {
+func (b *AsynqBackend) Inspector(scope async.Scope) *asynq.Inspector {
 	sc := b.forScope(scope)
 	if sc == nil {
 		return nil
@@ -580,11 +591,11 @@ func (b *AsynqBackend) Inspector(scope Scope) *asynq.Inspector {
 	return sc.inspector
 }
 
-func fromAsynqInfo(info *asynq.TaskInfo, queue Queue) TaskInfo {
+func fromAsynqInfo(info *asynq.TaskInfo, queue async.Queue) async.TaskInfo {
 	if info == nil {
-		return TaskInfo{Queue: queue}
+		return async.TaskInfo{Queue: queue}
 	}
-	return TaskInfo{
+	return async.TaskInfo{
 		ID:            info.ID,
 		Queue:         queue,
 		Type:          info.Type,
@@ -595,21 +606,21 @@ func fromAsynqInfo(info *asynq.TaskInfo, queue Queue) TaskInfo {
 	}
 }
 
-func mapAsynqState(state asynq.TaskState) TaskState {
+func mapAsynqState(state asynq.TaskState) async.TaskState {
 	switch state {
 	case asynq.TaskStateActive:
-		return StateActive
+		return async.StateActive
 	case asynq.TaskStatePending:
-		return StatePending
+		return async.StatePending
 	case asynq.TaskStateScheduled:
-		return StateScheduled
+		return async.StateScheduled
 	case asynq.TaskStateRetry:
-		return StateRetry
+		return async.StateRetry
 	case asynq.TaskStateArchived:
-		return StateArchived
+		return async.StateArchived
 	case asynq.TaskStateCompleted:
-		return StateCompleted
+		return async.StateCompleted
 	default:
-		return StateUnknown
+		return async.StateUnknown
 	}
 }

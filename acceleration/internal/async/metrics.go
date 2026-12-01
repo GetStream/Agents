@@ -88,9 +88,9 @@ func (m *Metrics) ObserveEnqueue(queue Queue, taskType string, scope Scope) {
 	m.enqueued.WithLabelValues(string(queue), taskType, string(scope)).Inc()
 }
 
-// execute runs handler with logging, tracing, Prometheus metrics, panic recovery, and
+// Execute runs handler with logging, tracing, Prometheus metrics, panic recovery, and
 // Sentry reporting on terminal failures.
-func execute(
+func Execute(
 	ctx context.Context,
 	handler RawHandler,
 	payload []byte,

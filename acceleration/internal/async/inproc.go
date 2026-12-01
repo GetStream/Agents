@@ -514,7 +514,7 @@ func (b *InProcBackend) runOne(parent context.Context, item *inProcTask) {
 			Retried:  item.retried,
 			MaxRetry: item.maxRetry,
 		}
-		err = execute(runCtx, handler, item.payload, meta, b.logger, b.metrics)
+		err = Execute(runCtx, handler, item.payload, meta, b.logger, b.metrics)
 	}
 
 	b.mu.Lock()

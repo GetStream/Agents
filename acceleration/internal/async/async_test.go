@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynqbackend"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 )
 
@@ -82,7 +83,7 @@ func TestInProcBackendExecutesRetriesAndExportsMetrics(t *testing.T) {
 	cfg.Worker.Concurrency = 4
 	cfg.Scheduler.Enabled = false
 
-	rt, err := async.New(async.RuntimeOptions{
+	rt, err := asynqbackend.New(asynqbackend.RuntimeOptions{
 		Config:     cfg,
 		Registry:   reg,
 		Metrics:    async.NewMetrics(promReg),
@@ -121,7 +122,7 @@ func TestInProcBackendExecutesRetriesAndExportsMetrics(t *testing.T) {
 func TestRuntimeRefusesDisabledBackend(t *testing.T) {
 	cfg := config.Defaults().Async
 	cfg.Backend = "disabled"
-	_, err := async.New(async.RuntimeOptions{Config: cfg})
+	_, err := asynqbackend.New(asynqbackend.RuntimeOptions{Config: cfg})
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "unsupported backend")
 }
@@ -158,7 +159,7 @@ func TestInProcStartContextCancellationDoesNotCancelRunningTask(t *testing.T) {
 	cfg.Worker.ShutdownTimeout = 2 * time.Second
 	cfg.Scheduler.Enabled = false
 
-	rt, err := async.New(async.RuntimeOptions{Config: cfg, Registry: reg})
+	rt, err := asynqbackend.New(asynqbackend.RuntimeOptions{Config: cfg, Registry: reg})
 	require.NoError(t, err)
 
 	startCtx, cancelStart := context.WithCancel(context.Background())
@@ -207,7 +208,7 @@ func TestInProcCappedQueueDoesNotStarveGeneralPool(t *testing.T) {
 	cfg.Worker.QueueConcurrency = map[string]int{"simulations": 2}
 	cfg.Scheduler.Enabled = false
 
-	rt, err := async.New(async.RuntimeOptions{Config: cfg, Registry: reg})
+	rt, err := asynqbackend.New(asynqbackend.RuntimeOptions{Config: cfg, Registry: reg})
 	require.NoError(t, err)
 	require.NoError(t, rt.Start(context.Background()))
 	defer func() {
@@ -245,7 +246,7 @@ func TestInProcUniqueReleasedOnCompletionAndRefusesUnservedQueue(t *testing.T) {
 	cfg.Worker.Queues = []string{"events"}
 	cfg.Scheduler.Enabled = false
 
-	rt, err := async.New(async.RuntimeOptions{Config: cfg, Registry: reg})
+	rt, err := asynqbackend.New(asynqbackend.RuntimeOptions{Config: cfg, Registry: reg})
 	require.NoError(t, err)
 	require.NoError(t, rt.Start(context.Background()))
 	defer func() { _ = rt.Close() }()
@@ -281,7 +282,7 @@ func TestInProcPeriodicRunsOnStartAndRejectsBadCron(t *testing.T) {
 		cfg.Backend = config.AsyncBackendInProcess
 		cfg.Scheduler.Enabled = true
 
-		rt, err := async.New(async.RuntimeOptions{Config: cfg, Registry: reg})
+		rt, err := asynqbackend.New(asynqbackend.RuntimeOptions{Config: cfg, Registry: reg})
 		require.NoError(t, err)
 		require.NoError(t, rt.Start(context.Background()))
 		defer func() { _ = rt.Close() }()
@@ -302,7 +303,7 @@ func TestInProcPeriodicRunsOnStartAndRejectsBadCron(t *testing.T) {
 		cfg.Backend = config.AsyncBackendInProcess
 		cfg.Scheduler.Enabled = true
 
-		rt, err := async.New(async.RuntimeOptions{Config: cfg, Registry: reg})
+		rt, err := asynqbackend.New(asynqbackend.RuntimeOptions{Config: cfg, Registry: reg})
 		require.NoError(t, err)
 		err = rt.Start(context.Background())
 		require.Error(t, err)
@@ -328,7 +329,7 @@ func TestInProcCancelPreventsRetry(t *testing.T) {
 	cfg.Backend = config.AsyncBackendInProcess
 	cfg.Scheduler.Enabled = false
 
-	rt, err := async.New(async.RuntimeOptions{Config: cfg, Registry: reg})
+	rt, err := asynqbackend.New(asynqbackend.RuntimeOptions{Config: cfg, Registry: reg})
 	require.NoError(t, err)
 	require.NoError(t, rt.Start(context.Background()))
 	defer func() { _ = rt.Close() }()

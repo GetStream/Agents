@@ -16,6 +16,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynqbackend"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	bridgetasks "github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
@@ -125,22 +126,22 @@ func validateAsyncWorkerSettings(settings *config.Config) error {
 	return nil
 }
 
-func buildAsyncRuntime(settings config.Config, liveClient *live.Client, reg *async.Registry, workerOnly bool, logger *slog.Logger) (*async.Runtime, error) {
+func buildAsyncRuntime(settings config.Config, liveClient *live.Client, reg *async.Registry, workerOnly bool, logger *slog.Logger) (*asynqbackend.Runtime, error) {
 	cfg := settings.Async
 	if workerOnly && cfg.Backend == config.AsyncBackendInProcess {
 		return nil, errors.New("async-worker: in_process backend is not supported (configure asynq with Redis)")
 	}
 	var globalOpt, shardOpt asynq.RedisConnOpt
 	if liveClient != nil {
-		globalOpt = async.QueueRedis(settings.Redis, liveClient.Redis())
+		globalOpt = asynqbackend.QueueRedis(settings.Redis, liveClient.Redis())
 		if settings.Redis.Shard.Addr != "" {
-			shardOpt = async.QueueRedis(async.ShardRedis(settings.Redis), liveClient.ShardRedis())
+			shardOpt = asynqbackend.QueueRedis(asynqbackend.ShardRedis(settings.Redis), liveClient.ShardRedis())
 		}
 	} else if !workerOnly && cfg.Backend == config.AsyncBackendAsynq {
 		logger.Warn("no redis configured, falling back to in-process async runtime", "setting", "async.backend")
 		cfg.Backend = config.AsyncBackendInProcess
 	}
-	return async.New(async.RuntimeOptions{
+	return asynqbackend.New(asynqbackend.RuntimeOptions{
 		Config:      cfg,
 		Registry:    reg,
 		GlobalRedis: globalOpt,
@@ -289,7 +290,7 @@ func registerAsyncTasks(reg *async.Registry, deps asyncTaskDeps) {
 	mainttasks.Register(reg, maint)
 }
 
-func serveWorkerHealth(addr string, rt *async.Runtime, settings config.Config, logger *slog.Logger) (*http.Server, chan error, error) {
+func serveWorkerHealth(addr string, rt *asynqbackend.Runtime, settings config.Config, logger *slog.Logger) (*http.Server, chan error, error) {
 	mux := http.NewServeMux()
 	healthHandler := func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)

@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynqbackend"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	maintenancetasks "github.com/GetStream/Vision-Agents/acceleration/internal/maintenance/tasks"
@@ -132,7 +133,7 @@ func (s *SecretSweepSuite) TestTheRouterStartsTheSweeper() {
 	cfg.Worker.Enabled = true
 	cfg.Worker.Queues = []string{string(async.QueueMaintenance)}
 	cfg.Scheduler.Enabled = false
-	rt, err := async.New(async.RuntimeOptions{Config: cfg, Registry: reg, Logger: s.logger})
+	rt, err := asynqbackend.New(asynqbackend.RuntimeOptions{Config: cfg, Registry: reg, Logger: s.logger})
 	s.Require().NoError(err)
 	s.Require().NoError(rt.Start(ctx))
 	defer rt.Close()

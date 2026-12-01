@@ -13,8 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/hibiken/asynq"
 )
 
 // Queue identifies a logical async work queue.
@@ -206,26 +204,28 @@ func Enqueue[T Task](ctx context.Context, d Dispatcher, task T, opts ...Option) 
 
 var (
 	// ErrDuplicateTask is returned when a unique task is already enqueued.
-	ErrDuplicateTask = asynq.ErrDuplicateTask
+	ErrDuplicateTask = errors.New("async: task already exists")
 	// ErrTaskIDConflict is returned when a task with the same TaskID is already queued/active.
-	ErrTaskIDConflict = asynq.ErrTaskIDConflict
+	ErrTaskIDConflict = errors.New("async: task ID conflicts with another task")
 	// ErrUnknownTaskType is returned when EnqueueRaw receives a taskType with no registered handler.
 	ErrUnknownTaskType = errors.New("async: unknown task type")
 	// ErrTaskNotFound is returned when inspecting or cancelling an unknown task ID.
-	ErrTaskNotFound = asynq.ErrTaskNotFound
+	ErrTaskNotFound = errors.New("async: task not found")
+
+	errSkipRetry = errors.New("skip retry for the task")
 )
 
-// SkipRetry marks err as permanent so neither asynq nor the in-process runner retries it.
+// SkipRetry marks err as permanent so no backend retries it.
 func SkipRetry(err error) error {
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("%w: %w", err, asynq.SkipRetry)
+	return fmt.Errorf("%w: %w", err, errSkipRetry)
 }
 
-// IsSkipRetry reports whether err was marked permanent via SkipRetry or asynq.SkipRetry.
+// IsSkipRetry reports whether err was marked permanent via SkipRetry.
 func IsSkipRetry(err error) bool {
-	return errors.Is(err, asynq.SkipRetry)
+	return errors.Is(err, errSkipRetry)
 }
 
 type retryAfterError struct {
@@ -285,7 +285,7 @@ func RetryCount(ctx context.Context) (int, bool) {
 	if m, ok := MetaFrom(ctx); ok {
 		return m.Retried, true
 	}
-	return asynq.GetRetryCount(ctx)
+	return 0, false
 }
 
 // MaxRetry returns the configured max retry limit for the current task.
@@ -293,16 +293,13 @@ func MaxRetry(ctx context.Context) (int, bool) {
 	if m, ok := MetaFrom(ctx); ok {
 		return m.MaxRetry, true
 	}
-	return asynq.GetMaxRetry(ctx)
+	return 0, false
 }
 
 // TaskID returns the current task's ID, if available.
 func TaskID(ctx context.Context) string {
-	if m, ok := MetaFrom(ctx); ok && m.TaskID != "" {
-		return m.TaskID
-	}
-	id, _ := asynq.GetTaskID(ctx)
-	return id
+	m, _ := MetaFrom(ctx)
+	return m.TaskID
 }
 
 // WithResultRecorder installs a callback used by asynctest to capture a handler's result.

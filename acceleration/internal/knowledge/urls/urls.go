@@ -26,6 +26,7 @@ import (
 	"github.com/hibiken/asynq"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynqbackend"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
@@ -99,7 +100,7 @@ type Options struct {
 type Service struct {
 	store      *store.Store
 	dispatcher async.Dispatcher
-	owned      *async.AsynqBackend
+	owned      *asynqbackend.AsynqBackend
 	reader     search.Reader
 	publicURL  func(ctx context.Context, raw string) error
 	knowledge  *metered.Knowledge
@@ -167,7 +168,7 @@ func New(options Options) (*Service, error) {
 		if options.Queue != "" && options.Queue != defaultQueue {
 			prefix = options.Queue + ":"
 		}
-		backend, err := async.NewAsynqBackend(async.AsynqOptions{
+		backend, err := asynqbackend.NewAsynqBackend(asynqbackend.AsynqOptions{
 			Config:        cfg,
 			Registry:      reg,
 			GlobalRedis:   options.Redis,
@@ -186,7 +187,7 @@ func New(options Options) (*Service, error) {
 }
 
 // Start starts the standalone worker if Service owns one. When wired onto the shared
-// async.Runtime via Options.Dispatcher, Start is a no-op because the shared runtime owns
+// asynqbackend.Runtime via Options.Dispatcher, Start is a no-op because the shared runtime owns
 // worker startup and periodic refresh scheduling.
 func (s *Service) Start() error {
 	if s.owned == nil {
