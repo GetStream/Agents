@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// Codes a failure is told apart by when its type alone does not say enough. Every other
-// failure has the code of its type.
+// Codes a failure is told apart by when its type alone does not say enough. Other codes of
+// this kind are still in internal/api.
 const (
 	CodeMissingCustomer     = "missing_customer"
 	CodeNotConfigured       = "not_configured"
