@@ -45,6 +45,14 @@
   than throwing; `LiveReasoning` ignores a window at an offset no thinking could reach.
 - The session socket's URL carries `X-Stream-Client`, so the router counts it under the SDK.
 
+🔄 Changed
+
+- `responses.items(responseId: '')` and `unwind(responseId: '')` throw an `ArgumentError`
+  before anything is sent. An empty id is a turn the router named none for (an incognito or
+  speech-to-speech session, or the retry of a request id already taken), and it used to read
+  every turn in the session as that one's. Read `items()` with no id for the whole session, or
+  follow `session.events()`.
+
 ✅ Added
 
 - `ToolCall.run` - whether this device is the one to run a tool call; every watcher of a session
