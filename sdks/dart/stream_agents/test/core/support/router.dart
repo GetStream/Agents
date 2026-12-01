@@ -173,7 +173,8 @@ final class TestSocket {
 
   int? get closeCode => _socket.closeCode;
 
-  Future<void> close(int code, [String reason = '']) => _socket.close(code, reason);
+  /// Closes the router's end; with no [code], the close frame carries none.
+  Future<void> close([int? code, String? reason]) => _socket.close(code, reason);
 }
 
 /// Runs until the condition holds, so a test waits for what happened rather than a guess.

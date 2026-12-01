@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
-import 'package:stream_agents/src/core/backend.dart' show expireBackendToken, sdkVersion;
+import 'package:stream_agents/src/core/backend.dart'
+    show expireBackendToken, sdkVersion, streamClient;
 import 'package:stream_agents/src/core/core.dart';
 import 'package:yaml/yaml.dart';
 
@@ -69,6 +70,21 @@ void main() {
   });
 
   group('Backend', () {
+    test('refuses an id that is empty or a dot segment before anything is sent', () async {
+      for (final id in ['', '.', '..']) {
+        await expectLater(agents.sessions.get(id), throwsArgumentError, reason: '"$id"');
+        await expectLater(agents.scheduledTasks.get(id), throwsArgumentError, reason: '"$id"');
+        final session = AgentSession(
+          Session(id: id, createdAt: DateTime.utc(2026)),
+          backend: agents.backend,
+          sessions: agents.sessions,
+        );
+        await expectLater(session.start(), throwsArgumentError, reason: '"$id"');
+      }
+      expect(router.arrived, isEmpty);
+      expect(router.upgrades, isEmpty);
+    });
+
     test('answers a redirect as a refusal, so the token never reaches another origin', () async {
       final elsewhere = await TestRouter.start();
       addTearDown(elsewhere.close);
@@ -330,6 +346,7 @@ void main() {
         'customer_id': 'acme',
         'user_id': 'ada',
         'stream-auth-type': 'jwt',
+        'X-Stream-Client': streamClient,
       });
     });
 
@@ -348,6 +365,7 @@ void main() {
           'token': 'token',
           'authorization': 'token',
           'stream-auth-type': 'jwt',
+          'X-Stream-Client': streamClient,
         });
       }
     });
@@ -1117,6 +1135,22 @@ void main() {
               .having((e) => e.type, 'type', RouterErrorType.unknown)
               .having((e) => e.code, 'code', 'brewing')
               .having((e) => e.message, 'message', 'short and stout'),
+        ),
+      );
+    });
+
+    test('a 403 for anything but a server-side path is not one', () async {
+      router.answer(
+        'GET /v1/agents/sessions/s1',
+        Answer(403, errorJson('permission', 'account_suspended', 'the account is suspended')),
+      );
+
+      await expectLater(
+        agents.sessions.get('s1'),
+        throwsA(
+          isA<RouterException>()
+              .having((e) => e.status, 'status', 403)
+              .having((e) => e.isServerSideOnly, 'isServerSideOnly', false),
         ),
       );
     });

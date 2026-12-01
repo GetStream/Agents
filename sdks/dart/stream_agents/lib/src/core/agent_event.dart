@@ -160,7 +160,7 @@ final class AgentEvent {
       startedAt: parseRouterDate(_text(fields['started_at'])),
       duration: Duration(
         milliseconds: switch (fields['duration_ms']) {
-          final num ms => ms.toInt(),
+          final num ms when ms.isFinite => ms.toInt(),
           _ => 0,
         },
       ),

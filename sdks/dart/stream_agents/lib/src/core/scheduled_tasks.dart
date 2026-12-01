@@ -44,8 +44,9 @@ final class ScheduledTasks {
   /// Changes a task and returns it as it now is. Null leaves a field as it is.
   ///
   /// [schedule] replaces the whole schedule, but for a timezone it leaves out. [next] moves only
-  /// the next occurrence: a snooze, or a skip when it lands past the one after. Either lands 15
-  /// minutes from now at the soonest, unless it is no earlier than the current next occurrence.
+  /// the next occurrence: a snooze, or a skip when it lands past the one after. From an end
+  /// user's device, either may move the next occurrence only to or past the run still to come,
+  /// and [schedule] may not start before it; anything earlier is a 400 `interval_too_short`.
   /// An empty [deliverTo] is the conversation alone, but for a task made in a thread, whose
   /// delivery cannot change; [quietHours] with both ends empty clears the hold.
   ///

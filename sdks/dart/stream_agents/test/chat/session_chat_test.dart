@@ -67,7 +67,7 @@ void main() {
   group('LiveReasoning', () {
     late LiveReasoning reasoning;
 
-    void window(String text, int offset, [String id = 'r1', String message = 'reply']) =>
+    void window(String text, num offset, [String id = 'r1', String message = 'reply']) =>
         reasoning.read(
           stream.Message(
             id: message,
@@ -90,6 +90,16 @@ void main() {
       window('delivered unopened.', 14);
 
       expect(reasoning[(message: 'reply', step: 'r1')], 'The order was delivered unopened.');
+    });
+
+    test('ignores a window at an offset no thinking could reach', () {
+      // Any member of the channel can write their own message's extra data.
+      for (final offset in [double.infinity, -5, 2.5, 1e12]) {
+        window('nonsense', offset);
+      }
+      window('The order was delivered.', 0);
+
+      expect(reasoning[(message: 'reply', step: 'r1')], 'The order was delivered.');
     });
 
     test('a repeat of recent thinking adds only what is new', () {

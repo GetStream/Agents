@@ -1094,6 +1094,15 @@ void main() {
       });
     });
 
+    test('reads a tool call duration that is no number of milliseconds as none', () {
+      final event = frame(
+        '{"type":"tool_call.finished","tool_call_id":"c1","tool":"search","status":"success",'
+        '"duration_ms":1e400}',
+      );
+
+      expect(event.toolCallState!.duration, Duration.zero);
+    });
+
     test('reads nothing out of a frame that is not an object with a type', () {
       expect(AgentEvent.tryParse('not json'), isNull);
       expect(AgentEvent.tryParse('[1,2]'), isNull);

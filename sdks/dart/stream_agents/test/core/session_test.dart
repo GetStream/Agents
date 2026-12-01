@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:test/test.dart';
+import 'package:stream_agents/src/core/backend.dart' show streamClient;
 import 'package:stream_agents/src/core/core.dart';
 
 import 'support/fixtures.dart';
@@ -35,6 +36,7 @@ void main() {
         'customer_id': 'acme',
         'user_id': 'ada',
         'stream-auth-type': 'jwt',
+        'X-Stream-Client': streamClient,
       });
       await chat.close();
     });
@@ -49,6 +51,7 @@ void main() {
         'token': 'tok',
         'authorization': 'tok',
         'stream-auth-type': 'jwt',
+        'X-Stream-Client': streamClient,
       });
       await chat.close();
       keyed.close();
@@ -1879,6 +1882,20 @@ void main() {
       expect(chat.state, ConversationState.ended);
     });
 
+    test(
+      'a session the router ended with no close code is over, with no failure to report',
+      () async {
+        final chat = await agents.chat();
+        final socket = await router.socket();
+
+        await socket.close();
+
+        await until(() => chat.connection.value is Disconnected);
+        expect(chat.failure, isNull);
+        expect(chat.state, ConversationState.ended);
+      },
+    );
+
     test('a socket lost mid-conversation reports why, with its close code', () async {
       final chat = await agents.chat();
       final socket = await router.socket();
@@ -1958,6 +1975,64 @@ void main() {
       await chat.close();
 
       expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
+    });
+
+    test('closing with the router out of reach lets go here, and does not throw', () async {
+      router.answer('POST /v1/agents/sessions/s1/stop', const Answer.hangUp());
+      final chat = await agents.chat();
+      final socket = await router.socket();
+      await socket.close(4000, 'draining');
+      await until(() => chat.connection.value is Disconnected);
+
+      await chat.close();
+      await chat.close();
+
+      expect(chat.state, ConversationState.ended);
+      expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
+    });
+
+    test('a session whose socket could not get a token is stopped, not left running', () async {
+      // The token server goes away for a moment: a request refused for the first token cannot
+      // get a second, and nor can the socket, but the stop after it can.
+      var asked = 0;
+      final keyed = StreamAgents(
+        url: router.url,
+        apiKey: 'key',
+        token: () async => switch (++asked) {
+          1 => 'tok',
+          2 || 3 => throw StateError('the token server is unreachable'),
+          _ => 'tok-2',
+        },
+      );
+      addTearDown(keyed.close);
+      final created = Completer<void>();
+      router
+        ..hold('POST /v1/agents/sessions', created.future)
+        ..answer(
+          'GET /v1/agents/sessions/s2',
+          Answer(401, errorJson('auth', 'token_expired', 'expired')),
+        )
+        ..answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+      final opening = keyed.chat();
+      await until(() => router.arrived.any((seen) => seen.path == '/v1/agents/sessions'));
+      await expectLater(keyed.sessions.get('s2'), throwsStateError);
+
+      created.complete();
+
+      await expectLater(opening, throwsStateError);
+      expect(
+        router.last('POST /v1/agents/sessions/s1/stop').header('Authorization'),
+        'Bearer tok-2',
+      );
+      expect(router.upgrades, isEmpty);
+    });
+
+    test('voice follows its conversation even when asked not to watch', () async {
+      final call = await agents.voice(const SessionOptions(watch: false));
+
+      expect(call.isConnected, isTrue);
+      expect(router.upgrades, hasLength(1));
+      await call.close();
     });
 
     group('an unstarted session', () {

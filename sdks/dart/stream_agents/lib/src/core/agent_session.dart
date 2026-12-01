@@ -519,12 +519,16 @@ final class AgentSession {
   /// proxy, leaving the agent running with nobody on it. A session never connected, or whose
   /// socket dropped, is stopped with a request instead.
   ///
+  /// Telling the router is a best effort: offline or refused, this still lets go of everything
+  /// here and returns, and the router ends the session on its own timeout.
+  ///
   /// What the conversation recorded and remembered is kept; [delete] takes it away.
   Future<void> close() => _closing ??= _close();
 
   Future<void> _close() async {
     _phase = _Phase.closing;
     final socket = _socket;
+    var overHttp = false;
     if (isConnected && socket != null) {
       try {
         socket.send(const CloseCommand());
@@ -532,17 +536,22 @@ final class AgentSession {
             .firstWhere((connection) => connection is Disconnected)
             .timeout(_routerHangsUp, onTimeout: () => Connection.connected);
       } on SocketClosedException {
-        await _stop();
+        overHttp = true;
       }
-    } else if (_detached || _connection.value is NotStarted || failure != null) {
-      await _stop();
+    } else {
+      overHttp = _detached || _connection.value is NotStarted || failure != null;
     }
+    // Everything here is let go of before the router is told, so a router out of reach
+    // cannot keep it.
     await _hangUp();
+    if (overHttp) {
+      await _stopQuietly();
+    }
   }
 
   /// Closes this device's socket and leaves the session running on the router, for a
-  /// conversation followed here that somebody else started. [close] still stops it.
-  @internal
+  /// conversation followed here that somebody else started, such as a call's screen following a
+  /// conversation a chat holds. [close] still stops it.
   Future<void> detach() {
     _detached = true;
     _phase = _Phase.closing;
@@ -560,6 +569,16 @@ final class AgentSession {
     await _socket?.close();
     await _pump?.cancel();
     _stopped(null);
+  }
+
+  /// [_stop] for a session nothing here follows any more: a failure is dropped, since there is
+  /// nobody left to tell, and the router ends the session on its own timeout.
+  Future<void> _stopQuietly() async {
+    try {
+      await _stop();
+    } on Object {
+      // Offline or refused; see above.
+    }
   }
 
   /// Stops the session on the router, which may have stopped it already.
