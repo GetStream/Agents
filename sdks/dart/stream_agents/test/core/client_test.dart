@@ -2086,8 +2086,8 @@ void main() {
       });
 
       /// Refuses a request while [store] is being cleared, lets the clear finish, then lets
-      /// the router answer the renewal the refusal started.
-      Future<void> refuseWhileClearing(_SlowClearStore store) async {
+      /// the router answer the renewal the refusal started. Answers what the request ended in.
+      Future<Object?> refuseWhileClearing(_SlowClearStore store) async {
         await store.write(
           '{"id":"guest-1","token":"old","refresh_secret":"s1","expires_at":"$later"}',
         );
@@ -2099,7 +2099,7 @@ void main() {
         store.cleared.complete();
         await signedOut;
         renewal.complete();
-        await request;
+        return request;
       }
 
       test('a renewal that read the guest before the clear landed is not written back', () async {
@@ -2116,6 +2116,18 @@ void main() {
         await refuseWhileClearing(store);
 
         expect(await store.read(), isNull);
+      });
+
+      test('a request whose renewal read the guest before the clear landed fails', () async {
+        final answered = await refuseWhileClearing(_SlowClearStore(emptiesFirst: false));
+
+        expect(answered, isA<StateError>());
+      });
+
+      test('a request whose renewal found the store already empty fails', () async {
+        final answered = await refuseWhileClearing(_SlowClearStore(emptiesFirst: true));
+
+        expect(answered, isA<StateError>());
       });
     });
 
