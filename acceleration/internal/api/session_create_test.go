@@ -1122,7 +1122,9 @@ func (s *SessionCreateSuite) TestASessionReadsBackTheModeItRunsIn() {
 	s.Equal(new(false), written.ContextTruncated)
 	s.Nil(written.Voice)
 	s.Nil(written.Stt)
+	s.Nil(written.Tts)
 	s.Nil(written.Subagent)
+	s.Nil(written.Video)
 	s.Nil(written.Instructions)
 
 	spoken := s.serverClient.createSession(CreateSessionRequest{StartVoice: pointerTo(true), Voice: new("ada")})
