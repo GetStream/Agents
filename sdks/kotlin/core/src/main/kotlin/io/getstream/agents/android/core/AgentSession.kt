@@ -162,6 +162,16 @@ public class AgentSession internal constructor(
      */
     private var reopened = 0
 
+    /**
+     * The device's network, watched while a text session is followed when the client was given a
+     * `Context`: what lets its socket go, and holds an attempt to open it again until one could
+     * get through. Held with [lifecycle].
+     */
+    private var watch: DeviceWatch? = null
+
+    /** The opening of the socket followed, which a socket let go of here is let go of for. Held with [lifecycle]. */
+    private var opening = 0
+
     /** The read loop, which closing waits for, so that no attempt to reopen the socket outlives it. */
     @Volatile private var following: Job? = null
 
@@ -302,11 +312,14 @@ public class AgentSession internal constructor(
         // A text session outlives its socket, so its socket can be resumed. A call's cannot: the
         // call is the router's, and ends with it.
         val resumable = session.callId.isEmpty()
+        // Watched from before the socket opens, so nothing the device says meanwhile is missed.
+        if (resumable) watching()
         val events = try {
             socket.open(if (resumable) RESUMABLE else emptyList())
         } catch (e: Throwable) {
             // Nothing was opened, so it can be started again, unless it was closed meanwhile.
             synchronized(lifecycle) { if (phase == Phase.Connecting) phase = Phase.Idle }
+            unwatch()
             throw e
         }
         synchronized(lifecycle) {
@@ -314,6 +327,7 @@ public class AgentSession internal constructor(
             if (phase != Phase.Connecting) return
             phase = Phase.Connected
             connected.value = true
+            opening = socket.openings
         }
         following = scope.launch { follow(events, resumable) }
     }
@@ -666,6 +680,7 @@ public class AgentSession internal constructor(
             phase = Phase.Closed
             connected.value = false
         }
+        unwatch()
         hasStopped.value = true
         // The collector first: the socket's flow completes once it is closed, and the collector
         // would then mark the conversation ended, which a detached one is not.
@@ -721,7 +736,8 @@ public class AgentSession internal constructor(
      * closed or let go of. A refusal of a token that expired was tried once more with a fresh one,
      * and a rate limit, a 5xx or no answer at all are tried again. The first attempt is at once
      * and the waits between the rest grow, from [FIRST_RETRY] to [LAST_RETRY], each cut to a
-     * random point in its second half.
+     * random point in its second half. With the device watched, no attempt is made while the
+     * network is gone, and it coming back cuts the wait short.
      *
      * Meanwhile nothing is let go: collectors of [events] keep collecting, calls waiting for the
      * person keep waiting, and tools running keep running, what they return sent once it is back.
@@ -733,11 +749,15 @@ public class AgentSession internal constructor(
             phase = Phase.Reconnecting
             connected.value = false
         }
+        val recovery = synchronized(lifecycle) { watch?.recovery }
         var wait = Duration.ZERO
         while (true) {
             // Somewhere in the second half of the wait, so phones a restart dropped together
             // don't all ask again at the same moment.
-            delay(wait * Random.nextDouble(0.5, 1.0))
+            val pause = wait * Random.nextDouble(0.5, 1.0)
+            if (recovery == null) delay(pause) else recovery.pause(pause)
+            // None while the network is gone: the first after it is back is at once.
+            recovery?.untilMayTry()
             wait = (wait * 2).coerceIn(FIRST_RETRY, LAST_RETRY)
             val events = try {
                 socket.open(resuming())
@@ -759,12 +779,46 @@ public class AgentSession internal constructor(
                 if (phase != Phase.Reconnecting) return null
                 phase = Phase.Connected
                 connected.value = true
+                opening = socket.openings
                 reopened++
                 unsent.toList().also { unsent.clear() }
             }
             kept.forEach { deliver(it) }
             return events
         }
+    }
+
+    /**
+     * Watches the device's network for this session, when the client was given a `Context`. Made
+     * holding [lifecycle] and started after, so a session let go of meanwhile stops it first, and
+     * a watch stopped before it started never starts.
+     */
+    private fun watching() {
+        val context = backend.appContext ?: return
+        val started = synchronized(lifecycle) {
+            if (watch != null || phase != Phase.Connecting) return
+            DeviceWatch(context, Recovery()) { reason -> lost(reason) }.also { watch = it }
+        }
+        started.start()
+    }
+
+    /** Stops watching the device for this session. */
+    private fun unwatch() {
+        synchronized(lifecycle) { watch.also { watch = null } }?.stop()
+    }
+
+    /**
+     * Lets the socket go as lost, as the device's network says it can carry nothing more, so that
+     * it is opened again once one could get through. Only a socket carrying the conversation now:
+     * one being opened, or opened again, is left to that.
+     */
+    private fun lost(reason: String) {
+        val socket = socket ?: return
+        val open = synchronized(lifecycle) {
+            if (phase != Phase.Connected) return
+            opening
+        }
+        socket.drop(open, reason)
     }
 
     /** What the socket is opened again with: after the last frame read, asking after the question waited on. */
@@ -865,6 +919,7 @@ public class AgentSession internal constructor(
             phase = Phase.Closed
             connected.value = false
         }
+        unwatch()
         hasStopped.value = true
         held.value = emptyList()
         synchronized(lifecycle) { unsent.clear() }

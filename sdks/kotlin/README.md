@@ -103,6 +103,10 @@ A text session's socket that drops, because the network went, the app was in the
 the router restarted, is opened again by itself and carries on after the last event it read.
 One that went quiet counts as dropped too: it asks for the router's healthchecks, and once one
 has come, three of their intervals (30 seconds) with nothing read is a lost connection.
+Give the client a context, `StreamAgents(url = ..., context = applicationContext)`, and it also
+watches the network: the socket is let go of when the network goes, no attempt is made until it
+is back, and the first after it is at once. It needs `ACCESS_NETWORK_STATE`, which the library's
+manifest brings.
 Meanwhile `isConnected` is false, `failure` stays null, `events()` collects on, approvals wait
 and tools keep running. It is tried at once, then at waits growing to 25 seconds, each a random
 point in its second half so phones dropped together don't all ask at once, with no time

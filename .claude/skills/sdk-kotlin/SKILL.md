@@ -60,8 +60,16 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   question asked through `responses`, until it opens, a 4xx refuses it (`SessionSocket.open`
   tries a 401 once more with a fresh token; a 429 is not a refusal), or the session is closed or
   detached. No time limit. The waits are the SDK's own: at once, then 1 s doubling to 25 s, from
-  zero on every reconnect, each wait cut to a random point in its second half (jitter). Nothing cuts a wait short: `core` has no `Context`, so no network or
-  lifecycle callback. Nothing is resent; meanwhile `isConnected` is false, `events()` collectors
+  zero on every reconnect, each wait cut to a random point in its second half (jitter). With a `Context` (`StreamAgents(..., context)`, kept
+  as `Backend.appContext`), `start()` makes a `DeviceWatch` before the socket opens, which
+  registers `ConnectivityManager.registerDefaultNetworkCallback` and hands what it says to
+  `Recovery`, a pure class with the decisions (`RecoveryTest` checks them on the JVM). The
+  network going lets a socket carrying the conversation go (`SessionSocket.drop`, for the opening
+  recorded as `opening`); no attempt is made while it is gone (`untilMayTry`), and it coming back
+  wakes the wait, so the first attempt after is at once. Only a change counts: a first reading of
+  no network is not believed. The watch stops on `close()`, `detach()`, the socket stopping, and
+  a `start()` that failed; one stopped before it started never registers. Without a `Context`
+  only the healthchecks notice a drop, and only the waits pace the attempts. Nothing is resent; meanwhile `isConnected` is false, `events()` collectors
   collect on, approvals wait and tools run, and a result that could not be sent (`deliver`) waits
   in `unsent` for the socket that carries on, since the router never resends a call from before
   the cursor. A reconnected socket's `resumed` reaches `events()`; when `complete` is false,
