@@ -158,13 +158,13 @@ public struct LiveUI: Sendable, Hashable {
 
     /// Takes in the UI of `conversation`'s agent turns, and says whether what it shows changed.
     /// The person's question and the agent's new turn clear `latest`, so a new reply never shows
-    /// the card of the one before it.
+    /// the card of the one before it. A turn whose UI went, as a refused reply's does or a patch's
+    /// with no card to merge onto, shows none any more.
     @discardableResult
     public mutating func observe(_ conversation: Conversation) -> Bool {
         var changed = false
-        for turn in conversation.turns where turn.speaker.isAgent {
-            guard let ui = turn.ui, byTurn[turn.id] != ui else { continue }
-            byTurn[turn.id] = ui
+        for turn in conversation.turns where turn.speaker.isAgent && byTurn[turn.id] != turn.ui {
+            byTurn[turn.id] = turn.ui
             changed = true
         }
         let newest = conversation.turns.last

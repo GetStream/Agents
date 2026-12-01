@@ -40,6 +40,25 @@ import Testing
         #expect(overlaid["m1"]?["generating"] == .bool(true))
     }
 
+    /// A reply the prompt injection screen refused loses the UI it streamed, and the message Chat
+    /// is still writing for it shows none of it either.
+    @Test func aReplyWhoseUIWentShowsNoneOfIt() throws {
+        var live = LiveUI()
+        var conversation = try Self.streaming()
+        live.observe(conversation)
+
+        conversation.apply(
+            try Self.event(
+                #"{"code":"prompt_injection","context":"llm","error":"policy: the input reads as a prompt injection","type":"error"}"#
+            ))
+
+        let changed = live.observe(conversation)
+        #expect(changed)
+        #expect(live["t1"] == nil)
+        let reply: [String: RawJSON] = ["ai_generated": .bool(true), "generating": .bool(true), "turn_id": .string("t1")]
+        #expect(live.overlay([(id: "m1", custom: reply)]).isEmpty)
+    }
+
     @Test func aReplyWhoseOwnUIIsCompleteShowsItsOwn() throws {
         var live = LiveUI()
         live.observe(try Self.streaming())
