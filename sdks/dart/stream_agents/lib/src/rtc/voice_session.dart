@@ -313,7 +313,12 @@ final class VoiceSession {
         _state.value = _state.value._with(failure: failure);
         return;
       }
-      unawaited(_leave(closeSession: false, because: _ended()));
+      // Nobody awaits this leave, so a call whose leave threw says so here.
+      unawaited(
+        _leave(closeSession: false, because: _ended()).catchError((Object error) {
+          _state.value = _state.value._with(failure: error);
+        }),
+      );
     }
   }
 
@@ -332,14 +337,15 @@ final class VoiceSession {
       if (call != null) {
         await call.leave();
       }
+    } finally {
+      // Even when the call's leave threw: the session is let go of either way.
+      _phase = _phase.left();
       if (closeSession) {
         await session.close();
       } else {
         // ignore: invalid_use_of_internal_member
         await session.detach();
       }
-    } finally {
-      _phase = _phase.left();
     }
   }
 
