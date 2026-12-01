@@ -430,7 +430,7 @@ export class Client {
         const why = late?.signal.aborted
           ? `the router did not start answering within ${timeoutMs} ms`
           : `could not reach the router: ${String(cause)}`;
-        throw new RouterError(0, operation, why, { cause });
+        throw new RouterError(0, operation, why, { cause, idempotent: retryable });
       } finally {
         clearTimeout(timer);
       }
@@ -480,7 +480,7 @@ export class Client {
         throw new ConfigurationError(ANONYMOUS_GUEST_REFUSED);
       }
       if (!response.ok) {
-        throw await errorOf(response, operation);
+        throw await errorOf(response, operation, "the router", retryable);
       }
       const mediaType = response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase();
       if (
@@ -511,6 +511,7 @@ export class Client {
         }
         throw new RouterError(0, operation, "the connection ended before the router's response was read", {
           cause,
+          idempotent: retryable,
           requestId: response.headers.get("X-Request-Id") || undefined,
         });
       }

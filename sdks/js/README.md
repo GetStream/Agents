@@ -108,7 +108,8 @@ await api.memories.truncate("user-123");
 ```
 
 Every error the package throws extends `StreamAgentsError`, whose `retryable` says whether
-the same call could work if made again as it is. A failure raises `RouterError`, carrying the
+the same call is safe to make again as it is and could work: a POST that got no answer is not,
+since it may already have done its work. A failure raises `RouterError`, carrying the
 status, the operation and what the router said went wrong. Branch on `code` (`not_configured`, `validation_failed`, ...) or `type`, not on the
 message, and expect codes you do not know; quote `requestId` to support, since a 500 says only
 "something went wrong".

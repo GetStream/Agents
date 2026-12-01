@@ -71,6 +71,20 @@ describe("Client", () => {
     );
   });
 
+  it("says a POST that may have done its work is not worth sending again, unless it was idempotent", async () => {
+    router.serve("POST", "/v1/agents/sessions", { status: 500, body: { error: { message: "boom" } } });
+    const failed = await api.post("/v1/agents/sessions", { body: {} }).catch((error: unknown) => error);
+    assert.ok(failed instanceof RouterError && failed.status === 500);
+    assert.equal(failed.retryable, false, "a session that may have been created is not created again");
+    router.serve("GET", "/v1/agents/sessions/sess_1", { status: 500, body: { error: { message: "boom" } } });
+    const read = await api.get("/v1/agents/sessions/{id}", { path: { id: "sess_1" } }).catch((error: unknown) => error);
+    assert.ok(read instanceof RouterError && read.retryable, "reading it again repeats nothing");
+
+    assert.equal(new RouterError(429, "POST /x", "slow down").retryable, true, "refused before any work");
+    assert.equal(new RouterError(0, "POST /x", "no answer", { idempotent: true }).retryable, true);
+    assert.equal(new RouterError(0, "DELETE /x", "no answer").retryable, true);
+  });
+
   it("refuses to send a template with a parameter missing", async () => {
     await assert.rejects(
       () => api.get("/v1/agents/sessions/{id}", { path: {} as { id: string } }),
