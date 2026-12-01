@@ -12,6 +12,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -45,11 +46,59 @@ func (s *CreateSessionControllerSuite) SetupTest() {
 	s.server = reqctx.WithServerSide(s.device, true)
 }
 
+// A request without a customer would open a session that nobody pays for and nobody owns.
+func (s *CreateSessionControllerSuite) TestARequestWithNoCustomerIsRefused() {
+	created, err := CreateSession{}.Handle(s.server, &payload.CreateSessionInput{})
+
+	s.Equal(apierr.ErrMissingCustomer, err)
+	s.Nil(created)
+}
+
+// A router that only routes models would panic on the session manager it does not have.
+func (s *CreateSessionControllerSuite) TestARouterThatRunsNoSessionsSaysSo() {
+	created, err := CreateSession{}.Handle(reqctx.WithCustomer(s.server, "app-1"), &payload.CreateSessionInput{})
+
+	s.Equal(apierr.ErrNoSessions, err)
+	s.Nil(created)
+}
+
+// A call given to a phone session, or to one held in writing, would be dropped without a word.
+func (s *CreateSessionControllerSuite) TestACallIsRefusedForAPhoneSessionAndWithoutVoice() {
+	call := &payload.SessionCall{Type: "default", Id: "call-1"}
+
+	s.Equal(apierr.ErrCallWithPhone, s.refuses(payload.CreateSessionRequest{
+		Call: call, StartVoice: new(true), Phone: &payload.SessionPhone{},
+	}))
+	s.Equal(apierr.ErrCallWithoutVoice, s.refuses(payload.CreateSessionRequest{Call: call}))
+	s.Equal(apierr.ErrCallWithoutVoice, s.refuses(payload.CreateSessionRequest{Call: call, StartVoice: new(false)}))
+}
+
+// Without this a session that names no call would be refused for one, or look for one in the database.
+func (s *CreateSessionControllerSuite) TestASessionThatNamesNoCallIsNotRefusedForOne() {
+	s.NoError(s.refuses(payload.CreateSessionRequest{}))
+	s.NoError(s.refuses(payload.CreateSessionRequest{Phone: &payload.SessionPhone{}}))
+}
+
+// A failed read taken for no pin would let a session join a call that is in another app.
+func (s *CreateSessionControllerSuite) TestACallWhoseAppCannotBeReadIsAFailure() {
+	call := payload.CreateSessionRequest{Call: &payload.SessionCall{Type: "default", Id: "call-1"}, StartVoice: new(true)}
+
+	err := refuseCall(s.server, nil, s.closedStore(), nil, "app-1", call)
+
+	s.Error(err)
+	_, answered := apierr.Of(err)
+	s.False(answered, "%v", err)
+}
+
+func (s *CreateSessionControllerSuite) refuses(request payload.CreateSessionRequest) error {
+	return refuseCall(s.server, nil, nil, nil, "app-1", request)
+}
+
 // answers checks what a caller reads when creating a session failed with err, the error wrapped as a layer above
 // its own would.
 func (s *CreateSessionControllerSuite) answers(ctx context.Context, err error, status int, errorType, code, message string) {
 	s.T().Helper()
-	answer, refused := apierr.Of(CreateSessionFailure(ctx, s.logger, "app-1", fmt.Errorf("outer: %w", err)))
+	answer, refused := apierr.Of(createSessionFailure(ctx, s.logger, "app-1", fmt.Errorf("outer: %w", err)))
 	s.Require().True(refused, "%v", err)
 	s.Equal(status, answer.GetStatus())
 	s.EqualValues(errorType, answer.Type)
@@ -81,7 +130,7 @@ func (s *CreateSessionControllerSuite) TestACallNobodyAnsweredIsAConflictNamingH
 func (s *CreateSessionControllerSuite) TestAnUnknownDeploymentAppGoesOnUnchanged() {
 	err := fmt.Errorf("outer: %w: %w", streamapp.ErrDeploymentAppUnknown, session.ErrNotConfigured)
 
-	s.Same(err, CreateSessionFailure(s.server, s.logger, "app-1", err))
+	s.Same(err, createSessionFailure(s.server, s.logger, "app-1", err))
 
 	s.Empty(s.logged.String())
 }
@@ -100,7 +149,7 @@ func (s *CreateSessionControllerSuite) TestOnlyAServerIsToldWhatAConnectorBindin
 func (s *CreateSessionControllerSuite) TestAnyOtherErrorGoesOnUnchanged() {
 	err := errors.New("dial tcp 10.0.0.7")
 
-	s.Same(err, CreateSessionFailure(s.server, s.logger, "app-1", err))
+	s.Same(err, createSessionFailure(s.server, s.logger, "app-1", err))
 
 	s.Empty(s.logged.String())
 }

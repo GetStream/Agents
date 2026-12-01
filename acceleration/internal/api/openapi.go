@@ -389,7 +389,14 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerSimulations(api)
 	s.registerCalls(api)
 	s.registerReviews(api)
-	sessions.Register(api, sessionDeps{server: s})
+	sessions.Register(api, sessions.Deps{
+		Sessions:   s.sessions,
+		Store:      s.store,
+		Stream:     s.stream,
+		AudioFloor: s.audioFloor,
+		UserTeams:  s.userTeams,
+		Logger:     s.logger,
+	})
 	s.registerRuns(api)
 	s.registerGuests(api)
 	s.registerSessions(api)

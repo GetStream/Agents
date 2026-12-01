@@ -22,6 +22,7 @@ func (s *CreateSessionControllerSuite) TestADeviceIsBarredFromAChannelThatCannot
 	}
 	s.Contains(s.logged.String(), `level=ERROR msg="could not tell whether an agent id names a thread channel" channel=`+threadAgent)
 	s.Contains(s.logged.String(), "channel=THREAD-0C9A4AD2 ")
+	s.Contains(s.logged.String(), `channel=" `+threadAgent+`"`)
 }
 
 // A voice session that names no agent id is keyed under its call id, so the call id is checked too.

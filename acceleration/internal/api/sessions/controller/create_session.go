@@ -6,10 +6,13 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/refusal"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
@@ -49,31 +52,32 @@ func (CreateSession) Spec() endpoint.Spec {
 }
 
 func (c CreateSession) Handle(ctx context.Context, in *payload.CreateSessionInput) (*payload.CreateSessionOutput, error) {
-	identity, err := c.Deps.Identity(ctx)
-	if err != nil {
-		return nil, err
+	identity := reqctx.IdentityFrom(ctx)
+	if identity == nil {
+		return nil, apierr.ErrMissingCustomer
 	}
-	sessions, err := c.Deps.Sessions()
-	if err != nil {
-		return nil, err
+	deps := c.Deps
+	if deps.Sessions == nil {
+		return nil, apierr.ErrNoSessions
 	}
-	if err := c.Deps.RefuseCall(ctx, identity.AppID, in.Body); err != nil {
+	if err := refuseCall(ctx, deps.Sessions, deps.Store, deps.Stream, identity.AppID, in.Body); err != nil {
 		return nil, err
 	}
 
 	// A config is read before the session is created rather than inside it, so a caller
 	// naming one that is not theirs is told so instead of getting a session that quietly
 	// ignored it.
-	config, err := c.Deps.ConfigFor(ctx, identity.AppID, in.Body.ConfigId, in.Body.Agent)
+	config, err := agentconfig.Resolve(ctx, deps.Store, deps.UserTeams, identity.AppID, in.Body.ConfigId, in.Body.Agent)
 	if err != nil {
 		return nil, err
 	}
-	if err := c.Deps.RefuseFloorControl(ctx, in.Body); err != nil {
-		return nil, err
+	if failure, refused := agentconfig.SessionFloorRefusal(ctx, deps.AudioFloor, deps.Logger, in.Body.FloorControl, in.Body.EndOfTurn); refused {
+		return nil, failure
 	}
 
-	spec := c.Deps.SpecOf(ctx, in.Body, identity.AppID, config)
-	ctx = c.Deps.ThreadConversation(ctx, identity.AppID, &spec)
+	spec := SpecOf(in.Body, identity.AppID, config)
+	KeyDeviceAgent(identity.ServerSide, &spec)
+	ctx = ThreadConversation(ctx, deps.Store, deps.Logger, identity.AppID, &spec)
 	// Who asked comes from the credential rather than from SpecOf, which merges the request
 	// with the config and so only ever sees what the caller was willing to say about
 	// themselves. Both halves are recorded, because the name is only worth what the kind
@@ -82,16 +86,36 @@ func (c CreateSession) Handle(ctx context.Context, in *payload.CreateSessionInpu
 	spec.Caller = identity.Caller
 	spec.CallerKind = identity.Kind
 	spec.NameProject(in.Body.ProjectId, spec.CallerKind)
-	created, err := sessions.Create(ctx, spec)
+	created, err := deps.Sessions.Create(ctx, spec)
 	if err != nil {
-		return nil, c.Deps.CreateFailure(ctx, identity.AppID, err)
+		return nil, createSessionFailure(ctx, deps.Logger, identity.AppID, err)
 	}
-	c.Deps.RememberTimezone(ctx, identity.AppID, spec)
-	return &payload.CreateSessionOutput{Body: c.Deps.SessionOf(ctx, created)}, nil
+	RememberTimezone(ctx, deps.Store, deps.Logger, identity.AppID, spec)
+	return &payload.CreateSessionOutput{Body: SessionOf(identity.ServerSide, created)}, nil
 }
 
-// CreateSessionFailure turns an error from creating a session into the answer createSession gives.
-func CreateSessionFailure(ctx context.Context, logger *slog.Logger, appID string, err error) error {
+// refuseCall is the failure a new session naming a call is refused with, or nil. The session
+// acts in the app the call is pinned to (callapp.PinApp, as the manager resolves it), so the call
+// is refused only when another session runs it in a different app.
+func refuseCall(ctx context.Context, sessions *session.Manager, st *store.Store, stream *streamapp.Clients, appID string, request payload.CreateSessionRequest) error {
+	if request.Call == nil {
+		return nil
+	}
+	if request.Phone != nil {
+		return apierr.ErrCallWithPhone
+	}
+	if !schema.Value(request.StartVoice) {
+		return apierr.ErrCallWithoutVoice
+	}
+	acting, err := callapp.PinApp(ctx, st, stream, appID, request.Call.Type, request.Call.Id)
+	if err != nil {
+		return err
+	}
+	return callapp.RefuseOutside(ctx, sessions, st, stream, appID, request.Call.Type, request.Call.Id, acting)
+}
+
+// createSessionFailure turns an error from creating a session into the answer createSession gives.
+func createSessionFailure(ctx context.Context, logger *slog.Logger, appID string, err error) error {
 	if errors.Is(err, session.ErrSessionExists) {
 		return apierr.Conflict(err.Error())
 	}

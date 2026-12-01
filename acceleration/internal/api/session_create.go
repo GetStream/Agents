@@ -178,30 +178,7 @@ func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (AP
 	return APIError{}, false
 }
 
-var (
-	errCallWithoutVoice = apierr.ErrCallWithoutVoice
-	errCallWithPhone    = apierr.ErrCallWithPhone
-)
-
-// refuseCall is the failure a new session naming a call is refused with, or nil. The session
-// acts in the app the call is pinned to (callPinApp, as the manager resolves it), so the call
-// is refused only when another session runs it in a different app.
-func (s *Server) refuseCall(ctx context.Context, customerID string, request CreateSessionRequest) error {
-	if request.Call == nil {
-		return nil
-	}
-	if request.Phone != nil {
-		return errCallWithPhone
-	}
-	if !value(request.StartVoice) {
-		return errCallWithoutVoice
-	}
-	acting, err := s.callPinApp(ctx, customerID, request.Call.Type, request.Call.Id)
-	if err != nil {
-		return err
-	}
-	return s.refuseCallOutside(ctx, customerID, *request.Call, acting)
-}
+var errCallWithPhone = apierr.ErrCallWithPhone
 
 func (s *Server) refuseCallOutside(ctx context.Context, customerID string, call SessionCall, acting int64) error {
 	return callapp.RefuseOutside(ctx, s.sessions, s.store, s.stream, customerID, call.Type, call.Id, acting)

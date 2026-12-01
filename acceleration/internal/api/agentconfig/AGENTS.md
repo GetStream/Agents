@@ -7,7 +7,7 @@ Every command below runs from `acceleration/`.
 ## Rules
 
 - **This package does not import `sessions/payload`.** Code that has nothing to do with sessions, such as phone and scheduled tasks, uses it. Check it with `go list -f '{{join .Imports "\n"}}' ./internal/api/agentconfig | grep sessions`, which must print nothing.
-- **`Resolve` reads the caller's teams before it reads a config.** A failed read of the teams then answers alike for a config that exists and one that does not. `TestAFailedReadAnswersAlikeForAConfigThatExistsAndOneThatDoesNot` in `TestAgentTeamsSuite` covers this; it needs `-tags integration`, Postgres and Redis.
+- **`Resolve` reads the caller's teams before it reads a config.** When the teams cannot be read, the caller then gets the same answer whether the config exists or not. `TestAFailedReadAnswersAlikeForAConfigThatExistsAndOneThatDoesNot` in `TestAgentTeamsSuite` covers this; it needs `-tags integration`, Postgres and Redis.
 
 ## Tests
 

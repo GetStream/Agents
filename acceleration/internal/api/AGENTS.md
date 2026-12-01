@@ -14,7 +14,7 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 
 - `endpoint/`: the transport-free `Controller`, `Spec` and `Access` types.
 - `humabind/`: turns a controller into a Huma operation and runs global validators.
-- `schema/`: wire types used by more than one resource.
+- `schema/`: wire types used by more than one resource, and helpers for their optional fields (`ptr.go`).
 - `reqctx/`: who a request is from, read from its context.
 - `apierr/`: the `APIError` type, its constructors, and shared codes and `ErrX` values.
 - `refusal/`: turns an error returned by a session, a turn or routing into the answer the caller reads.
@@ -72,7 +72,9 @@ var _ endpoint.Controller[*payload.CreateSessionInput, *payload.CreateSessionOut
 
 ```go
 // sessions/routes.go
-func Register(api *humabind.API, deps controller.Deps) {
+type Deps = controller.Deps
+
+func Register(api *humabind.API, deps Deps) {
 	humabind.Post(api, "/v1/agents/sessions", controller.CreateSession{Deps: deps})
 }
 ```
@@ -86,7 +88,7 @@ Return an `apierr.APIError`, so the failure is sent as the `{"error": ...}` enve
 status and code. Any other error is a 500. A controller imports `internal/api/apierr` for the type,
 the constructors (`apierr.InvalidRequest`, `apierr.NotFound`) and the shared values
 (`apierr.ErrUnknownSession`). Some `errX` values are still unexported in `internal/api`, so a controller
-cannot import them. `CreateSession` gets the refusals that need them through `Deps` (`session_deps.go`).
+cannot import them. Move the one you need to `apierr`, or to the package that owns the refusal.
 Never return `errors.New` for a client error, and never import `internal/api`.
 
 ## Dependencies and package direction
@@ -95,11 +97,8 @@ Never return `errors.New` for a client error, and never import `internal/api`.
   process-wide layers (the session manager, the store, the Stream clients, the audio floor,
   the user-teams resolver, the logger); use a narrow consumer-side interface only when
   substitution is real.
-- Do not add methods to a `Deps` interface merely to proxy package functions or `Server`
-  methods. The current `sessions/controller.Deps` interface and `session_deps.go` adapter are
-  an intermediate step whose only purpose is to detach controllers from `Server`. They are
-  not the final dependency design and not the pattern for new controllers; replace them with
-  the owning process-wide layers as the migration proceeds.
+- `Deps` is a struct of those layers, as `sessions/controller/deps.go` is. `Server.newAPI` fills it
+  (`openapi.go`). Do not add methods to it merely to proxy package functions or `Server` methods.
 - A resource controller must not import its parent `internal/api` package. Session-only logic
   belongs in `sessions/controller`; behavior shared across resources belongs in the domain or
   a focused leaf package under `internal/api`.
@@ -129,9 +128,9 @@ The HTTP test lives in `internal/api` as `<resource>_<operation>_test.go`
 (`session_create_test.go` tests `sessions/controller/create_session.go`): `RouterSuite` is
 declared in `package api` (`router_suite_test.go`) and cannot be embedded from a subpackage.
 
-Once `Deps` is a struct of real layers, a unit test in the controller package may call
-`Handle` with a zero `Deps{}` (or with only the layers the path needs) to pin a refusal that
-answers before any layer is used; a fake or stub of a layer is never allowed.
+A unit test in the controller package may call `Handle` with a zero `Deps{}` (or with only the
+layers the path needs) to pin a refusal that answers before any layer is used; a fake or stub of
+a layer is never allowed. `sessions/controller/create_session_test.go` does this.
 
 See the `go-testing` skill.
 

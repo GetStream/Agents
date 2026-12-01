@@ -19,7 +19,7 @@ func TestSessionSpecDelegatesSuite(t *testing.T) {
 	suite.Run(t, new(SessionSpecDelegatesSuite))
 }
 
-// A delegate that called ActAs instead would open the session under a fresh agent id, not the config's.
+// A delegate that dropped the config would open the session under a fresh agent id, not the config's.
 func (s *SessionSpecDelegatesSuite) TestANewSessionTakesTheAgentIDOfItsConfig() {
 	spec := specOf(CreateSessionRequest{}, "acme", &store.AgentConfig{Identity: s.identity()})
 
@@ -52,7 +52,7 @@ func (s *SessionSpecDelegatesSuite) TestAForkTakesTheUserOfItsConfigAndTheModels
 	s.Equal(store.ModelOverwrites{LLM: "noted/noted-model"}, fork.ModelOverwrites)
 }
 
-// A delegate that called IdentifyAs instead would give a carried on session the agent id of another conversation.
+// A delegate that called controller.SpecOf's identifyAs instead would give a carried on session the agent id of another conversation.
 func (s *SessionSpecDelegatesSuite) TestActingAsTheConfigsUserGivesNoAgentID() {
 	var spec session.Spec
 	actAs(&spec, s.identity())

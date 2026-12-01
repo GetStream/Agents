@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
@@ -30,7 +29,7 @@ var errNoSessions = apierr.ErrNoSessions
 
 // configFor finds the config a caller named (agentconfig.Resolve), under customerID.
 func (s *Server) configFor(ctx context.Context, customerID string, configID, name *string) (*store.AgentConfig, error) {
-	return agentconfig.Resolve(ctx, s.store, s.teamsGateFor, customerID, configID, name)
+	return agentconfig.Resolve(ctx, s.store, s.userTeams, customerID, configID, name)
 }
 
 // resumeSession carries a conversation on with what the caller says about its tools.
@@ -1007,142 +1006,12 @@ func sessionsOf(ctx context.Context, found []session.Found, calls map[string]sto
 	return listed
 }
 
-// identifyAs gives a new session the identity its config sets wherever the request named none.
-func identifyAs(spec *session.Spec, identity store.AgentIdentity) {
-	controller.IdentifyAs(spec, identity)
-}
-
 // actAs gives a session the user its config's identity sets wherever it named none.
 func actAs(spec *session.Spec, identity store.AgentIdentity) { controller.ActAs(spec, identity) }
 
-// specOf turns a request into what the session package needs, over whatever config it
-// named. The customer comes from the trusted header rather than the body: a caller naming
-// its own would be billing somebody else.
-//
-// The request wins wherever it says anything, so a caller can reuse a configuration and
-// still change one thing about this call. A field the request omits is one the config
-// decides, and a field neither mentions falls to the session defaults.
+// specOf turns a request into what the session package needs, over whatever config it named.
 func specOf(request CreateSessionRequest, customerID string, config *store.AgentConfig) session.Spec {
-	var spec session.Spec
-	if config != nil {
-		spec = session.FromConfig(*config)
-	}
-	spec.ID = value(request.Id)
-	spec.CustomerID = customerID
-	// A phone call is a call from the start. Anything else is held in writing until voice
-	// is started, which start_voice does as the session opens.
-	spec.Text = !value(request.StartVoice) && request.Phone == nil
-	if request.Call != nil {
-		spec.CallType, spec.CallID = request.Call.Type, request.Call.Id
-	}
-	// Over the config's team tag: the backend opening it knows which team the work is for.
-	if request.Team != nil {
-		spec.Team = *request.Team
-	}
-	// The conversation is kept in Stream Chat unless it is incognito, which Normalize turns
-	// off, so any Chat client can read it back, typed and spoken.
-	spec.PersistConversation = true
-	spec.ConversationID = value(request.LegacyConversationId)
-	for _, said := range value(request.History) {
-		spec.History = append(spec.History, conversation.HistoryLine{
-			Role: string(said.Role), Text: said.Text, Name: value(said.Name), At: value(said.CreatedAt),
-		})
-	}
-
-	spec.Incognito = value(request.Incognito)
-	if value(request.Instructions) != "" {
-		spec.Instructions = *request.Instructions
-	}
-	spec.NoUI = request.Ui != nil && !*request.Ui
-	spec.Title = override(spec.Title, request.Title)
-	spec.Description = override(spec.Description, request.Description)
-	if request.Custom != nil {
-		spec.Custom = *request.Custom
-	}
-	spec.ResumeHistory = resumeHistoryOr(spec.ResumeHistory, request.ResumeHistory)
-	spec.FloorControl = floorControlOr(spec.FloorControl, request.FloorControl)
-	if request.ModelOverwrites != nil {
-		spec.ModelOverwrites = modelOverwritesOf(*request.ModelOverwrites)
-	}
-
-	spec.Timezone = strings.TrimSpace(value(request.Timezone))
-	spec.UserID = override(spec.UserID, request.UserId)
-	spec.UserName = override(spec.UserName, request.UserName)
-	spec.AgentID = override(spec.AgentID, request.AgentId)
-	if config != nil {
-		identifyAs(&spec, config.Identity)
-	}
-	if request.Greeting != nil {
-		var mode string
-		spec.Greeting, mode = greetingOf(request.Greeting)
-		spec.VaryGreeting = mode == store.GreetingVariation
-	}
-	spec.Navigating = override(spec.Navigating, request.Navigating)
-	spec.LLMTarget = override(spec.LLMTarget, request.Llm)
-	spec.STTTarget = override(spec.STTTarget, request.Stt)
-	spec.TTSTarget = override(spec.TTSTarget, request.Tts)
-	spec.STSTarget = override(spec.STSTarget, request.Sts)
-	spec.SearchTarget = override(spec.SearchTarget, request.Search)
-	spec.Voice = override(spec.Voice, request.Voice)
-	spec.MaxTokens = override(spec.MaxTokens, request.MaxTokens)
-	spec.ToolTimeoutMs = override(spec.ToolTimeoutMs, request.ToolTimeoutMs)
-	spec.MaxToolRounds = override(spec.MaxToolRounds, request.MaxToolRounds)
-	spec.Backchannel = override(spec.Backchannel, request.Backchannel)
-	spec.MinConfidence = override(spec.MinConfidence, request.MinConfidence)
-
-	if request.Languages != nil {
-		spec.LanguageHints = *request.Languages
-	}
-	if request.Keyterms != nil {
-		spec.Keyterms = *request.Keyterms
-	}
-	for _, chosen := range value(request.ConnectorBindings) {
-		spec.ConnectorSelections = append(spec.ConnectorSelections,
-			session.ConnectorSelection{Name: chosen.Name, ConnectionID: chosen.ConnectionId})
-	}
-	spec.ReturnURL = value(request.ReturnUrl)
-	// Cost labels are merged rather than replaced: a config labels which agent the spend
-	// belongs to and a call labels which conversation, and both are worth billing on.
-	if request.Tags != nil {
-		if spec.Tags == nil {
-			spec.Tags = routing.Tags{}
-		}
-		for key, tag := range *request.Tags {
-			spec.Tags[key] = tag
-		}
-	}
-	if request.Memory != nil {
-		spec.Memory = session.MemorySpec{
-			UserID: value(request.Memory.UserId),
-			AppID:  value(request.Memory.AppId),
-		}
-		if request.Memory.Filter != nil {
-			spec.Memory.Filter = *request.Memory.Filter
-		}
-	}
-	if request.Phone != nil {
-		spec.Phone = &session.PhoneSpec{
-			Number:       request.Phone.Number,
-			Vendor:       value(request.Phone.Vendor),
-			VendorCallID: value(request.Phone.VendorCallId),
-		}
-		if plan := request.Phone.Voicemail; plan != nil {
-			spec.Voicemail = &session.VoicemailPlan{}
-			if plan.Action == VoicemailActionLeaveMessage {
-				spec.Voicemail.Message = value(plan.Message)
-			}
-		}
-	}
-	if request.Video != nil {
-		spec.VideoSource = override(spec.VideoSource, request.Video.Source)
-		spec.VideoMaxFrames = override(spec.VideoMaxFrames, request.Video.MaxFrames)
-	}
-	if request.Tools != nil {
-		for _, tool := range *request.Tools {
-			spec.Tools = append(spec.Tools, toolOf(tool))
-		}
-	}
-	return spec
+	return controller.SpecOf(request, customerID, config)
 }
 
 // declaredTools are the caller's own tools, as a session's model is offered them.
@@ -1157,67 +1026,9 @@ func declaredTools(tools []SessionTool) []harness.Tool {
 // toolOf is one of the caller's tools as the session offers it.
 func toolOf(tool SessionTool) harness.Tool { return controller.ToolOf(tool) }
 
-// sessionStateOf maps internal session lifecycle states onto the two-value API enum.
-func sessionStateOf(state session.State) SessionState {
-	return controller.SessionStateOf(state)
-}
-
-// sessionOf renders a session for the wire. Its instructions go only to a backend: they are
-// the backend's to set, and a brief the person using the agent is not meant to see would be
-// read straight off their own session.
+// sessionOf renders a session for whoever makes the request: its instructions go only to a backend.
 func sessionOf(ctx context.Context, found *session.Session) Session {
-	spec := found.Spec()
-	stt, model, voice, think := found.Resolved()
-	instructions := spec.Instructions
-
-	rendered := Session{
-		ConversationId: &spec.ConversationID, ContextTruncated: &spec.ContextTruncated,
-		Id:        found.ID(),
-		CallId:    spec.CallID,
-		CallType:  spec.CallType,
-		UserId:    spec.UserID,
-		AgentId:   spec.AgentID,
-		State:     sessionStateOf(found.State()),
-		Modality:  SessionModality(found.Modality()),
-		CreatedAt: found.CreatedAt(),
-	}
-	if found.CapturesVideo() {
-		rendered.Video = &SessionVideo{Source: &spec.VideoSource, MaxFrames: &spec.VideoMaxFrames}
-	}
-	if spec.Text {
-		rendered.Text = &spec.Text
-	}
-	describe(&rendered, spec)
-	if stt != "" {
-		rendered.Stt = &stt
-	}
-	if model != "" {
-		rendered.Llm = &model
-	}
-	if voice != "" {
-		rendered.Tts = &voice
-	}
-	if think != "" {
-		rendered.Subagent = &think
-	}
-	if speech := found.Speech(); speech != "" {
-		rendered.Sts = &speech
-	}
-	_, speaking := found.Voice()
-	rendered.Voice = optional(speaking)
-	mode := SessionMode(found.Mode())
-	rendered.Mode = &mode
-	if instructions != "" && ServerSideFrom(ctx) {
-		rendered.Instructions = &instructions
-	}
-	return rendered
-}
-
-// describe puts the caller's own labels on a rendered session. They are the same fields on
-// either side of the wire, so a caller reads back what they asked for rather than having to
-// remember it.
-func describe(rendered *Session, spec session.Spec) {
-	controller.Describe(rendered, spec)
+	return controller.SessionOf(ServerSideFrom(ctx), found)
 }
 
 // storedSessionOf renders a session that ended, from the row that outlived it and its latest

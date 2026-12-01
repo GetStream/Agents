@@ -80,7 +80,7 @@ func (*CreateSessionRequest) TransformSchema(_ huma.Registry, s *huma.Schema) *h
 }
 
 // CreateSessionProblems is what is wrong with a new session's request. internal/api sets it,
-// because the rules read the caller. This is a workaround, as controller.Deps is.
+// because the rules read the caller. This is a workaround.
 var CreateSessionProblems func(ctx context.Context, r *CreateSessionRequest, prefix *huma.PathBuffer) []error
 
 // Resolve refuses a new session's request before anything is made for it, as Huma runs it
