@@ -103,6 +103,25 @@ func (s *AgentTeamsSuite) TestAUsersTeamsAreAskedOfStreamOnceForAsLongAsTheyAreH
 	s.Equal(asked+2, s.teamReads(), "a message after userteams.TTL asked again")
 }
 
+// A production router is given no resolver, so the one it makes must read teams from its own store
+// and Stream: one without them would refuse every end user.
+func (s *AgentTeamsSuite) TestARouterGivenNoResolverReadsTeamsFromItsOwnStoreAndStream() {
+	router, err := NewServer(Options{Routers: s.modalities, Store: s.store, Stream: s.stream})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(router.Close(context.WithoutCancel(s.T().Context()))) })
+	anya := routing.Caller{UserID: s.inTeams("red").userID, Verified: true}
+
+	teams, err := router.userTeamsGate(s.T().Context(), s.customerID(), anya)
+	s.Require().NoError(err)
+	s.False(teams.Refuses(s.T().Context(), store.AgentConfig{Tags: map[string]string{session.TeamTag: "red"}}))
+	s.True(teams.Refuses(s.T().Context(), store.AgentConfig{Tags: map[string]string{session.TeamTag: "blue"}}))
+
+	s.teamsChat.Fail(http.MethodGet, "/users")
+	s.T().Cleanup(func() { s.teamsChat.Heal(http.MethodGet, "/users") })
+	_, err = router.userTeamsGate(s.T().Context(), s.customerID(), routing.Caller{UserID: s.utils.uuid(), Verified: true})
+	s.Equal(errTeamsUnreadable, err, "a read that failed is answered and logged")
+}
+
 // The teams a router holds are one user's in one app: the same user id in another app is asked
 // of that app's Stream.
 func (s *AgentTeamsSuite) TestTheTeamsHeldForAUserAreNotLentToTheSameIdInAnotherApp() {
