@@ -398,7 +398,7 @@ final class Backend {
     }
     final who = _identity;
     if (who == null) {
-      throw ArgumentError('an apiKey needs a user token to go with it: call setUser first');
+      throw StateError('an apiKey needs a user token to go with it: call setUser first');
     }
     final pending = Future<String>(who.token);
     _pendingToken = pending;
@@ -545,7 +545,7 @@ final class Backend {
     if (_identity case final who?) {
       return who;
     }
-    throw ArgumentError('Stream Chat and Video need to know who is connecting: call setUser');
+    throw StateError('Stream Chat and Video need to know who is connecting: call setUser');
   }
 }
 

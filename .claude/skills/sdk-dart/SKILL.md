@@ -88,8 +88,8 @@ and the router is reached by customer id.
 - `rtc`: `agents.useVideo(client)` and `VoiceSession.join()`, which joins the
   session's `callType:callId`. Leaving disposes nothing.
 - Dart has no overloading, hence `useChat` and `useVideo` rather than Kotlin's `use`. A
-  missing key or user is an `ArgumentError`, and so is a client connected as somebody other
-  than the user set, refused by `session.chat()` and `VoiceSession.join()` rather than at
+  missing key is an `ArgumentError`. No user set is a `StateError`, and so is a client connected
+  as somebody other than the user set, refused by `session.chat()` and `VoiceSession.join()` rather than at
   hand-over, since the user can change after it.
 - Chat connects `stream.User(id, name, image)` and video `User.regular(userId, name, image)`,
   so both show the user's name and picture.

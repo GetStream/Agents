@@ -21,8 +21,8 @@ extension SessionChat on AgentSession {
   /// It opens on the client handed over with `useChat`, or else on one built here and
   /// connected with the agents' key, user and token, which every session then shares. A text
   /// or voice session keeps one unless it is incognito; asking an incognito one is a
-  /// [StateError]. A client connected as somebody other than the user `setUser` named is an
-  /// [ArgumentError]: the conversation is not theirs.
+  /// [StateError], and so is no user set, or a client connected as somebody other than the user
+  /// `setUser` named: the conversation is not theirs.
   Future<stream.Channel> chat() async {
     final cid = session.conversationId;
     final colon = cid.indexOf(':');
@@ -40,7 +40,7 @@ extension SessionChat on AgentSession {
     final connected = client.state.currentUser?.id;
     final user = backend.user;
     if (connected != null && user != null && connected != user.id) {
-      throw ArgumentError(
+      throw StateError(
         'the chat client is connected as $connected but setUser named ${user.id}: connect it '
         'as the same user, or the conversation is somebody else\'s',
       );

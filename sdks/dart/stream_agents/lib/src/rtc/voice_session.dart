@@ -125,9 +125,9 @@ final class VoiceSession {
   /// says.
   ///
   /// It joins on the client handed over with `useVideo`, or else on one built from the
-  /// agents' key, user and token, which every voice session then shares. Without a key and a
-  /// user there is nothing to join with, which is an [ArgumentError], as is a client connected
-  /// as somebody other than the user `setUser` named: the call is not theirs.
+  /// agents' key, user and token, which every voice session then shares. Without a key there is
+  /// nothing to join with, which is an [ArgumentError]. No user set is a [StateError], as is a
+  /// client connected as somebody other than the user `setUser` named: the call is not theirs.
   ///
   /// A join while one is under way, or once joined, does nothing. After [leave] or [end] it
   /// joins nothing and sets [VoiceState.failure] to a [StateError]; start or attach a new
@@ -297,7 +297,7 @@ final class VoiceSession {
     );
     final user = backend.user;
     if (user != null && client.currentUser.id != user.id) {
-      throw ArgumentError(
+      throw StateError(
         'the video client is connected as ${client.currentUser.id} but setUser named '
         '${user.id}: connect it as the same user, or the call is somebody else\'s',
       );

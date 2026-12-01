@@ -53,7 +53,7 @@ void main() {
       client.state.currentUser = stream.OwnUser(id: 'bob');
       agents.useChat(client);
 
-      await expectLater(sessionOf(agents).chat(), throwsArgumentError);
+      await expectLater(sessionOf(agents).chat(), throwsStateError);
       await client.dispose();
     });
 

@@ -157,7 +157,7 @@ void main() {
       keyed.useVideo(bobs);
       final voice = await VoiceSession.attach(keyed, 'voice-1');
 
-      await expectLater(voice.join(), throwsArgumentError);
+      await expectLater(voice.join(), throwsStateError);
 
       expect(voice.call, isNull);
       await voice.end();

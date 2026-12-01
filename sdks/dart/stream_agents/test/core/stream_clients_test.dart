@@ -74,7 +74,7 @@ void main() {
       final nobody = Backend(apiKey: 'key');
 
       expect(local.streamCredentials, throwsArgumentError);
-      expect(nobody.streamCredentials, throwsArgumentError);
+      expect(nobody.streamCredentials, throwsStateError);
     });
 
     test("beside a customer id the key is Stream's", () async {
@@ -337,10 +337,10 @@ void main() {
 
       backend.clearUser();
 
-      expect(backend.streamCredentials, throwsArgumentError);
+      expect(backend.streamCredentials, throwsStateError);
       await expectLater(
         backend.shared('chat', open: peers.open, disconnect: peers.disconnect),
-        throwsArgumentError,
+        throwsStateError,
       );
       expect(peers.built, isEmpty);
     });

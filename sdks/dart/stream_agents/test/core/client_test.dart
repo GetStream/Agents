@@ -404,7 +404,7 @@ void main() {
     test('an api key with no token asks for nothing but a guest', () async {
       final keyed = StreamAgents(url: router.url, apiKey: 'key');
 
-      await expectLater(keyed.sessions.get('s1'), throwsArgumentError);
+      await expectLater(keyed.sessions.get('s1'), throwsStateError);
       keyed.close();
 
       expect(router.arrived, isEmpty);

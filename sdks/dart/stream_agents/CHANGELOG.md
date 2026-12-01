@@ -6,7 +6,8 @@
   take no `userId` or `token`: build the client once, then `setUser(StreamUser(id:, name:,
   image:), token:)` names the user, `setGuest(guest)` acts as a guest and `clearUser()` signs
   out. `withUser` and `withGuest` are removed. `StreamCredentials.userId` is now `user.id`, and
-  `Backend.userId` is `backend.user?.id`.
+  `Backend.userId` is `backend.user?.id`. A request, a chat or a call with no user set, or on a
+  Stream client connected as somebody else, is a `StateError` rather than an `ArgumentError`.
 - The HTTP client is the `Backend`'s: `Backend(httpClient:)` takes it, `StreamAgents(httpClient:)`
   hands it on, and `StreamAgents.withBackend(backend)` no longer takes one. `close()` closes it
   when the SDK made it.
