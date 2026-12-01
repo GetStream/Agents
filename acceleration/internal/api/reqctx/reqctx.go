@@ -1,4 +1,4 @@
-// Package reqctx holds who a request is from, as the auth middleware put it on the context.
+// Package reqctx holds who a request is from, as internal/api put it on the context.
 package reqctx
 
 import (
