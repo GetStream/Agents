@@ -1,5 +1,7 @@
 import 'dart:math';
 
+import 'package:meta/meta.dart';
+
 import 'agent_session.dart';
 import 'backend.dart';
 import 'convert.dart';
@@ -17,7 +19,8 @@ const _itemPage = 200;
 /// because reading a conversation back is not holding one and most of these are over.
 /// `StreamAgents.attach` follows one that is still running.
 final class Sessions {
-  Sessions(this._operations, this._backend, {this.agent});
+  @internal
+  Sessions(this._operations, this._backend, {this._agent});
 
   final api.Operations _operations;
 
@@ -26,7 +29,7 @@ final class Sessions {
   final Backend _backend;
 
   /// The agent name every call here is about, or null for all of this caller's.
-  final String? agent;
+  final String? _agent;
 
   /// Opens a conversation and follows it, answering [SessionOptions.tools] on this device.
   ///
@@ -167,7 +170,7 @@ final class Sessions {
     final request = createRequestOf(
       options,
       startVoice: voice,
-      agent: agent,
+      agent: _agent,
       userId: _backend.userId,
     );
     final session = AgentSession(
@@ -203,7 +206,7 @@ final class Sessions {
   }) async {
     // The agent goes on the top level beside the caller's keys rather than around them in a
     // new $and, since text is only accepted at the top or directly in the top-level $and.
-    final sent = {...?filter, 'agent': ?_named(agent)};
+    final sent = {...?filter, 'agent': ?_named(_agent)};
     final page = await _operations.querySessions(
       body: api.SessionQuery(
         filter: sent.isEmpty ? null : _filterOf(sent, 'filter'),
@@ -389,9 +392,10 @@ final class Responses {
 
   /// Goes back to a response and carries on from there, as though nothing after it was said.
   ///
-  /// The model forgets the later turns and they drop out of [list] and [items]. A
-  /// conversation kept in Stream Chat is rewound there too: the later turns are hidden in
-  /// the channel and kept as a branch that can be brought back.
+  /// The model forgets the later turns and they drop out of [list] and [items]. A transcript
+  /// an [AgentSession] is showing still has them, so read it back after this. A conversation
+  /// kept in Stream Chat is rewound there too: the later turns are hidden in the channel and
+  /// kept as a branch that can be brought back.
   Future<void> rewind(String responseId) {
     if (responseId.isEmpty) {
       throw ArgumentError.value(responseId, 'responseId', 'a response that was never recorded');

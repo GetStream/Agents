@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import 'convert.dart';
 import 'errors.dart' show RouterException;
 import 'generated/api.dart' as api;
@@ -9,6 +11,7 @@ import 'models.dart';
 /// conversation, or by the app's backend; a device lists, changes, pauses, resumes and cancels
 /// them.
 final class ScheduledTasks {
+  @internal
   ScheduledTasks(this._operations);
 
   final api.Operations _operations;
