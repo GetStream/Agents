@@ -39,8 +39,8 @@ the HTTP response.
 - `Spec` is plain data and needs no runtime dependencies. It is the single declaration of
   the operation id, documentation, success status (`0` is 200), access and documented errors.
   `Spec.Events` is declared but nothing reads it yet.
-- `Spec.Name` is the operationId: camelCase verb and noun (`createSession`). The SDKs, the CLI
-  and the access log key on it, so it is never renamed.
+- `Spec.Name` is the operationId: camelCase verb and noun (`createSession`). The SDKs and the
+  CLI key on it; the access log uses the PascalCased form (`CreateSession`). Never rename it.
 - Access is server-side by default; set `endpoint.AccessClientAccessible` explicitly when an
   end user's device may call the operation.
 - What `Spec` cannot say (security, a staff-only or customer-less operation) goes in a
@@ -77,8 +77,9 @@ A new resource's `Register` is called from `Server.newAPI` in `openapi.go`, afte
 ## Errors
 
 Return an `APIError` so the failure is the `{"error": ...}` envelope with its own status and
-code; any other error is a 500. `APIError` and its constructors (`invalidRequest`, `notFound`,
-the `errX` values) still live unexported in `apierror.go`, which a controller cannot import.
+code; any other error is a 500. `APIError` is exported; its constructors (`invalidRequest`,
+`notFound`, the `errX` values) are unexported in `apierror.go`. The barrier is the import
+direction: `internal/api` imports `sessions/controller` (`openapi.go`), not the reverse.
 Until they move to a leaf package, a controller gets its refusals from its dependencies, as
 `CreateSession` does through `Deps`. Never return `errors.New` for a client error, and never
 import `internal/api` to reach them.
