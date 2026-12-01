@@ -143,7 +143,6 @@ final class AgentSession {
   StreamSubscription<AgentEvent>? _pump;
   Future<void>? _starting;
   Future<void>? _closing;
-  bool _detached = false;
 
   /// Where the conversation is in its life. It starts once, unless it never got as far as the
   /// socket, and once closed or detached it stays so.
@@ -528,32 +527,34 @@ final class AgentSession {
   Future<void> _close() async {
     _phase = _Phase.closing;
     final socket = _socket;
-    var overHttp = false;
+    var told = false;
     if (isConnected && socket != null) {
       try {
         socket.send(const CloseCommand());
         await _connection.stream
             .firstWhere((connection) => connection is Disconnected)
             .timeout(_routerHangsUp, onTimeout: () => Connection.connected);
+        told = true;
       } on SocketClosedException {
-        overHttp = true;
+        // Gone before the frame left, so only a request reaches the router.
       }
-    } else {
-      overHttp = _detached || _connection.value is NotStarted || failure != null;
     }
     // Everything here is let go of before the router is told, so a router out of reach
     // cannot keep it.
     await _hangUp();
-    if (overHttp) {
-      await _stopQuietly();
+    if (told) {
+      return;
     }
+    // An opening still under way is over before the stop: the router carries an ended
+    // conversation on when it is watched again.
+    await _starting?.then((_) {}, onError: (_) {});
+    await _stopQuietly();
   }
 
   /// Closes this device's socket and leaves the session running on the router, for a
   /// conversation followed here that somebody else started, such as a call's screen following a
   /// conversation a chat holds. [close] still stops it.
   Future<void> detach() {
-    _detached = true;
     _phase = _Phase.closing;
     return _hangUp();
   }

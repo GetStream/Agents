@@ -84,6 +84,7 @@ api.CreateSessionRequest createRequestOf(
   required bool startVoice,
   String? agent,
   String userId = '',
+  bool? watch,
 }) => api.CreateSessionRequest(
   id: _set(options.id),
   startVoice: startVoice ? true : null,
@@ -95,7 +96,7 @@ api.CreateSessionRequest createRequestOf(
   custom: options.custom,
   incognito: options.incognito,
   // Unwatched, nothing here answers a call, so no tool is declared.
-  tools: !options.watch || options.tools.isEmpty
+  tools: !(watch ?? options.watch) || options.tools.isEmpty
       ? null
       : [for (final tool in options.tools) sessionToolOf(tool)],
   returnUrl: _set(options.returnUrl),

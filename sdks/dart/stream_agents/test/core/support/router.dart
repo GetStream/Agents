@@ -60,6 +60,13 @@ final class TestRouter {
 
   /// The socket upgrades that arrived, oldest first.
   final List<Arrived> upgrades = [];
+
+  /// What happened, in order: `upgraded` once a socket is open, and each request's route as
+  /// it arrives.
+  final List<String> happened = [];
+
+  /// Set to hold socket upgrades until it completes, as a slow handshake would.
+  Future<void>? holdUpgrades;
   final List<TestSocket> _open = [];
 
   Uri get url => Uri.parse('http://127.0.0.1:${_server.port}');
@@ -109,13 +116,16 @@ final class TestRouter {
         await request.response.close();
         return;
       }
+      await holdUpgrades;
       final socket = TestSocket(await WebSocketTransformer.upgrade(request));
+      happened.add('upgraded');
       _open.add(socket);
       return;
     }
 
     arrived.add(seen);
     final route = '${request.method} ${request.uri.path}';
+    happened.add(route);
     await _held.remove(route);
     final queued = _inTurn[route];
     final answer = queued != null && queued.isNotEmpty

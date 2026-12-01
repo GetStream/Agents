@@ -2027,13 +2027,63 @@ void main() {
       expect(router.upgrades, isEmpty);
     });
 
-    test('voice follows its conversation even when asked not to watch', () async {
-      final call = await agents.voice(const SessionOptions(watch: false));
+    test(
+      'voice follows its conversation and declares its tools even when asked not to watch',
+      () async {
+        final call = await agents.voice(
+          SessionOptions(
+            watch: false,
+            tools: [AgentTool(name: 'now', description: 'The time.', run: (_) async => 'noon')],
+          ),
+        );
 
-      expect(call.isConnected, isTrue);
-      expect(router.upgrades, hasLength(1));
-      await call.close();
+        expect(call.isConnected, isTrue);
+        expect(router.upgrades, hasLength(1));
+        final created = jsonDecode(router.last('POST /v1/agents/sessions').body) as Map;
+        expect((created['tools'] as List).map((tool) => (tool as Map)['name']), ['now']);
+        await call.close();
+      },
+    );
+
+    test('closing a session whose socket closed with no code stops it with a request', () async {
+      router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+      final chat = await agents.chat();
+      final socket = await router.socket();
+      await socket.close();
+      await until(() => chat.connection.value is Disconnected);
+
+      await chat.close();
+
+      expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
     });
+
+    test(
+      'closing while the socket opens stops the session only once the opening is over',
+      () async {
+        // Watching an ended conversation carries it on, so an upgrade landing after the stop
+        // would start the agent again.
+        router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+        final upgrade = Completer<void>();
+        router.holdUpgrades = upgrade.future;
+        final chat = AgentSession(
+          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          backend: agents.backend,
+          sessions: agents.sessions,
+        );
+        final starting = chat.start();
+        await until(() => router.upgrades.isNotEmpty);
+
+        final closing = chat.close();
+        // Time for a stop sent too early to reach the router; nothing else is waited on.
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        upgrade.complete();
+        await closing;
+        await starting;
+
+        expect(router.happened, ['upgraded', 'POST /v1/agents/sessions/s1/stop']);
+        expect(chat.isConnected, isFalse);
+      },
+    );
 
     group('an unstarted session', () {
       late AgentSession chat;

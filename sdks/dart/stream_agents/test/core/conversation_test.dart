@@ -1094,13 +1094,16 @@ void main() {
       });
     });
 
-    test('reads a tool call duration that is no number of milliseconds as none', () {
-      final event = frame(
+    test('reads a tool call duration no Duration holds as none', () {
+      Duration durationOf(String ms) => frame(
         '{"type":"tool_call.finished","tool_call_id":"c1","tool":"search","status":"success",'
-        '"duration_ms":1e400}',
-      );
+        '"duration_ms":$ms}',
+      ).toolCallState!.duration;
 
-      expect(event.toolCallState!.duration, Duration.zero);
+      expect(durationOf('1e400'), Duration.zero);
+      expect(durationOf('1e300'), Duration.zero);
+      expect(durationOf('-1e300'), Duration.zero);
+      expect(durationOf('12.9'), const Duration(milliseconds: 12));
     });
 
     test('reads nothing out of a frame that is not an object with a type', () {

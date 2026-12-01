@@ -169,6 +169,7 @@ final class Sessions {
       startVoice: voice,
       agent: agent,
       userId: _backend.userId,
+      watch: watched,
     );
     final session = AgentSession(
       sessionOf(await _operations.createSession(body: request)),
