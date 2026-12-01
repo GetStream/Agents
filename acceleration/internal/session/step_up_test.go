@@ -211,6 +211,23 @@ func (s *StepUpSuite) TestAStepUpWhoseEndpointIsRefusedLogsWhy() {
 	s.Contains(logged.String(), "that resolves: the test's reason")
 }
 
+func (s *StepUpSuite) TestAStepUpRefusedWithAReasonLogsTheReasonNotTheMessage() {
+	mine := s.connection("alice", "primary")
+	d := s.attachWithStepUps(s.spec(s.config(s.chosen("crm", "guarded")), "alice", map[string]string{"crm": mine}))
+	var logged bytes.Buffer
+	d.stepUps = newStepUps(func(context.Context, ConsentRequest) (Consent, error) {
+		return Consent{}, refusedWithReason{}
+	}, s.notify, slog.New(slog.NewTextHandler(&logged, nil)))
+
+	_, err := d.Run(s.ctx, s.toolCall("crm__guarded", `{"scope":"crm:write"}`))
+
+	s.Require().Error(err)
+	s.Contains(logged.String(), "could not begin a step-up consent")
+	s.Contains(logged.String(), "connector=crm")
+	s.Contains(logged.String(), "the router's own reason")
+	s.NotContains(logged.String(), "secret-from-the-provider")
+}
+
 // TestAStepUpThatCannotBeBegunFailsAsBefore: the router could not begin the consent, so the
 // call fails as it did before and nothing is sent to the watchers.
 func (s *StepUpSuite) TestAStepUpThatCannotBeBegunFailsAsBefore() {
