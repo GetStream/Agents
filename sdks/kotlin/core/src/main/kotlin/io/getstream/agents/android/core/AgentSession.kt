@@ -7,6 +7,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.CoroutineContext
 import kotlin.io.encoding.Base64
+import kotlin.random.Random
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
@@ -714,7 +715,8 @@ public class AgentSession internal constructor(
      * router refused it for good, which stops following the conversation, or the session was
      * closed or let go of. A refusal of a token that expired was tried once more with a fresh one,
      * and a rate limit, a 5xx or no answer at all are tried again. The first attempt is at once
-     * and the waits between the rest grow, from [FIRST_RETRY] to [LAST_RETRY].
+     * and the waits between the rest grow, from [FIRST_RETRY] to [LAST_RETRY], each cut to a
+     * random point in its second half.
      *
      * Meanwhile nothing is let go: collectors of [events] keep collecting, calls waiting for the
      * person keep waiting, and tools running keep running, what they return sent once it is back.
@@ -728,7 +730,9 @@ public class AgentSession internal constructor(
         }
         var wait = Duration.ZERO
         while (true) {
-            delay(wait)
+            // Somewhere in the second half of the wait, so phones a restart dropped together
+            // don't all ask again at the same moment.
+            delay(wait * Random.nextDouble(0.5, 1.0))
             wait = (wait * 2).coerceIn(FIRST_RETRY, LAST_RETRY)
             val events = try {
                 socket.open(resuming())

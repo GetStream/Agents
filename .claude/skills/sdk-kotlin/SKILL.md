@@ -59,7 +59,7 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   question asked through `responses`, until it opens, a 4xx refuses it (`SessionSocket.open`
   tries a 401 once more with a fresh token; a 429 is not a refusal), or the session is closed or
   detached. No time limit. The waits are the SDK's own: at once, then 1 s doubling to 25 s, from
-  zero on every reconnect. Nothing cuts a wait short: `core` has no `Context`, so no network or
+  zero on every reconnect, each wait cut to a random point in its second half (jitter). Nothing cuts a wait short: `core` has no `Context`, so no network or
   lifecycle callback. Nothing is resent; meanwhile `isConnected` is false, `events()` collectors
   collect on, approvals wait and tools run, and a result that could not be sent (`deliver`) waits
   in `unsent` for the socket that carries on, since the router never resends a call from before
