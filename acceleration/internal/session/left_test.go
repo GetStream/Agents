@@ -142,7 +142,7 @@ func (s *SessionSuite) TestALateLeftOfTheAgentACallRefusedIsNotToldToAWatcherOnc
 			lefts++
 		}
 	}
-	s.Equal(1, lefts, "a watcher was told the agent left more than once")
+	s.Equal(1, lefts, "a watcher was not told the agent left exactly once")
 	logged := 0
 	for len(logs) > 0 {
 		if row := <-logs; row.EventType == "left" {
