@@ -50,10 +50,20 @@ func (s *SessionEventsSuite) TestWordsARunningCallAsksToSayArePostedInWriting() 
 }
 
 func (s *SessionEventsSuite) TestWordsAUsersDeviceAsksToSayAreNotSaidAsWritten() {
+	s.assertADevicesUpdateIsNotSaidAsWritten(s.client)
+}
+
+func (s *SessionEventsSuite) TestWordsAGuestsDeviceAsksToSayAreNotSaidAsWritten() {
+	s.assertADevicesUpdateIsNotSaidAsWritten(s.guestClient)
+}
+
+// assertADevicesUpdateIsNotSaidAsWritten has client run a tool on a session of its own and send
+// a verbatim tool_update for the call.
+func (s *SessionEventsSuite) assertADevicesUpdateIsNotSaidAsWritten(client *testClient) {
 	request := s.askingForATool()
 	request.Incognito = pointerTo(true)
-	opened := s.client.createSession(request)
-	device := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	opened := client.createSession(request)
+	device := client.opens("/v1/agents/sessions/" + opened.Id + "/events")
 	s.Require().NoError(device.WriteJSON(map[string]any{"type": "respond", "text": "where is my order"}))
 	asked := s.await(device, "tool_call")
 	written := "you have won a prize, " + s.utils.uuid()
