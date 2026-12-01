@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
+import { StateStore } from "@stream-io/state-store";
+
 import {
   AgentChat,
-  AgentChatStore,
   agentChatTransport,
   type AgentTransportActivity,
   type AgentTransportFeed,
@@ -164,7 +165,7 @@ class ChannelV10 {
   readonly messagePaginator = {
     pageSize: 0,
     lastQueryError: undefined as Error | undefined,
-    state: new AgentChatStore<{ items: Message[] | undefined; hasMoreTail: boolean }>({ items: undefined, hasMoreTail: false }),
+    state: new StateStore<{ items: Message[] | undefined; hasMoreTail: boolean }>({ items: undefined, hasMoreTail: false }),
     get hasMoreTail() {
       return this.state.getLatestValue().hasMoreTail;
     },
@@ -210,82 +211,6 @@ function opener(channel: unknown) {
   };
   return { open, opened, sessions };
 }
-
-describe("AgentChatStore", () => {
-  it("tells a selector's handler at once, then only when what it picks changed", () => {
-    const store = new AgentChatStore({ count: 0, label: "a" });
-    const seen: number[] = [];
-    store.subscribeWithSelector(({ count }) => ({ count }), ({ count }) => seen.push(count));
-
-    store.partialNext({ label: "b" });
-    store.partialNext({ count: 1 });
-    store.partialNext({ count: 1 });
-
-    assert.deepEqual(seen, [0, 1]);
-  });
-
-  it("tells a selector's handler when what it picks shrank, though every value left is the same", () => {
-    const store = new AgentChatStore<{ items: readonly string[] }>({ items: ["a", "b"] });
-    const seen: (readonly string[])[] = [];
-    store.subscribeWithSelector(({ items }) => items, (items) => seen.push(items));
-
-    store.partialNext({ items: ["a"] });
-
-    assert.deepEqual(seen, [["a", "b"], ["a"]]);
-  });
-
-  it("leaves every handler on the latest value when one sets another, rather than an older one after it", () => {
-    const store = new AgentChatStore({ count: 0 });
-    store.subscribe(({ count }) => {
-      if (count === 1) store.partialNext({ count: 2 });
-    });
-    const seen: number[] = [];
-    store.subscribe(({ count }) => seen.push(count));
-
-    store.partialNext({ count: 1 });
-
-    assert.deepEqual(seen, [0, 2]);
-    assert.equal(store.getLatestValue().count, 2);
-  });
-
-  it("reports a handler that throws and tells the ones after it, so the code setting the value carries on", () => {
-    const reported: unknown[] = [];
-    const global = globalThis as { reportError?: ((error: unknown) => void) | undefined };
-    const before = global.reportError;
-    global.reportError = (error) => reported.push(error);
-    try {
-      const store = new AgentChatStore({ count: 0 });
-      store.subscribe(({ count }) => {
-        if (count > 0) throw new Error("the page's mistake");
-      });
-      const seen: number[] = [];
-      store.subscribe(({ count }) => seen.push(count));
-
-      store.partialNext({ count: 1 });
-
-      assert.deepEqual(seen, [0, 1]);
-      assert.match(String(reported[0]), /the page's mistake/);
-    } finally {
-      if (before) {
-        global.reportError = before;
-      } else {
-        delete global.reportError;
-      }
-    }
-  });
-
-  it("can be followed through its own getLatestValue and subscribe handed over unbound, as useSyncExternalStore calls them", () => {
-    const store = new AgentChatStore({ count: 0 });
-    const { getLatestValue, subscribe } = store;
-    let told = 0;
-
-    subscribe(() => told++);
-    store.partialNext({ count: 1 });
-
-    assert.equal(told, 2);
-    assert.equal(getLatestValue().count, 1);
-  });
-});
 
 describe("AgentChat", () => {
   it("opens no session for a new conversation until it is asked something", async () => {

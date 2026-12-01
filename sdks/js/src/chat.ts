@@ -21,7 +21,6 @@ registerChat(installed.StreamChat, installed.version);
 export { LiveUI } from "./live-ui.js";
 export {
   AgentChat,
-  AgentChatStore,
   type AgentActivity,
   type AgentChatMessage,
   type AgentChatOptions,

@@ -1,5 +1,7 @@
+import { StateStore } from "@stream-io/state-store";
+
 import type { Turn } from "./conversation.js";
-import { ConversationClosedError, RouterError, ToolCallNotShownError, reportListenerError } from "./errors/index.js";
+import { ConversationClosedError, RouterError, ToolCallNotShownError } from "./errors/index.js";
 import { LiveUI } from "./live-ui.js";
 import { LiveReasoning } from "./reasoning.js";
 import type { CreateResponseOptions, ImageSource, UIAction } from "./responses.js";
@@ -10,84 +12,6 @@ import { TurnMessages } from "./turn-messages.js";
 
 /** How many messages are read at a time, unless `pageSize` says otherwise. */
 export const AGENT_CHAT_PAGE_SIZE = 30;
-
-/**
- * A value to follow, in the shape of `StateStore` from `@stream-io/state-store`, which the AI
- * components' `useStateStore(store, selector)` reads. Its own here, since this package has no
- * runtime dependencies: `subscribe` calls the handler at once, and `subscribeWithSelector` calls
- * it again only when one of the values the selector picks changed.
- *
- * `getLatestValue` and `subscribe` are bound, so a page can hand them to `useSyncExternalStore`
- * as they are.
- */
-export class AgentChatStore<T extends Readonly<Record<string, unknown>>> {
-  private value: T;
-  private readonly handlers = new Set<(value: T, previous: T | undefined) => void>();
-
-  constructor(value: T) {
-    this.value = value;
-  }
-
-  readonly getLatestValue = (): T => this.value;
-
-  /**
-   * Tells each handler of `value`. A handler that throws is reported rather than thrown again,
-   * so the handlers after it still hear and the code that set the value, such as stream-chat's
-   * event dispatch, carries on. A handler that sets another value tells every handler of that
-   * one itself, so the handlers left are not then handed this older one after it.
-   */
-  next(value: T): void {
-    if (Object.is(value, this.value)) {
-      return;
-    }
-    const previous = this.value;
-    this.value = value;
-    for (const handler of [...this.handlers]) {
-      try {
-        handler(value, previous);
-      } catch (cause) {
-        reportListenerError(cause);
-      }
-      if (this.value !== value) {
-        return;
-      }
-    }
-  }
-
-  readonly partialNext = (partial: Partial<T>): void => this.next({ ...this.value, ...partial });
-
-  readonly subscribe = (handler: (value: T, previous: T | undefined) => void): (() => void) => {
-    handler(this.value, undefined);
-    this.handlers.add(handler);
-    return () => {
-      this.handlers.delete(handler);
-    };
-  };
-
-  readonly subscribeWithSelector = <O extends Readonly<Record<string, unknown>> | readonly unknown[]>(
-    selector: (value: T) => O,
-    handler: (selected: O, previous: O | undefined) => void,
-  ): (() => void) => {
-    let selected: O | undefined;
-    return this.subscribe((value) => {
-      const next = selector(value);
-      if (selected !== undefined && sameSelection(selected, next)) {
-        return;
-      }
-      const previous = selected;
-      selected = next;
-      handler(next, previous);
-    });
-  };
-}
-
-/** Whether two selections hold the same values, counting keys too: one that shrank changed. */
-function sameSelection(a: object, b: object): boolean {
-  const before = a as Record<string, unknown>;
-  const after = b as Record<string, unknown>;
-  const keys = Object.keys(after);
-  return keys.length === Object.keys(before).length && keys.every((key) => Object.is(before[key], after[key]));
-}
 
 /**
  * Opens a conversation's session: carries on `sessionId`, or starts a new conversation without
@@ -204,7 +128,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
   readonly liveUI = new LiveUI();
 
   /** The conversation, to follow with `useStateStore` or `subscribe`. */
-  readonly state: AgentChatStore<AgentChatState<M>>;
+  readonly state: StateStore<AgentChatState<M>>;
 
   private readonly sessionId: string | undefined;
   private readonly openSession: OpenAgentSession;
@@ -230,7 +154,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     this.sessionId = sessionId;
     this.openSession = open;
     this.pageSize = pageSize;
-    this.state = new AgentChatStore<AgentChatState<M>>({
+    this.state = new StateStore<AgentChatState<M>>({
       messages: [],
       hasOlderMessages: false,
       isLoaded: sessionId === undefined,

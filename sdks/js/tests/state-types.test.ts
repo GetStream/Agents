@@ -56,4 +56,47 @@ describe("the state each object is to hold", () => {
     }
     assert.deepEqual(seen, ["idle", "responding", "idle"]);
   });
+
+  // What every store here counts on from the dependency, which 1.2.0 did not do: a page's
+  // mistake in a handler must not stop the socket's read loop that set the value, and a handler
+  // that sets a value must not leave the others on an older one.
+  it("reports a handler that throws and tells the ones after it, so the code setting the value carries on", () => {
+    const reported: unknown[] = [];
+    const global = globalThis as { reportError?: ((error: unknown) => void) | undefined };
+    const before = global.reportError;
+    global.reportError = (error) => reported.push(error);
+    try {
+      const store = new StateStore({ count: 0 });
+      store.subscribe(({ count }) => {
+        if (count > 0) throw new Error("the page's mistake");
+      });
+      const seen: number[] = [];
+      store.subscribe(({ count }) => seen.push(count));
+
+      store.partialNext({ count: 1 });
+
+      assert.deepEqual(seen, [0, 1]);
+      assert.match(String(reported[0]), /the page's mistake/);
+    } finally {
+      if (before) {
+        global.reportError = before;
+      } else {
+        delete global.reportError;
+      }
+    }
+  });
+
+  it("tells every handler each value in the order it was set when a handler sets one, ending on the newest", () => {
+    const store = new StateStore({ count: 0 });
+    store.subscribe(({ count }) => {
+      if (count === 1) store.partialNext({ count: 2 });
+    });
+    const seen: number[] = [];
+    store.subscribe(({ count }) => seen.push(count));
+
+    store.partialNext({ count: 1 });
+
+    assert.deepEqual(seen, [0, 1, 2]);
+    assert.equal(store.getLatestValue().count, 2);
+  });
 });
