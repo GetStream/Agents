@@ -180,8 +180,15 @@ JUnit 5 through `kotlin-test`. Never mock; assert on state and outputs, never on
 The tests are plain JVM unit tests run by AGP (`:core:testDebugUnitTest`), with no emulator.
 
 CI is [`client-sdks.yml`](../../../.github/workflows/client-sdks.yml), on any change under
-`sdks/kotlin` or to the spec: `:core:testDebugUnitTest` and `:core:assembleRelease`, then
-`generate.py` again, failing if the generated models differ from what is committed.
+`sdks/kotlin` or to the spec: `:core:testDebugUnitTest`, `:core:apiCheck` and
+`:core:assembleRelease`, then `generate.py` again, failing if the generated models differ from
+what is committed.
+
+The public API is dumped to `core/api/core.api`, and `apiCheck` fails when the release classes
+and the dump differ. A change to the public API regenerates the dump in the same PR, with the
+README's Docker command running `./gradlew :core:apiDump`, and the reviewer reads its diff as the
+API change. The validator's own wiring needs the `kotlin-android` plugin, which AGP 9 replaces, so
+`core/build.gradle.kts` registers its tasks by hand.
 
 Wait on a condition with a deadline (`until { ... }`), never a fixed delay. A collector that
 must see an event has to be subscribed before the frame is sent: start it with

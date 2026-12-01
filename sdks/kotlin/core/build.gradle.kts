@@ -1,7 +1,12 @@
+import kotlinx.validation.KotlinApiBuildTask
+import kotlinx.validation.KotlinApiCompareTask
+import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
+
 plugins {
     // AGP 9 compiles Kotlin itself, so the Kotlin Android plugin is not applied.
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.binary.compatibility.validator)
     `maven-publish`
     signing
 }
@@ -97,6 +102,35 @@ kotlin {
     explicitApi()
 }
 
+// The public API is dumped to api/core.api, and apiCheck (part of check) fails when the API and
+// the dump differ: ./gradlew :core:apiDump rewrites it. The validator wires itself up only when the
+// kotlin-android plugin is applied, which AGP 9 replaces with its own Kotlin compilation, so its
+// tasks are registered here against the release classes, Kotlin and Java (BuildConfig) alike.
+val apiValidationRuntime = configurations.dependencyScope("apiValidationRuntime")
+val apiValidationRuntimeClasspath = configurations.resolvable("apiValidationRuntimeClasspath") {
+    extendsFrom(apiValidationRuntime.get())
+}
+val apiFile = layout.projectDirectory.file("api/${project.name}.api")
+val apiBuild = tasks.register<KotlinApiBuildTask>("apiBuild") {
+    inputClassesDirs.from(tasks.named<KotlinJvmCompile>("compileReleaseKotlin").flatMap { it.destinationDirectory })
+    inputClassesDirs.from(tasks.named<JavaCompile>("compileReleaseJavaWithJavac").flatMap { it.destinationDirectory })
+    outputApiFile = layout.buildDirectory.file("api/${project.name}.api")
+    runtimeClasspath.from(apiValidationRuntimeClasspath)
+}
+val apiCheck = tasks.register<KotlinApiCompareTask>("apiCheck") {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    description = "Checks that the public API matches api/${project.name}.api."
+    projectApiFile = apiFile
+    generatedApiFile = apiBuild.flatMap { it.outputApiFile }
+}
+tasks.register<Copy>("apiDump") {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    description = "Writes the public API to api/${project.name}.api."
+    from(apiBuild.flatMap { it.outputApiFile })
+    into(apiFile.asFile.parentFile)
+}
+tasks.named("check") { dependsOn(apiCheck) }
+
 dependencies {
     api(libs.coroutines.core)
     api(libs.serialization.json)
@@ -106,6 +140,10 @@ dependencies {
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.okhttp)
     implementation(libs.ktor.client.websockets)
+
+    apiValidationRuntime(libs.asm)
+    apiValidationRuntime(libs.asm.tree)
+    apiValidationRuntime(libs.kotlin.metadata.jvm)
 
     testImplementation(libs.kotlin.test)
     testImplementation(libs.coroutines.test)
