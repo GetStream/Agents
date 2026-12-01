@@ -6,6 +6,7 @@ import 'package:stream_agents/src/core/core.dart';
 import 'call_phase.dart';
 import 'camera_jpeg.dart';
 import 'camera_shots.dart';
+import 'connect_options.dart';
 
 const _kind = 'video';
 
@@ -186,14 +187,7 @@ final class VoiceSession {
       // `join` creates the call too: which of the agent and this device arrives first is a
       // race.
       final result = await joined.join(
-        connectOptions: video.CallConnectOptions(
-          microphone: video.TrackOption.fromSetting(enabled: !joinedMuted),
-          camera: video.TrackOption.fromSetting(enabled: camera),
-          cameraFacingMode: video.FacingMode.environment,
-          // Remote audio otherwise plays out of the earpiece, and an agent you talk to
-          // hands-free wants the speaker.
-          speakerDefaultOn: true,
-        ),
+        connectOptions: connectOptions(muted: joinedMuted, camera: camera),
       );
       if (result case video.Failure(error: final failure)) {
         error = CallFailure(failure.message);
