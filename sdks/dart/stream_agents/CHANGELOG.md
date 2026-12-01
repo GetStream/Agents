@@ -19,9 +19,9 @@
 - `ResponseItem.sessionId` is removed: read items through `session.responses`, whose
   `sessionId` names the session.
 - The constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`, and
-  `Backend`'s `headers`, `requestUri`, `socketUri`, `give`, `shared`, `disconnectStream` and
-  `anonymous`, are `@internal`. Open sessions with `sessions.create`, `chat`, `voice` and
-  `attach`, and hand Stream clients over with `useChat` and `useVideo`.
+  `Backend`'s `headers`, `requestUri`, `give`, `shared`, `disconnectStream` and `anonymous`,
+  are `@internal`. Open sessions with `sessions.create`, `chat`, `voice` and `attach`, and hand
+  Stream clients over with `useChat` and `useVideo`.
 - `Backend.token` is private: the token provider is still passed as `token:`, and
   `streamCredentials()` hands over a fetched token.
 - `Sessions.agent` is private: it is the name passed to `agents.agent(name)`.

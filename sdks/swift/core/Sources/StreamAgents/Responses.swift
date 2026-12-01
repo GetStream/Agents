@@ -14,26 +14,33 @@ public struct Responses: Sendable {
     private let asked: (@MainActor @Sendable (String) -> String?)?
     /// Takes the turn `asked` showed back out, once it is certain it started nothing.
     private let takeBack: (@MainActor @Sendable (String) -> Void)?
+    /// Tells the `AgentSession` asking which question it is waiting on, by the request it was
+    /// sent as, and how to ask it again under a request of its own, should the router stop
+    /// answering it on its way down.
+    private let asking: (@MainActor @Sendable (String, @escaping @Sendable () -> CreateResponseRequest) -> Void)?
 
     init(
         backend: Backend, sessionID: String,
         asked: (@MainActor @Sendable (String) -> String?)? = nil,
-        takeBack: (@MainActor @Sendable (String) -> Void)? = nil
+        takeBack: (@MainActor @Sendable (String) -> Void)? = nil,
+        asking: (@MainActor @Sendable (String, @escaping @Sendable () -> CreateResponseRequest) -> Void)? = nil
     ) {
         self.backend = backend
         self.sessionID = sessionID
         self.asked = asked
         self.takeBack = takeBack
+        self.asking = asking
     }
 
     /// Asks the agent something and names the turn it answers as.
     ///
     /// It returns as soon as the agent has started answering rather than when it has finished,
     /// so the result is a handle on an answer in progress: `items(responseID:)` reads what has
-    /// been written down so far. The question carries a request id of its own, so the request
-    /// sent again after a refused token starts no second turn; calling this again asks again.
-    /// In a conversation kept in Stream Chat, `images` are data URIs, which the router shows on
-    /// the person's message.
+    /// been written down so far. Its `id` is empty where the router names no turn, as for an
+    /// incognito session, and then the answer is followed on the session's `events()` instead.
+    /// The question carries a request id of its own, so the request sent again after a refused
+    /// token starts no second turn; calling this again asks again. In a conversation kept in
+    /// Stream Chat, `images` are data URIs, which the router shows on the person's message.
     ///
     /// The session's transcript shows the question at once. If this throws because the router
     /// refused it (a 4xx), or it never left the device, it is taken back out; a gateway's 5xx or
@@ -51,10 +58,17 @@ public struct Responses: Sendable {
         _ text: String, images: [ImageSource] = [], maxOutputTokens: Int? = nil,
         reasoningEffort: String? = nil, uiAction: [String: RawJSON]? = nil
     ) async throws -> Response {
-        let body = Self.body(
-            text, images: images, maxOutputTokens: maxOutputTokens, reasoningEffort: reasoningEffort,
-            uiAction: uiAction)
+        // Each body is a question under a request id of its own.
+        let question: @Sendable () -> CreateResponseRequest = {
+            Self.body(
+                text, images: images, maxOutputTokens: maxOutputTokens, reasoningEffort: reasoningEffort,
+                uiAction: uiAction)
+        }
+        let body = question()
         let shown = await asked?(text) ?? nil
+        if let requestID = body.requestId {
+            await asking?(requestID, question)
+        }
         do {
             return Response(
                 try await backend.call { try await $0.createResponse(id: sessionID, createResponseRequest: body) })
@@ -108,9 +122,14 @@ public struct Responses: Sendable {
     ///
     /// Every turn in the session, or only `responseID`'s. Nothing comes back for an incognito
     /// session, which has none to return.
+    ///
+    /// An empty `responseID`, the id of a turn the router named none for, throws
+    /// `AgentsError.configuration` rather than reading every turn as that one's.
     public func items(
         responseID: String? = nil, limit: Int? = nil, cursor: String? = nil
     ) async throws -> Page<ResponseItem> {
+        // The router reads an empty id as none, which is every turn in the session.
+        guard responseID != "" else { throw AgentsError.configuration(unnamedTurn) }
         let page = try await backend.call {
             try await $0.listResponseItems(
                 id: sessionID, cursor: cursor, limit: limit, responseId: responseID)
@@ -131,11 +150,21 @@ public struct Responses: Sendable {
     /// Goes back to a response and carries on from there, as though nothing after it was said.
     ///
     /// The model forgets the later turns and they drop out of `list` and `items`. A transcript
-    /// an `AgentSession` is showing still has them, so read it back after this.
+    /// an `AgentSession` is showing still has them, so read it back after this. A conversation
+    /// kept in Stream Chat is rewound there too: the later turns are hidden in the channel and
+    /// kept as a branch that can be brought back.
     public func rewind(to responseID: String) async throws {
-        try await StreamAgents(backend: backend).rewind(sessionID: sessionID, to: responseID)
+        try await backend.call {
+            try await $0.rewindSession(id: sessionID, rewindSessionRequest: .init(responseId: responseID))
+        }
     }
 }
+
+/// Why a turn with no id has no items to read, in the words every SDK uses.
+let unnamedTurn =
+    "the turn has no id, so it has no items of its own to read: the router names no turn for an incognito "
+    + "session, a speech-to-speech session or the retry of a request_id already taken; follow the answer on "
+    + "AgentSession.events(), or read responses.items() for a session that records its turns"
 
 /// Every item of a session's turns, or of one of them, oldest first. Nothing is read until the
 /// loop asks for the first one, and each page only once the one before it has been read.

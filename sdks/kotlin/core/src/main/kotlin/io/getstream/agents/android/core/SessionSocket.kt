@@ -12,6 +12,9 @@ import java.io.IOException
 import java.net.ProtocolException
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.currentCoroutineContext
@@ -19,6 +22,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -30,12 +37,16 @@ import okio.ByteString
  * The socket carrying one conversation.
  *
  * Hand-written because OpenAPI stops at the upgrade. OkHttp answers the router's pings itself,
- * so there is no keepalive here, and no JSON `"ping"` either.
+ * so there is no keepalive here, and no JSON `"ping"` either. But a connection whose far end
+ * went away without a close, out of a network's range or a router node lost, reads as open
+ * until TCP gives up, which can take minutes. So a socket opened with `healthcheck=true` takes
+ * [HEALTHCHECKS_MISSED] of the router's healthchecks going by with nothing read as the
+ * connection lost. Nothing is timed before a socket's first healthcheck: a router that sends
+ * none ignored the parameter, and its quiet socket is not a dead one.
  *
- * **No automatic reconnection, on purpose.** `respond` and `tool_result` are not idempotent,
- * and the protocol has no sequence number to resume from, so replaying after a reconnect would
- * duplicate turns and tool results. A socket that drops ends the flow with
- * [AgentsException.SocketClosed] and the caller decides.
+ * A socket that drops ends the flow with [AgentsException.SocketClosed], and can then be opened
+ * again. Nothing sent is sent again: what reopening it carries on from is the router's to say,
+ * through the `cursor` it is opened with, and [AgentSession] says it.
  */
 internal class SessionSocket(
     private val backend: Backend,
@@ -44,10 +55,17 @@ internal class SessionSocket(
 ) {
     /**
      * Where the socket is in its life. It opens once, unless opening it failed before it
-     * connected, and once closed it stays closed.
+     * connected or it dropped after, and once closed it stays closed.
      */
     private val phase = AtomicReference(Phase.Idle)
     @Volatile private var connection: DefaultClientWebSocketSession? = null
+
+    /** The socket open now, which [drop] lets go of, or null. */
+    @Volatile private var current: Opening? = null
+
+    /** How many times this socket was opened, which names the opening a [drop] is meant for. */
+    @Volatile var openings: Int = 0
+        private set
 
     /**
      * Connects, and returns the session's events.
@@ -59,21 +77,24 @@ internal class SessionSocket(
      *
      * The flow completes when the session ends or [close] is called, closing it while it
      * connects included, and throws [AgentsException.SocketClosed] when the socket goes away for
-     * any other reason. A socket that failed to connect can be opened again.
+     * any other reason. A socket that failed to connect, or that went away so, can be opened
+     * again, with [resuming] added to its query for what only that opening asks, such as where
+     * to carry on from.
      */
-    suspend fun open(): Flow<AgentEvent> {
+    @OptIn(ExperimentalCoroutinesApi::class) // select's onTimeout.
+    suspend fun open(resuming: List<Pair<String, String>> = emptyList()): Flow<AgentEvent> {
         if (!phase.compareAndSet(Phase.Idle, Phase.Connecting)) {
             throw AgentsException.Configuration("a session socket is opened once")
         }
         val ws = try {
             try {
-                connect()
+                connect(resuming)
             } catch (e: AgentsException.Http) {
                 // Refused for its token, the likeliest reason being that it expired: dialled once
                 // more with a fresh one, as a request is. A second refusal is not the token's age,
                 // and a socket closed meanwhile is not dialled again.
                 if (e.status != 401 || phase.get() == Phase.Closed || !backend.expireToken()) throw e
-                connect()
+                connect(resuming)
             }
         } catch (e: Throwable) {
             // Nothing was opened, so it can be opened again, unless it was closed meanwhile.
@@ -82,6 +103,8 @@ internal class SessionSocket(
         }
         // Set first, so a [close] that comes after it is connected finds it.
         connection = ws
+        val opening = Opening(++openings)
+        current = opening
         if (!phase.compareAndSet(Phase.Connecting, Phase.Connected)) {
             // Closed while the upgrade was on its way, before there was anything to close.
             ws.close(CloseReason(CloseReason.Codes.NORMAL, ""))
@@ -89,31 +112,94 @@ internal class SessionSocket(
         }
 
         return flow {
+            // How long nothing may be read before the connection counts as lost: unknown, and
+            // so not timed, until the router's first healthcheck says how often they come.
+            // Kept per opening, so a socket opened again onto a router that sends none is not
+            // timed by the last one's.
+            var silence: Duration? = null
             try {
-                for (frame in ws.incoming) {
-                    val text = when (frame) {
+                while (true) {
+                    val read = select {
+                        ws.incoming.onReceiveCatching { it }
+                        opening.lost.onAwait { null }
+                        silence?.let { limit ->
+                            onTimeout(limit) {
+                                opening.lost.complete("nothing came from the router for ${limit.inWholeSeconds} seconds")
+                                null
+                            }
+                        }
+                    }
+                    if (read == null) {
+                        if (phase.get() == Phase.Closed) return@flow
+                        throw letGo(ws, opening)
+                    }
+                    if (read.isClosed) {
+                        read.exceptionOrNull()?.let { throw it }
+                        break
+                    }
+                    val text = when (val frame = read.getOrThrow()) {
                         is Frame.Text -> frame.readText()
                         is Frame.Binary -> frame.readBytes().decodeToString()
                         else -> continue
                     }
-                    AgentEvent.decode(text)?.let { emit(it) }
+                    val event = AgentEvent.decode(text) ?: continue
+                    // The socket's, not the conversation's: it says only that the socket is alive,
+                    // and carries no cursor, so nothing past here sees it.
+                    if (event.kind == AgentEvent.Kind.Healthcheck) {
+                        val every = (event["interval_ms"] as? JsonPrimitive)?.longOrNull
+                        if (every != null && every > 0) silence = every.milliseconds * HEALTHCHECKS_MISSED
+                        continue
+                    }
+                    emit(event)
                 }
             } catch (e: IOException) {
                 if (phase.get() == Phase.Closed) return@flow
+                // Gone without the session ending, so it can be opened again.
+                phase.compareAndSet(Phase.Connected, Phase.Idle)
                 // 1006 is what RFC 6455 reserves for a connection that ended with no close frame.
                 throw AgentsException.SocketClosed(1006, e.message.orEmpty())
             }
+            // Let go of here as the router's own close came in: still a drop.
+            if (opening.lost.isCompleted && phase.get() != Phase.Closed) throw letGo(ws, opening)
             val reason = ws.closeReason.await()
             if (phase.get() != Phase.Closed && reason != null && reason.code !in normalCloses) {
+                phase.compareAndSet(Phase.Connected, Phase.Idle)
                 throw AgentsException.SocketClosed(reason.code.toInt(), reason.message)
             }
         }
     }
 
+    /**
+     * Lets the socket of [opening] go as a connection that was lost, for one that looks open but
+     * will carry nothing more, such as with the network gone: its events end with
+     * [AgentsException.SocketClosed], as any other drop's do, and it can be opened again. An
+     * opening since replaced, or a socket closed, is left alone.
+     */
+    fun drop(opening: Int, reason: String) {
+        current?.takeIf { it.number == opening }?.lost?.complete(reason)
+    }
+
+    /**
+     * Closes [ws], which [opening] decided is lost, and returns the drop its events end with.
+     * Going away, rather than normally, so the router does not read it as the session ending.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class) // getCompleted, read only once it has completed.
+    private suspend fun letGo(ws: DefaultClientWebSocketSession, opening: Opening): AgentsException.SocketClosed {
+        phase.compareAndSet(Phase.Connected, Phase.Idle)
+        try {
+            ws.close(CloseReason(CloseReason.Codes.GOING_AWAY, ""))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Already gone, which is what this wanted.
+        }
+        return AgentsException.SocketClosed(0, opening.lost.getCompleted())
+    }
+
     /** Dials the socket with the headers held now, and what the router said if it refuses. */
-    private suspend fun connect(): DefaultClientWebSocketSession {
+    private suspend fun connect(resuming: List<Pair<String, String>>): DefaultClientWebSocketSession {
         val headers = backend.headers()
-        val url = backend.socketUrl("v1", "agents", "sessions", sessionId, "events", query = query)
+        val url = backend.socketUrl("v1", "agents", "sessions", sessionId, "events", query = query + resuming)
         return try {
             backend.http.webSocketSession(url) {
                 headers.forEach { (name, value) -> header(name, value) }
@@ -158,12 +244,23 @@ internal class SessionSocket(
 
     private enum class Phase { Idle, Connecting, Connected, Closed }
 
+    /** One opening of the socket, by its number, and why it was let go of once it is. */
+    private class Opening(val number: Int) {
+        val lost = CompletableDeferred<String>()
+    }
+
     private companion object {
         /**
          * The closes that end a conversation normally: 1000, and 1005, which RFC 6455 reserves for a
          * close frame that carried no status code at all.
          */
         val normalCloses = setOf(CloseReason.Codes.NORMAL.code, 1005.toShort())
+
+        /**
+         * How many of the router's healthchecks may go by with nothing read before the socket is
+         * taken for gone: one late healthcheck, or a frame slow to arrive, is not a dead connection.
+         */
+        const val HEALTHCHECKS_MISSED = 3
     }
 }
 

@@ -2253,6 +2253,77 @@ void main() {
       });
     });
 
+    test('a user set while forgetGuest clears the store stays signed in', () async {
+      router.answer('POST /v1/agents/guests', Answer(201, guest('guest-1')));
+      final keyed = StreamAgents(url: router.url, apiKey: 'key');
+      addTearDown(keyed.close);
+      final store = _SlowClearStore(emptiesFirst: false);
+      keyed.setGuest(await keyed.guestUser(store: store));
+
+      final signedOut = keyed.forgetGuest(store);
+      keyed.setUser(const StreamUser(id: 'bob'), token: () async => 'token-for-bob');
+      store.cleared.complete();
+      await signedOut;
+
+      expect(keyed.backend.user?.id, 'bob');
+    });
+
+    group('a renewal the app asked for while a guest store fails to clear', () {
+      late Completer<void> renewal;
+      late StreamAgents keyed;
+      late _ScriptedClearStore store;
+
+      setUp(() async {
+        renewal = Completer<void>();
+        router
+          ..answer(
+            'POST /v1/agents/guests',
+            Answer(201, {...guest('guest-1', token: 'new'), 'refresh_secret': 's2'}),
+          )
+          ..hold('POST /v1/agents/guests', renewal.future);
+        keyed = StreamAgents(url: router.url, apiKey: 'key');
+        addTearDown(keyed.close);
+        store = _ScriptedClearStore(fails: [true, false]);
+        await store.write(
+          '{"id":"guest-1","token":"old","refresh_secret":"s1",'
+          '"expires_at":"2020-01-01T00:00:00Z"}',
+        );
+      });
+
+      /// Starts signing out, then a renewal the app asks for, and lets the clear fail. The
+      /// renewal is still waiting for the router.
+      late Future<Object?> renewed;
+
+      Future<void> renewWhileTheClearFails() async {
+        final failed = keyed
+            .forgetGuest(store)
+            .then<Object?>((_) => null, onError: (Object e) => e);
+        renewed = keyed.guestUser(store: store).then<Object?>((g) => g, onError: (Object e) => e);
+        await until(() => router.arrived.any((r) => r.path == '/v1/agents/guests'));
+        store.gates[0].complete();
+        await failed;
+      }
+
+      test('is written to the store once the clear failed', () async {
+        await renewWhileTheClearFails();
+        renewal.complete();
+        await renewed;
+
+        expect((jsonDecode((await store.read())!) as Map)['refresh_secret'], 's2');
+      });
+
+      test('is not written back once a retried sign-out clears the store', () async {
+        await renewWhileTheClearFails();
+        final retried = keyed.forgetGuest(store);
+        renewal.complete();
+        await renewed;
+        store.gates[1].complete();
+        await retried;
+
+        expect(await store.read(), isNull);
+      });
+    });
+
     group('a guest store that fails to clear while a guest is renewed', () {
       final later = DateTime.utc(2999).toIso8601String();
       late Completer<void> renewal;
@@ -2666,5 +2737,35 @@ final class _SlowClearStore implements GuestStore {
     }
     await cleared.future;
     _value = null;
+  }
+}
+
+/// A store whose clears each wait for the next of [gates] to complete, then fail or not as
+/// [fails] says. One that succeeds empties the store before it waits.
+final class _ScriptedClearStore implements GuestStore {
+  _ScriptedClearStore({required this.fails});
+
+  final List<bool> fails;
+  final gates = <Completer<void>>[];
+  String? _value;
+
+  @override
+  Future<String?> read() async => _value;
+
+  @override
+  Future<void> write(String value) async => _value = value;
+
+  @override
+  Future<void> clear() async {
+    final failing = fails[gates.length];
+    final gate = Completer<void>();
+    gates.add(gate);
+    if (!failing) {
+      _value = null;
+    }
+    await gate.future;
+    if (failing) {
+      throw StateError('the disk is full');
+    }
   }
 }

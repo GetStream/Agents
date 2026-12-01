@@ -159,8 +159,8 @@ final class StreamAgents {
   /// It disconnects the Stream clients built for them, as [clearUser] does. A renewal of their
   /// token, still running or starting after this, is not written back, and what it was for
   /// throws a [GuestRenewalException]. A guest from [store] set again afterwards keeps the token
-  /// they came with. A store that fails to clear leaves the user, and a renewal of their token,
-  /// as they were.
+  /// they came with, and a user set while the store is cleared stays set. A store that fails to
+  /// clear leaves the user, and a renewal of their token, as they were.
   Future<void> forgetGuest(GuestStore store) => backend.forgetGuest(store);
 
   /// Disconnects the Stream Chat and Video clients built for sessions, once those a sign-out or

@@ -316,6 +316,9 @@ type Agent struct {
 	// switching holds the floor while a swap changes the pipeline: no turn starts and no
 	// audio is taken in.
 	switching atomic.Bool
+	// parked are the turns generate was asked for while switching held the floor, started
+	// once it is let go of (endSwitching). Guarded by mu.
+	parked []parkedTurn
 	// swapping serialises swaps.
 	swapping sync.Mutex
 	// toolsMu guards options.Tools, which SetTools replaces while turns read it, and
@@ -3241,14 +3244,24 @@ func (a *Agent) tellLocked(turnID string, people int) string {
 // started it would charge for a judgement already made.
 func (a *Agent) generate(turn harness.Turn, screen string) error {
 	a.mu.Lock()
-	if a.closed || a.harness == nil || a.replies == nil {
+	// Asked before the harness is: a swap that rebuilds the pipeline has none until it is done,
+	// and the turn waits for the one it builds.
+	if !a.closed && a.switching.Load() {
+		a.parked = append(a.parked, parkedTurn{turn: turn, screen: screen})
 		a.mu.Unlock()
-		return stack.Wrap(errors.New("agent: not joined"))
-	}
-	if a.switching.Load() {
-		a.mu.Unlock()
-		a.logger.Debug("a turn arrived while the models were changing, so it was dropped", "turn", turn.ID)
+		a.logger.Debug("a turn arrived while the models were changing, so it waits for them", "turn", turn.ID)
 		return nil
+	}
+	if a.closed || a.harness == nil || a.replies == nil {
+		// The caller was already told it is being answered (Responding), so it is ended as cut
+		// off rather than left coming.
+		if a.speakingTurn == turn.ID {
+			a.speakingTurn = ""
+			a.generating = false
+		}
+		a.mu.Unlock()
+		a.emitter.Send(Interrupted{TurnID: turn.ID})
+		return stack.Wrap(errors.New("agent: not joined"))
 	}
 	current, model := a.harness, a.llm
 	turn.Documents = a.pinnedLocked()

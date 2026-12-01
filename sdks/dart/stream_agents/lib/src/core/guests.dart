@@ -51,8 +51,14 @@ final class Guests {
   /// gets what it was spent on rather than spending it again.
   final _renewals = <String, Future<api.GuestUser>>{};
 
-  /// How many times each store was cleared or handed a new guest here.
+  /// The count each store is at: a new one each time it is cleared or handed a new guest here.
   final _generations = <GuestStore, int>{};
+
+  /// The last count handed out, to any store, so no count is handed out twice.
+  var _counted = 0;
+
+  /// Counts a failed clear took back, each to the count it replaced.
+  final _undone = <int, int>{};
 
   void remember(GuestStore store, String id) => _stores[id] = store;
 
@@ -61,7 +67,7 @@ final class Guests {
 
   GuestStore? storeOf(String id) => _stores[id];
 
-  /// How many times [store] was cleared or handed a new guest here.
+  /// The count [store] is at, a new one each time it is cleared or handed a new guest here.
   ///
   /// A renewal that began at another count writes nothing back, since the guest it renews is no
   /// longer the one held.
@@ -69,14 +75,27 @@ final class Guests {
 
   /// Counts [store] as cleared or handed a new guest, before either happens, and answers the
   /// new count.
-  int replaced(GuestStore store) => _generations[store] = generationOf(store) + 1;
+  int replaced(GuestStore store) => _generations[store] = ++_counted;
 
-  /// Takes back the count [replaced] answered with [counted], for a clear that failed, unless
-  /// [store] was counted again since.
-  void restore(GuestStore store, int counted) {
+  /// Takes back [counted], which [replaced] answered for a clear that failed, putting [before]
+  /// back, unless [store] was counted again since.
+  ///
+  /// A renewal that began at [counted] is then for the guest the store still holds. [counted]
+  /// is never handed out again, so a later clear is not mistaken for this one.
+  void restore(GuestStore store, {required int counted, required int before}) {
     if (generationOf(store) == counted) {
-      _generations[store] = counted - 1;
+      _generations[store] = before;
+      _undone[counted] = before;
     }
+  }
+
+  /// Whether a renewal that began when [store] was at [generation] is for the guest it holds.
+  bool holds(GuestStore store, int generation) {
+    var count = generation;
+    while (_undone.containsKey(count)) {
+      count = _undone[count]!;
+    }
+    return count == generationOf(store);
   }
 
   /// Spends [secret] with [renew], unless it already went to a renewal, which is answered

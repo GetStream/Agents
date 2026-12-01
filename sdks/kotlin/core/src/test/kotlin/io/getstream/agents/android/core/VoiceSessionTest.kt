@@ -64,7 +64,7 @@ class VoiceSessionTest {
         assertTrue(returned)
         assertEquals(1, gate.asked.get())
         assertNull(voice.call.value)
-        assertIs<Refused>(voice.failure.value)
+        assertIs<Refused>(assertIs<AgentsException.Transport>(voice.failure.value).cause)
         voice.session.close()
     }
 
@@ -108,7 +108,7 @@ class VoiceSessionTest {
         assertTrue(eventually { gate.asked.get() == 1 })
         gate.fail()
         first.join()
-        assertIs<Refused>(voice.failure.value)
+        assertIs<Refused>(assertIs<AgentsException.Transport>(voice.failure.value).cause)
 
         val again = joins.launch { voice.join() }
         val askedAgain = eventually { gate.asked.get() == 2 }

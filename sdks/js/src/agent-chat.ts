@@ -4,6 +4,7 @@ import { LiveUI } from "./live-ui.js";
 import { LiveReasoning } from "./reasoning.js";
 import type { CreateResponseOptions, ImageSource, UIAction } from "./responses.js";
 import { messageField } from "./message-field.js";
+import type { ConnectionState } from "./reconnect.js";
 import type { Session, ToolDecision } from "./session.js";
 import { TurnMessages } from "./turn-messages.js";
 
@@ -139,6 +140,12 @@ export interface AgentChatState<M extends AgentChatMessage = AgentChatMessage> e
   /** What the agent is doing, or undefined. */
   readonly activity: AgentActivity | undefined;
   /**
+   * Where the session's socket is, for a banner: `reconnecting` or `offline` while it comes back
+   * after a drop, `disconnected` once it could not, after which the next question carries the
+   * conversation on in a new session. Undefined until a session opens.
+   */
+  readonly connection: ConnectionState | undefined;
+  /**
    * The conversation's session id once something was asked in it. A new conversation joins a
    * list of conversations then, and not before.
    */
@@ -232,6 +239,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       failure: undefined,
       session: undefined,
       activity: undefined,
+      connection: undefined,
       usedSessionId: undefined,
     });
   }
@@ -385,7 +393,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       return;
     }
     const session = await this.session();
-    session.interrupt();
+    await session.interrupt();
   }
 
   /**
@@ -475,6 +483,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       session: undefined,
       usedSessionId: undefined,
       activity: undefined,
+      connection: undefined,
       messages: [],
       hasOlderMessages: false,
     });
@@ -557,13 +566,31 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
         });
       }
     };
+    const connected = () => {
+      const connection = session.connection.get();
+      if (connection === this.state.getLatestValue().connection) {
+        return;
+      }
+      this.state.partialNext({ connection });
+      // Back without all it missed: what the channel's own socket did not bring is read again.
+      if (connection.kind === "connected" && connection.resumed?.complete === false) {
+        this.reader?.readLatest().catch((error: unknown) => {
+          if (!this.closed) {
+            this.state.partialNext({ failure: error instanceof Error ? error : new Error(String(error)) });
+          }
+        });
+      }
+    };
     const stopState = session.state.subscribe(update);
     const stopConversation = session.conversation.subscribe(update);
+    const stopConnection = session.connection.subscribe(connected);
     this.stopFollowingSession = () => {
       stopState();
       stopConversation();
+      stopConnection();
     };
     update();
+    connected();
   }
 }
 

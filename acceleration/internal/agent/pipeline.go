@@ -144,7 +144,7 @@ func (a *Agent) SetSettings(ctx context.Context, next Settings) error {
 		prep.close()
 		return stack.Wrap(err)
 	}
-	defer a.switching.Store(false)
+	defer a.endSwitching()
 
 	a.mu.Lock()
 	a.options.LLMTarget = next.LLMTarget
@@ -212,7 +212,7 @@ func (a *Agent) SetTools(ctx context.Context, tools harness.Tools, changed func(
 			a.mu.Lock()
 			a.toolsChanging = false
 			a.mu.Unlock()
-			a.switching.Store(false)
+			a.endSwitching()
 		}()
 	}
 
@@ -402,6 +402,38 @@ func (a *Agent) quiesce(ctx context.Context, toolsDone bool) error {
 		case <-ticker.C:
 		case <-ctx.Done():
 			return stack.Wrap(ctx.Err())
+		}
+	}
+}
+
+// parkedTurn is a turn generate was asked for while a swap held the floor.
+type parkedTurn struct {
+	turn   harness.Turn
+	screen string
+}
+
+// endSwitching lets go of the floor quiesce held and starts the turns that arrived meanwhile.
+// Their callers already said they are being answered (Responding), so one left parked would
+// never end. A turn taken back meanwhile was ended by the interruption that took it back.
+func (a *Agent) endSwitching() {
+	a.mu.Lock()
+	// Cleared under the lock generate parks under, so no turn is parked after these are taken.
+	a.switching.Store(false)
+	parked := slices.DeleteFunc(a.parked, func(p parkedTurn) bool {
+		_, abandoned := a.abandoned[p.turn.ID]
+		return abandoned
+	})
+	a.parked = nil
+	for i := range parked {
+		// The swap may have changed the voice, and with it how a reply is to be written.
+		parked[i].turn.Instructions = a.prompted()
+	}
+	a.mu.Unlock()
+	for _, p := range parked {
+		// generate ends a turn it cannot start, as cut off. Reported as an llm failure as well,
+		// the session would fail every turn still open with it.
+		if err := a.generate(p.turn, p.screen); err != nil {
+			a.logger.Warn("a turn that waited for the models to change could not be started", "turn", p.turn.ID, "error", err)
 		}
 	}
 }

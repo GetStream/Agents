@@ -371,7 +371,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             context = getApplication(),
             scope = screenScope,
             start = {
-                sessionId?.let { Assistant.agents.attach(it, tools) } ?: Assistant.agents.agent(Assistant.AGENT_NAME).sessions.create(
+                sessionId?.let { Assistant.agents.sessions.attach(it, tools) } ?: Assistant.agents.agent(Assistant.AGENT_NAME).sessions.create(
                     SessionOptions(
                         tools = tools,
                         returnUrl = Assistant.RETURN_URL,

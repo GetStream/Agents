@@ -98,6 +98,27 @@ class WireTest {
         assertNull(assertNotNull(AgentEvent.decode("""{"type":"tool_ran"}""")).connectorScopeRequired)
     }
 
+    /**
+     * An app finishes a step-up the way the router's launch page takes a native app's handoff:
+     * `launch_url#handoff_token=<handoff_token>`, the token never in the query.
+     */
+    @Test
+    fun `a step-up is opened with its handoff in the fragment`() {
+        val event = assertNotNull(
+            AgentEvent.decode(
+                """{"type":"connector_scope_required","name":"crm","connector_id":"custom_crm","connection_id":"conn-1","scopes":[],"authorization_id":"attempt-1","launch_url":"https://router.example/v1/agents/connectors/oauth/launch/attempt-1","handoff_token":"handoff-token-1","expires_at":"2026-10-07T12:00:00Z"}""",
+            ),
+        )
+
+        val url = assertNotNull(event.connectorScopeRequired).authorizationUrl
+
+        assertEquals(
+            "https://router.example/v1/agents/connectors/oauth/launch/attempt-1#handoff_token=handoff-token-1",
+            url,
+        )
+        assertNull(java.net.URI(url).query)
+    }
+
     @Test
     fun `a step-up whose expiry is not a time reads without it rather than throwing`() {
         val event = assertNotNull(
@@ -107,6 +128,25 @@ class WireTest {
         val stepUp = assertNotNull(event.connectorScopeRequired)
         assertEquals("a1", stepUp.authorizationId)
         assertNull(stepUp.expiresAt)
+    }
+
+    /**
+     * What a voice session reports a failure as: a cancellation, a leave or a screen going away,
+     * is none; the SDK's own failures keep their kind; anything else is a failure to get through
+     * with it inside.
+     */
+    @Test
+    fun `a cancellation is no failure and the SDK's own are not wrapped`() {
+        class MicrophoneDenied : Exception("denied")
+
+        assertNull(AgentsException.reporting(kotlinx.coroutines.CancellationException()))
+        assertNull(AgentsException.reporting(null))
+        val own = AgentsException.Configuration("set a user")
+        assertEquals(own, AgentsException.reporting(own), "the SDK's own failure was wrapped")
+        val denied = MicrophoneDenied()
+        val wrapped = AgentsException.reporting(denied)
+        assertTrue(wrapped is AgentsException.Transport, "a failure from elsewhere is not a failure to get through")
+        assertEquals(denied, wrapped.cause)
     }
 
     @Test
