@@ -264,6 +264,29 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.failure?.localizedDescription == description)
     }
 
+    /// A turn's tool calls are its call steps, in the order the agent made them and as each was
+    /// last reported, without its rounds of thinking; a turn that called nothing has none.
+    @Test func aTurnsToolCallsAreItsCallSteps() throws {
+        var conversation = Conversation()
+
+        for frame in [
+            #"{"type":"responding","turn_id":"t1","prompt":"Lisbon?"}"#,
+            #"{"type":"reasoning_delta","turn_id":"t1","text":"The user wants Lisbon."}"#,
+            #"{"type":"tool_call.started","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0}"#,
+            #"{"type":"tool_call.started","tool_call_id":"call_2","tool":"get_weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:05Z","duration_ms":0}"#,
+            #"{"type":"tool_call.finished","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":3000}"#,
+            #"{"type":"responding","turn_id":"t2","prompt":""}"#,
+            #"{"type":"reasoning_delta","turn_id":"t2","text":"Sunny."}"#,
+        ] {
+            conversation.apply(try event(frame))
+        }
+
+        let first = try #require(conversation.turns.first)
+        #expect(first.toolCalls.map(\.id) == ["call_1", "call_2"])
+        #expect(first.toolCalls.map(\.status) == [.success, .inProgress])
+        #expect(conversation.turns.last?.toolCalls.isEmpty == true, "the second turn only thought")
+    }
+
     @Test func anEventThisSDKHasNeverHeardOfChangesNothing() throws {
         var conversation = Conversation()
         conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))

@@ -467,7 +467,7 @@ working. What the router writes is what it renders:
   The router does not listen for `ai_indicator.stop`.
 - An incognito session has no channel, and `chat()` throws. `Conversation` folds the socket's
   `reasoning_delta` and each call's `tool_call.*` state (a `ToolCallState`, the one type a call's
-  progress is kept in) into `Turn.steps`, leaving the `tool_started`, `tool_updated` and
+  progress is kept in) into `Turn.steps`, whose calls alone are `Turn.toolCalls`, leaving the `tool_started`, `tool_updated` and
   `tool_ran` the router sends beside them alone so no call shows twice, and
   `session.turnMessages` (`TurnMessage`) is the conversation in the channel's shape: one reply
   per question, its steps as attachment payloads for `AIMessagePart.parts(from:)`, rounds

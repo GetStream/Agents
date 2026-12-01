@@ -18,6 +18,15 @@ public struct Turn: Sendable, Hashable, Identifiable {
     /// participant's turn.
     public var isDone = false
 
+    /// The tools the agent called in this turn, in the order it called them: the `.toolCall`
+    /// steps of `steps`, each as the router last reported it. Empty on a participant's turn.
+    public var toolCalls: [ToolCallState] {
+        steps.compactMap { step in
+            guard case .toolCall(let call) = step else { return nil }
+            return call
+        }
+    }
+
     public enum Speaker: Sendable, Hashable {
         /// A person, on the call or typing. Nil when the router did not say who.
         case participant(Participant?)
