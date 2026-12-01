@@ -9,7 +9,6 @@
 - `VoiceState.isJoining` and `isEnded` are removed. A join is under way until `voice.join()`
   returns; after `leave` or `end`, `join` joins nothing and sets `VoiceState.failure` to a
   `StateError` saying why.
-  returns, and after `leave` or `end` the voice session joins nothing.
 - `VoiceSession.setMuted` before the call is joined is kept, and `join` turns the microphone on
   only if not muted. It was dropped before, and `join` always turned the microphone on.
 - `VoiceSession.setMuted` while the call is being joined reaches the call as soon as it is joined.
