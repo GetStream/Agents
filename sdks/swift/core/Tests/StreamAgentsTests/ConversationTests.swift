@@ -239,7 +239,29 @@ private func event(_ json: String) throws -> AgentEvent {
         conversation.apply(
             try event(#"{"type":"error","context":"tts","error":"the voice is unknown"}"#))
 
-        #expect(conversation.failure == "the voice is unknown")
+        guard case .reported(let code, let context, let message)? = conversation.failure else {
+            Issue.record("\(String(describing: conversation.failure)) is not what the agent reported")
+            return
+        }
+        #expect(code.isEmpty)
+        #expect(context == "tts", "which part of the agent failed")
+        #expect(message == "the voice is unknown")
+    }
+
+    /// What a reported failure says for a person, which a banner shows: the agent's sentence, or
+    /// what the frame does say when it has none, never nothing.
+    @Test(arguments: [
+        (#"{"type":"error","context":"tts","error":"the voice is unknown"}"#, "the voice is unknown"),
+        (#"{"type":"error","context":"llm","code":"rate_limited"}"#, "the agent reported a failure in llm (rate_limited)"),
+        (#"{"type":"error","code":"prompt_injection"}"#, "the agent reported a failure (prompt_injection)"),
+        (#"{"type":"error"}"#, "the agent reported a failure"),
+    ])
+    func aReportedFailureAlwaysSaysSomething(frame: String, description: String) throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(frame))
+
+        #expect(conversation.failure?.localizedDescription == description)
     }
 
     @Test func anEventThisSDKHasNeverHeardOfChangesNothing() throws {
@@ -411,9 +433,15 @@ private func event(_ json: String) throws -> AgentEvent {
         conversation.apply(
             try event(#"{"type":"reasoning_delta","turn_id":"t1","text":"The user wants "}"#), at: at(1))
         conversation.apply(try event(#"{"type":"reasoning_delta","turn_id":"t1","text":"Lisbon."}"#), at: at(2))
+        // The router sends each call's tool_started, tool_updated and tool_ran beside its
+        // tool_call.* state, as here; only the state is a step, so nothing shows twice.
         conversation.apply(
             try event(
                 #"{"type":"tool_started","tool_call_id":"call_1","tool":"search","turn_id":"t1","started_at":"2026-11-19T10:00:03Z"}"#
+            ), at: at(3))
+        conversation.apply(
+            try event(
+                #"{"type":"tool_call.started","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0,"display_title":"Searching the web"}"#
             ), at: at(3))
         conversation.apply(
             try event(
@@ -421,7 +449,7 @@ private func event(_ json: String) throws -> AgentEvent {
             ), at: at(4))
         conversation.apply(
             try event(
-                #"{"type":"tool_updated","id":"call_1","turn_id":"t1","tool":"search","text":"One moment.","verbatim":true}"#
+                #"{"type":"tool_call.progress","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":1000,"display_title":"Searching the web","progress":"Reading 3 pages"}"#
             ), at: at(4))
         conversation.apply(
             try event(
@@ -429,11 +457,23 @@ private func event(_ json: String) throws -> AgentEvent {
             ), at: at(5))
         conversation.apply(
             try event(
+                #"{"type":"tool_call.started","tool_call_id":"call_2","tool":"get_weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:05Z","duration_ms":0}"#
+            ), at: at(5))
+        conversation.apply(
+            try event(
                 #"{"type":"tool_ran","tool_call_id":"call_1","turn_id":"t1","tool":"search","arguments":"{}","result":"…","files":null,"error":""}"#
             ), at: at(6))
         conversation.apply(
             try event(
+                #"{"type":"tool_call.finished","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":3000,"display_title":"Searching the web","progress":"Reading 3 pages"}"#
+            ), at: at(6))
+        conversation.apply(
+            try event(
                 #"{"type":"tool_ran","tool_call_id":"call_2","turn_id":"t1","tool":"get_weather","arguments":"{}","result":"","files":null,"error":"no forecast"}"#
+            ), at: at(7))
+        conversation.apply(
+            try event(
+                #"{"type":"tool_call.finished","tool_call_id":"call_2","tool":"get_weather","turn_id":"t1","status":"failed","started_at":"2026-11-19T10:00:05Z","duration_ms":2000,"error":"no forecast"}"#
             ), at: at(7))
         conversation.apply(
             try event(
@@ -453,12 +493,14 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(round.id == "r1")
         #expect(round.text == "The user wants Lisbon.")
         #expect(round.isStreaming == false)
-        #expect(search.name == "search")
-        #expect(search.status == .completed)
-        #expect(search.summary == "Reading 3 pages")
-        #expect(search.duration == 3)
+        #expect(search.tool == "search")
+        #expect(search.status == .success)
+        #expect(search.title == "Searching the web", "a finished call shows what it did, not its last progress")
+        #expect(search.progress == "Reading 3 pages")
+        #expect(search.durationMS == 3000)
         #expect(weather.status == .failed)
-        #expect(weather.duration == 2)
+        #expect(weather.error == "no forecast")
+        #expect(weather.durationMS == 2000)
 
         // The tools' results are taken up in a turn of their own.
         conversation.apply(try event(#"{"type":"responding","turn_id":"t2","prompt":""}"#), at: at(8))
@@ -542,7 +584,13 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(refused.ui == nil)
         #expect(refused.isDone)
         #expect(refused.steps.map(\.id) == ["r1"])
-        #expect(conversation.failure == "policy: the input reads as a prompt injection")
+        guard case .reported(let code, let context, let message)? = conversation.failure else {
+            Issue.record("\(String(describing: conversation.failure)) is not what the agent reported")
+            return
+        }
+        #expect(code == "prompt_injection", "a program branches on the code, not the words")
+        #expect(context == "llm")
+        #expect(message == "policy: the input reads as a prompt injection")
     }
 
     @Test func aReplyKeepsWhatItWroteWhenSomethingElseFails() throws {
@@ -556,21 +604,29 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.turns.map(\.text) == ["Two meetings today."])
     }
 
+    /// A call's later frames for a turn this never saw begin, as when it started watching
+    /// partway through, start no empty turn of their own.
+    @Test func aCallsLaterFramesForATurnNeverSeenStartNoTurn() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"tool_call.progress","tool_call_id":"c1","tool":"search","turn_id":"t0","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":900,"progress":"Reading 3 pages"}"#))
+        conversation.apply(try event(#"{"type":"tool_call.finished","tool_call_id":"c1","tool":"search","turn_id":"t0","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":1200}"#))
+
+        #expect(conversation.turns.isEmpty)
+    }
+
     @Test func aToolCallWhoseIDIsARoundOfThinkingsIsKeptAndEachCallOnce() throws {
         var conversation = Conversation()
 
         conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
         conversation.apply(try event(#"{"type":"reasoning_delta","turn_id":"t1","text":"The weather tool knows."}"#))
-        for _ in 0..<2 {
-            conversation.apply(
-                try event(
-                    #"{"type":"tool_started","tool_call_id":"r1","tool":"get_weather","turn_id":"t1","started_at":"2026-11-19T10:00:03Z"}"#
-                ))
+        for frame in [
+            #"{"type":"tool_call.started","tool_call_id":"r1","tool":"get_weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0}"#,
+            #"{"type":"tool_call.progress","tool_call_id":"r1","tool":"get_weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":200,"progress":"Checking Lisbon"}"#,
+            #"{"type":"tool_call.finished","tool_call_id":"r1","tool":"get_weather","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":400,"progress":"Checking Lisbon"}"#,
+        ] {
+            conversation.apply(try event(frame))
         }
-        conversation.apply(
-            try event(
-                #"{"type":"tool_ran","tool_call_id":"r1","turn_id":"t1","tool":"get_weather","arguments":"{}","result":"Sunny","files":null,"error":""}"#
-            ))
 
         let steps = try #require(conversation.turns.first).steps
         guard steps.count == 2, case .reasoning(let round) = steps[0], case .toolCall(let call) = steps[1] else {
@@ -579,6 +635,37 @@ private func event(_ json: String) throws -> AgentEvent {
         }
         #expect(round.id == "r1")
         #expect(call.id == "r1")
-        #expect(call.status == .completed)
+        #expect(call.status == .success)
+    }
+
+    /// A socket carrying on that missed frames may have missed the end of the reply in flight. The
+    /// receipt of the question waited on says whether that is over: settled, or no receipt at
+    /// all, the reply is done and its thinking and card stop streaming; still being answered, or
+    /// nothing missed, it carries on in the frames that follow.
+    @Test(arguments: [
+        (#"{"type":"resumed","cursor":"b.0","complete":false,"command":{"request_id":"q1","state":"completed","assistant_message_id":"","user_message_id":"","duplicate":false}}"#, true),
+        (#"{"type":"resumed","cursor":"b.0","complete":false,"command":{"request_id":"q1","state":"interrupted","assistant_message_id":"","user_message_id":"","duplicate":false}}"#, true),
+        (#"{"type":"resumed","cursor":"b.0","complete":false}"#, true),
+        (#"{"type":"resumed","cursor":"b.0","complete":false,"command":{"request_id":"q1","state":"running","assistant_message_id":"","user_message_id":"","duplicate":false}}"#, false),
+        (#"{"type":"resumed","cursor":"a.3","complete":true}"#, false),
+    ])
+    func aReplyWhoseEndASocketMissedIsDoneOnceItsQuestionIsSettled(resumed: String, settled: Bool) throws {
+        var conversation = Conversation()
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1","prompt":"hi"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_delta","turn_id":"t1","format":"a2ui","delta":"{\"card\":"}"#))
+        conversation.apply(try event(#"{"type":"reasoning_delta","turn_id":"t1","text":"Thinking"}"#))
+
+        conversation.apply(try event(resumed))
+
+        let turn = try #require(conversation.turns.last)
+        #expect(turn.isDone == settled)
+        #expect(turn.ui?.isStreaming == !settled)
+        guard case .reasoning(let round)? = turn.steps.last else {
+            Issue.record("the steps were \(turn.steps)")
+            return
+        }
+        #expect(round.isStreaming == !settled)
+        #expect(conversation.state == (settled ? .idle : .responding))
     }
 }

@@ -109,6 +109,9 @@ public struct AgentEvent: Sendable, Hashable {
         /// The first frame of a socket opened with `resumable=true`: the `cursor` it carries on
         /// from, and `complete`, false when some frames after it were no longer kept.
         public static let resumed = Kind(rawValue: "resumed")
+        /// Sent every `interval_ms` to a socket opened with `healthcheck=true`, so a client that
+        /// cannot see the WebSocket pings can tell the socket is dead. It carries no `cursor`.
+        public static let healthcheck = Kind(rawValue: "healthcheck")
     }
 
     public subscript(key: String) -> RawJSON {

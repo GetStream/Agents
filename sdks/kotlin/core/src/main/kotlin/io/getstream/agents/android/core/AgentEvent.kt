@@ -254,6 +254,12 @@ public data class AgentEvent(
              * `complete`, false when some frames after it were no longer kept.
              */
             public val Resumed: Kind = Kind("resumed")
+
+            /**
+             * Sent every `interval_ms` to a socket opened with `healthcheck=true`, so a client that
+             * cannot see the WebSocket pings can tell the socket is dead. It carries no `cursor`.
+             */
+            public val Healthcheck: Kind = Kind("healthcheck")
         }
     }
 

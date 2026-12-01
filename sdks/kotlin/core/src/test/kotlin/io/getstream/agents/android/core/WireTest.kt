@@ -282,7 +282,7 @@ class WireTest {
                 ToolCallProgress, ToolCallFinished, Transferred, Pressed, LookedUp, Backchannel, Interrupted,
                 OverlapDecided, ConversationCompacted, ConversationUpdated, ConnectorScopeRequired,
                 CommandAccepted, CommandStopped, ModelsChanged, Error, Left, Said, Speaking, ModelCall,
-                ToolApprovalIgnored, ToolResultIgnored, ConnectorUnavailable, Resumed,
+                ToolApprovalIgnored, ToolResultIgnored, ConnectorUnavailable, Resumed, Healthcheck,
             ).map { it.wire }.toSet()
         }
 
