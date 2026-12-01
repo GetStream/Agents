@@ -101,6 +101,26 @@ func (s *SessionCreateSuite) TestASessionIsHeldByTheIdTheBackendChose() {
 	s.Equal(id, s.serverClient.getSession(id).Id)
 }
 
+// A device that chose the agent id of its voice session by choosing the session's id could write as another agent.
+func (s *SessionCreateSuite) TestADevicesVoiceSessionIsNotKeyedUnderTheIdItChose() {
+	id := s.utils.uuid()
+
+	opened := s.client.createSession(CreateSessionRequest{Id: &id, StartVoice: pointerTo(true)})
+
+	s.Equal(id, opened.Id)
+	s.NotEmpty(opened.AgentId)
+	s.NotEqual(id, opened.AgentId)
+}
+
+// A backend that is given a fresh agent id instead would not find its session's conversation under the id it chose.
+func (s *SessionCreateSuite) TestABackendsVoiceSessionIsKeyedUnderTheIdItChose() {
+	id := s.utils.uuid()
+
+	opened := s.serverClient.createSession(CreateSessionRequest{Id: &id, StartVoice: pointerTo(true)})
+
+	s.Equal(id, opened.AgentId)
+}
+
 func (s *SessionCreateSuite) TestASessionWithoutAnIdIsGivenAUUIDv7() {
 	created := s.client.createSession(textSession(nil))
 

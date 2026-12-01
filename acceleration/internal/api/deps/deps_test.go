@@ -76,14 +76,22 @@ func (s *LayersSuite) TestARequestWithNoCustomerHasNoIdentity() {
 	s.Zero(identity)
 }
 
-// A resolver that was not passed on would refuse every end user, and a database that was not passed on every config.
-func (s *LayersSuite) TestAnAgentIsLookedUpWithTheWiredTeamsAndDatabase() {
+// A deployment with no database would panic on the config a request names.
+func (s *LayersSuite) TestAnAgentWithoutADatabaseIsNotConfigured() {
 	id := "cfg_1"
 
 	_, err := Layers{}.ConfigFor(s.T().Context(), "app-1", &id, nil)
-	s.Equal(apierr.ErrNoConfigs, err)
 
+	s.Equal(apierr.ErrNoConfigs, err)
+}
+
+// A database that was not passed on would answer not_configured for every config. The teams are read before the
+// database is, so an end user whose teams cannot be read shows that the database is there.
+func (s *LayersSuite) TestAnAgentIsLookedUpInTheWiredDatabase() {
+	id := "cfg_1"
 	device := routing.WithCaller(s.T().Context(), routing.Caller{UserID: "anya", Verified: true})
-	_, err = Layers{Database: new(store.Store), UserTeams: new(userteams.Resolver)}.ConfigFor(device, "app-1", &id, nil)
+
+	_, err := Layers{Database: new(store.Store), UserTeams: new(userteams.Resolver)}.ConfigFor(device, "app-1", &id, nil)
+
 	s.Equal(apierr.ErrTeamsUnreadable, err)
 }
