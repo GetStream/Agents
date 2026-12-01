@@ -155,6 +155,7 @@ final class AgentChat: AIConversationTransport {
             ShownToolCall(
                 id: call.id, name: call.name,
                 arguments: call.arguments.map { String(decoding: $0, as: UTF8.self) },
+                writtenBy: reply.author.id, targetUserID: call.targetUserID ?? "",
                 requestID: runtime?["command_id"]?.stringValue ?? "",
                 turnID: runtime?["turn_id"]?.stringValue ?? ""),
             allowed: allowed)
