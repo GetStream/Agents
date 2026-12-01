@@ -288,6 +288,26 @@ func (s *UserTeamsSuite) TestTeamsThatLapseWhileStreamFailsAreNotHeld() {
 	s.False(ok)
 }
 
+// Two customers whose Stream apps share a URL and key but are different customers must not share
+// held teams: what one customer's backend set for a user would otherwise decide what another's
+// user may open.
+func (s *UserTeamsSuite) TestTeamsHeldForOneCustomerAreNotLentToAnother() {
+	chat := chattest.NewServer(s.T())
+	app := streamapp.Identity{StreamApp: 1, APIKey: streamKey, Secret: streamapp.NewSecret("secret"), BaseURL: chat.URL, Registered: true}
+	stream := streamapp.NewClients(streamapp.NewStatic(map[string]streamapp.Identity{"17": app, "18": app}, nil), streamapp.ClientsOptions{})
+	r := NewResolver(&store.Store{}, stream, slog.Default())
+	anya := routing.Caller{UserID: "anya", Verified: true}
+	s.put(chat, anya, "red")
+	_, err := r.callerTeams(s.T().Context(), "17", anya)
+	s.Require().NoError(err)
+	s.put(chat, anya, "blue")
+
+	scope, err := r.callerTeams(s.T().Context(), "18", anya)
+
+	s.Require().NoError(err)
+	s.True(scope.Refuses(s.T().Context(), s.configOf("red")), "customer 18 was lent the teams held for customer 17")
+}
+
 // Refusals of one user's held teams made while Stream is asked again wait for that one read and
 // take what it told, rather than asking it each or standing on the teams held before.
 func (s *UserTeamsSuite) TestRefusalsWhileStreamIsAskedAgainWaitForItsOneAnswer() {
