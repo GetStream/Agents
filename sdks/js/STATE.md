@@ -1,8 +1,7 @@
 # State: where each read moves
 
-A draft, for review with `src/state-types.ts`. Built so far: `session.state`, `chat.state`,
-`voice.state` and `dispatch.state`, with their rows below. `client.state` is still to come, and
-the README still reads as before all of it. Once they are built too, this table moves into the README and this file goes.
+A draft, for review with `src/state-types.ts`. All five stores are built. The README still
+reads as before them: this table moves into it, and this file goes, in the last commit.
 
 Every object that holds state will expose one `StateStore` from `@stream-io/state-store` as
 `state`: `session.state`, `chat.state`, `voice.state`, `dispatch.state` and `client.state`. A
@@ -47,8 +46,8 @@ its siblings.
 | `session.cameraFrames = frames` | `session.provideCameraFrames(frames)`, which returns what lets go |
 
 What a `disconnected` connection can now say: `detached`, when this client let go of a
-conversation that goes on for everyone else, and, once sign-out is built, `signed_out`, when the
-person the session was opened as signed out.
+conversation that goes on for everyone else, and `signed_out`, when the person the session was
+opened as signed out or somebody else signed in.
 
 What reads differently, not only elsewhere:
 
@@ -63,3 +62,7 @@ What reads differently, not only elsewhere:
 - On a call, `isMuted` and `isCameraEnabled` are what the call says, also when a control of the
   Video SDK's turned the microphone or the camera on or off.
 - A worker's `workerId` is undefined, not the empty string, until the router gave it one.
+- `clearUser()`, and `setUser()` naming somebody else, let go of every session the client opened
+  as the last person, as `detach` does. Before, such a session kept its socket, and opened its
+  channel and call again on the next person's Stream clients. `session.chat()` and `video()` now
+  reject for it. The same person with a new token keeps their sessions.

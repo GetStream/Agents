@@ -1,3 +1,5 @@
+import { StateStore } from "@stream-io/state-store";
+
 import {
   Backend,
   type BackendOptions,
@@ -26,6 +28,7 @@ import { Router, type RouterOptions } from "./router.js";
 import { ScheduledTasks } from "./scheduled-tasks.js";
 import { Simulations } from "./simulations.js";
 import { SpendLimits } from "./spend-limits.js";
+import type { ClientState } from "./state-types.js";
 import { StreamPeers, type StreamClients } from "./stream.js";
 import { Teams } from "./teams.js";
 import { anySignal, Tools } from "./tools.js";
@@ -155,6 +158,18 @@ export class Client {
   readonly tools = new Tools();
   /** @internal The chat and video clients this client's sessions share. */
   readonly peers: StreamPeers;
+  /**
+   * Who this client acts for, as one value: `user` is the person `setUser` named, only an id
+   * for a client given no more than that, or undefined while nobody is signed in. For a page's
+   * header, or anything that must change when the person does:
+   *
+   * ```ts
+   * api.state.subscribeWithSelector(({ user }) => ({ user }), ({ user }) => show(user));
+   * ```
+   */
+  readonly state: StateStore<ClientState>;
+  /** What is told whose client this is now, each time that changes: the sessions opened on it. */
+  private readonly followers = new Set<(userId: string) => void>();
 
   constructor(backend: Backend | BackendOptions = {}) {
     this.backend = backend instanceof Backend ? backend : new Backend(backend);
@@ -165,6 +180,9 @@ export class Client {
     this.teams = new Teams(this, this.spendLimits);
     this.connections = new Connections(this);
     this.peers = new StreamPeers(this.backend);
+    this.state = new StateStore<ClientState>(Object.freeze({ user: userOf(this.backend, undefined) }));
+    // Also a user changed on the backend itself, rather than through this client.
+    this.backend.onUserChange(() => this.userChanged());
   }
 
   /**
@@ -182,7 +200,9 @@ export class Client {
    *
    * Another user than the one set disconnects the Stream clients `session.chat()` and
    * `session.video()` built for the last one, which would go on receiving what was theirs; the
-   * next ones open once they are. The same user with a new token keeps them.
+   * next ones open once they are. The sessions this client opened as the last one let go of
+   * their conversations, as `detach` does, and say so: their `connection` is `disconnected`
+   * with `signed_out`. The same user with a new token keeps both.
    */
   setUser(user: StreamUser | string, token: TokenSource): Promise<void>;
   /** Acts as a guest from `guestUser`, with the token it was minted with. */
@@ -195,7 +215,6 @@ export class Client {
     } else {
       await this.backend.setUser(user, token as TokenSource);
     }
-    this.peers.followUser();
   }
 
   /**
@@ -229,13 +248,38 @@ export class Client {
    * Forgets the user, which is what signing out is, and disconnects the Stream clients
    * `session.chat()` and `session.video()` built for them, so the device stops receiving their
    * messages and calls. It returns at once and the disconnect runs in the background; a client
-   * opened next waits for it, up to `timeoutMs`, and `disconnect` does too. A session asked for
-   * its channel or call again opens them on the clients of whoever is signed in by then. The
-   * clients the app gave with `use` stay connected.
+   * opened next waits for it, up to `timeoutMs`, and `disconnect` does too. The sessions this
+   * client opened as them let go of their conversations, which go on for the person's other
+   * devices: each one's `connection` is `disconnected` with `signed_out`, and it is carried on
+   * with `sessions.resume(id)` by whoever may. The clients the app gave with `use` stay
+   * connected.
    */
   clearUser(): void {
     this.backend.clearUser();
+  }
+
+  /**
+   * @internal Calls `follower` with the id of whoever is signed in, the empty string for nobody,
+   * each time `setUser` or `clearUser` is called, until the returned function is called.
+   */
+  onUser(follower: (userId: string) => void): () => void {
+    this.followers.add(follower);
+    return () => {
+      this.followers.delete(follower);
+    };
+  }
+
+  /** Whose client this is changed, or their token did: the state, the Stream clients and the sessions follow. */
+  private userChanged(): void {
+    const { user: before } = this.state.getLatestValue();
+    const user = userOf(this.backend, before);
+    if (user !== before) {
+      this.state.next(Object.freeze({ user }));
+    }
     this.peers.followUser();
+    for (const follower of [...this.followers]) {
+      follower(this.backend.userId);
+    }
   }
 
   /**
@@ -607,6 +651,21 @@ function fill(template: string, path: Record<string, string | number> | undefine
     }
     return encodeURIComponent(segment);
   });
+}
+
+/**
+ * Who `backend` acts for: the person `setUser` named, only an id when that is all it was given,
+ * or undefined for nobody. `before` itself when it still says the same.
+ */
+function userOf(backend: Backend, before: ClientState["user"]): ClientState["user"] {
+  const named = backend.identity;
+  if (named) {
+    return named;
+  }
+  if (!backend.userId) {
+    return undefined;
+  }
+  return before?.id === backend.userId ? before : Object.freeze({ id: backend.userId });
 }
 
 /** Whether `setUser` was handed a guest, which carries the token it was minted with. */

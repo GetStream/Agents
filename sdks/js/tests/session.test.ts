@@ -2382,7 +2382,7 @@ describe("Session", () => {
 
   // A session remembers its channel and call, but signing out disconnects the clients they were
   // opened on: the next ask has to open them again on the clients of whoever is signed in now.
-  it("opens chat and the call again once signing out disconnected the clients they were on", async () => {
+  it("lets go of the session when the person it was opened as signs out, and hands out their channel and call no more", async () => {
     class Chat {
       userID?: string;
       disconnected = false;
@@ -2431,15 +2431,16 @@ describe("Session", () => {
     const before = { chat: (await session.chat()).client as Chat, video: (await session.video()).client as Video };
 
     page.clearUser();
-    await page.setUser({ id: "john" }, "another-token-for-john");
+    await session.wait();
     await until(() => before.chat.disconnected && before.video.disconnected, "signing out left john connected");
-    const after = { chat: (await session.chat()).client as Chat, video: (await session.video()).client as Video };
 
-    assert.notEqual(after.chat, before.chat, "chat is still on the client signing out disconnected");
-    assert.notEqual(after.video, before.video, "the call is still on the client signing out disconnected");
-    assert.equal(after.chat.disconnected, false);
-    assert.equal(after.video.disconnected, false);
-    await session.close();
+    // Let go of, not ended: the conversation goes on for john's other devices.
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "signed_out" });
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 0);
+    // Whoever signs in next is not handed john's channel or call through a session of his.
+    await page.setUser({ id: "jane" }, "token-for-jane");
+    await assert.rejects(session.chat(), /opened as john, who has since signed out/);
+    await assert.rejects(session.video(), /opened as john, who has since signed out/);
   });
 
   it("tries the call again after opening it failed, so a failed join can be retried", async () => {

@@ -313,9 +313,15 @@ export class Session {
   private readonly answers = new Map<string, { frames: Frame[]; sentOn: Socket | undefined }>();
   /** The Stream Chat channel and the video call, each opened on first use. */
   private chatPeer: Promise<SessionChat> | undefined;
-  /** `client.peers.letGo` when the channel and the call were asked for. */
-  private chatLetGo = 0;
-  private videoLetGo = 0;
+  /**
+   * Who was signed in on the client when the session opened, or the empty string for a client
+   * that named nobody, such as a backend's. Their signing out lets go of the session.
+   */
+  private readonly openedAs: string;
+  /** Stops hearing who is signed in. */
+  private readonly unfollowUser: () => void;
+  /** Let go of because the person it was opened as signed out. */
+  private signedOut = false;
   /** The channel once it has opened, which a regenerate, an edit or an activation prunes. */
   private chatOpened: SessionChat | undefined;
   /** Stops following the channel's rewinds. */
@@ -400,6 +406,12 @@ export class Session {
       () => this.branching(),
     );
     this.voice = new Voice(client, created.id, (described) => this.described(described));
+    this.openedAs = client.backend.userId;
+    this.unfollowUser = client.onUser((userId) => {
+      if (this.openedAs && userId !== this.openedAs) {
+        this.signOut();
+      }
+    });
     this.finished = socket ? this.watch() : Promise.resolve();
   }
 
@@ -922,9 +934,10 @@ export class Session {
    * of Stream Chat's composers calls, also interrupts the reply, as `interrupt()` does.
    */
   chat(): Promise<SessionChat> {
-    // Signing out since disconnected the client it was opened on, so it is opened again.
-    if (!this.chatPeer || this.chatLetGo !== this.client.peers.letGo) {
-      this.chatLetGo = this.client.peers.letGo;
+    if (this.signedOut) {
+      return Promise.reject(this.noLongerTheirs());
+    }
+    if (!this.chatPeer) {
       const opening = this.openChat();
       this.chatPeer = opening;
       // A failure is not kept: the next call tries again, since what failed may have been the
@@ -947,8 +960,10 @@ export class Session {
    * asking for one says so.
    */
   video(): Promise<SessionVideo> {
-    if (!this.videoPeer || this.videoLetGo !== this.client.peers.letGo) {
-      this.videoLetGo = this.client.peers.letGo;
+    if (this.signedOut) {
+      return Promise.reject(this.noLongerTheirs());
+    }
+    if (!this.videoPeer) {
       const opening = this.openVideo();
       this.videoPeer = opening;
       // Not kept when it fails, for the same reason as chat's, and so a failed join can be tried again.
@@ -1004,6 +1019,35 @@ export class Session {
     this.detachStop = undefined;
     this.socket?.close();
     await this.finished.catch(() => undefined);
+  }
+
+  /**
+   * The person the session was opened as signed out, or another signed in: this client lets go
+   * of their conversation, as `detach` does, and no longer hands out their channel or call.
+   */
+  private signOut(): void {
+    if (this.signedOut || this.ended) {
+      return;
+    }
+    this.signedOut = true;
+    this.unwatching.abort();
+    this.unfollowRewinds?.();
+    this.unfollowRewinds = undefined;
+    this.detachStop?.();
+    this.detachStop = undefined;
+    if (this.socket) {
+      // The read loop ends with the socket, and says why.
+      this.socket.close();
+    } else {
+      this.end({ kind: "disconnected", reason: "signed_out" });
+    }
+  }
+
+  private noLongerTheirs(): ConfigurationError {
+    return new ConfigurationError(
+      `this session was opened as ${this.openedAs}, who has since signed out: carry the ` +
+        "conversation on with sessions.resume(id) as whoever is signed in now",
+    );
   }
 
   /**
@@ -1065,7 +1109,9 @@ export class Session {
     await this.finished;
     // One nothing watched, or that this client had let go of, has no socket left to say so.
     const { connection } = this.fold.state;
-    if (!this.socket || (connection.kind === "disconnected" && connection.reason === "detached")) {
+    const letGo =
+      connection.kind === "disconnected" && (connection.reason === "detached" || connection.reason === "signed_out");
+    if (!this.socket || letGo) {
       this.end({ kind: "disconnected", reason: "closed" });
     }
   }
@@ -1593,9 +1639,11 @@ export class Session {
     this.detachStop?.();
     this.detachStop = undefined;
     this.asking.clear();
-    // This client letting go ends nothing but its own socket, and says so.
+    this.unfollowUser();
+    // This client letting go ends nothing but its own socket, and says so, and why.
+    const letGo = this.signedOut ? "signed_out" : this.wasDetached ? "detached" : undefined;
     const connection: Disconnected =
-      ended.reason === "closed" && this.wasDetached && !this.stopped ? { ...ended, reason: "detached" } : ended;
+      ended.reason === "closed" && letGo && !this.stopped ? { ...ended, reason: letGo } : ended;
     this.holding += 1;
     try {
       this.speechClock.close();

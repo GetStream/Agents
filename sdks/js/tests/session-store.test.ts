@@ -270,6 +270,88 @@ describe("session.state", () => {
     assert.deepEqual(await connection.next(), { type: "close" }, "nothing was sent for the call");
   });
 
+  describe("when who is signed in changes", () => {
+    async function openedAs(user: string): Promise<[Client, Session, Connection]> {
+      const page = new Client({ url: router.url, customerId: "local", maxRetries: 0 });
+      await page.setUser({ id: user, name: "John" }, `token-for-${user}`);
+      const opening = Session.open(page, {}, { reconnect: QUICK });
+      const connection = await router.socket();
+      return [page, await opening, connection];
+    }
+
+    it("says who the client acts for, and when that changes", async () => {
+      const page = new Client({ url: router.url, customerId: "local" });
+      const seen: (string | undefined)[] = [];
+      page.state.subscribeWithSelector(
+        ({ user }) => ({ user }),
+        ({ user }) => seen.push(user?.id),
+      );
+
+      await page.setUser({ id: "john", name: "John" }, "token-for-john");
+      const john = page.state.getLatestValue().user;
+      await page.setUser({ id: "john", name: "John" }, "another-token-for-john");
+      // Changed on the backend itself, not through the client.
+      await page.backend.setUser("jane", "token-for-jane");
+      page.clearUser();
+
+      assert.deepEqual(john, { id: "john", name: "John" });
+      assert.deepEqual(seen, [undefined, "john", "john", "jane", undefined]);
+    });
+
+    it("says only an id for a client given no more than that", () => {
+      const backend = new Client({ url: router.url, apiKey: "key", apiSecret: "secret", userId: "john" });
+      assert.deepEqual(backend.state.getLatestValue().user, { id: "john" });
+      assert.equal(new Client({ url: router.url, customerId: "local" }).state.getLatestValue().user, undefined);
+    });
+
+    it("lets go of a session opened as the person who signed out, without ending their conversation", async () => {
+      const [page, session, connection] = await openedAs("john");
+      const closed = new Promise<void>((resolve) => connection.socket.once("close", () => resolve()));
+
+      page.clearUser();
+      await session.wait();
+      await closed;
+
+      assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "signed_out" });
+      assert.equal(isLive(session.state.getLatestValue()), false);
+      assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 0, "it goes on for their other devices");
+    });
+
+    it("lets go when somebody else signs in, and of one nothing watches too", async () => {
+      const [page, session] = await openedAs("john");
+      const unwatched = await Session.open(page, {}, { watch: false });
+
+      await page.setUser({ id: "jane" }, "token-for-jane");
+      await session.wait();
+
+      assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "signed_out" });
+      assert.deepEqual(unwatched.state.getLatestValue().connection, { kind: "disconnected", reason: "signed_out" });
+    });
+
+    it("keeps a session when the same person hands over a new token", async () => {
+      const [page, session, connection] = await openedAs("john");
+
+      await page.setUser({ id: "john" }, "another-token-for-john");
+      connection.send({ type: "heard", text: "Still here" });
+      await until(() => session.state.getLatestValue().turns.length === 1);
+
+      assert.equal(isLive(session.state.getLatestValue()), true);
+      await session.close();
+    });
+
+    it("leaves a session opened by a client that named nobody, such as a backend's", async () => {
+      const backend = new Client({ url: router.url, customerId: "local", maxRetries: 0 });
+      const opening = Session.open(backend, {}, { reconnect: QUICK });
+      await router.socket();
+      const session = await opening;
+
+      await backend.setUser({ id: "john" }, "token-for-john");
+
+      assert.equal(isLive(session.state.getLatestValue()), true);
+      await session.close();
+    });
+  });
+
   describe("after a socket came back", () => {
     /** A session that said `t1` was being answered, then lost its socket. */
     async function dropped(): Promise<Session> {

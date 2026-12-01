@@ -367,6 +367,8 @@ export class Backend {
   /** The fetch in flight, shared by every request that needs a token while it runs. */
   private fetching: Promise<string> | undefined;
   private user: StreamUser | undefined;
+  /** Told when `setUser` or `clearUser` changes who this acts for: see `onUserChange`. */
+  private userListeners = new Set<() => void>();
   /** The end user `actingFor` named, sent beside this backend's own credential. */
   private actingForValue = "";
   /**
@@ -490,6 +492,7 @@ export class Backend {
     if (!this.declaredSecret) {
       this.apiSecret = "";
     }
+    this.userChanged();
   }
 
   /**
@@ -501,6 +504,25 @@ export class Backend {
     this.userIdValue = "";
     this.token = undefined;
     this.forgetToken();
+    this.userChanged();
+  }
+
+  /**
+   * @internal Calls `listener` after each `setUser` and `clearUser`, here or through a client,
+   * until the returned function is called. How a `Client` hears of a user changed on its
+   * backend rather than through it.
+   */
+  onUserChange(listener: () => void): () => void {
+    this.userListeners.add(listener);
+    return () => {
+      this.userListeners.delete(listener);
+    };
+  }
+
+  private userChanged(): void {
+    for (const listener of [...this.userListeners]) {
+      listener();
+    }
   }
 
   /**
@@ -1063,6 +1085,8 @@ export function speakingFor(backend: Backend, userId: string): Backend {
   const acting = Object.assign(Object.create(Backend.prototype) as Backend, backend);
   acting["userIdValue"] = "";
   acting["user"] = undefined;
+  // Nobody following the original is told of this one, which names no user of its own.
+  acting["userListeners"] = new Set();
   // A cache of its own: a fetch the original started settles into the original's fields,
   // so a copied one would be held here forever.
   acting["fetched"] = undefined;
