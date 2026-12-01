@@ -1,6 +1,6 @@
 ## Upcoming
 
-🔄 Changed
+💥 Breaking
 
 - `AgentImage.detail` is an `ImageDetail` (`auto`, `low`, `high`) rather than a string:
   `detail: 'high'` is now `detail: ImageDetail.high`.
