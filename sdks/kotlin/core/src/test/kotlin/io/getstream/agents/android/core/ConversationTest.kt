@@ -188,6 +188,19 @@ class ConversationTest {
     }
 
     @Test
+    fun `a reported failure always says something`() {
+        mapOf(
+            """{"type":"error","context":"tts","error":"the voice is unknown"}""" to "the voice is unknown",
+            """{"type":"error","context":"llm","code":"rate_limited"}""" to
+                "the agent reported a failure in llm (rate_limited)",
+            """{"type":"error","code":"prompt_injection"}""" to "the agent reported a failure (prompt_injection)",
+            """{"type":"error"}""" to "the agent reported a failure",
+        ).forEach { (frame, said) ->
+            assertEquals(said, Conversation().after(frame).failure?.message, frame)
+        }
+    }
+
+    @Test
     fun `the model failing mid-reply ends the turn and keeps the failure`() {
         val conversation = Conversation().after(
             """{"type":"responding","turn_id":"t1"}""",

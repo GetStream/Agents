@@ -69,18 +69,27 @@ public sealed class AgentsException(message: String, cause: Throwable? = null) :
      * in answer to a request: [Conversation.failure]. [code] is what a program branches on, such
      * as `prompt_injection` for a question the screen refused, and empty when the router named
      * none; [context] is the part of the agent that failed, such as `stt`, `llm`, `tts` or
-     * `edge`, and empty when the router named none; the message is for a person.
+     * `edge`, and empty when the router named none; the message is for a person, and is never
+     * empty: when the agent gave no sentence it says what the report does name, such as
+     * "the agent reported a failure in llm (rate_limited)", so a banner showing it is never blank.
      *
      * Compared by what it holds, so a conversation that reports the same thing is the same.
      */
     public class Reported(public val code: String, public val context: String, message: String) :
-        AgentsException(message) {
+        AgentsException(message.ifEmpty { said(code, context) }) {
         override fun equals(other: Any?): Boolean =
             other is Reported && code == other.code && context == other.context && message == other.message
 
         override fun hashCode(): Int = listOf(code, context, message).hashCode()
 
         override fun toString(): String = "Reported(code=$code, context=$context, message=$message)"
+
+        private companion object {
+            fun said(code: String, context: String): String =
+                "the agent reported a failure" +
+                    (if (context.isEmpty()) "" else " in $context") +
+                    (if (code.isEmpty()) "" else " ($code)")
+        }
     }
 
     /**
