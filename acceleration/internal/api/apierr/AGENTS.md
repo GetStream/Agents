@@ -7,7 +7,7 @@ Every command below runs from `acceleration/`.
 ## Rules
 
 - **Inside the repo, this package imports only `internal/api/schema`.** Check it with `go list -f '{{join .Imports "\n"}}' ./internal/api/apierr | grep Vision-Agents`, which must print that package and nothing else.
-- **Code that matches an `APIError` or a type embedding one calls `Of`.** An interface with the method `apiError()` compiles in another package, but it never matches there, because Go treats an unexported method as a different one in each package. Check it with `grep -rlE '\bapiError\(\)' --include='*.go' .`, which must print `./internal/api/apierr/apierr.go` and nothing else.
+- **Code that must also find a type that embeds an `APIError` calls `Of`.** `errors.AsType[APIError]` finds a wrapped `APIError`, but not a type that embeds one. `Of` finds the embedding type, but not a wrapped error. Do not declare an interface with the method `apiError()` outside this package: it compiles, but no `APIError` implements it, because Go treats an unexported method as a different one in each package. Check it with `grep -rlE '\bapiError\(\)' --include='*.go' .`, which must print `./internal/api/apierr/apierr.go` and nothing else.
 
 ## Tests
 
