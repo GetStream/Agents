@@ -287,6 +287,43 @@ void main() {
       expect(reported, [isA<StateError>()]);
     });
 
+    test('a goodbye that throws an Exception is reported as uncaught', () async {
+      final peers = _Peers();
+      final reported = <Object>[];
+      final backend = _signedIn('john');
+      await backend.shared(
+        'chat',
+        open: peers.open,
+        disconnect: (_) async => throw const SocketClosedException(1006, 'gone'),
+      );
+      runZonedGuarded(
+        () => backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane'),
+        (error, _) => reported.add(error),
+      );
+      await backend.disconnectStream();
+
+      expect(reported, [isA<SocketClosedException>()]);
+    });
+
+    test('a goodbye that throws leaves the next client to be disconnected all the same', () async {
+      final peers = _Peers();
+      final backend = _signedIn('john');
+      await backend.shared(
+        'chat',
+        open: peers.open,
+        disconnect: (_) async => throw const SocketClosedException(1006, 'gone'),
+      );
+      final video = await backend.shared(
+        'video',
+        open: peers.open,
+        disconnect: peers.disconnect,
+      );
+      runZonedGuarded(backend.clearUser, (_, _) {});
+      await backend.disconnectStream();
+
+      expect(video.connected, isFalse);
+    });
+
     test(
       "the next user's client opens even when the last user's goodbye throws an Error",
       () async {
@@ -320,7 +357,10 @@ void main() {
           open: peers.open,
           disconnect: (_) async => throw const SocketClosedException(1006, 'gone'),
         );
-        backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane');
+        runZonedGuarded(
+          () => backend.setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane'),
+          (_, _) {},
+        );
         final jane = await backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
 
         expect(jane.user, 'jane');

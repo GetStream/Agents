@@ -392,8 +392,9 @@ final class Backend {
 
   /// Disconnects [built] once what was being disconnected before is, or hands back what was.
   ///
-  /// A goodbye that fails is dropped: nobody waits to hear of it, since the user it was
-  /// connected as is gone, and the next user's client must not wait on it for good.
+  /// A goodbye that throws is reported as uncaught, and the clients after it are disconnected
+  /// all the same, so the next user's client does not wait on it for good. One that never
+  /// finishes holds up every client opened after it.
   static Future<void>? _disconnecting(List<_Built> built, {required Future<void>? after}) {
     if (built.isEmpty) {
       return after;
@@ -406,11 +407,9 @@ final class Backend {
       for (final entry in built) {
         try {
           await _disconnect(entry);
-        } on Exception {
-          continue;
         } catch (error, stack) {
-          // A bug rather than a goodbye that failed: reported as uncaught, without leaving
-          // every client opened after it waiting on it.
+          // Nobody waits to hear of it, and a client left connected as somebody gone could be
+          // handed the next user's token on a refresh, so it is reported rather than dropped.
           Zone.current.handleUncaughtError(error, stack);
         }
       }

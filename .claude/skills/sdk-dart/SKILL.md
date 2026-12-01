@@ -78,11 +78,11 @@ disconnect:)` holds one built client per `kind:apiKey:user.id`: sessions asking 
 opening, which starts at once so it opens as the user it is kept under, and one that failed to
 open is opened again. Signing out (`clearUser`, `forgetGuest`) lets every built client go, and
 `setUser` with another user id lets the last user's go: each is taken out of `_built` at once and
-disconnected by one background future, `_leaving`, after any earlier one, dropping a goodbye that
-throws an `Exception` and reporting an `Error` as uncaught. An opening let go while it waited is
-never opened. An opening waits for `_leaving` when there is one, so two of a kind are never
-connected at once; a session still waiting on a client that was let go gets a `StateError`, as on
-`disconnect()`, which also waits for `_leaving`. The same user with a new token keeps them.
+disconnected by one background future, `_leaving`, after any earlier one, reporting a goodbye
+that throws as uncaught and disconnecting the rest all the same. An opening let go while it
+waited is never opened. An opening waits for `_leaving` when there is one, so two of a kind are
+never connected at once; a session still waiting on a client that was let go gets a `StateError`,
+as on `disconnect()`, which lets go the same way and waits for `_leaving`. The same user with a new token keeps them.
 `Backend.give` holds the app's own client by kind, kept whoever signs in, which `disconnect()`
 never touches. Beside a `customerId` the key is Stream's alone and the router is reached by
 customer id.
