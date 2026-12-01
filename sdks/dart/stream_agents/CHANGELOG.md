@@ -38,7 +38,8 @@
 
 🔄 Changed
 
-- `forgetGuest` also clears the user, so signing a guest out is one call.
+- `forgetGuest` also clears the user, so signing a guest out is one call, and `Backend.forgetGuest`
+  does the same. A guest from the store set again afterwards keeps the token they came with.
 - `StreamCredentials` and `Guest` never print their token: `toString()` shows who they are and
   `[redacted]`.
 - `Guest` equality also compares `name`, `custom` and `expiresAt`, not only `id` and `token`.

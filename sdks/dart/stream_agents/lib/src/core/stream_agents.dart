@@ -150,17 +150,10 @@ final class StreamAgents {
   /// signing a guest out is.
   ///
   /// A renewal of their token, still running or starting after this, is not written back, and
-  /// what it was for throws a [StateError]. A store that fails to clear leaves the user as they were.
-  Future<void> forgetGuest(GuestStore store) async {
-    // Counted before the store is cleared, so a renewal answered meanwhile is not written.
-    // ignore: invalid_use_of_internal_member
-    backend.guests.replaced(store);
-    await store.clear();
-    // Counted again, so a renewal that began while the store was being cleared is not written.
-    // ignore: invalid_use_of_internal_member
-    backend.guests.replaced(store);
-    backend.clearUser();
-  }
+  /// what it was for throws a [StateError]. A guest from [store] set again afterwards keeps the
+  /// token they came with. A store that fails to clear leaves the user, and a renewal of their
+  /// token, as they were.
+  Future<void> forgetGuest(GuestStore store) => backend.forgetGuest(store);
 
   /// Disconnects the Stream Chat and Video clients built for sessions, and none the app
   /// handed over. Leaving a call or closing a session disconnects nothing.

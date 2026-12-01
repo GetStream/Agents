@@ -209,6 +209,28 @@ final class Backend {
     _dropToken();
   }
 
+  /// Forgets the guest [store] holds without minting another, and the user, which is what
+  /// signing a guest out is.
+  ///
+  /// A renewal of their token, still running or starting after this, is not written back, and
+  /// what it was for throws a [StateError]. A guest from [store] set again afterwards keeps the
+  /// token they came with. A store that fails to clear leaves the user, and a renewal of their
+  /// token, as they were.
+  Future<void> forgetGuest(GuestStore store) async {
+    // Counted before the store is cleared, so a renewal answered meanwhile is not written.
+    final counted = guests.replaced(store);
+    try {
+      await store.clear();
+    } catch (_) {
+      guests.restore(store, counted);
+      rethrow;
+    }
+    // Counted again, so a renewal that began while the store was being cleared is not written.
+    guests.replaced(store);
+    guests.forget(store);
+    clearUser();
+  }
+
   /// What every request carries.
   ///
   /// `Stream-Auth-Type: jwt` declares a device, and is sent even to an open router, which
