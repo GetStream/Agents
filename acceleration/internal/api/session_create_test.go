@@ -1111,3 +1111,24 @@ func (s *SessionCreateSuite) TestAnotherAppsConfigIsAnsweredAsOneThatDoesNotExis
 		s.Equal("there is no agent called "+name, message)
 	}
 }
+
+// A dashboard reads from these which kind of session it is looking at. A mode or a model read from the wrong place
+// would show a chat as a call.
+func (s *SessionCreateSuite) TestASessionReadsBackTheModeItRunsIn() {
+	written := s.serverClient.createSession(CreateSessionRequest{})
+	s.Equal(SessionModalityText, written.Modality)
+	s.Equal(new(SessionModeText), written.Mode)
+	s.Equal(new(true), written.Text)
+	s.Equal(new(false), written.ContextTruncated)
+	s.Nil(written.Voice)
+	s.Nil(written.Stt)
+	s.Nil(written.Subagent)
+	s.Nil(written.Instructions)
+
+	spoken := s.serverClient.createSession(CreateSessionRequest{StartVoice: pointerTo(true), Voice: new("ada")})
+	s.Equal(SessionModalityVoice, spoken.Modality)
+	s.Equal(new(SessionModeCascade), spoken.Mode)
+	s.Nil(spoken.Text)
+	s.Equal(new("ada"), spoken.Voice)
+	s.Nil(spoken.Sts)
+}
