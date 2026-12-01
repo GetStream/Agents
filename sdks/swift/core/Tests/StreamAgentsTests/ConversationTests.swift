@@ -144,6 +144,70 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.turns.map(\.text) == ["what are your hours", "what are your hours"])
     }
 
+    /// Typed on a call, each question comes back as `heard` before the reply to it begins. A
+    /// second one can be typed, or the reply to the first begun, before the second comes back:
+    /// each still shows once, in the order typed.
+    @Test(arguments: [true, false])
+    func questionsTypedOnACallBeforeTheyAreHeardBackShowOnceEach(replyBetween: Bool) throws {
+        var conversation = Conversation()
+
+        conversation.said("what are your hours")
+        conversation.said("and on sundays")
+        conversation.apply(try event(Self.heardTyped("what are your hours")))
+        if replyBetween {
+            conversation.apply(try event(Self.respondingTo("what are your hours", turn: "t1")))
+        }
+        conversation.apply(try event(Self.heardTyped("and on sundays")))
+        if !replyBetween {
+            conversation.apply(try event(Self.respondingTo("what are your hours", turn: "t1")))
+        }
+        conversation.apply(try event(Self.respondingTo("and on sundays", turn: "t2")))
+
+        #expect(
+            conversation.turns.filter { !$0.speaker.isAgent }.map(\.text) == ["what are your hours", "and on sundays"])
+    }
+
+    /// The same words typed twice on a call are two questions, each heard back once.
+    @Test func theSameWordsTypedTwiceOnACallShowTwice() throws {
+        var conversation = Conversation()
+
+        conversation.said("yes")
+        conversation.said("yes")
+        conversation.apply(try event(Self.heardTyped("yes")))
+        conversation.apply(try event(Self.respondingTo("yes", turn: "t1")))
+        conversation.apply(try event(Self.heardTyped("yes")))
+        conversation.apply(try event(Self.respondingTo("yes", turn: "t2")))
+
+        #expect(conversation.turns.filter { !$0.speaker.isAgent }.map(\.text) == ["yes", "yes"])
+    }
+
+    /// A text session's question is never heard back: the router answers it as it was typed. Said
+    /// in the same words once the conversation is on a call, it is something said again.
+    @Test func aQuestionAnsweredInWritingIsNotTakenForTheSameWordsSaidOnACallLater() throws {
+        var conversation = Conversation()
+
+        conversation.said("yes")
+        conversation.apply(try event(Self.respondingTo("yes", turn: "t1")))
+        conversation.apply(try event(#"{"type":"responded","turn_id":"t1","text":"Booked."}"#))
+        conversation.said("thanks")
+        conversation.apply(try event(Self.respondingTo("thanks", turn: "t2")))
+        conversation.apply(try event(#"{"type":"responded","turn_id":"t2","text":"Anytime."}"#))
+        conversation.apply(
+            try event(#"{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"yes"}"#))
+
+        #expect(conversation.turns.filter { !$0.speaker.isAgent }.map(\.text) == ["yes", "thanks", "yes"])
+    }
+
+    /// A typed question heard back, as `frameOf` writes it: its participant is the typed caller.
+    private static func heardTyped(_ text: String) -> String {
+        #"{"type":"heard","participant":{"id":"caller","user_id":"","name":""},"text":"\#(text)","language":""}"#
+    }
+
+    /// The reply to `prompt` beginning, as `frameOf` writes it.
+    private static func respondingTo(_ prompt: String, turn: String) -> String {
+        #"{"type":"responding","turn_id":"\#(turn)","participant":{"id":"caller","user_id":"","name":""},"prompt":"\#(prompt)"}"#
+    }
+
     @Test func aFailureIsClearedByTheNextQuestionOrReply() throws {
         var conversation = Conversation()
         let failed = try event(#"{"type":"error","context":"llm","error":"the model failed"}"#)
