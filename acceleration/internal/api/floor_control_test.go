@@ -12,6 +12,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -303,8 +304,8 @@ func (s *FloorControlSuite) TestASessionChoosesItsFloorControlServerSide() {
 	s.serverClient.stopSession(unchosen.Id)
 
 	_, other := s.otherRouter(nil)
-	ctx := context.WithValue(context.Background(), customerContextKey{}, s.customerID())
-	ctx = context.WithValue(ctx, kindContextKey{}, auth.KindServer)
+	ctx := reqctx.WithCustomer(context.Background(), s.customerID())
+	ctx = reqctx.WithKind(ctx, auth.KindServer)
 	reopened, err := other.reopenedFromRow(ctx, opened.Id)
 	s.Require().NoError(err)
 	s.Equal(store.FloorControl{Model: store.FloorControlChorusASR, MaxWaitMs: 1100}, reopened.FloorControl, "a reopened session keeps its own choice")

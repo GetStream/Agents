@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -206,7 +207,7 @@ func TestADeviceMayNotChooseASessionsFloorControl(t *testing.T) {
 	failure, refused := refuseServerSideFields(context.Background(), sent)
 	require.True(t, refused)
 	require.Equal(t, deviceRefusal("floor_control"), failure)
-	backend := context.WithValue(context.Background(), serverSideContextKey{}, true)
+	backend := reqctx.WithServerSide(context.Background(), true)
 	_, refused = refuseServerSideFields(backend, sent)
 	require.False(t, refused)
 }

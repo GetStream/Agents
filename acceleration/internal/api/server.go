@@ -39,6 +39,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
@@ -91,20 +92,6 @@ const CustomerHeader = auth.CustomerHeader
 // CustomerParam carries the same identifier on the sockets, because the browser WebSocket
 // API cannot set a header.
 const CustomerParam = auth.CustomerParam
-
-// customerContextKey holds the customer identifier extracted from the request.
-type customerContextKey struct{}
-
-// organizationContextKey holds the organization the customer belongs to, which is what a
-// rate limit and a bill are counted against.
-type organizationContextKey struct{}
-
-// serverSideContextKey holds whether the caller is a process the customer runs.
-type serverSideContextKey struct{}
-
-// kindContextKey holds what sort of caller it is, which is what qualifies the end user's
-// name when one person's sessions are kept from another's.
-type kindContextKey struct{}
 
 // requestKeyContextKey holds the key of the app the proxy vouched for the request with.
 type requestKeyContextKey struct{}
@@ -1481,10 +1468,10 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 					return
 				}
 			}
-			ctx := context.WithValue(r.Context(), customerContextKey{}, principal.AppID)
-			ctx = context.WithValue(ctx, organizationContextKey{}, principal.OrganizationID)
-			ctx = context.WithValue(ctx, serverSideContextKey{}, principal.ServerSide)
-			ctx = context.WithValue(ctx, kindContextKey{}, principal.Kind)
+			ctx := reqctx.WithCustomer(r.Context(), principal.AppID)
+			ctx = reqctx.WithOrganization(ctx, principal.OrganizationID)
+			ctx = reqctx.WithServerSide(ctx, principal.ServerSide)
+			ctx = reqctx.WithKind(ctx, principal.Kind)
 			ctx = context.WithValue(ctx, requestKeyContextKey{}, s.vouchedKey(r, principal))
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
 			ctx = routing.WithCaller(ctx, routing.Caller{
@@ -1737,40 +1724,20 @@ func withCORS(mode auth.Mode, next http.Handler) http.Handler {
 }
 
 // CustomerFrom returns the customer identifier carried by the request.
-func CustomerFrom(ctx context.Context) (string, bool) {
-	customerID, ok := ctx.Value(customerContextKey{}).(string)
-	return customerID, ok && customerID != ""
-}
+func CustomerFrom(ctx context.Context) (string, bool) { return reqctx.CustomerFrom(ctx) }
 
-// OrganizationFrom returns the organization the request's customer belongs to. It is empty
-// in a deployment that names a customer without naming an organization.
-func OrganizationFrom(ctx context.Context) string {
-	organizationID, _ := ctx.Value(organizationContextKey{}).(string)
-	return organizationID
-}
+// OrganizationFrom returns the organization the request's customer belongs to.
+func OrganizationFrom(ctx context.Context) string { return reqctx.OrganizationFrom(ctx) }
 
 // ServerSideFrom reports whether the request came from a process the customer runs rather
 // than from an end user's device.
-func ServerSideFrom(ctx context.Context) bool {
-	serverSide, _ := ctx.Value(serverSideContextKey{}).(bool)
-	return serverSide
-}
+func ServerSideFrom(ctx context.Context) bool { return reqctx.ServerSideFrom(ctx) }
 
-// CallerFrom returns the end user the request is for and where they made it from, which is
-// what a daily limit is counted against. It is empty for a request nobody authenticated,
-// and empty means nothing is counted. A backend acting for a named user has one and is
-// still counted nothing, which withQuota decides by asking whether the caller is
-// server-side rather than by asking whether there is one.
-func CallerFrom(ctx context.Context) routing.Caller {
-	caller, _ := routing.CallerFrom(ctx)
-	return caller
-}
+// CallerFrom returns the end user the request is for and where they made it from.
+func CallerFrom(ctx context.Context) routing.Caller { return reqctx.CallerFrom(ctx) }
 
 // KindFrom returns what sort of caller made the request.
-func KindFrom(ctx context.Context) auth.Kind {
-	kind, _ := ctx.Value(kindContextKey{}).(auth.Kind)
-	return kind
-}
+func KindFrom(ctx context.Context) auth.Kind { return reqctx.KindFrom(ctx) }
 
 // requestKeyFrom is the app's key the request was made with, empty where no proxy said.
 func requestKeyFrom(ctx context.Context) string {

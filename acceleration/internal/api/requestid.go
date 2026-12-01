@@ -9,6 +9,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -23,13 +24,8 @@ const RequestIDHeader = "X-Request-Id"
 // request logs.
 const maxRequestIDLength = 128
 
-type requestIDContextKey struct{}
-
 // RequestIDFrom returns the identifier withRequestID gave the request.
-func RequestIDFrom(ctx context.Context) string {
-	id, _ := ctx.Value(requestIDContextKey{}).(string)
-	return id
-}
+func RequestIDFrom(ctx context.Context) string { return reqctx.RequestIDFrom(ctx) }
 
 // withRequestID gives every request an identifier and answers with it.
 //
@@ -43,7 +39,7 @@ func withRequestID(next http.Handler) http.Handler {
 			id = uuid.NewString()
 		}
 		w.Header().Set(RequestIDHeader, id)
-		ctx := context.WithValue(r.Context(), requestIDContextKey{}, id)
+		ctx := reqctx.WithRequestID(r.Context(), id)
 		// The connector audit rows the request causes, such as a refresh, name it too.
 		ctx = core.WithCorrelation(ctx, core.Correlation{RequestID: id})
 		next.ServeHTTP(w, r.WithContext(ctx))

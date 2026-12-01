@@ -22,6 +22,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -1503,8 +1504,7 @@ func (s *ScheduledTasksSuite) TestACallerThatHangsUpAfterTheDeleteStillLeavesIts
 	_, err = hold.ExecContext(ctx, "SELECT 1 FROM scheduled_tasks WHERE id = ? FOR UPDATE", created.Id)
 	s.Require().NoError(err)
 
-	request, hangUp := context.WithCancel(context.WithValue(context.WithValue(ctx,
-		customerContextKey{}, s.customerID()), serverSideContextKey{}, true))
+	request, hangUp := context.WithCancel(reqctx.WithServerSide(reqctx.WithCustomer(ctx, s.customerID()), true))
 	defer hangUp()
 	answered := make(chan error, 1)
 	go func() {
@@ -1539,7 +1539,7 @@ func (s *ScheduledTasksSuite) TestThePauseAfterADeleteGivesUpWhenATaskRowStaysLo
 	_, err = hold.ExecContext(ctx, "SELECT 1 FROM scheduled_tasks WHERE id = ? FOR UPDATE", created.Id)
 	s.Require().NoError(err)
 
-	request := context.WithValue(context.WithValue(ctx, customerContextKey{}, s.customerID()), serverSideContextKey{}, true)
+	request := reqctx.WithServerSide(reqctx.WithCustomer(ctx, s.customerID()), true)
 	answered := make(chan error, 1)
 	go func() {
 		_, err := s.router.deleteAgentConfig(request, &deleteAgentConfigRequest{Id: config})
@@ -5489,4 +5489,17 @@ func (s *ScheduledTasksSuite) TestUpdateAddingRepeatAwaitsApprovalAndDeclineLeav
 	s.Contains(s.ranResult(watching), `"status":"declined"`)
 	stored := s.taskReloaded(store.ScheduledTask{ID: created.Id})
 	s.Empty(stored.RRule, "declining leaves the one-shot task unchanged")
+}
+
+// It catches a delivery that runs as the user's device. The router is the one acting, and reopening reads the
+// context as a backend's.
+func (s *ScheduledTasksSuite) TestADeliveryRunsAsItsTasksOwnerServerSide() {
+	delivery := scheduledDelivery{CustomerID: s.customerID(), UserID: "jane", CallerKind: string(auth.KindAuthenticated)}
+
+	owned, err := s.router.scheduledOwnerContext(s.T().Context(), delivery)
+
+	s.Require().NoError(err)
+	s.Equal(&reqctx.Identity{AppID: delivery.CustomerID, Caller: CallerFrom(owned), Kind: auth.KindAuthenticated,
+		ServerSide: true}, reqctx.IdentityFrom(owned))
+	s.Equal("jane", CallerFrom(owned).UserID)
 }

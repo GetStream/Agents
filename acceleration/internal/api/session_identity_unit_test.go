@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -14,7 +15,7 @@ import (
 
 // deviceAsking is an end user's device of the given kind, going by userID.
 func deviceAsking(kind auth.Kind, userID string) context.Context {
-	ctx := context.WithValue(context.Background(), kindContextKey{}, kind)
+	ctx := reqctx.WithKind(context.Background(), kind)
 	return routing.WithCaller(ctx, routing.Caller{UserID: userID})
 }
 

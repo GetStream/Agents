@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/relay"
@@ -545,8 +546,8 @@ func (s *AgentTeamsSuite) TestAChatCarriedOnFromItsRowIsCheckedAgainstTheUsersTe
 	opened := anya.createSession(s.recorded(s.configOf("red")))
 	anya.stopSession(opened.Id)
 	_, other := s.otherRouter(nil)
-	ctx := context.WithValue(context.Background(), customerContextKey{}, s.customerID())
-	ctx = context.WithValue(ctx, kindContextKey{}, auth.KindAuthenticated)
+	ctx := reqctx.WithCustomer(context.Background(), s.customerID())
+	ctx = reqctx.WithKind(ctx, auth.KindAuthenticated)
 	ctx = routing.WithCaller(ctx, routing.Caller{UserID: anya.userID, Verified: true})
 
 	_, failure := other.reopenedFromRow(ctx, opened.Id)
