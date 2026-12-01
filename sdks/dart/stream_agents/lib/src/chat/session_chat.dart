@@ -91,7 +91,7 @@ extension SessionChat on AgentSession {
         return ShownToolCall(
           id: toolCallId,
           name: name,
-          // Kept as a JSON object on the step, and left off one too long to show.
+          // Kept as JSON on the step, and left off one too long to show.
           arguments: switch (step['arguments']) {
             final Map<String, Object?> value => jsonEncode(value),
             final List<Object?> value => jsonEncode(value),

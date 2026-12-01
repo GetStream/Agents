@@ -16,8 +16,9 @@
   `startVoice` false and true.
 - `session.start()` - a socket the router refused leaves the session as it was: the conversation
   does not end, `connection` stays not started with no `failure`, `events()` listeners stay, and
-  calling `start()` again tries again. Before, it ended the conversation and every later
-  `start()` threw the same error. A refused socket is dialled once more with a fresh token
+  calling `start()` again tries again. `say`, `interrupt` and the other commands throw a
+  `StateError` meanwhile, as before `start()`, where they threw a `SocketClosedException`.
+  Before, it ended the conversation and every later `start()` threw the same error. A refused socket is dialled once more with a fresh token
   before `start()` throws, since an expired token is the likeliest reason for it.
 
 ✅ Added

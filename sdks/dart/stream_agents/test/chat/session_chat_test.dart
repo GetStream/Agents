@@ -144,7 +144,7 @@ void main() {
       expect(session.shownToolCall([reply('a1')], 'c2'), isNull);
     });
 
-    test('reads arguments that are not a JSON object as null', () {
+    test('reads arguments written as a string as null', () {
       final shown = session.shownToolCall([
         reply('a1', arguments: r'"arguments":"{\"amount\":5000}",'),
       ], 'c1')!;
