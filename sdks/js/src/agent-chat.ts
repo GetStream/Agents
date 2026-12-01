@@ -474,7 +474,20 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       // dropped one's; it is the same channel, on the client's one Stream Chat. One the app
       // handed to `follow` may be on a Stream Chat of its own, which this would not reach, so it
       // is left alone. The conversation reads without it, so it opens without it too.
-      await session.chat().catch(() => undefined);
+      const reopened = await session.chat().catch(() => undefined);
+      if (reopened && reopened.channel !== this.channel) {
+        // Another object for the channel: on another Stream Chat client, as after a sign-out
+        // disconnected the one it was read on. That one says nothing more, so this one is read.
+        this.reader?.stop();
+        this.reader = undefined;
+        this.channel = undefined;
+        try {
+          await this.follow(reopened.channel);
+        } catch (error) {
+          await (opened === undefined ? session.delete() : session.detach()).catch(() => undefined);
+          throw error;
+        }
+      }
     }
     if (this.closed) {
       // Closed while its channel opened: nothing more is asked of it here.

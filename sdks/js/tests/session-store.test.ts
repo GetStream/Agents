@@ -270,6 +270,21 @@ describe("session.state", () => {
     assert.deepEqual(await connection.next(), { type: "close" }, "nothing was sent for the call");
   });
 
+  it("shows a call the router ended while its socket was away in one value, with the end of its connection", async () => {
+    router.serve("POST", "/v1/agents/sessions", { status: 201, body: { ...WRITTEN, call_id: "sess_1" } });
+    const [session, connection] = await opened();
+    // A call is looked up before it is dialled again, and the router has ended it.
+    router.serve("GET", "/v1/agents/sessions/sess_1", { body: { ...WRITTEN, call_id: "sess_1", state: "ended" } });
+    const seen = values(session);
+
+    connection.socket.terminate();
+    await session.wait();
+
+    const ended = seen.filter((state) => state.session.state === "ended");
+    assert.equal(ended.length, 1);
+    assert.equal(ended[0]?.connection.kind, "disconnected", "never ended beside a connection still coming back");
+  });
+
   it("tells whoever paces a reply by its voice when a held reply is let go of, though the state is the same", async () => {
     router.serve("POST", "/v1/agents/sessions", { status: 201, body: { ...WRITTEN, call_id: "sess_1" } });
     const [session, connection] = await opened();

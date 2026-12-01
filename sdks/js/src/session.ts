@@ -49,6 +49,9 @@ const DEFAULT_HEALTHCHECK_MS = 10_000;
  */
 const BUFFERED_EVENTS = 256;
 
+/** The states a question is over in, which it is never moved out of. */
+const SETTLED: ReadonlySet<string> = new Set(["completed", "cancelled", "interrupted", "failed"]);
+
 /**
  * How long what a socket that came back missed is waited for before it is shown without the
  * rest. The router sends it at once, so this only matters when its last frame never comes.
@@ -1328,8 +1331,10 @@ export class Session {
     try {
       // Not retried: the next dial is the retry.
       const found = await this.client.get("/v1/agents/sessions/{id}", { path: { id: this.id }, signal, idempotent: false });
-      this.described(found);
-      return found.state === "live" ? undefined : "ended";
+      const live = found.state === "live";
+      // A session found over is shown with the end of its connection, in the one value the end is.
+      this.described(found, live);
+      return live ? undefined : "ended";
     } catch (cause) {
       if (cause instanceof RouterError && cause.status === 404) {
         return "ended";
@@ -1432,6 +1437,7 @@ export class Session {
     if (message.type === "resumed") {
       this.resumed(message);
     }
+    this.settled(message);
     if (message.type === "tool_call.finished" || message.type === "tool_ran") {
       // The call is settled: nothing more needs saying about it. Not `tool_result_ignored` or
       // `tool_approval_ignored`, which every watcher is sent for any watcher's answer: another
@@ -1507,6 +1513,28 @@ export class Session {
     return eventOf(message);
   }
 
+  /**
+   * Forgets the last question once the router says it is over, so a socket dialled again
+   * stops asking after it: its `resumed` or `command_stopped` receipt, or its reply's message,
+   * in a state it does not leave.
+   */
+  private settled(frame: Frame): void {
+    if (!this.awaiting) {
+      return;
+    }
+    const said =
+      frame.type === "resumed" || frame.type === "command_stopped"
+        ? nested(frame, "command")
+        : frame.type === "conversation_updated"
+          ? nested(frame, "message")
+          : undefined;
+    // The person's own message is written complete as it is asked; only the reply says it is over.
+    const reply = frame.type !== "conversation_updated" || text(said ?? {}, "role") === "assistant";
+    if (said && reply && text(said, "request_id") === this.awaiting && SETTLED.has(text(said, "state"))) {
+      this.awaiting = "";
+    }
+  }
+
   /** Folds `input` in and publishes what it left, unless more is being folded in with it. */
   private apply(input: SessionInput): void {
     this.fold.apply(input);
@@ -1542,7 +1570,7 @@ export class Session {
    * The session as the router just described it: what the state's `session` is from now on,
    * which also says whether the agent is on its call.
    */
-  private described(session: Schemas["Session"]): void {
+  private described(session: Schemas["Session"], publish = true): void {
     const was = this.fold.state.isOnCall;
     this.holding += 1;
     try {
@@ -1554,7 +1582,9 @@ export class Session {
     } finally {
       this.holding -= 1;
     }
-    this.publish();
+    if (publish) {
+      this.publish();
+    }
   }
 
   /**

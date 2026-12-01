@@ -639,6 +639,32 @@ describe("AgentChat", () => {
     assert.equal(sessions[1]?.asked.length, 1);
   });
 
+  it("reads the channel the reopened session has when it is another object, as on another Stream Chat client", async () => {
+    // After a sign-out, the first channel is on a client that was disconnected: it says nothing more.
+    const before = new ChannelV9();
+    before.latest = [{ id: "q1", text: "Hi" }];
+    const after = new ChannelV9();
+    after.latest = [{ id: "q1", text: "Hi" }, { id: "q2", text: "Still there?" }];
+    const sessions: FakeSession[] = [];
+    const chat = new AgentChat<Message>({
+      sessionId: "s1",
+      open: async (id) => {
+        const session = new FakeSession(id ?? "new", sessions.length === 0 ? before : after);
+        sessions.push(session);
+        return session as unknown as Session;
+      },
+    });
+
+    await chat.prepare();
+    sessions[0]!.drop();
+    await chat.send("Still there?");
+
+    assert.deepEqual(chat.state.getLatestValue().messages.map((message) => message.id), ["q1", "q2"]);
+    assert.equal(before.listeners, 0, "the old channel is let go of");
+    after.emit({ type: "message.new", message: { id: "r2", text: "Yes" } });
+    assert.equal(chat.state.getLatestValue().messages.at(-1)?.id, "r2", "new messages arrive on the new channel");
+  });
+
   it("opens one session for everybody asking while a dropped one reopens, so no socket is left unfollowed", async () => {
     const { open, opened, sessions } = opener(new ChannelV9());
     const chat = new AgentChat<Message>({ sessionId: "s1", open });

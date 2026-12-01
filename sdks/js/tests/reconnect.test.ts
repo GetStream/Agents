@@ -143,6 +143,28 @@ describe("Session reconnecting", () => {
     return [session, connection];
   }
 
+  it("stops asking after the last question once its reply is over, and not when the question is written", async () => {
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", { body: { id: "resp_1" } });
+    const [session, first] = await opened();
+    await session.responses.create("What's on today?");
+    const asked = (router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses")[0]?.body as { request_id: string })
+      .request_id;
+
+    // The person's message is written complete at once: the question is not over.
+    first.send({ type: "conversation_updated", message: { request_id: asked, role: "user", state: "completed" }, cursor: "c1" });
+    first.socket.terminate();
+    const second = await router.socket();
+    assert.equal(second.query.get("request_id"), asked);
+
+    second.send({ type: "conversation_updated", message: { request_id: asked, role: "assistant", state: "completed" }, cursor: "c2" });
+    second.send({ type: "heard", text: "marker", cursor: "c3" });
+    await until(() => session.state.getLatestValue().turns.length === 1);
+    second.socket.terminate();
+    const third = await router.socket();
+    assert.equal(third.query.get("request_id"), null, "a receipt of a question answered long ago is no use");
+    await session.close();
+  });
+
   it("dials a dropped socket again after the last frame it read, and carries on reading", async () => {
     router.serve("POST", "/v1/agents/sessions/sess_1/responses", { body: { id: "resp_1" } });
     const [session, first] = await opened();
