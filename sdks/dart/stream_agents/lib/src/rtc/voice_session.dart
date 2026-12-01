@@ -125,6 +125,9 @@ final class VoiceSession {
 
   /// Follows [session] while the call is joined, to hang up when it ends.
   StreamSubscription<Connection>? _following;
+
+  /// Why the call was left when [session] ended under it, which a later join says again.
+  StateError? _hungUp;
   late final _shots = CameraShots(_shot, cameraJpeg);
 
   LiveValue<VoiceState> get state => _state;
@@ -153,9 +156,11 @@ final class VoiceSession {
     if (next == null) {
       if (_phase.step == CallStep.leaving || _phase.step == CallStep.ended) {
         _state.value = _state.value._with(
-          failure: StateError(
-            'this voice session has left its call; start or attach a voice session again',
-          ),
+          failure:
+              _hungUp ??
+              StateError(
+                'this voice session has left its call; start or attach a voice session again',
+              ),
         );
       }
       return;
@@ -313,9 +318,10 @@ final class VoiceSession {
         _state.value = _state.value._with(failure: failure);
         return;
       }
+      final ended = _hungUp = _ended();
       // Nobody awaits this leave, so a call whose leave threw says so here.
       unawaited(
-        _leave(closeSession: false, because: _ended()).catchError((Object error) {
+        _leave(closeSession: false, because: ended).catchError((Object error) {
           _state.value = _state.value._with(failure: error);
         }),
       );
