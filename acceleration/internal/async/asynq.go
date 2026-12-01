@@ -504,6 +504,14 @@ func (b *AsynqBackend) Healthy(_ context.Context) error {
 func (b *AsynqBackend) StopClaiming() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.stopLocked((*asynq.Server).Stop)
+}
+
+// stopLocked stops the schedulers, then calls stop on every worker server and waits for all of
+// them. They stop at the same time because an idle server takes up to 1.5 s to stop, and a
+// router closes its listener only after the last one has.
+func (b *AsynqBackend) stopLocked(stop func(*asynq.Server)) {
+	var stopping sync.WaitGroup
 	for _, sc := range []*asynqScope{b.shard, b.global} {
 		if sc == nil {
 			continue
@@ -513,9 +521,10 @@ func (b *AsynqBackend) StopClaiming() {
 			sc.scheduler = nil
 		}
 		for _, srv := range sc.servers {
-			srv.Stop()
+			stopping.Go(func() { stop(srv) })
 		}
 	}
+	stopping.Wait()
 }
 
 // StopWorkers stops schedulers and worker servers and waits for in-flight tasks to finish
@@ -528,18 +537,11 @@ func (b *AsynqBackend) StopWorkers() error {
 }
 
 func (b *AsynqBackend) stopWorkersLocked() {
+	b.stopLocked((*asynq.Server).Shutdown)
 	for _, sc := range []*asynqScope{b.shard, b.global} {
-		if sc == nil {
-			continue
+		if sc != nil {
+			sc.servers = nil
 		}
-		if sc.scheduler != nil {
-			sc.scheduler.Shutdown()
-			sc.scheduler = nil
-		}
-		for _, srv := range sc.servers {
-			srv.Shutdown()
-		}
-		sc.servers = nil
 	}
 }
 

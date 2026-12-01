@@ -4,19 +4,23 @@ package async_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"net"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	_ "github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
 
 func redisAddrOrSkip(t *testing.T) string {
@@ -152,4 +156,130 @@ func TestAsynqSchedulerRunsStartupPassImmediately(t *testing.T) {
 
 	require.Eventually(t, func() bool { return h.ran.Load() >= 1 }, 5*time.Second, 25*time.Millisecond,
 		"periodic job must execute a startup pass immediately instead of waiting 24h")
+}
+
+type asynqHeldShardTask struct{}
+
+func (asynqHeldShardTask) TaskType() string   { return "test:asynq_held_shard" }
+func (asynqHeldShardTask) Queue() async.Queue { return async.QueueImageDraw }
+func (asynqHeldShardTask) Scope() async.Scope { return async.ScopeShard }
+
+type asynqHeldGlobalTask struct{}
+
+func (asynqHeldGlobalTask) TaskType() string   { return "test:asynq_held_global" }
+func (asynqHeldGlobalTask) Queue() async.Queue { return async.QueueKnowledge }
+func (asynqHeldGlobalTask) Scope() async.Scope { return async.ScopeGlobal }
+
+// AsynqStopSuite stops a backend where every queue has its own worker pool. A pool sleeps for up
+// to idleSleep after it polls an empty queue, and it can only stop when that sleep ends.
+type AsynqStopSuite struct {
+	suite.Suite
+	backend *async.AsynqBackend
+	// releaseShard and releaseGlobal let the held task of a scope end.
+	releaseShard, releaseGlobal func()
+}
+
+// asynq sleeps between half its check interval and one and a half of it.
+const (
+	checkInterval = 2 * time.Second
+	idleSleep     = 3 * time.Second
+)
+
+func TestAsynqStopSuite(t *testing.T) {
+	suite.Run(t, new(AsynqStopSuite))
+}
+
+func (s *AsynqStopSuite) SetupTest() {
+	conn := async.QueueRedis(config.Redis{Addr: redisAddrOrSkip(s.T())}, nil)
+	shard, global := make(chan struct{}), make(chan struct{})
+	s.releaseShard = sync.OnceFunc(func() { close(shard) })
+	s.releaseGlobal = sync.OnceFunc(func() { close(global) })
+	reg := async.NewRegistry()
+	async.RegisterFunc(reg, func(context.Context, asynqHeldShardTask) error {
+		<-shard
+		return nil
+	})
+	async.RegisterFunc(reg, func(context.Context, asynqHeldGlobalTask) error {
+		<-global
+		return nil
+	})
+	cfg := config.Defaults().Async
+	cfg.Scheduler.Enabled = false
+	for q := range async.QueueCatalog {
+		cfg.Worker.QueueConcurrency[string(q)] = 1
+	}
+	prefix := "test-stop-" + rand.Text() + ":"
+	backend, err := async.NewAsynqBackend(async.AsynqOptions{
+		Config: cfg, Registry: reg, GlobalRedis: conn, ShardRedis: conn, QueuePrefix: prefix,
+		CheckInterval: checkInterval, Metrics: async.NewMetrics(nil),
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() {
+		s.releaseShard()
+		s.releaseGlobal()
+		for q := range async.QueueCatalog {
+			_ = backend.Inspector(async.ScopeShard).DeleteQueue(prefix+string(q), true)
+		}
+		s.NoError(backend.Close())
+	})
+	s.Require().NoError(backend.Start(s.T().Context()))
+	s.backend = backend
+}
+
+// Defect: the pools are stopped one after another, so a router that was told to stop keeps
+// taking requests and other nodes' calls for the sum of their sleeps.
+func (s *AsynqStopSuite) TestStopClaimingWaitsForOnePollNotForOneAfterAnother() {
+	started := time.Now()
+	s.backend.StopClaiming()
+	s.Less(time.Since(started), idleSleep*3/2)
+}
+
+// Defect: the same wait adds up in a router that ends before it stopped claiming.
+func (s *AsynqStopSuite) TestStopWorkersWaitsForOnePollNotForOneAfterAnother() {
+	started := time.Now()
+	s.Require().NoError(s.backend.StopWorkers())
+	s.Less(time.Since(started), idleSleep*3/2)
+}
+
+// Defect: StopClaiming waits for the running tasks, so the drain starts late. Or StopWorkers
+// returns while the global task still runs, so the router closes what that task uses.
+func (s *AsynqStopSuite) TestOnlyStopWorkersWaitsForARunningGlobalTask() {
+	s.stopsOnlyAfterBothTasksEnd(s.releaseShard, s.releaseGlobal)
+}
+
+// Defect: the same as above, with the shard task still running.
+func (s *AsynqStopSuite) TestOnlyStopWorkersWaitsForARunningShardTask() {
+	s.stopsOnlyAfterBothTasksEnd(s.releaseGlobal, s.releaseShard)
+}
+
+func (s *AsynqStopSuite) stopsOnlyAfterBothTasksEnd(releaseFirst, releaseLast func()) {
+	_, err := async.Enqueue(s.T().Context(), s.backend, asynqHeldShardTask{})
+	s.Require().NoError(err)
+	_, err = async.Enqueue(s.T().Context(), s.backend, asynqHeldGlobalTask{})
+	s.Require().NoError(err)
+	s.Require().Eventually(func() bool { return s.backend.Running() == 2 }, 2*idleSleep, 10*time.Millisecond)
+
+	s.backend.StopClaiming()
+	s.Require().Equal(2, s.backend.Running())
+
+	stopped := make(chan struct{})
+	go func() {
+		_ = s.backend.StopWorkers()
+		close(stopped)
+	}()
+	s.Never(func() bool { return isClosed(stopped) }, time.Second, 10*time.Millisecond, "both tasks still run")
+	releaseFirst()
+	s.Never(func() bool { return isClosed(stopped) }, time.Second, 10*time.Millisecond, "one task still runs")
+	releaseLast()
+	s.Eventually(func() bool { return isClosed(stopped) }, idleSleep, 10*time.Millisecond)
+	s.Zero(s.backend.Running())
+}
+
+func isClosed(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
 }
