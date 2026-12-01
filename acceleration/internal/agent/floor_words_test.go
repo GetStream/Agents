@@ -227,6 +227,26 @@ func (s *AgentSuite) TestAStopIsSpentOnTheFloorsUtteranceAfterItsTranscriberFail
 	s.True(s.askedAfterAStop(1), "the stop was forgotten, and its words were taken for a new turn")
 }
 
+// A floor's late final is its own transcriber's too, so it does not silence the first utterance of
+// the floor that took over.
+func (s *AgentSuite) TestALateFinalOfAReplacedFloorDoesNotSilenceTheNextOnesFirstUtterance() {
+	s.floorRules(endsAtOnce)
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+	line := &callerLine{s: s, participant: participant}
+	line.say(300, false)
+	line.say(600, true)
+	s.transcriberWrites(participant, 1, stt.ModeReplacement, "My name is")
+	line.say(600, false)
+
+	replaced := s.leavesAndComesBack(participant)
+	s.transcribes(replaced, participant, stt.ModeFinal, 1, "My name is Dana.")
+	s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "the late final was never answered")
+	s.asksOverTheFloor(participant, "What name did I tell you?")
+
+	s.eventually(func() bool { return countOf[Spoke](s.reported()) == 2 }, "what the new transcriber heard was never answered")
+}
+
 // ignoredByTheFloor has chorus-asr ignore a caller's "So exactly." with the agent quiet, the
 // reply model set to open its reply with reply, and waits for the words to be heard.
 func (s *AgentSuite) ignoredByTheFloor(reply string) {

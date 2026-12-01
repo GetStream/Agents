@@ -678,6 +678,27 @@ func (s *ConverseSuite) TestATurnPutBeforeANewTranscriberAndQueuedAfterIsNotDrop
 	s.Equal("Way", s.converse.queued.candidate.Text)
 }
 
+func (s *ConverseSuite) TestAQueuedTurnGoneOnWithToANewTranscriberIsNotAnsweredOnItsOwn() {
+	// The old transcriber's number says nothing about the new one's utterance, so the words do.
+	s.queueSettledTurn("the name for the booking is", 1, harness.Continue)
+	s.converse.renumbered(caller.ID)
+
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeReplacement, Utterance: 1, Text: "the name for the booking is Quillon",
+	}, s.talking())
+
+	s.converse.mu.Lock()
+	defer s.converse.mu.Unlock()
+	s.Nil(s.converse.queued, "the queued turn is part of what the caller is still saying")
+}
+
+func (s *ConverseSuite) TestAQueuedTurnRestatedShorterToANewTranscriberOwesTheRestOfIt() {
+	s.queueSettledTurn("okay wait make it seven", 1, harness.Continue)
+	s.converse.renumbered(caller.ID)
+
+	s.Equal("make it seven", s.answerFinal("okay wait", 1).Unanswered)
+}
+
 func (s *ConverseSuite) TestAQueuedTurnKeepsItsNumberWhenAnotherParticipantGetsANewTranscriber() {
 	// The caller adds to the queued turn in the same utterance, the transcriber writing its
 	// start differently, so only the number says it is the same utterance.

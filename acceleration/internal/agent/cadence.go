@@ -132,6 +132,14 @@ type cadenceSpeaker struct {
 	repeats string
 }
 
+// answered is the start of the words being gathered that the agent already answered.
+func (s *cadenceSpeaker) answered() string {
+	if s.utterance == 0 || s.utterance != s.committedUtterance {
+		return ""
+	}
+	return answeredPrefix(s.committed, s.text)
+}
+
 // heldTranscript keeps the exact candidate and carried prefix owned by a queue. Its
 // generation lets a newer answered utterance keep its deduplication record.
 type heldTranscript struct {
@@ -202,7 +210,7 @@ func (c *cadence) Observe(transcript stt.Transcript) (superseded string, saying 
 	current := c.speakerFor(transcript.Participant)
 	var heldRevisionText string
 	if held := current.held; held != nil {
-		unknownIdentity := transcript.Utterance == 0 || held.candidate.Utterance == 0
+		unknownIdentity := !numberedTogether(transcript.Utterance, held.candidate.Utterance)
 		if unknownIdentity && sameWords(held.candidate.Text, transcript.Text) &&
 			time.Since(held.heldAt) < c.settle {
 			return "", ""
@@ -231,6 +239,13 @@ func (c *cadence) Observe(transcript stt.Transcript) (superseded string, saying 
 			current.held = nil
 		}
 	}
+	newUtterance := transcript.Utterance != 0 && current.utterance != 0 &&
+		transcript.Utterance != current.utterance
+	if newUtterance && !numberedTogether(transcript.Utterance, current.utterance) {
+		// A new transcriber sends none of what the old one's utterance opened with, so the
+		// start the agent already answered would be answered again in front of its words.
+		current.text = candidate{Text: current.text, Answered: current.answered()}.Said()
+	}
 	text := transcript.Text
 	mode := transcript.Mode
 	if heldRevisionText != "" {
@@ -245,8 +260,6 @@ func (c *cadence) Observe(transcript stt.Transcript) (superseded string, saying 
 		return "", ""
 	}
 
-	newUtterance := transcript.Utterance != 0 && current.utterance != 0 &&
-		transcript.Utterance != current.utterance
 	if newUtterance {
 		current.carried = ""
 		if current.text != "" && !revisesTranscript(current.text, text) {
@@ -519,33 +532,34 @@ func (c *cadence) Repeating(participantID string) string {
 	return ""
 }
 
-// Renumbered forgets the number of the utterance the agent last answered, and of a turn
-// queued behind its reply, since a new transcriber numbers the participant's utterances from
-// one again. Without this, the new transcriber's first final has the same number and is
-// dropped as a restatement, or taken for a revision of the queued turn, so the caller's next
-// turn goes unanswered. The answered and queued words are kept, and the clock tells a
-// restatement of them, as it does for a transcriber that numbers nothing.
-//
-// Words still being gathered, or put and not ruled on yet, lose their number too, so the
-// ruling does not bring it back (resolve, Hold). They are carried in front of what the new
-// transcriber hears, which would otherwise replace them when it has the same number. The start
-// of them the agent already answered is dropped, since only the number told emit which it was.
+// Renumbered marks the utterance numbers kept of a participant as the old transcriber's
+// (replacedNumber), since a new one numbers their utterances from one again. Without this, the
+// new transcriber's first final has the number of the utterance the agent last answered and is
+// dropped as a restatement, or taken for a revision of a turn queued behind its reply, so the
+// caller's next turn goes unanswered. Words still being gathered, or put and not ruled on yet,
+// are an utterance before the new transcriber's first.
 func (c *cadence) Renumbered(participantID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if current, ok := c.speakers[participantID]; ok {
-		if current.utterance != 0 && current.utterance == current.committedUtterance {
-			current.text = candidate{Text: current.text, Answered: answeredPrefix(current.committed, current.text)}.Said()
-		}
-		current.committedUtterance = 0
+		current.committedUtterance = replacedNumber(current.committedUtterance)
+		current.utterance = replacedNumber(current.utterance)
 		if current.held != nil {
-			current.held.candidate.Utterance = 0
-		}
-		if current.utterance != 0 {
-			current.utterance = 0
-			current.carried = strings.TrimSpace(current.text)
+			current.held.candidate.Utterance = replacedNumber(current.held.candidate.Utterance)
 		}
 	}
+}
+
+// replacedNumber is an utterance number of a transcriber another took over from: negative, so it
+// is none of the new transcriber's, and a final the old one sends late still matches it.
+func replacedNumber(utterance int64) int64 {
+	return -max(utterance, -utterance)
+}
+
+// numberedTogether reports whether one transcriber gave both utterance numbers, so that they say
+// whether the utterance is the same one.
+func numberedTogether(a, b int64) bool {
+	return a > 0 && b > 0 || a < 0 && b < 0
 }
 
 func (c *cadence) Forget(participant stt.Participant) {
@@ -611,10 +625,7 @@ func (c *cadence) emit(participantID string, generation int64) {
 		return
 	}
 	waited := time.Since(current.revisedAt)
-	var answered string
-	if current.utterance != 0 && current.utterance == current.committedUtterance {
-		answered = answeredPrefix(current.committed, current.text)
-	}
+	answered := current.answered()
 	current.candidateID = replyPrefix + turnStamp()
 	current.timer = nil
 	c.grace = 0
@@ -663,7 +674,7 @@ func (c *cadence) restating(current *cadenceSpeaker, transcript stt.Transcript, 
 	if current.committed == "" {
 		return false
 	}
-	if transcript.Utterance != 0 && current.committedUtterance != 0 {
+	if numberedTogether(transcript.Utterance, current.committedUtterance) {
 		if transcript.Utterance != current.committedUtterance {
 			return false
 		}

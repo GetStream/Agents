@@ -4677,6 +4677,102 @@ func (s *AgentSuite) failsOverAfterAnAnswer(utterance int64) {
 	s.Equal("and then book a table", last[len(last)-1].Content)
 }
 
+// A participant the SFU reports as left and joined again gets a new transcriber while the old one
+// is still closing, and the old one's last final comes after that. It is its own utterance as it
+// settled, and takes the place of the words so far rather than following them.
+func (s *AgentSuite) TestALateFinalOfAReplacedTranscriberTakesThePlaceOfItsWordsSoFar() {
+	s.onFakeClock(func() {
+		ruling := s.joinHeldRuling()
+		alice := stt.Participant{ID: "alice"}
+		s.transcribes(s.ears, alice, stt.ModeReplacement, 1, "book a tab")
+		s.eventually(func() bool { return len(s.flow.requests()) == 1 }, "the words were never put to the flow controller")
+
+		replaced := s.leavesAndComesBack(alice)
+		s.transcribes(replaced, alice, stt.ModeFinal, 1, "Book a table.")
+		s.eventually(func() bool { return len(s.flow.requests()) == 2 }, "the late final was never put to the flow controller")
+		close(ruling)
+
+		s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "the late final was never answered")
+		s.Equal([]string{"Book a table."}, s.prompts())
+	})
+}
+
+// The late final of an utterance the agent has answered is not a second turn, however differently
+// it is written, and the new transcriber's first utterance still is one.
+func (s *AgentSuite) TestALateFinalOfAReplacedTranscriberIsNotAnsweredAgain() {
+	s.onFakeClock(func() {
+		close(s.joinHeldRuling())
+		alice := stt.Participant{ID: "alice"}
+		s.transcribes(s.ears, alice, stt.ModeReplacement, 1, "Order one two three")
+		s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "the first turn was never answered")
+
+		replaced := s.leavesAndComesBack(alice)
+		s.transcribes(replaced, alice, stt.ModeFinal, 1, "order 1 2 3.")
+		s.eventually(func() bool {
+			return len(s.logs.records("ignoring the transcriber restating an answered utterance")) == 1
+		}, "the late final was not taken for the answered utterance")
+		s.transcribes(s.ears, alice, stt.ModeFinal, 1, "What name did I tell you?")
+
+		s.eventually(func() bool { return countOf[Spoke](s.reported()) == 2 }, "what the new transcriber heard was never answered")
+		s.Equal([]string{"Order one two three", "What name did I tell you?"}, s.prompts())
+	})
+}
+
+// A late final that is a turn of its own is answered, and does not silence the new transcriber's
+// first utterance, which has its number.
+func (s *AgentSuite) TestALateFinalOfAReplacedTranscriberDoesNotSilenceTheNextOnesFirstUtterance() {
+	s.onFakeClock(func() {
+		close(s.joinHeldRuling())
+		alice := stt.Participant{ID: "alice"}
+
+		replaced := s.leavesAndComesBack(alice)
+		s.transcribes(replaced, alice, stt.ModeFinal, 1, "My name is Dana.")
+		s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "the late final was never answered")
+		s.transcribes(s.ears, alice, stt.ModeFinal, 1, "What name did I tell you?")
+
+		s.eventually(func() bool { return countOf[Spoke](s.reported()) == 2 }, "what the new transcriber heard was never answered")
+	})
+}
+
+// joinHeldRuling joins a call alice is heard on, with the flow controller ruling on nothing until
+// the channel is closed.
+func (s *AgentSuite) joinHeldRuling() chan struct{} {
+	s.T().Helper()
+	s.logs = &logLines{}
+	s.join(true)
+	ruling := make(chan struct{})
+	s.flow.holdCreate = ruling
+	s.speak(stt.Participant{ID: "alice"})
+	s.eventually(func() bool { return len(s.ears.transcribed()) == 1 }, "the audio never arrived")
+	return ruling
+}
+
+// transcribes has a transcriber report what participant said in an utterance.
+func (s *AgentSuite) transcribes(from *stubSTT, participant stt.Participant, mode stt.Mode, utterance int64, text string) {
+	from.emitter.Send(stt.Transcript{Participant: participant, Mode: mode, Utterance: utterance, Text: text,
+		Language: "en", Confidence: 1})
+}
+
+// leavesAndComesBack has participant reported as left and joined again, and heard by a new
+// transcriber, s.ears, while the old one, returned, is still closing.
+func (s *AgentSuite) leavesAndComesBack(participant stt.Participant) (replaced *stubSTT) {
+	s.T().Helper()
+	replaced = s.ears
+	release := make(chan struct{})
+	replaced.mu.Lock()
+	replaced.holdClose = release
+	replaced.mu.Unlock()
+	s.T().Cleanup(func() { close(release) })
+	s.edge.attending <- Attendance{Participant: participant, Joined: false}
+	s.eventually(func() bool { return !s.listening(participant.ID) }, "the caller who left is still listened to")
+	s.ears = newStubSTT()
+	s.edge.attending <- Attendance{Participant: participant, Joined: true}
+	s.eventually(func() bool { return countOf[ParticipantJoined](s.reported()) == 1 }, "the caller never came back")
+	s.speak(participant)
+	s.eventually(func() bool { return s.listening(participant.ID) }, "the caller who came back is not listened to")
+	return replaced
+}
+
 // transcriberRefuses has the transcriber refuse the session and the backup take it over: it is
 // the one heard from then on.
 func (s *AgentSuite) transcriberRefuses() {

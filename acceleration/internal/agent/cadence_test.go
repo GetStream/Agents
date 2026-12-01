@@ -942,3 +942,46 @@ func (s *CadenceSuite) TestAQueuedTurnHasTheNumberOfTheTranscriberThatHeardItLas
 	s.Equal("what name did I tell you", s.ready().Text)
 	s.True(s.cadence.CommitHeld(ruling.ID), "the queued turn is still queued")
 }
+
+func (s *CadenceSuite) TestWordsAlreadyAnsweredAreNotPutAgainInFrontOfANewTranscribersDeltas() {
+	alice := s.afterAnAnswer(1, "cancel my order", "cancel my order and then")
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeDelta, Utterance: 1, Text: " book a table"})
+
+	s.Equal("and then book a table", s.ready().Said())
+}
+
+// The same transcriber's next utterance is no new transcriber's: what came before is carried whole.
+func (s *CadenceSuite) TestWordsOfTheSameTranscribersLastUtteranceAreCarriedWhole() {
+	alice := s.afterAnAnswer(1, "cancel my order", "cancel my order and then")
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 2, Text: "book a table"})
+
+	s.Equal("cancel my order and then book a table", s.ready().Said())
+}
+
+// The numbers of the transcriber before the last are still not the newest one's.
+func (s *CadenceSuite) TestAThirdTranscribersFirstUtteranceIsATurn() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "my name is dana"})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Renumbered(alice.ID)
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what name did I tell you"})
+
+	s.Equal("what name did I tell you", s.ready().Text)
+}
+
+// The queued words heard again by the new transcriber at once are a restatement, as they are
+// when neither transcriber numbers anything.
+func (s *CadenceSuite) TestQueuedWordsRestatedByANewTranscriberAreNotASecondTurn() {
+	alice, ruling := s.beforeANewTranscriber()
+	s.Require().True(s.cadence.Hold(&ruling))
+
+	_, saying := s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "Book a table."})
+
+	s.Empty(saying)
+	s.quiet()
+}

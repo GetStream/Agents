@@ -505,8 +505,8 @@ func saysMore(text, stop string) bool {
 	return len(said) > len(stopped)
 }
 
-// renumbered forgets the utterance numbers kept from a participant's previous transcriber,
-// since a new transcriber numbers their utterances from one again. A new number could
+// renumbered marks the utterance numbers kept from a participant's previous transcriber as that
+// one's, since a new transcriber numbers their utterances from one again. A new number could
 // otherwise match the utterance a stop over the agent was ruled on, and a new utterance that
 // says no more than the stop's words would be set aside as them (stoppedOn), unanswered.
 func (c *converse) renumbered(participantID string) {
@@ -515,7 +515,7 @@ func (c *converse) renumbered(participantID string) {
 	// The turn queued behind a reply keeps a copy of its candidate, numbered by the old
 	// transcriber: the new one's utterance 1 would read as the caller adding to it.
 	if c.queued != nil && c.queued.candidate.Participant.ID == participantID {
-		c.queued.candidate.Utterance = 0
+		c.queued.candidate.Utterance = replacedNumber(c.queued.candidate.Utterance)
 	}
 	c.mu.Unlock()
 	c.cadence.Renumbered(participantID)
@@ -1566,7 +1566,7 @@ func (c *converse) forgetQueuedRevisedByLocked(ready candidate) string {
 // grown, rather than a second utterance: the same utterance number when both have one, the
 // same words so far otherwise.
 func revisesQueued(held, ready candidate) bool {
-	if held.Utterance != 0 && ready.Utterance != 0 {
+	if numberedTogether(held.Utterance, ready.Utterance) {
 		return held.Utterance == ready.Utterance
 	}
 	return revisesTranscript(held.Text, ready.Text)
@@ -1634,7 +1634,7 @@ func (c *converse) forgetQueuedGrownLocked(participant stt.Participant, utteranc
 	if held == nil || held.candidate.Participant.ID != participant.ID {
 		return "", false
 	}
-	if held.candidate.Utterance != 0 && utterance != 0 {
+	if numberedTogether(held.candidate.Utterance, utterance) {
 		if held.candidate.Utterance != utterance {
 			return "", false
 		}

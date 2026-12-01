@@ -465,6 +465,9 @@ type Agent struct {
 	// listeners holds one transcription session per participant, because a speech-to-text
 	// stream is bound to a single speaker.
 	listeners map[string]*sttrouter.Session
+	// transcribers are the last transcription session opened for each participant, kept once
+	// it is out of use.
+	transcribers map[string]*sttrouter.Session
 	// unheardCallers are the participants on the call whose transcriber is refused for money.
 	unheardCallers map[string]unheardCaller
 	// departed are the participants who have left and not come back. Their audio and
@@ -819,6 +822,7 @@ func New(options Options) (*Agent, error) {
 		prompt:           options.Instructions,
 		zone:             zone,
 		listeners:        map[string]*sttrouter.Session{},
+		transcribers:     map[string]*sttrouter.Session{},
 		unheardCallers:   map[string]unheardCaller{},
 		departed:         map[string]time.Time{},
 		now:              time.Now,
@@ -1920,7 +1924,11 @@ func (a *Agent) listen(participant stt.Participant) (*sttrouter.Session, error) 
 		return nil, fmt.Errorf("agent: start stt: %w", err)
 	}
 	// A new transcriber numbers the participant's utterances from one again, so the old
-	// transcriber's utterance numbers are forgotten before any transcript of the new one is read.
+	// transcriber's utterance numbers are marked as its own before any transcript of the new one
+	// is read.
+	a.mu.Lock()
+	a.transcribers[participant.ID] = session
+	a.mu.Unlock()
 	a.converse.renumbered(participant.ID)
 	// Acting on chorus-asr, it times the caller's pauses from the audio and asks about each,
 	// and about the caller talking over the agent, whatever transcriber writes the words. As
@@ -2013,7 +2021,7 @@ func (a *Agent) consumeSTT(participantID string, session *sttrouter.Session, flo
 	if floor != nil {
 		defer a.audioFloor.drop(participantID, floor)
 		a.running.Add(1)
-		goroutine.Go(a.ctx, func() { a.consumeFloor(participantID, floor) })
+		goroutine.Go(a.ctx, func() { a.consumeFloor(participantID, session, floor) })
 	}
 
 	tally := a.heardFrom(participantID)
@@ -2042,6 +2050,7 @@ func (a *Agent) consumeSTT(participantID string, session *sttrouter.Session, flo
 				a.mu.Unlock()
 				continue
 			}
+			typed.Utterance = a.numberOf(participantID, session, typed.Utterance)
 			a.transcribed(typed, count)
 
 		case stt.Connected:
@@ -2084,6 +2093,17 @@ func (a *Agent) consumeSTT(participantID string, session *sttrouter.Session, flo
 	}
 }
 
+// numberOf is the utterance number of a transcript of session's. A session closes after its final
+// transcript, which can come once the participant's next one is open.
+func (a *Agent) numberOf(participantID string, session *sttrouter.Session, utterance int64) int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.transcribers[participantID] == session {
+		return utterance
+	}
+	return replacedNumber(utterance)
+}
+
 // transcribed hands the conversation a transcript of a participant's words, without the
 // agent's own voice heard back in them, counting it by count.
 func (a *Agent) transcribed(typed stt.Transcript, count func(stt.Transcript)) {
@@ -2122,7 +2142,7 @@ func (a *Agent) transcribed(typed stt.Transcript, count func(stt.Transcript)) {
 // ended it. A floor that steps aside, its server down, leaves the turns to the transcriber
 // that writes the words, and the contract with them (actsOnChorusASR), until it says it rules
 // again (stt.Connected after it stepped aside).
-func (a *Agent) consumeFloor(participantID string, floor *audiofloor.Transcriber) {
+func (a *Agent) consumeFloor(participantID string, session *sttrouter.Session, floor *audiofloor.Transcriber) {
 	defer a.running.Done()
 	var asideSince time.Time
 	for event := range floor.Events() {
@@ -2131,6 +2151,7 @@ func (a *Agent) consumeFloor(participantID string, floor *audiofloor.Transcriber
 			if strings.TrimSpace(typed.Text) == "" {
 				continue
 			}
+			typed.Utterance = a.numberOf(participantID, session, typed.Utterance)
 			a.transcribed(typed, nil)
 		case stt.Disconnected:
 			if typed.Clean {
