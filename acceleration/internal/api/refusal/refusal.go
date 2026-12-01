@@ -1,4 +1,4 @@
-// Package refusal answers an error that a session, a turn or routing refused a request with.
+// Package refusal turns an error returned by a session, a turn or routing into the answer the caller reads.
 package refusal
 
 import (
@@ -188,12 +188,12 @@ func refusalOf(err, kind error) error {
 
 // ErrUnkept is the answer for a session that is not incognito, on a deployment whose Stream app
 // is missing or refuses its keys. The keys are the operator's, so the caller is not told which
-// of the two it is: the log says (logNotConfigured).
+// of the two it is, and the router logs which.
 var ErrUnkept = apierr.NotConfigured("a session that is not incognito cannot be opened on this deployment: " +
 	"open the session with incognito: true")
 
 // ErrSessionNotConfigured is the answer for session.ErrNotConfigured, whose text names a
-// setting of the deployment: the log has it (logNotConfigured).
+// setting of the deployment, so the router logs it and the caller does not read it.
 var ErrSessionNotConfigured = apierr.NotConfigured("this deployment is not set up for this session")
 
 // unkeptAnswer is the answer for a session refused because the deployment's Stream app is

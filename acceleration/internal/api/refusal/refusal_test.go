@@ -79,7 +79,7 @@ func (s *RefusalSuite) TestARefusalAboutMoneyKeepsItsAnswer() {
 	}
 }
 
-// The errors around a refusal can say what the router was doing. Their text must not reach the caller.
+// The errors around a refusal can say what the router was doing. The answer leaves out the text of every wrapper outside the one directly around the refusal.
 func (s *RefusalSuite) TestARefusalAboutMoneyReadsAsThePolicyWroteIt() {
 	for _, row := range []struct {
 		err     error
