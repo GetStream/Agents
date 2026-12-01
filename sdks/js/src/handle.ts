@@ -1,5 +1,5 @@
 import type { Client, Schemas } from "./client.js";
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError } from "./errors/index.js";
 import { Sessions } from "./sessions.js";
 
 /**

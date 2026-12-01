@@ -205,7 +205,9 @@ describe("VoiceSession", () => {
   it("mutes and unmutes the microphone", async () => {
     const [voice] = await started();
     await voice.setMuted(true);
-    assert.equal(voice.get().muted, false, "nothing to mute before joining");
+    assert.equal(voice.get().muted, true, "kept for when it joins");
+    await voice.setMuted(false);
+    assert.equal(voice.get().muted, false);
 
     await voice.join();
     await voice.setMuted(true);
@@ -213,6 +215,19 @@ describe("VoiceSession", () => {
     await voice.setMuted(false);
     assert.equal(voice.get().muted, false);
     assert.deepEqual(log.slice(-2), ["mic.off", "mic.on"]);
+    await voice.end();
+  });
+
+  it("joins muted when muted before joining, so the microphone is never published", async () => {
+    const [voice] = await started();
+    await voice.setMuted(true);
+    await voice.join();
+
+    assert.deepEqual(log, ["camera.off", "mic.off", 'join {"create":true}']);
+    assert.equal(voice.get().muted, true);
+    await voice.setMuted(false);
+    assert.equal(log.at(-1), "mic.on");
+    assert.equal(voice.get().muted, false);
     await voice.end();
   });
 
@@ -449,7 +464,7 @@ describe("VoiceSession", () => {
     await voice.end();
   });
 
-  it("joins again after a leave asked for while joining, though the join landed first", async () => {
+  it("joins again after a leave asked for while joining, though that join landed after the leave", async () => {
     const opening = Session.open(api, { agent: "john", start_voice: true });
     await router.socket();
     const voice = VoiceSession.of(await opening);
@@ -466,14 +481,144 @@ describe("VoiceSession", () => {
 
     const leaving = voice.leave();
     joined.open();
-    await joining;
     await until(() => log.includes("leave"));
     const rejoining = voice.join();
     left.open();
-    await Promise.all([leaving, rejoining]);
+    await Promise.all([leaving, joining, rejoining]);
 
     assert.equal(calls.length, 2, "the join that landed does not stand for one asked for after the leave");
     assert.equal(voice.call, calls[1]);
+    await voice.end();
+  });
+
+  it("dials a join asked for after a leave only once the join left while dialling has hung up", async () => {
+    const opening = Session.open(api, { agent: "john", start_voice: true });
+    await router.socket();
+    const voice = VoiceSession.of(await opening);
+    const joined = gate();
+    holdJoin = joined.wait;
+    const joining = voice.join();
+    await until(() => log.some((each) => each.startsWith("join")));
+    holdJoin = undefined;
+
+    await voice.leave();
+    const rejoining = voice.join();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(calls.length, 1, "no second call while the first may still land");
+    joined.open();
+    await Promise.all([joining, rejoining]);
+
+    assert.equal(calls.length, 2);
+    assert.ok(log.indexOf("leave") < log.lastIndexOf(log.filter((each) => each.startsWith("join")).at(-1)!), "the stale call left before the next was dialled");
+    assert.equal(voice.call, calls[1]);
+    await voice.end();
+  });
+
+  it("ends the session without waiting on a stalled dial, when leaving a second time after a rejoin", async () => {
+    const opening = Session.open(api, { agent: "john", start_voice: true });
+    const connection = await router.socket();
+    const voice = VoiceSession.of(await opening);
+    const stalled = gate();
+    holdJoin = stalled.wait;
+    const joining = voice.join();
+    await until(() => log.some((each) => each.startsWith("join")));
+    holdJoin = undefined;
+
+    await voice.leave();
+    const rejoining = voice.join();
+    const ending = voice.end();
+    await until(() => !voice.session.live, "the second hang-up waited on the dial that never answered");
+    await ending;
+    assert.deepEqual(await connection.next(), { type: "close" }, "the session it started is closed");
+    assert.equal(calls.length, 1, "the rejoin was never dialled");
+
+    stalled.open();
+    await Promise.all([joining, rejoining]);
+    assert.equal(voice.call, undefined);
+  });
+
+  it("ends the session without waiting for a join that is still dialling", async () => {
+    const [voice, connection] = await started();
+    const joined = gate();
+    holdJoin = joined.wait;
+    const joining = voice.join();
+    await until(() => log.some((each) => each.startsWith("join")));
+
+    const ending = voice.end();
+    await until(() => !voice.session.live, "hanging up waited on a call that had not answered");
+    await ending;
+    assert.deepEqual(await connection.next(), { type: "close" }, "the session it started is closed");
+    assert.equal(voice.get().status, "idle");
+
+    joined.open();
+    await joining;
+    assert.equal(voice.call, undefined);
+  });
+
+  it("hangs up a call whose join lands after a leave, rather than publishing it", async () => {
+    const opening = Session.open(api, { agent: "john", start_voice: true });
+    await router.socket();
+    const voice = VoiceSession.of(await opening);
+    const joined = gate();
+    holdJoin = joined.wait;
+    const joining = voice.join();
+    await until(() => log.some((each) => each.startsWith("join")));
+
+    const leaving = voice.leave();
+    const shown: boolean[] = [];
+    voice.subscribe(() => shown.push(voice.get().call !== undefined));
+    joined.open();
+    await Promise.all([leaving, joining]);
+
+    assert.deepEqual(shown.filter(Boolean), [], "a call this device left is never shown as joined");
+    assert.deepEqual(
+      log.slice(log.findIndex((each) => each.startsWith("join")) + 1).sort(),
+      ["camera.off", "leave", "mic.off"],
+      "the call it landed on is left, and not left listening",
+    );
+    assert.deepEqual(
+      { call: voice.call, muted: voice.get().muted, status: voice.get().status, failure: voice.get().failure },
+      { call: undefined, muted: false, status: "idle", failure: undefined },
+    );
+    await voice.end();
+  });
+
+  it("leaves the call and says why when the session ends under it", async () => {
+    const [voice, connection] = await started();
+    await voice.join();
+
+    connection.socket.close(1000);
+    await until(() => voice.call === undefined, "still on the call of a conversation that is over");
+
+    assert.equal(log.at(-1), "leave");
+    assert.equal(voice.get().status, "idle");
+    assert.match(voice.get().failure?.message ?? "", /ended/, "kept for the page to show");
+    await voice.end();
+  });
+
+  it("stays on the call when the page lets go of the session, which goes on with voice on", async () => {
+    const [voice] = await started();
+    await voice.join();
+    const call = voice.call;
+
+    await voice.session.detach();
+
+    assert.equal(voice.call, call, "still on the call");
+    assert.notEqual(log.at(-1), "leave");
+    assert.equal(voice.get().failure, undefined);
+    await voice.leave();
+  });
+
+  it("stays on the call when the session's socket drops, but says so", async () => {
+    const [voice, connection] = await started();
+    await voice.join();
+
+    connection.socket.terminate();
+    await until(() => voice.get().failure !== undefined, "a lost conversation showed as merely idle");
+
+    assert.equal(voice.get().failure, voice.session.failure);
+    assert.equal(voice.call, calls[0], "the router may still hold the call, and the agent on it");
+    assert.ok(!log.includes("leave"));
     await voice.end();
   });
 

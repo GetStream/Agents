@@ -20,10 +20,12 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -46,6 +48,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 private const val SESSION = """{"id":"s1","call_id":"","call_type":"default","user_id":"u1","agent_id":"a1","state":"live","modality":"text","created_at":"2026-09-24T04:03:19Z","text":true}"""
+
+/** The session as voice holds it, on the call named after it, whose socket ends with the call. */
+private const val CALL = """{"id":"s1","call_id":"s1","call_type":"default","user_id":"u1","agent_id":"a1","state":"live","modality":"voice","created_at":"2026-09-24T04:03:19Z"}"""
 @Serializable
 private data class WeatherLookup(val location: String)
 
@@ -58,6 +63,12 @@ class AgentSessionTest {
     }
     private val agents = StreamAgents(url = router.url, customerId = "acme")
     private val deviceZone = deviceZoneId
+
+    /** A session on a call, which the router answers creating as it does a voice one. */
+    private suspend fun call(): AgentSession {
+        router.answer = { if (it.path.endsWith("/responses")) Reply(202, ASKED) else Reply(201, CALL) }
+        return agents.voice()
+    }
 
     @AfterTest
     fun stop() {
@@ -110,9 +121,12 @@ class AgentSessionTest {
         assertEquals("jwt", handshake.header("Stream-Auth-Type"))
         assertEquals("acme", handshake.header("X-Customer-Id"))
         assertEquals("jlahey", handshake.header("X-Stream-User-Id"))
-        assertEquals("stream-agents-kotlin-v${BuildConfig.SDK_VERSION}", handshake.header("X-Stream-Client"))
+        assertEquals(Backend.CLIENT, handshake.header("X-Stream-Client"))
         assertEquals("stream-agents-kotlin/${BuildConfig.SDK_VERSION}", handshake.header("User-Agent"))
-        assertEquals(mapOf("decisions" to listOf("false")), handshake.query)
+        assertEquals(
+            mapOf("decisions" to listOf("false"), "resumable" to listOf("true"), "healthcheck" to listOf("true")),
+            handshake.query,
+        )
         assertTrue(chat.isConnected.value)
         chat.close()
     }
@@ -1359,6 +1373,8 @@ class AgentSessionTest {
         until { !chat.isConnected.value }
         assertNull(chat.failure.value)
         assertEquals(Conversation.State.Ended, chat.conversation.value.state)
+        delay(300)
+        assertEquals(1, router.handshakes.size, "a session that ended had its socket opened again")
     }
 
     @Test
@@ -1417,11 +1433,13 @@ class AgentSessionTest {
         until { !chat.isConnected.value }
         assertNull(chat.failure.value)
         assertEquals(Conversation.State.Ended, chat.conversation.value.state)
+        delay(300)
+        assertEquals(1, router.handshakes.size, "a session that ended had its socket opened again")
     }
 
     @Test
-    fun `a socket that closes for any other reason says why`() = runBlocking {
-        val chat = agents.chat()
+    fun `a call's socket that closes for any other reason says why`() = runBlocking {
+        val chat = call()
 
         router.script.send(Script.Close(1011, "internal error"))
 
@@ -1433,8 +1451,8 @@ class AgentSessionTest {
     }
 
     @Test
-    fun `a socket the network dropped refuses what is sent with the socket's failure, and closing it still ends it`() = runBlocking {
-        val chat = agents.chat()
+    fun `a call's socket the network dropped refuses what is sent with the socket's failure, and closing it still ends it`() = runBlocking {
+        val chat = call()
         val listening = chat.on(AgentEvent.Kind.Heard) {}
 
         router.script.send(Script.HangUp)
@@ -1610,8 +1628,8 @@ class AgentSessionTest {
     }
 
     @Test
-    fun `closing a session whose socket dropped lets go of everything here, offline too, and only once`() = runBlocking {
-        val chat = agents.chat()
+    fun `closing a call whose socket dropped lets go of everything here, offline too, and only once`() = runBlocking {
+        val chat = call()
         val listening = chat.on(AgentEvent.Kind.Heard) {}
         router.script.send(Script.HangUp)
         until { chat.failure.value != null }
@@ -1654,13 +1672,403 @@ class AgentSessionTest {
     }
 
     @Test
-    fun `a session whose socket dropped stops with why`() = runBlocking {
-        val chat = agents.chat()
+    fun `a call whose socket dropped stops with why`() = runBlocking<Unit> {
+        val chat = call()
         val stopping = async { chat.awaitStop() }
 
         router.script.send(Script.HangUp)
 
         assertIs<AgentsException.SocketClosed>(withTimeout(5.seconds) { stopping.await() })
+    }
+
+    @Test
+    fun `a text session's socket that drops carries on after the last cursor, and collectors read on`() = runBlocking {
+        val chat = agents.chat()
+        val seen = CopyOnWriteArrayList<String>()
+        val reading = launch(start = CoroutineStart.UNDISPATCHED) { chat.events().collect { seen += it.type } }
+
+        router.script.send(Script.Send("""{"type":"resumed","cursor":"c0","complete":true}"""))
+        router.script.send(Script.Send("""{"type":"responding","turn_id":"t1","cursor":"c1"}"""))
+        // The one frame the router numbers no cursor on.
+        router.script.send(Script.Send("""{"type":"hearing"}"""))
+        router.script.send(Script.Close(1012, "the router is restarting"))
+        until { router.handshakes.size == 2 }
+        router.script.send(Script.Send("""{"type":"resumed","cursor":"c2","complete":true}"""))
+        router.script.send(Script.Send("""{"type":"responded","turn_id":"t1","text":"Hi.","cursor":"c3"}"""))
+
+        until { "responded" in seen }
+        assertEquals(listOf("c1"), router.handshakes[1].query["cursor"])
+        assertEquals(listOf("true"), router.handshakes[1].query["resumable"])
+        assertEquals(listOf("responding", "hearing", "resumed", "responded"), seen, "the first socket's resumed is no news")
+        assertEquals("Hi.", chat.conversation.value.turns.last().text)
+        assertTrue(chat.isConnected.value)
+        assertNull(chat.failure.value)
+        reading.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun `a text session's connection lost without a close is opened again`() = runBlocking {
+        val chat = agents.chat()
+        val stopping = async { chat.awaitStop() }
+        router.script.send(Script.Send("""{"type":"responding","turn_id":"t1","cursor":"c1"}"""))
+        until { chat.conversation.value.state == Conversation.State.Responding }
+
+        router.script.send(Script.HangUp)
+
+        until { router.handshakes.size == 2 && chat.isConnected.value }
+        assertEquals(listOf("c1"), router.handshakes[1].query["cursor"])
+        assertNull(chat.failure.value)
+        assertTrue(stopping.isActive, "a socket opened again read as the session stopping")
+        chat.close()
+    }
+
+    /** The router's healthcheck, every [everyMs] milliseconds. */
+    private fun healthcheck(everyMs: Int) = Script.Send("""{"type":"healthcheck","interval_ms":$everyMs}""")
+
+    @Test
+    fun `a text session's socket gone quiet after its healthchecks is opened again, and none reach events`() = runBlocking {
+        val chat = agents.chat()
+        val seen = CopyOnWriteArrayList<String>()
+        val reading = launch(start = CoroutineStart.UNDISPATCHED) { chat.events().collect { seen += it.type } }
+        router.script.send(Script.Send("""{"type":"responding","turn_id":"t1","cursor":"c1"}"""))
+        repeat(3) {
+            router.script.send(healthcheck(100))
+            delay(50)
+        }
+
+        // Nothing more: no close, as a connection that went away says nothing.
+        until { router.handshakes.size == 2 && chat.isConnected.value }
+        assertEquals(listOf("c1"), router.handshakes[1].query["cursor"], "a healthcheck moved the cursor")
+        assertEquals(listOf("true"), router.handshakes[1].query["healthcheck"])
+        assertEquals(listOf("responding"), seen, "a healthcheck reached events()")
+        assertNull(chat.failure.value)
+        reading.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun `a socket whose healthchecks keep coming is kept, however long it carries nothing else`() = runBlocking {
+        val chat = agents.chat()
+
+        repeat(12) {
+            router.script.send(healthcheck(150))
+            delay(100)
+        }
+
+        assertEquals(1, router.handshakes.size, "a socket the router kept saying was alive was dropped")
+        assertTrue(chat.isConnected.value)
+        chat.close()
+    }
+
+    @Test
+    fun `a socket opened again onto a router that sends no healthchecks is not timed by the last one's`() = runBlocking {
+        val chat = agents.chat()
+        router.script.send(healthcheck(100))
+        delay(50)
+
+        router.script.send(Script.Close(1012, "the router is restarting"))
+        until { router.handshakes.size == 2 && chat.isConnected.value }
+        delay(1_000)
+
+        assertEquals(2, router.handshakes.size, "a quiet socket that never had a healthcheck was dropped")
+        assertTrue(chat.isConnected.value)
+        chat.close()
+    }
+
+    @Test
+    fun `a call's socket is not resumable and is not opened again`() = runBlocking {
+        val chat = call()
+
+        router.script.send(Script.Close(1012, "the router is restarting"))
+
+        until { chat.failure.value != null }
+        assertEquals(1012, assertIs<AgentsException.SocketClosed>(chat.failure.value).code)
+        delay(300)
+        assertEquals(mapOf("decisions" to listOf("false")), router.handshakes.single().query)
+    }
+
+    @Test
+    fun `a socket the router refuses back for who is asking stops for good, with the refusal`() = runBlocking {
+        val chat = agents.chat()
+        router.refuseHandshake = Reply(403, envelope("permission", "forbidden", "not your session"))
+
+        router.script.send(Script.Close(1012, "the router is restarting"))
+
+        until { chat.failure.value != null }
+        assertEquals(403, assertIs<AgentsException.Http>(chat.failure.value).status)
+        assertFalse(chat.isConnected.value)
+        assertEquals(Conversation.State.Ended, chat.conversation.value.state)
+        delay(1_500)
+        assertEquals(2, router.handshakes.size, "a refusal for good was tried again")
+    }
+
+    @Test
+    fun `a socket the router cannot take back yet, or asks to slow down, is tried again`() = runBlocking {
+        val chat = agents.chat()
+        router.refuseHandshake = Reply(503, envelope("api", "unavailable", "restarting"))
+
+        router.script.send(Script.Close(1012, "the router is restarting"))
+        until { router.handshakes.size == 2 }
+        router.refuseHandshake = Reply(429, envelope("rate_limit", "rate_limited", "slow down"))
+        until { router.handshakes.size == 3 }
+        router.refuseHandshake = null
+
+        until(10) { chat.isConnected.value }
+        assertNull(chat.failure.value)
+        chat.close()
+    }
+
+    @Test
+    fun `a socket refused back for its token is tried once more with a fresh one`() = runBlocking {
+        val tokens = AtomicInteger()
+        val signedIn = StreamAgents(url = router.url, apiKey = "key")
+        signedIn.setUser(User("john")) { "token-${tokens.incrementAndGet()}" }
+        val chat = signedIn.agent("docs").chat()
+        val unauthorized = Reply(401, envelope("authentication", "unauthenticated", "token expired"))
+
+        router.refuseHandshake = unauthorized
+        router.refuseOnce = true
+        router.script.send(Script.Close(1012, "the router is restarting"))
+        until { chat.isConnected.value && router.handshakes.size == 3 }
+        assertNotEquals(router.handshakes[1].header("Authorization"), router.handshakes[2].header("Authorization"))
+        assertNull(chat.failure.value)
+
+        // Refused again with a fresh one: that is not the token's age.
+        router.refuseOnce = false
+        router.refuseHandshake = unauthorized
+        router.script.send(Script.Close(1012, "the router is restarting"))
+        until { chat.failure.value != null }
+        assertEquals(401, assertIs<AgentsException.Http>(chat.failure.value).status)
+        delay(1_500)
+        assertEquals(5, router.handshakes.size)
+        signedIn.close()
+    }
+
+    @Test
+    fun `a tool's result that could not be sent while the socket was opened again goes on the new one`() = runBlocking {
+        val ran = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val lookup = AgentTool("lookup_order", "Look up an order.") {
+            ran.complete(Unit)
+            release.await()
+            "Order A-1042."
+        }
+        val chat = agents.chat(SessionOptions(tools = listOf(lookup)))
+        router.script.send(Script.Send("""{"type":"tool_call","id":"c1","name":"lookup_order","arguments":"{}","request_id":"r1","turn_id":"t1"}"""))
+        withTimeout(5.seconds) { ran.await() }
+        val reopening = CompletableDeferred<Unit>()
+        router.holdHandshake = reopening
+
+        router.script.send(Script.HangUp)
+        until { router.handshakes.size == 2 }
+        assertFalse(chat.isConnected.value)
+        assertNull(chat.failure.value)
+        release.complete(Unit)
+        // Nothing shows the result failing to go on the dropped socket, so it is given the time to.
+        delay(500)
+        reopening.complete(Unit)
+
+        val answer = Json.parseToJsonElement(router.nextSent()).jsonObject
+        assertEquals(JsonPrimitive("tool_result"), answer["type"])
+        assertEquals(JsonPrimitive("c1"), answer["tool_call_id"])
+        assertEquals(JsonPrimitive("Order A-1042."), answer["output"])
+        chat.close()
+    }
+
+    @Test
+    fun `a tool's result sent on a socket that drops before the router has it goes again on the new one`() = runBlocking {
+        val lookup = AgentTool("lookup_order", "Look up an order.") { "Order A-1042." }
+        val chat = agents.chat(SessionOptions(tools = listOf(lookup)))
+        router.script.send(Script.Send("""{"type":"tool_call","id":"c1","name":"lookup_order","arguments":"{}","request_id":"r1","turn_id":"t1"}"""))
+        assertEquals(JsonPrimitive("c1"), Json.parseToJsonElement(router.nextSent()).jsonObject["tool_call_id"])
+
+        // Written into a socket that went away with no word of the call settling.
+        router.script.send(Script.HangUp)
+        until { router.handshakes.size == 2 }
+
+        val again = Json.parseToJsonElement(router.nextSent()).jsonObject
+        assertEquals(JsonPrimitive("tool_result"), again["type"])
+        assertEquals(JsonPrimitive("c1"), again["tool_call_id"])
+        assertEquals(JsonPrimitive("Order A-1042."), again["output"])
+        chat.close()
+    }
+
+    @Test
+    fun `a tool's result the router settled, ran or cancelled is not sent again on the new socket`() = runBlocking {
+        val lookup = AgentTool("lookup_order", "Look up an order.") { "Order A-1042." }
+        val chat = agents.chat(SessionOptions(tools = listOf(lookup)))
+        for (id in listOf("c1", "c2", "c3")) {
+            router.script.send(Script.Send("""{"type":"tool_call","id":"$id","name":"lookup_order","arguments":"{}","request_id":"r1","turn_id":"t1"}"""))
+            assertEquals(JsonPrimitive(id), Json.parseToJsonElement(router.nextSent()).jsonObject["tool_call_id"])
+        }
+        router.script.send(Script.Send("""{"type":"tool_call.finished","tool_call_id":"c1","tool":"lookup_order","turn_id":"t1","status":"success"}"""))
+        router.script.send(Script.Send("""{"type":"tool_ran","tool_call_id":"c2","tool":"lookup_order","turn_id":"t1"}"""))
+        router.script.send(Script.Send("""{"type":"tool_cancel","id":"c3","turn_id":"t1"}"""))
+        val read = async(start = CoroutineStart.UNDISPATCHED) { chat.events().first { it.type == "astonished" } }
+        router.script.send(Script.Send("""{"type":"astonished"}"""))
+        read.await()
+
+        router.script.send(Script.HangUp)
+        until { router.handshakes.size == 2 && chat.isConnected.value }
+        router.script.send(Script.Send("""{"type":"tool_call","id":"c4","name":"lookup_order","arguments":"{}","request_id":"r1","turn_id":"t1"}"""))
+
+        // The first sent on the new socket is the newest call's.
+        assertEquals(JsonPrimitive("c4"), Json.parseToJsonElement(router.nextSent()).jsonObject["tool_call_id"])
+        chat.close()
+    }
+
+    @Test
+    fun `a question the router stopped answering on its way down is asked once more, and only once`() = runBlocking {
+        val chat = agents.chat()
+        val asked = { router.requests.filter { it.path == "/v1/agents/sessions/s1/responses" }.map { Json.parseToJsonElement(it.body).jsonObject } }
+        chat.responses.create("What's on today?")
+        val first = asked().single()["request_id"]!!.jsonPrimitive.content
+
+        router.script.send(Script.Close(1012, "the router is restarting"))
+        until { router.handshakes.size == 2 }
+        assertEquals(listOf(first), router.handshakes[1].query["request_id"])
+        router.script.send(
+            Script.Send("""{"type":"resumed","cursor":"c5","complete":false,"command":{"request_id":"$first","state":"interrupted"}}"""),
+        )
+
+        until { asked().size == 2 }
+        val again = asked()[1]
+        assertEquals(JsonPrimitive("What's on today?"), again["text"])
+        val second = again["request_id"]!!.jsonPrimitive.content
+        assertNotEquals(first, second)
+
+        // Interrupted again: left as the router left it.
+        router.script.send(Script.Close(1012, "the router is restarting"))
+        until { router.handshakes.size == 3 }
+        assertEquals(listOf(second), router.handshakes[2].query["request_id"])
+        val after = async(start = CoroutineStart.UNDISPATCHED) { chat.events().first { it.type == "astonished" } }
+        router.script.send(
+            Script.Send("""{"type":"resumed","cursor":"c6","complete":false,"command":{"request_id":"$second","state":"interrupted"}}"""),
+        )
+        router.script.send(Script.Send("""{"type":"astonished"}"""))
+        after.await()
+        assertEquals(2, asked().size, "a question was asked again twice")
+        chat.close()
+    }
+
+    @Test
+    fun `a session closed as the router says it stopped answering is not carried on by the question asked again`() = runBlocking {
+        val chat = agents.chat()
+        val asked = { router.requests.count { it.path == "/v1/agents/sessions/s1/responses" } }
+        chat.responses.create("What's on today?")
+        val first = router.requests.single { it.path.endsWith("/responses") }.body.let { Json.parseToJsonElement(it).jsonObject }["request_id"]!!.jsonPrimitive.content
+        router.script.send(Script.Close(1012, "the router is restarting"))
+        until { router.handshakes.size == 2 }
+
+        // Closing waits on a question being asked again: one stands in for it, so that the close
+        // below is held past its look at what is being asked while the `resumed` is still read.
+        val inFlight = Job()
+        AgentSession::class.java.getDeclaredField("askingAgain").apply { isAccessible = true }.set(chat, inFlight)
+        val isClosing = AgentSession::class.java.getDeclaredField("closing").apply { isAccessible = true }
+        val test = this
+        lateinit var closing: Job
+        // Unconfined, so the reading thread waits here, after the `resumed` is taken and before
+        // the question would be asked again, until the session is closing.
+        val reading = launch(Dispatchers.Unconfined) {
+            chat.events().first { it.kind == AgentEvent.Kind.Resumed }
+            closing = test.launch(Dispatchers.Default) { chat.close() }
+            val until = System.nanoTime() + 5_000_000_000
+            while (!(isClosing.get(chat) as Boolean) && System.nanoTime() < until) Thread.yield()
+        }
+        router.script.send(
+            Script.Send("""{"type":"resumed","cursor":"c5","complete":false,"command":{"request_id":"$first","state":"interrupted"}}"""),
+        )
+        try {
+            withTimeout(5.seconds) { reading.join() }
+            delay(500)
+        } finally {
+            inFlight.complete()
+        }
+        withTimeout(5.seconds) { closing.join() }
+        delay(200)
+
+        assertEquals(1, asked(), "the session the person closed was carried on")
+        assertEquals(Conversation.State.Ended, chat.conversation.value.state)
+    }
+
+    @Test
+    fun `calls waiting for the person are let go when the socket missed frames, and kept when it did not`() = runBlocking {
+        val chat = agents.chat(SessionOptions(tools = listOf(reserve("Book it?"))))
+        assertEquals("Book it?", heldFor(chat))
+
+        suspend fun reopened(resumed: String) {
+            val handshakes = router.handshakes.size
+            router.script.send(Script.Close(1012, "the router is restarting"))
+            until { router.handshakes.size == handshakes + 1 }
+            val after = async(start = CoroutineStart.UNDISPATCHED) { chat.events().first { it.type == "astonished" } }
+            router.script.send(Script.Send(resumed))
+            router.script.send(Script.Send("""{"type":"astonished"}"""))
+            after.await()
+        }
+
+        reopened("""{"type":"resumed","cursor":"c2","complete":true}""")
+        assertEquals(listOf("c1"), chat.approvals.value.map { it.id })
+        reopened("""{"type":"resumed","cursor":"c3","complete":false}""")
+        assertEquals(emptyList(), chat.approvals.value)
+        chat.close()
+    }
+
+    @Test
+    fun `a socket that drops before the frames it missed arrive asks for them again`() = runBlocking {
+        val chat = agents.chat()
+        router.script.send(Script.Send("""{"type":"responding","turn_id":"t1","cursor":"c1"}"""))
+
+        suspend fun reopened(vararg frames: String): String? {
+            val handshakes = router.handshakes.size
+            frames.forEach { router.script.send(Script.Send(it)) }
+            router.script.send(Script.Close(1012, "the router is restarting"))
+            until { router.handshakes.size == handshakes + 1 }
+            return router.handshakes.last().query["cursor"]?.single()
+        }
+
+        assertEquals("c1", reopened())
+        // The newest frame, with the ones missed still to follow it.
+        assertEquals("c1", reopened("""{"type":"resumed","cursor":"c9","complete":true}"""))
+        // The newest frame, with nothing to follow it.
+        assertEquals("c9", reopened("""{"type":"resumed","cursor":"c9","complete":false}"""))
+        chat.close()
+    }
+
+    @Test
+    fun `a socket that drops again is opened again at once, however long the last time took`() = runBlocking {
+        val chat = agents.chat()
+        router.refuseHandshake = Reply(503, envelope("api", "unavailable", "restarting"))
+        router.refuseOnce = true
+        router.script.send(Script.Close(1012, "the router is restarting"))
+        until { chat.isConnected.value && router.handshakes.size == 3 }
+
+        val took = kotlin.time.measureTime {
+            router.script.send(Script.Close(1012, "the router is restarting"))
+            until { router.handshakes.size == 4 }
+        }
+
+        assertTrue(took < 800.milliseconds, "the second reconnect waited $took")
+        chat.close()
+    }
+
+    @Test
+    fun `closing while the socket is opened again stops the session over HTTP and opens nothing more`() = runBlocking {
+        val chat = agents.chat()
+        val reopening = CompletableDeferred<Unit>()
+        router.holdHandshake = reopening
+        router.script.send(Script.Close(1012, "the router is restarting"))
+        until { router.handshakes.size == 2 }
+
+        withTimeout(5.seconds) { chat.close() }
+
+        assertTrue(router.requests.any { it.path == "/v1/agents/sessions/s1/stop" })
+        reopening.complete(Unit)
+        delay(1_500)
+        assertEquals(2, router.handshakes.size)
+        assertFalse(chat.isConnected.value)
+        assertNull(chat.failure.value)
+        assertEquals(Conversation.State.Ended, chat.conversation.value.state)
     }
 
     @Test

@@ -41,6 +41,12 @@ public class Responses internal constructor(
     private val asked: (String) -> String? = { null },
     /** Takes the turn [asked] showed back out, once it is certain it started nothing. */
     private val takeBack: (String) -> Unit = {},
+    /**
+     * Tells the [AgentSession] asking which question it is waiting on, by the request id it was
+     * sent with, and how to ask it again under a request id of its own, should the router stop
+     * answering it on its way down.
+     */
+    private val asking: (String, () -> CreateResponseRequest) -> Unit = { _, _ -> },
 ) {
     /**
      * Asks the agent something and names the turn it answers as.
@@ -74,35 +80,48 @@ public class Responses internal constructor(
         reasoningEffort: String? = null,
         uiAction: Map<String, Any?>? = null,
     ): AgentResponse {
-        val request = CreateResponseRequest(
-            text = text,
-            images = images.ifEmpty { null }?.map { it.schema },
-            maxOutputTokens = maxOutputTokens,
-            reasoningEffort = reasoningEffort,
-            requestId = UUID.randomUUID().toString(),
-            uiAction = uiAction?.mapValues { (_, value) -> value.toJsonElement() },
-        )
+        // Each one is the question under a request id of its own.
+        val question = {
+            CreateResponseRequest(
+                text = text,
+                images = images.ifEmpty { null }?.map { it.schema },
+                maxOutputTokens = maxOutputTokens,
+                reasoningEffort = reasoningEffort,
+                requestId = UUID.randomUUID().toString(),
+                uiAction = uiAction?.mapValues { (_, value) -> value.toJsonElement() },
+            )
+        }
+        val request = question()
         val shown = asked(text)
+        asking(request.requestId!!, question)
         // Whether the question may have reached the router: until it goes out, any failure,
         // the app's token provider throwing or the caller going away included, started nothing.
         var left = false
         val created = try {
-            backend.send(
-                HttpMethod.Post,
-                path(),
-                ResponseSchema.serializer().kept,
-                body = wire.encodeToString(CreateResponseRequest.serializer(), request),
-                // Never sent again by OkHttp on a dropped connection, so a failure to connect is
-                // one that never reached the router, rather than a resend's after it did.
-                once = true,
-                leaving = { left = it },
-            )!!
+            send(request) { left = it }
         } catch (e: Throwable) {
             if (shown != null && (!left || startedNothing(e))) takeBack(shown)
             throw e
         }
         return AgentResponse.of(created)
     }
+
+    /** Asks [request] as it is, shown nowhere, as a question the router stopped answering is asked again. */
+    internal suspend fun ask(request: CreateResponseRequest) {
+        send(request) {}
+    }
+
+    private suspend fun send(request: CreateResponseRequest, leaving: (Boolean) -> Unit): Read<ResponseSchema> =
+        backend.send(
+            HttpMethod.Post,
+            path(),
+            ResponseSchema.serializer().kept,
+            body = wire.encodeToString(CreateResponseRequest.serializer(), request),
+            // Never sent again by OkHttp on a dropped connection, so a failure to connect is
+            // one that never reached the router, rather than a resend's after it did.
+            once = true,
+            leaving = leaving,
+        )!!
 
     /**
      * A page of the turns so far, oldest first. Pass its [Page.nextCursor] as [cursor] for the

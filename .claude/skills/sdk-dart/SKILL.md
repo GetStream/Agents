@@ -79,6 +79,12 @@ customer id.
 - Dart has no overloading, hence `useChat` and `useVideo` rather than Kotlin's `use`. A
   client for another user, or a missing key, user or token, is an `ArgumentError`.
 
+`shared`, `give`, `headers`, `requestUri`, `disconnectStream` and `anonymous` are `@internal`, as
+are the constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`: an app
+reaches them through `StreamAgents`, `useChat` and `useVideo`. The token provider is private
+(`_tokenProvider`): it is passed in as `token:` and never read back. `socketUri` stays public
+beside the exported `SessionSocket`, for a caller following a session itself.
+
 ## State
 
 `LiveValue<T>`: a `value` and a `stream` that emits the current value first, then each change.
@@ -162,7 +168,7 @@ final session = await agents.agent('support').sessions.create();
 ```
 
 The constructor does no I/O. Advanced forms take an options value (`SessionOptions`,
-`ForkOptions`, `SessionQuery`, `SearchOptions`), not thirty named parameters.
+`ForkOptions`, `ScheduledTaskQuery`), not thirty named parameters.
 
 Names chosen to not collide with what a Flutter app imports: `SearchRouter` (not `Router`),
 `AgentImage` (not `ImageSource`), commands suffixed `Command`. Stream Chat also exports a

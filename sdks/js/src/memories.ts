@@ -1,5 +1,5 @@
 import type { Client } from "./client.js";
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError } from "./errors/index.js";
 
 /**
  * What the app's agents remember about its users between conversations.

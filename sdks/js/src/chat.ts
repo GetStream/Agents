@@ -20,7 +20,6 @@ registerChat(installed.StreamChat, installed.version);
 
 export { LiveUI } from "./live-ui.js";
 export {
-  AGENT_CHAT_PAGE_SIZE,
   AgentChat,
   AgentChatStore,
   type AgentActivity,
@@ -32,7 +31,6 @@ export {
 } from "./agent-chat.js";
 export {
   AGENT_ACTIVITY_STATES,
-  AgentBranchError,
   agentChatTransport,
   type AgentChatTransportOptions,
   type AgentTransport,
@@ -40,3 +38,4 @@ export {
   type AgentTransportFeed,
   type AgentTransportRequest,
 } from "./agent-chat-transport.js";
+export { AgentBranchError, ConversationClosedError, ToolCallNotShownError } from "./errors/index.js";
