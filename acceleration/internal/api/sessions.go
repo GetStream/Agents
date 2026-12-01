@@ -1008,34 +1008,12 @@ func sessionsOf(ctx context.Context, found []session.Found, calls map[string]sto
 }
 
 // identifyAs gives a new session the identity its config sets wherever the request named none.
-//
-// Why: a device may not name who the agent is (refuseDeviceAgentIdentity), so the app's backend
-// names it once on the config. A user_id or user_name at its default counts as naming none:
-// clients generated before the schema dropped its defaults (CHA-7262) still send them. A session carrying on a conversation is given no agent id: opening the conversation
-// refuses any but the one it was kept under, which the conversation supplies. Nor is an
-// incognito session, which keeps no conversation: a message hook hands a message in
-// agent:<agent id> to the newest session under that id that keeps none (routeArrivingMessage),
-// so one shared agent id would hand any Chat user's message to the newest visitor's session.
-// The agent id's Chat user, which a text session writes as, is made with the identity's
-// user_name when a new conversation makes it.
 func identifyAs(spec *session.Spec, identity store.AgentIdentity) {
-	actAs(spec, identity)
-	if identity.AgentID != "" && spec.AgentID == "" && spec.ConversationID == "" && !spec.Incognito {
-		spec.AgentID, spec.AgentIDName = identity.AgentID, identity.UserName
-	}
+	controller.IdentifyAs(spec, identity)
 }
 
-// actAs gives a session the user its config's identity sets wherever it named none
-// (identifyAs). A session carried on from its row or forked is rebuilt from the config as it is
-// now, and its row keeps no agent user, so it takes the config's too.
-func actAs(spec *session.Spec, identity store.AgentIdentity) {
-	if identity.UserID != "" && (spec.UserID == "" || spec.UserID == session.DefaultUserID) {
-		spec.UserID = identity.UserID
-	}
-	if identity.UserName != "" && (spec.UserName == "" || spec.UserName == session.DefaultUserName) {
-		spec.UserName = identity.UserName
-	}
-}
+// actAs gives a session the user its config's identity sets wherever it named none.
+func actAs(spec *session.Spec, identity store.AgentIdentity) { controller.ActAs(spec, identity) }
 
 // specOf turns a request into what the session package needs, over whatever config it
 // named. The customer comes from the trusted header rather than the body: a caller naming
@@ -1177,25 +1155,7 @@ func declaredTools(tools []SessionTool) []harness.Tool {
 }
 
 // toolOf is one of the caller's tools as the session offers it.
-func toolOf(tool SessionTool) harness.Tool {
-	declared := harness.Tool{
-		Name: tool.Name, Description: tool.Description, DisplayTitle: value(tool.DisplayTitle),
-		Interruptible: value(tool.Interruptible), Timeout: time.Duration(value(tool.TimeoutMs)) * time.Millisecond,
-	}
-	if tool.Parameters != nil {
-		declared.Parameters = *tool.Parameters
-	}
-	if tool.Executor != nil && *tool.Executor == SessionToolExecutorClient {
-		declared.Client = true
-	}
-	if approval := tool.Approval; approval != nil && approval.Title != "" {
-		declared.Approval = &harness.ToolApproval{
-			Title: approval.Title, Message: value(approval.Message), ReasonArgument: value(approval.ReasonArgument),
-			AllowTitle: value(approval.AllowTitle), DeclineTitle: value(approval.DeclineTitle),
-		}
-	}
-	return declared
-}
+func toolOf(tool SessionTool) harness.Tool { return controller.ToolOf(tool) }
 
 // sessionStateOf maps internal session lifecycle states onto the two-value API enum.
 func sessionStateOf(state session.State) SessionState {
@@ -1343,18 +1303,9 @@ type (
 	SessionEndStage  = schema.SessionEndStage
 )
 
-// modelOverwritesOf reads what the caller asked to change about the models. The name is
-// longer than it wants to be because overwritesOf already means the per-provider option
-// blocks a router config carries, which are a different thing entirely.
+// modelOverwritesOf reads what the caller asked to change about the models.
 func modelOverwritesOf(sent ModelOverwrites) store.ModelOverwrites {
-	return store.ModelOverwrites{
-		LLM: value(sent.Llm), STT: value(sent.Stt), TTS: value(sent.Tts),
-		STS: value(sent.Sts), Search: value(sent.Search),
-		Thinking:        string(value(sent.Thinking)),
-		Temperature:     sent.Temperature,
-		MaxOutputTokens: sent.MaxOutputTokens,
-		Verbosity:       string(value(sent.Verbosity)),
-	}
+	return controller.ModelOverwritesOf(sent)
 }
 
 // modelOverwritesFor renders them back, so a caller reads what they asked for.
