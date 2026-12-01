@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"net/http"
@@ -211,4 +212,26 @@ func TestADeviceMayNotChooseASessionsFloorControl(t *testing.T) {
 	backend := reqctx.WithServerSide(context.Background(), true)
 	_, refused = refuseServerSideFields(backend, sent)
 	require.False(t, refused)
+}
+
+// Catches a delegate that passes a nil logger or a fresh context: the warning would be lost and a caller that left would still be asked.
+func TestFloorControlDelegatesPassTheCallersContextAndLogger(t *testing.T) {
+	sent := CreateSessionRequest{FloorControl: &FloorControl{Model: new("stream/chorus-asr"), MaxWaitMs: new(800)}}
+	var logged bytes.Buffer
+	down, asked := chorusASRServer(t, "")
+	s := serverAsking(down)
+	s.logger = slog.New(slog.NewTextHandler(&logged, nil))
+
+	failure, refused := s.sessionFloorRefusal(context.Background(), sent)
+	require.False(t, refused, failure.Message)
+	require.Contains(t, logged.String(), "could not check an agent's floor_control.max_wait_ms")
+	require.EqualValues(t, 1, asked.Load())
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, refused = s.sessionFloorRefusal(cancelled, sent)
+	require.False(t, refused)
+	_, _, ok := s.floorControlComplaint(cancelled, chorusASR(800), store.FloorControl{})
+	require.True(t, ok)
+	require.EqualValues(t, 1, asked.Load(), "a caller that left asks the server nothing")
 }
