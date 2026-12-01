@@ -511,17 +511,7 @@ func (s *Server) getCallTranscript(ctx context.Context, request *getCallTranscri
 // Stream app, or no app for this customer, is not an error: it is ok false, and the path
 // says what it cannot do.
 func (s *Server) streamFor(ctx context.Context, customerID string) (streamapp.Bound, bool, error) {
-	if s.stream == nil {
-		return streamapp.Bound{}, false, nil
-	}
-	bound, err := s.stream.For(ctx, customerID)
-	if errors.Is(err, streamapp.ErrNoIdentity) {
-		return streamapp.Bound{}, false, nil
-	}
-	if err != nil {
-		return streamapp.Bound{}, false, err
-	}
-	return bound, true, nil
+	return s.stream.OptionalFor(ctx, customerID)
 }
 
 // errNoStream is a deployment with no Stream app, or none for the customer.
