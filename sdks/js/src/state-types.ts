@@ -1,5 +1,3 @@
-import type { Call, StreamVideoClient } from "@stream-io/video-client";
-
 import type { AgentActivity, AgentChatMessage } from "./agent-chat.js";
 import type { StreamUser } from "./backend.js";
 import type { Schemas } from "./client.js";
@@ -7,10 +5,11 @@ import type { Turn } from "./conversation.js";
 import type { ConnectionState } from "./reconnect.js";
 import type { Session, ToolApprovalRequest } from "./session.js";
 import type { SpeechSnapshot } from "./speech.js";
-import type { VoiceStatus } from "./voice-session.js";
 
 /*
- * The state every public object of this package holds, each in one `StateStore` as `state`.
+ * The state every public object of this package holds, each in one `StateStore` as `state`. A
+ * call's, `VoiceState`, is in `voice-session.ts`, so the main entry's types never reach for the
+ * optional `@stream-io/video-client`.
  * A field renamed, retyped or given another meaning is a breaking release, so they are kept
  * together here, to be read as one contract.
  *
@@ -164,25 +163,6 @@ export type AgentChatState<M extends AgentChatMessage = AgentChatMessage> = {
   readonly isUsed: boolean;
   /** Why the conversation couldn't be shown, or undefined. */
   readonly failure: AgentChatFailure | undefined;
-};
-
-/** A call with an agent, as one value: `voice.state`. */
-export type VoiceState = {
-  /** The call this device is on, once it has joined. */
-  readonly call: Call | undefined;
-  /** The `StreamVideoClient` the call was joined on, for `<StreamVideo client>`. */
-  readonly client: StreamVideoClient | undefined;
-  /** What the agent is doing, as a voice visualization shows it. */
-  readonly status: VoiceStatus;
-  /**
-   * Whether this device's microphone is off: what was asked for before joining, and what the
-   * call itself says once on it, whoever changed it.
-   */
-  readonly isMuted: boolean;
-  /** Whether this device's camera is on, as the call itself says once on it. */
-  readonly isCameraEnabled: boolean;
-  /** Why joining, the microphone or the camera failed, or why the session ended under the call. */
-  readonly failure: Error | undefined;
 };
 
 /** A worker's connection to the router, as one value: `dispatch.state`. */

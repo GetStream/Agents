@@ -706,6 +706,17 @@ describe("VoiceSession", () => {
     await voice.end();
   });
 
+  it("stays on the call of a session nothing watches, which goes on until it is closed", async () => {
+    const session = await Session.open(api, { agent: "john", start_voice: true }, { watch: false });
+    const voice = VoiceSession.of(session);
+
+    await voice.join();
+
+    assert.ok(voice.state.getLatestValue().call, "joined, and still on the call");
+    assert.ok(!log.includes("leave"), "never hung up");
+    await voice.leave();
+  });
+
   it("leaves a session it was handed running, unless it ends it", async () => {
     const opening = Session.open(api, { agent: "john", start_voice: true });
     await router.socket();

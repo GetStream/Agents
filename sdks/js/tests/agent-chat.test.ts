@@ -6,6 +6,7 @@ import { StateStore } from "@stream-io/state-store";
 import {
   AgentChat,
   agentChatTransport,
+  type AgentChatState,
   type AgentTransportActivity,
   type AgentTransportFeed,
   type AgentTransportRequest,
@@ -854,6 +855,27 @@ describe("AgentChat", () => {
 
       channel.older = new Error("offline");
       await assert.rejects(chat.loadOlderMessages(), /offline/);
+    });
+
+    it("publishes a live update's thinking with the messages it changed, as one frozen value", async () => {
+      const channel = new ChannelV9();
+      const { open } = opener(channel);
+      const chat = new AgentChat<Message>({ sessionId: "s1", open });
+      await chat.prepare();
+      channel.emit({ type: "message.new", message: { id: "r1", text: "" } });
+      const told: AgentChatState<Message>[] = [];
+      chat.state.subscribe((state, before) => before && told.push(state));
+
+      channel.emit({
+        type: "message.updated",
+        message: { id: "r1", text: "Hi", reasoning: { id: "s1", offset: 0, text: "Thinking it over" } },
+      });
+      await Promise.resolve();
+
+      assert.equal(told.length, 1);
+      assert.equal(told[0]?.messages[0]?.text, "Hi");
+      assert.equal(told[0]?.reasoning["r1"]?.["s1"]?.text, "Thinking it over");
+      assert.ok(Object.isFrozen(told[0]));
     });
 
     it("follows new messages and reads each live update's thinking", async () => {

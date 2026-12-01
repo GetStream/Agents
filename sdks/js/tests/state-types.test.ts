@@ -5,7 +5,8 @@ import { StateStore } from "@stream-io/state-store";
 
 import type { Schemas } from "../src/client.js";
 import { SessionFold } from "../src/session-state.js";
-import type { AgentChatState, ClientState, DispatchState, SessionState, VoiceState } from "../src/state-types.js";
+import type { AgentChatState, ClientState, DispatchState, SessionState } from "../src/state-types.js";
+import type { VoiceState } from "../src/voice-session.js";
 
 describe("the state each object is to hold", () => {
   it("is what a StateStore takes", () => {

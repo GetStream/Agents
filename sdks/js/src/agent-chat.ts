@@ -3,6 +3,7 @@ import { StateStore } from "@stream-io/state-store";
 import { ConversationClosedError, RouterError, ToolCallNotShownError } from "./errors/index.js";
 import { onPruned } from "./branches.js";
 import { LiveUI } from "./live-ui.js";
+import { publishChanged } from "./publish.js";
 import { mergeReasoning, reasoningWindowOf } from "./reasoning.js";
 import type { CreateResponseOptions, ImageSource, UIAction } from "./responses.js";
 import { messageField } from "./message-field.js";
@@ -136,7 +137,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     this.sessionId = sessionId;
     this.openSession = open;
     this.pageSize = pageSize;
-    this.state = new StateStore<AgentChatState<M>>({
+    this.state = new StateStore<AgentChatState<M>>(Object.freeze({
       messages: [],
       hasOlderMessages: false,
       isLoaded: sessionId === undefined,
@@ -145,7 +146,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       session: undefined,
       activity: undefined,
       isUsed: false,
-    });
+    }));
     // Whichever session the conversation is held in, from when it is given one.
     this.stopFollowingSession = this.subscribeToSession(followed, () => this.sessionChanged());
   }
@@ -161,7 +162,8 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
    * its opening.
    */
   reasoningText(messageId: string, stepId: string): string | undefined {
-    return this.state.getLatestValue().reasoning[messageId]?.[stepId]?.text;
+    // Read from what has arrived, which `state` publishes with the messages it updated.
+    return this.thought[messageId]?.[stepId]?.text;
   }
 
   /**
@@ -188,6 +190,11 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       stopChat();
       stop?.();
     };
+  }
+
+  /** Publishes the conversation with `patch` applied, as one frozen value, unless nothing in it moved. */
+  private change(patch: Partial<AgentChatState<M>>): void {
+    publishChanged(this.state, { ...this.state.getLatestValue(), ...patch });
   }
 
   /** Whether `close` was called. A closed chat is never used again: make a new one. */
@@ -256,20 +263,24 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     const reader = readerFor(channel, this.pageSize, {
       messages: (messages, hasOlderMessages) => {
         this.rawMessages = messages as readonly M[];
-        this.state.partialNext({
+        this.change({
           messages: this.liveUI.overlay(this.rawMessages),
           hasOlderMessages,
           failure: undefined,
+          // The thinking of an update the messages carry, in the same value as they are.
+          reasoning: this.thought,
           // Messages this client read before show at once, while the latest page loads.
           ...(messages.length > 0 ? { isLoaded: true } : {}),
         });
       },
       updated: (message) => {
+        // Published with the messages the update changes, which stream-chat 9 hands over right
+        // after; on its own only when they do not follow, as stream-chat 10's paginator may not.
         if (this.think(message)) {
-          this.state.partialNext({ reasoning: this.thought });
+          queueMicrotask(() => this.change({ reasoning: this.thought }));
         }
       },
-      failed: (error) => this.state.partialNext({ failure: failureOf("load", error) }),
+      failed: (error) => this.change({ failure: failureOf("load", error) }),
     });
     this.reader = reader;
     this.channel = channel;
@@ -282,7 +293,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       throw error;
     }
     if (!this.closed) {
-      this.state.partialNext({ isLoaded: true });
+      this.change({ isLoaded: true });
     }
   }
 
@@ -322,7 +333,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     const session = await this.session();
     this.asked = true;
     if (!this.state.getLatestValue().isUsed) {
-      this.state.partialNext({ isUsed: true });
+      this.change({ isUsed: true });
     }
     return session;
   }
@@ -420,7 +431,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     this.reader = undefined;
     this.channel = undefined;
     this.rawMessages = [];
-    this.state.partialNext({
+    this.change({
       session: undefined,
       isUsed: false,
       activity: undefined,
@@ -439,7 +450,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     if (this.closed || this.state.getLatestValue().isLoaded) {
       return;
     }
-    this.state.partialNext({ isLoaded: true, failure: failureOf("open", error) });
+    this.change({ isLoaded: true, failure: failureOf("open", error) });
   }
 
   /**
@@ -509,7 +520,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       session.prunes(this.channel);
     }
     // An incognito conversation's messages are its session's, so they are in once it opens.
-    this.state.partialNext(session.conversationId ? { session } : { session, isLoaded: true, failure: undefined });
+    this.change(session.conversationId ? { session } : { session, isLoaded: true, failure: undefined });
     return session;
   }
 
@@ -550,7 +561,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     // An incognito reply's thinking is read out of its turns as its message is made.
     const thought = this.thought !== current.reasoning;
     if (activityChanged || messages || thought) {
-      this.state.partialNext({
+      this.change({
         ...(activityChanged ? { activity } : {}),
         ...(messages ? { messages } : {}),
         ...(thought ? { reasoning: this.thought } : {}),
@@ -562,7 +573,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     if (moved && state.connection.kind === "connected" && state.connection.resumed?.complete === false) {
       this.reader?.readLatest().catch((error: unknown) => {
         if (!this.closed) {
-          this.state.partialNext({ failure: failureOf("load", error) });
+          this.change({ failure: failureOf("load", error) });
         }
       });
     }

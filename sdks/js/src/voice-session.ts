@@ -8,7 +8,7 @@ import type { AgentHandle } from "./handle.js";
 import { publishChanged } from "./publish.js";
 import { Session } from "./session.js";
 import { isLive } from "./session-state.js";
-import type { SessionState, VoiceState } from "./state-types.js";
+import type { SessionState } from "./state-types.js";
 import type { CreateSessionOptions } from "./sessions.js";
 
 /**
@@ -23,6 +23,25 @@ const VOICE_DETECTION_MS = 1_500;
  * `VoiceWave` in `stream-chat-react/ai-components` take.
  */
 export type VoiceStatus = "connecting" | "idle" | "listening" | "thinking" | "speaking";
+
+/** A call with an agent, as one value: `voice.state`. */
+export type VoiceState = {
+  /** The call this device is on, once it has joined. */
+  readonly call: Call | undefined;
+  /** The `StreamVideoClient` the call was joined on, for `<StreamVideo client>`. */
+  readonly client: StreamVideoClient | undefined;
+  /** What the agent is doing, as a voice visualization shows it. */
+  readonly status: VoiceStatus;
+  /**
+   * Whether this device's microphone is off: what was asked for before joining, and what the
+   * call itself says once on it, whoever changed it.
+   */
+  readonly isMuted: boolean;
+  /** Whether this device's camera is on, as the call itself says once on it. */
+  readonly isCameraEnabled: boolean;
+  /** Why joining, the microphone or the camera failed, or why the session ended under the call. */
+  readonly failure: Error | undefined;
+};
 
 /**
  * A spoken conversation: the agent on a call, and this device on the same call.
@@ -467,8 +486,10 @@ export class VoiceSession {
    * it, so the call is kept and only the failure is shown.
    */
   private sessionChanged(): void {
-    const { connection } = this.session.state.getLatestValue();
-    if (connection.kind !== "disconnected" || !this.state.getLatestValue().call || this.phase.kind === "leaving") {
+    const session = this.session.state.getLatestValue();
+    const { connection } = session;
+    // One never watched has no socket to lose, and goes on until it is closed.
+    if (connection.kind !== "disconnected" || isLive(session) || !this.state.getLatestValue().call || this.phase.kind === "leaving") {
       return;
     }
     // A page that let go of the session ended only its own socket: the router keeps the call

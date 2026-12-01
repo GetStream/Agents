@@ -14,7 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { AgentChat, AgentChatMessage } from "./agent-chat.js";
 import type { Dispatch } from "./dispatch.js";
 import type { Session, SessionEvent } from "./session.js";
-import type { AgentChatState, DispatchState, SessionState, ToolCall, VoiceState } from "./state-types.js";
+import type { AgentChatState, DispatchState, SessionState, ToolCall } from "./state-types.js";
 import { Tools, type Tool } from "./tools.js";
 
 /** What a selector picks: an object or an array of values, each compared by identity. */
@@ -32,10 +32,26 @@ export function useStateStore<T extends Record<string, unknown>, O extends Selec
 ): O {
   const latest = useRef(selector);
   latest.current = selector;
-  const subscribe = useCallback(
-    (changed: () => void) => {
+  const { subscribe, read } = useMemo(() => selecting(store, latest), [store]);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+/**
+ * @internal What `useStateStore` hands `useSyncExternalStore`. Every change of the store is
+ * told, and `read` decides whether what the latest selector picks changed, counting what went
+ * as well as what came, so a selector that changed since, or a selection that shrank, is never
+ * mistaken for the same: the store's own `subscribeWithSelector` compares against what it last
+ * gave the old selector, and only by the keys the new selection has.
+ */
+export function selecting<T extends Record<string, unknown>, O extends Selection>(
+  store: StateStore<T>,
+  latest: { readonly current: (value: T) => O },
+): { subscribe: (changed: () => void) => () => void; read: () => O } {
+  let held: O | undefined;
+  return {
+    subscribe: (changed) => {
       let told = false;
-      return store.subscribeWithSelector((value) => latest.current(value), () => {
+      return store.subscribe(() => {
         // The store tells a new handler at once of the value React has already read.
         if (told) {
           changed();
@@ -43,20 +59,15 @@ export function useStateStore<T extends Record<string, unknown>, O extends Selec
         told = true;
       });
     },
-    [store],
-  );
-  const read = useMemo(() => {
-    let held: O | undefined;
-    return (): O => {
+    read: () => {
       const picked = latest.current(store.getLatestValue());
       // The same object until a value in it changed, as `useSyncExternalStore` needs.
       if (held === undefined || !sameSelection(held, picked)) {
         held = picked;
       }
       return held;
-    };
-  }, [store]);
-  return useSyncExternalStore(subscribe, read, read);
+    },
+  };
 }
 
 function sameSelection(a: Selection, b: Selection): boolean {
@@ -90,12 +101,14 @@ export function useDispatchState<O extends Selection>(dispatch: Dispatch, select
 }
 
 /**
- * What `selector` picks of a call's state, re-rendering only when that changed: the call, what
- * the agent is doing, and whether this device's microphone and camera are on.
+ * What `selector` picks of a call's state (`VoiceState`, from the `/video` entry), re-rendering
+ * only when that changed: the call, what the agent is doing, and whether this device's
+ * microphone and camera are on. Typed by the voice session it is given, so this entry's types
+ * need no `@stream-io/video-client`.
  */
-export function useVoiceState<O extends Selection>(
-  voice: { readonly state: StateStore<VoiceState> },
-  selector: (state: VoiceState) => O,
+export function useVoiceState<S extends Record<string, unknown>, O extends Selection>(
+  voice: { readonly state: StateStore<S> },
+  selector: (state: S) => O,
 ): O {
   return useStateStore(voice.state, selector);
 }
@@ -130,8 +143,9 @@ export function useAgentChatSessionState<M extends AgentChatMessage, O extends S
   latest.current = selector;
   const subscribe = useCallback(
     (changed: () => void) => {
-      // The session's own changes, and the conversation moving to another session or to none.
-      const stopSession = chat.subscribeToSession((state) => latest.current(state), changed);
+      // Every change of the session's state, whichever session that is, and the conversation
+      // moving to another session or to none: `read` decides what changed for `selector`.
+      const stopSession = chat.subscribeToSession((state) => ({ state }), changed);
       const stopChat = chat.state.subscribeWithSelector(({ session }) => ({ session }), changed);
       return () => {
         stopSession();

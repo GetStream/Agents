@@ -323,6 +323,9 @@ export class Session {
    * that named nobody, such as a backend's. Their signing out lets go of the session.
    */
   private readonly openedAs: string;
+  /** How many requests about the session were asked, and which of them was last applied. */
+  private askedAbout = 0;
+  private describedFrom = 0;
   /** Stops hearing who is signed in. */
   private readonly unfollowUser: () => void;
   /** What the client tells who is signed in: held here, so it lives as long as the session. */
@@ -428,7 +431,7 @@ export class Session {
       },
       () => this.branching(),
     );
-    this.voice = new Voice(client, created.id, (described) => this.described(described));
+    this.voice = new Voice(client, created.id, () => this.describing());
     this.openedAs = client.backend.userId;
     // Only a session opened as somebody has anybody to sign out, and the client holds it weakly.
     this.unfollowUser = this.openedAs ? client.onUser(this.userFollower) : () => undefined;
@@ -782,11 +785,12 @@ export class Session {
    * answered.
    */
   async update(changes: Schemas["UpdateSessionRequest"]): Promise<Schemas["Session"]> {
+    const answered = this.describing();
     const updated = await this.client.patch("/v1/agents/sessions/{id}", {
       path: { id: this.id },
       body: changes,
     });
-    this.described(updated);
+    answered(updated);
     return updated;
   }
 
@@ -962,7 +966,7 @@ export class Session {
    * of Stream Chat's composers calls, also interrupts the reply, as `interrupt()` does.
    */
   chat(): Promise<SessionChat> {
-    if (this.letGo === "signed_out") {
+    if (this.notTheirs()) {
       return Promise.reject(this.noLongerTheirs());
     }
     if (!this.chatPeer) {
@@ -988,7 +992,7 @@ export class Session {
    * asking for one says so.
    */
   video(): Promise<SessionVideo> {
-    if (this.letGo === "signed_out") {
+    if (this.notTheirs()) {
       return Promise.reject(this.noLongerTheirs());
     }
     if (!this.videoPeer) {
@@ -1069,6 +1073,15 @@ export class Session {
     } else {
       this.end({ kind: "disconnected", reason: "signed_out" });
     }
+  }
+
+  /**
+   * Whether the person this session was opened as is no longer the one signed in: read from the
+   * client itself, so a session that ended or was let go of before they signed out is not
+   * handed to whoever is signed in now.
+   */
+  private notTheirs(): boolean {
+    return this.letGo === "signed_out" || (this.openedAs !== "" && this.client.backend.userId !== this.openedAs);
   }
 
   private noLongerTheirs(): ConfigurationError {
@@ -1338,10 +1351,11 @@ export class Session {
   private async gone(signal: AbortSignal): Promise<"ended" | "refused" | undefined> {
     try {
       // Not retried: the next dial is the retry.
+      const answered = this.describing();
       const found = await this.client.get("/v1/agents/sessions/{id}", { path: { id: this.id }, signal, idempotent: false });
       const live = found.state === "live";
       // A session found over is shown with the end of its connection, in the one value the end is.
-      this.described(found, live);
+      answered(found, live);
       return live ? undefined : "ended";
     } catch (cause) {
       if (cause instanceof RouterError && cause.status === 404) {
@@ -1409,7 +1423,8 @@ export class Session {
         } finally {
           this.holding -= 1;
         }
-        if (message.type === "resumed" && message["complete"] !== false && asked && cursor && cursor !== asked) {
+        // Complete or not: a router that kept only part of what was missed still sends that part.
+        if (message.type === "resumed" && asked && cursor && cursor !== asked) {
           // What was missed follows, up to the frame this names. It is published once all of it
           // is in, rather than a frame at a time: a page would otherwise replay, in a blink,
           // everything that happened while the socket was away.
@@ -1507,10 +1522,10 @@ export class Session {
       if (!this.holds.held(id)) {
         this.running.get(id)?.abort();
       }
+      // No longer wanted, whether it was asked here or only shown in the conversation, which
+      // may still show it waiting: an answer to it from there must not run it now.
+      this.answered.add(id);
       if (this.asking.delete(id)) {
-        // No longer wanted: an answer to it from the conversation, which may still show it
-        // waiting, must not run it now.
-        this.answered.add(id);
         this.approvalsChanged();
       }
       return undefined;
@@ -1569,8 +1584,11 @@ export class Session {
     this.replay = undefined;
     clearTimeout(replay.timer);
     this.publish();
+    // Told at once rather than a socket read apart, so a reader is given room for all of them:
+    // the router replays no more than a reader holds, and one reading along must not be taken
+    // to have fallen behind for it.
     for (const event of replay.events) {
-      this.deliver(event);
+      this.deliver(event, replay.events.length);
     }
   }
 
@@ -1578,6 +1596,22 @@ export class Session {
    * The session as the router just described it: what the state's `session` is from now on,
    * which also says whether the agent is on its call.
    */
+  /**
+   * What takes the router's answer to a request about the session, asked now: the state's
+   * `session` from then on, unless the answer to a request asked later already is. Answers can
+   * arrive in another order than they were asked in, and an older one would put back what a
+   * newer one changed, `isOnCall` included.
+   */
+  private describing(): (session: Schemas["Session"], publish?: boolean) => void {
+    const asked = ++this.askedAbout;
+    return (session, publish) => {
+      if (asked > this.describedFrom) {
+        this.describedFrom = asked;
+        this.described(session, publish);
+      }
+    };
+  }
+
   private described(session: Schemas["Session"], publish = true): void {
     const was = this.fold.state.isOnCall;
     this.holding += 1;
@@ -1960,7 +1994,8 @@ export class Session {
     return { client: connected, call: connected.call("agent", this.id) };
   }
 
-  private deliver(event: SessionEvent): void {
+  /** Tells everyone of `event`. `room` is how far past its bound a reader's queue may go, for a replay told at once. */
+  private deliver(event: SessionEvent, room = 0): void {
     for (const handler of [...(this.handlers.get(event.kind) ?? [])]) {
       try {
         handler(event);
@@ -1977,7 +2012,7 @@ export class Session {
       return;
     }
     for (const reader of this.readers) {
-      if (reader.queue.length >= BUFFERED_EVENTS) {
+      if (reader.queue.length >= BUFFERED_EVENTS + room) {
         reader.behind = true;
       } else if (!reader.behind) {
         reader.queue.push(event);
@@ -1996,13 +2031,13 @@ export class Session {
 export class Voice {
   private readonly client: Client;
   private readonly sessionId: string;
-  private readonly described: (session: Schemas["Session"]) => void;
+  private readonly describing: () => (session: Schemas["Session"]) => void;
 
-  /** `described` hears the session as the router answered each change with. */
-  constructor(client: Client, sessionId: string, described: (session: Schemas["Session"]) => void) {
+  /** `describing`, asked as each change goes, takes the session as the router answered it. */
+  constructor(client: Client, sessionId: string, describing: () => (session: Schemas["Session"]) => void) {
     this.client = client;
     this.sessionId = sessionId;
-    this.described = described;
+    this.describing = describing;
   }
 
   /**
@@ -2010,19 +2045,21 @@ export class Voice {
    * The state's `isOnCall` says it is there once this resolves.
    */
   async start(): Promise<Schemas["Session"]> {
+    const answered = this.describing();
     const started = await this.client.post("/v1/agents/sessions/{id}/voice", {
       path: { id: this.sessionId },
     });
-    this.described(started);
+    answered(started);
     return started;
   }
 
   /** Takes the agent off the call and carries the conversation on in writing. Already off does nothing. */
   async stop(): Promise<Schemas["Session"]> {
+    const answered = this.describing();
     const stopped = await this.client.delete("/v1/agents/sessions/{id}/voice", {
       path: { id: this.sessionId },
     });
-    this.described(stopped);
+    answered(stopped);
     return stopped;
   }
 }
