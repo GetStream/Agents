@@ -284,6 +284,20 @@ func TestAHeldCheckIsClaimedOnlyByItsOwnTranscribersUtterance(t *testing.T) {
 	require.Equal(t, 200.0, *kept[0].check.PausedMs)
 }
 
+// Words put once another transcriber took over are still the turn of the checks made on them.
+func TestAHeldCheckIsClaimedByItsWordsAfterTheirTranscriberWasReplaced(t *testing.T) {
+	w := watchedFloor(t, "")
+	w.floorChecked(audiofloor.Checked{Participant: "alice", Source: 1, Utterance: 3, At: time.Now(), Paused: 300 * time.Millisecond})
+	turn := harness.FlowTurn{ID: "turn-1"}
+	w.listen(&turn, "alice", "book a table", replacedNumber(3), nil)
+	next := harness.FlowTurn{ID: "turn-2"}
+	w.listen(&next, "alice", "what time is it", 3, nil)
+
+	kept := w.record()
+	require.Len(t, kept, 1)
+	require.Equal(t, "turn-1", kept[0].turn)
+}
+
 // A check reported late, asked before others that came first, still counts by when it was
 // asked: the latest 40 by that are kept.
 func TestTheLatestChecksAreKeptByWhenTheyWereAsked(t *testing.T) {
