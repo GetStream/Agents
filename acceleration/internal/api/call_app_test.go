@@ -57,16 +57,15 @@ func (s *CallAppSuite) TestTheAppOfACallASessionIsRunningIsTheSessions() {
 	s.NoError(s.router.refuseCallOutside(s.T().Context(), s.customerID(), call, s.own))
 }
 
-// A call left without a type is an agent call, so a session running one is found by its id alone.
+// A call left without a type is an agent call, so its lines are looked up as one.
 func (s *CallAppSuite) TestACallWithNoTypeIsAnAgentCall() {
 	call := s.call("agent")
-	s.serverClient.createSession(CreateSessionRequest{StartVoice: pointerTo(true), Call: &call})
 	s.pin(call, 4242)
 
 	app, err := s.router.callApp(s.T().Context(), s.customerID(), "", call.Id)
 
 	s.NoError(err)
-	s.Equal(s.own, app)
+	s.Equal(int64(4242), app)
 }
 
 // Two calls of one id are different calls when their types differ, and so are two of one type.

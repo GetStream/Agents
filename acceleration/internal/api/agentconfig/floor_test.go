@@ -83,3 +83,18 @@ func (s *FloorSuite) TestAWaitIsKeptOnARouterWithNoServer() {
 	s.True(ok, message)
 	s.Empty(warning)
 }
+
+// The opt-out and the server's default point have no wait to check, so a server that is down warns of nothing.
+func (s *FloorSuite) TestAChoiceWithNoWaitToCheckAsksNothing() {
+	down := s.asking(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+	for _, chosen := range []store.FloorControl{
+		s.waiting(0),
+		{Model: store.FloorControlFlowController, MaxWaitMs: 800},
+	} {
+		warning, message, ok := FloorComplaint(s.T().Context(), down, s.logger, chosen, store.FloorControl{})
+
+		s.True(ok, message)
+		s.Empty(warning, chosen.Model)
+		s.Empty(s.logged.String(), chosen.Model)
+	}
+}
