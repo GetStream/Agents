@@ -9,7 +9,15 @@ import {
   type AgentTransportFeed,
   type AgentTransportRequest,
 } from "../src/chat.js";
-import { Client, RouterError, Session, Tools, type CreateResponseOptions, type ToolDecision } from "../src/index.js";
+import {
+  Client,
+  RouterError,
+  Session,
+  SocketConnection,
+  Tools,
+  type CreateResponseOptions,
+  type ToolDecision,
+} from "../src/index.js";
 import { messageField } from "../src/message-field.js";
 import { TestRouter } from "./router.js";
 import { until } from "./stream-chat.js";
@@ -47,6 +55,7 @@ class FakeSession {
   approvals: { id: string }[] = [];
   readonly state = store<{ kind: string; skills: readonly string[] }>({ kind: "idle", skills: [] });
   readonly conversation = store({ failure: "", failureContext: "", failureAt: 0 });
+  readonly connection = new SocketConnection({ kind: "connected" });
   readonly responses = {
     create: async (text: string, options: CreateResponseOptions = {}) => {
       if (this.failCreate) throw this.failCreate;
@@ -64,7 +73,7 @@ class FakeSession {
     if (this.failChat) throw this.failChat;
     return { client: {}, channel: this.channel };
   }
-  interrupt() {
+  async interrupt() {
     this.interrupts += 1;
   }
   decide(id: string, answer: ToolDecision) {

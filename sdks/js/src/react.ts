@@ -2,7 +2,7 @@
  * React hooks over a session's stores, opted into by importing this entry:
  *
  * ```ts
- * import { useToolCall, useToolCalls, useTurnToolCalls } from "@stream-io/stream-agents/react";
+ * import { useConnection, useToolCall, useToolCalls, useTurnToolCalls } from "@stream-io/stream-agents/react";
  * ```
  *
  * Its own entry point so `react` is resolved only for an app that asked for it.
@@ -10,9 +10,19 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import type { ConnectionState, SocketConnection } from "./reconnect.js";
 import type { Session, SessionEvent } from "./session.js";
 import type { ToolCallState } from "./tool-calls.js";
 import { Tools, type Tool } from "./tools.js";
+
+/**
+ * Where a session's socket, or a dispatch worker's, is: connected, reconnecting after a drop,
+ * offline, or disconnected, re-rendering as it moves. For a "Reconnecting…" banner, and for a
+ * composer that waits while the socket is away.
+ */
+export function useConnection(source: { readonly connection: SocketConnection }): ConnectionState {
+  return useSyncExternalStore(source.connection.subscribe, source.connection.get, source.connection.get);
+}
 
 /** Every tool call of the session by `tool_call_id`, in the order they started, re-rendering as one changes. */
 export function useToolCalls(session: Session): ReadonlyMap<string, ToolCallState> {

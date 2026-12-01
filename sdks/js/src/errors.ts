@@ -53,9 +53,33 @@ export class RouterError extends Error {
 
 /** A socket that is no longer open was written to. */
 export class SocketClosedError extends Error {
-  constructor(message = "the socket is not open") {
+  /**
+   * The close code the socket ended with, when it was closed rather than failed: 1011 or 1012
+   * for a router going away, 4009 for a reader that fell behind. Undefined otherwise.
+   */
+  readonly code: number | undefined;
+
+  constructor(message = "the socket is not open", code?: number) {
     super(message);
     this.name = "SocketClosedError";
+    this.code = code;
+  }
+}
+
+/**
+ * A socket that went quiet: the router sends a `healthcheck` on a schedule, and nothing at all
+ * arrived for several of them. A network that went away without a close (a laptop that slept,
+ * a change of wifi) looks like this, since a browser is never shown the WebSocket pings that
+ * would say so. The socket is taken for dropped, and dialled again when the session reconnects.
+ */
+export class SocketSilentError extends SocketClosedError {
+  /** How long nothing arrived for, in milliseconds. */
+  readonly silentForMs: number;
+
+  constructor(silentForMs: number) {
+    super(`nothing arrived on the socket for ${Math.round(silentForMs)} ms, past the router's healthchecks`);
+    this.name = "SocketSilentError";
+    this.silentForMs = silentForMs;
   }
 }
 

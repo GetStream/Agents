@@ -14,6 +14,7 @@ import {
   branchErrorOf,
   connectorScopeRequiredOf,
   type SessionEvent,
+  type SessionOptions,
   type Tool,
   type ToolCallContext,
 } from "../src/index.js";
@@ -205,8 +206,8 @@ describe("Session", () => {
   });
 
   /** Opens a session and hands back both ends of it. */
-  async function opened(tools?: Tools): Promise<[Session, Connection]> {
-    const opening = Session.open(api, { start_voice: true }, tools ? { tools } : {});
+  async function opened(tools?: Tools, options: SessionOptions = {}): Promise<[Session, Connection]> {
+    const opening = Session.open(api, { start_voice: true }, { ...options, ...(tools ? { tools } : {}) });
     const connection = await router.socket();
     return [await opening, connection];
   }
@@ -786,14 +787,14 @@ describe("Session", () => {
   });
 
   it("says why the socket stopped when the router dropped it, and nothing when it ended normally", async () => {
-    const [dropped, connection] = await opened();
+    const [dropped, connection] = await opened(undefined, { reconnect: false });
     connection.socket.close(1011, "router restarting");
     await dropped.wait();
 
     assert.match(dropped.failure?.message ?? "", /1011: router restarting/);
     assert.equal(dropped.conversation.get().connected, false);
 
-    const [closed, second] = await opened();
+    const [closed, second] = await opened(undefined, { reconnect: false });
     second.socket.close(1000);
     await closed.wait();
     assert.equal(closed.failure, undefined);
@@ -839,7 +840,7 @@ describe("Session", () => {
   });
 
   it("says why the socket stopped when the connection simply dropped", async () => {
-    const [session, connection] = await opened();
+    const [session, connection] = await opened(undefined, { reconnect: false });
     connection.socket.terminate();
     await session.wait();
 
@@ -852,7 +853,7 @@ describe("Session", () => {
       customerId: "local",
       webSocket: closingLate(() => new Promise((resolve) => setTimeout(resolve, 0))),
     });
-    const opening = Session.open(late, { start_voice: true });
+    const opening = Session.open(late, { start_voice: true }, { reconnect: false });
     const connection = await router.socket();
     const session = await opening;
 

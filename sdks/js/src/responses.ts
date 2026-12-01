@@ -172,18 +172,19 @@ export class Responses {
 
   private readonly client: Client;
   private readonly sessionId: string;
-  private readonly asked: ((text: string) => () => void) | undefined;
+  private readonly asked: ((text: string, requestId: string) => () => void) | undefined;
   private readonly branching: Branching | undefined;
 
   /**
-   * `asked` hears each question as it goes, for a transcript that shows it before the router
-   * does, and returns what takes it back when the question could not be asked. `branching`
+   * `asked` hears each question as it goes, with the request id it goes under, for a transcript
+   * that shows it before the router does and a socket that asks after it when it comes back. It
+   * returns what takes the question back when it could not be asked. `branching`
    * hears a regenerate, an edit or an activation, and where it rewound the channel to.
    */
   constructor(
     client: Client,
     sessionId: string,
-    asked?: (text: string) => () => void,
+    asked?: (text: string, requestId: string) => () => void,
     branching?: Branching,
   ) {
     this.client = client;
@@ -206,9 +207,10 @@ export class Responses {
    * is then looked up by what was asked, so the handle still names it.
    */
   async create(text: string, options: CreateResponseOptions = {}): Promise<AgentResponse> {
-    const takeBack = this.asked?.(text);
+    const requestId = options.requestId || crypto.randomUUID();
+    const takeBack = this.asked?.(text, requestId);
     try {
-      return await createResponse(this.client, this.sessionId, text, options);
+      return await createResponse(this.client, this.sessionId, text, { ...options, requestId });
     } catch (cause) {
       takeBack?.();
       throw cause;
