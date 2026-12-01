@@ -190,6 +190,9 @@ module GetStream
         operation = operation_for(method, template)
         raise ConfigurationError, "#{template} is a socket; open it with #socket" if operation[:socket]
 
+        if @backend.ed25519? && !@backend.api_key.empty?
+          query = query.merge("api_key" => @backend.api_key)
+        end
         target = URI(@backend.url + expand(operation, template, path, query))
         payload = encode_body(operation, body)
         started = Net::HTTP.const_get(method.to_s.capitalize).new(target)

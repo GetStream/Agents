@@ -42,6 +42,7 @@ final readonly class Backend
 
     public string $url;
     public string $customerId;
+    public string $appId;
     public string $apiKey;
     public string $userId;
     /** The end user this backend speaks for while keeping its own server credential. */
@@ -52,6 +53,7 @@ final readonly class Backend
     /** @var list<string> the customer's own groupings the work is counted against, sorted, each once */
     public array $usageCategories;
     private string $apiSecret;
+    private string $privateKey;
     private string $token;
 
     /**
@@ -94,6 +96,8 @@ final readonly class Backend
         ?string $region = null,
         ?string $team = null,
         array $usageCategories = [],
+        string $appId = '',
+        string $privateKey = '',
     ) {
         $this->team = $team === '' ? null : $team;
         $this->usageCategories = UsageCategories::checked($this->team, $usageCategories);
@@ -102,21 +106,31 @@ final readonly class Backend
         }
         $this->url = rtrim(self::locate($url, $region), '/');
         $this->customerId = $customerId ?? self::env(self::CUSTOMER_ENV) ?? '';
+        $this->appId = $appId;
+        $this->privateKey = trim($privateKey);
+        if ($this->privateKey !== '') {
+            self::ed25519SeedFromPem($this->privateKey);
+        }
         // Naming a customer is choosing how a router with nothing in front of it is reached,
         // and a key that happens to be in the environment does not overrule the choice.
         $this->apiKey = $apiKey ?? ($customerId !== null ? '' : (self::env(self::API_KEY_ENV) ?? ''));
         // A token handed in is the caller's answer to who they are, so an ambient secret does
         // not turn it back into a backend.
-        $this->apiSecret = $apiSecret ?? ($token !== '' || $this->apiKey === '' ? '' : (self::env(self::API_SECRET_ENV) ?? ''));
+        $this->apiSecret = $apiSecret ?? ($token !== '' || $this->privateKey !== '' || $this->apiKey === '' ? '' : (self::env(self::API_SECRET_ENV) ?? ''));
         $this->token = $token;
         $this->userId = $userId;
         $this->onBehalfOf = $onBehalfOf;
         $this->authenticate = $authenticate
             ?? (self::flag(self::env(self::AUTHENTICATE_ENV)) || self::hosted($this->url));
 
-        if ($this->authenticate && $this->apiKey === '') {
+        if ($this->privateKey === '' && $this->authenticate && $this->apiKey === '') {
             throw new ConfigurationException('a router behind the proxy is reached with a credential; pass apiKey, or ' . self::API_KEY_ENV);
         }
+    }
+
+    public function usesEd25519(): bool
+    {
+        return $this->privateKey !== '';
     }
 
     /**
@@ -127,7 +141,7 @@ final readonly class Backend
      */
     public function serverSide(): bool
     {
-        return $this->apiSecret !== '' || ($this->apiKey === '' && $this->customerId !== '');
+        return $this->privateKey !== '' || $this->apiSecret !== '' || ($this->apiKey === '' && $this->customerId !== '');
     }
 
     /**
@@ -231,6 +245,12 @@ final readonly class Backend
      */
     public function headers(): array
     {
+        if ($this->privateKey !== '') {
+            return [
+                'Authorization' => 'Bearer ' . $this->ed25519Token(),
+                ...($this->onBehalfOf !== '' ? ['X-Stream-User-Id' => $this->onBehalfOf] : []),
+            ];
+        }
         if ($this->apiKey === '') {
             if ($this->customerId === '') {
                 throw new ConfigurationException(
@@ -274,8 +294,58 @@ final readonly class Backend
      */
     public function socketUrl(string $path, array $query = []): string
     {
+        if ($this->privateKey !== '' && $this->apiKey !== '') {
+            $query['api_key'] = $this->apiKey;
+        }
         $url = preg_replace('#^http#', 'ws', $this->url) . $path;
         return $query === [] ? $url : $url . '?' . http_build_query($query);
+    }
+
+    /**
+     * Signs an EdDSA (Ed25519) JWT using a PEM-encoded PKCS#8 private key.
+     *
+     * @param array<string, mixed> $claims
+     */
+    public static function signEd25519(array $claims, string $privateKeyPem, int $validitySeconds = self::TOKEN_VALIDITY_SECONDS): string
+    {
+        $seed = self::ed25519SeedFromPem($privateKeyPem);
+        $keypair = sodium_crypto_sign_seed_keypair($seed);
+        $secretKey = sodium_crypto_sign_secretkey($keypair);
+        $issued = time();
+        $payload = ['iat' => $issued, 'exp' => $issued + $validitySeconds, ...$claims];
+        $signing = self::base64url(Json::encode(['alg' => 'EdDSA', 'typ' => 'JWT'])) . '.' . self::base64url(Json::encode($payload));
+        $sig = sodium_crypto_sign_detached($signing, $secretKey);
+        return $signing . '.' . self::base64url($sig);
+    }
+
+    private static function ed25519SeedFromPem(string $pem): string
+    {
+        $clean = preg_replace('/-----BEGIN [^-]+-----|-----END [^-]+-----|\s+/', '', trim($pem));
+        $der = is_string($clean) ? base64_decode($clean, true) : false;
+        // PKCS#8 Ed25519 private key is 16-byte ASN.1 header + 32-byte raw seed.
+        $prefix = "\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20";
+        if (!is_string($der) || strlen($der) !== 48 || !str_starts_with($der, $prefix)) {
+            throw new ConfigurationException('privateKey must be a PEM-encoded PKCS#8 Ed25519 private key');
+        }
+        return substr($der, 16, 32);
+    }
+
+    private function ed25519Token(): string
+    {
+        $claims = $this->categoryClaims();
+        if ($this->customerId !== '') {
+            $claims['customer_id'] = $this->customerId;
+        }
+        if ($this->appId !== '') {
+            $claims['app_id'] = $this->appId;
+        }
+        if ($this->userId !== '') {
+            $claims['kind'] = 'authenticated';
+            $claims['user_id'] = $this->userId;
+        } else {
+            $claims['kind'] = 'server';
+        }
+        return self::signEd25519($claims, $this->privateKey);
     }
 
     /**

@@ -102,9 +102,11 @@ impl Client {
                 url: Some(backend.url.clone()),
                 region: None,
                 customer_id: Some(backend.customer_id.clone()),
+                app_id: None,
                 api_key: Some(backend.api_key.clone()),
                 // A token is the whole credential, so holding one stops this being a backend.
                 api_secret: Some(String::new()),
+                private_key: None,
                 token: Some(token.to_string()),
                 user_id: Some(user_id.to_string()),
                 authenticate: Some(backend.authenticate),
@@ -301,6 +303,9 @@ impl Client {
             .request(method, format!("{}{path}", self.url()));
         for (name, value) in self.inner.backend.headers()? {
             request = request.header(name, value);
+        }
+        if self.inner.backend.uses_ed25519() && !self.inner.backend.api_key.is_empty() {
+            request = request.query(&[("api_key", self.inner.backend.api_key.as_str())]);
         }
         if let Some(query) = query {
             request = request.query(query);

@@ -32,7 +32,9 @@ final class SessionSocket {
     if (_socket != null) {
       throw StateError('the socket is already open');
     }
-    final connecting = WebSocket.connect(uri);
+    final token = uri.queryParameters['token'];
+    final protocols = token != null && token.isNotEmpty ? ['bearer', token] : null;
+    final connecting = WebSocket.connect(uri, protocols: protocols);
     final WebSocket socket;
     try {
       socket = await connecting.timeout(_opening);

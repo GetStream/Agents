@@ -1,8 +1,9 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
+use ring::signature::Ed25519KeyPair;
 use serde_json::{Value, json};
 use sha2::Sha256;
 
@@ -158,6 +159,9 @@ pub struct ClientOptions {
     /// Who the work is billed to, taken at face value, for a router with no keys in front
     /// of it. Falls back to `STREAM_ACCELERATION_CUSTOMER_ID`.
     pub customer_id: Option<String>,
+    /// The app claim written into Ed25519 JWTs when talking directly to a router without a
+    /// gateway (in `api_key` mode the router resolves it from `api_key` instead).
+    pub app_id: Option<String>,
     /// The public half of a Stream credential. Falls back to `STREAM_API_KEY`, unless a
     /// customer id was named: naming one is choosing how the router is reached, and a key
     /// lying about in the environment does not overrule the choice.
@@ -165,6 +169,9 @@ pub struct ClientOptions {
     /// The secret belonging to that key, which is what makes this a backend. Falls back to
     /// `STREAM_API_SECRET`, unless a token was handed in.
     pub api_secret: Option<String>,
+    /// PEM-encoded PKCS#8 Ed25519 private key used to sign EdDSA JWTs.
+    /// When set, requests send `Authorization: Bearer <token>` and `api_key` in the query string.
+    pub private_key: Option<String>,
     /// A token minted for `user_id` to hold, in place of the secret.
     pub token: Option<String>,
     /// The end user this client acts for. With a secret it is sent as `X-Stream-User-Id`, so
@@ -193,8 +200,10 @@ pub struct ClientOptions {
 pub(crate) struct Backend {
     pub url: String,
     pub customer_id: String,
+    pub app_id: String,
     pub api_key: String,
     pub api_secret: String,
+    pub private_key: String,
     pub token: String,
     pub user_id: String,
     /// The end user a server credential speaks for. Unlike `user_id` it never becomes a user
@@ -239,12 +248,22 @@ impl Backend {
                 env(API_KEY_ENV).unwrap_or_default()
             }
         });
+        let app_id = options.app_id.clone().unwrap_or_default();
+        let private_key = options
+            .private_key
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        if !private_key.is_empty() {
+            ed25519_keypair(&private_key)?;
+        }
         let token = options.token.clone().unwrap_or_default();
         // A token that was handed in is the caller's answer to who they are, so an ambient
         // secret does not overrule it: otherwise a client built the way a device builds one
         // turns into a backend in any process that happens to hold the secret.
         let api_secret = options.api_secret.clone().unwrap_or_else(|| {
-            if token.is_empty() {
+            if token.is_empty() && private_key.is_empty() {
                 env(API_SECRET_ENV).unwrap_or_default()
             } else {
                 String::new()
@@ -255,21 +274,23 @@ impl Backend {
             .authenticate
             .unwrap_or_else(|| flag(env(AUTHENTICATE_ENV)) || hosted(&url));
 
-        if authenticate && api_key.is_empty() {
-            return Err(Error::configuration(format!(
-                "a router behind the proxy is reached with a credential; pass api_key or set {API_KEY_ENV}"
-            )));
-        }
-        if api_key.is_empty() && customer_id.is_empty() {
-            return Err(Error::configuration(format!(
-                "who is calling is not set; pass customer_id or set {CUSTOMER_ENV} for a router that \
-                 trusts one, or api_key with either api_secret or token"
-            )));
-        }
-        if !api_key.is_empty() && api_secret.is_empty() && token.is_empty() {
-            return Err(Error::configuration(
-                "api_key needs the secret it belongs to, or a token minted with it",
-            ));
+        if private_key.is_empty() {
+            if authenticate && api_key.is_empty() {
+                return Err(Error::configuration(format!(
+                    "a router behind the proxy is reached with a credential; pass api_key or set {API_KEY_ENV}"
+                )));
+            }
+            if api_key.is_empty() && customer_id.is_empty() {
+                return Err(Error::configuration(format!(
+                    "who is calling is not set; pass customer_id or set {CUSTOMER_ENV} for a router that \
+                     trusts one, or api_key with either api_secret or token"
+                )));
+            }
+            if !api_key.is_empty() && api_secret.is_empty() && token.is_empty() {
+                return Err(Error::configuration(
+                    "api_key needs the secret it belongs to, or a token minted with it",
+                ));
+            }
         }
         let team = options.team.clone().filter(|team| !team.is_empty());
         let usage_categories = checked_categories(team.as_deref(), &options.usage_categories)?;
@@ -283,8 +304,10 @@ impl Backend {
         Ok(Backend {
             url,
             customer_id,
+            app_id,
             api_key,
             api_secret,
+            private_key,
             token,
             user_id: options.user_id.clone().unwrap_or_default(),
             acting_for: String::new(),
@@ -296,7 +319,13 @@ impl Backend {
 
     /// Whether this speaks for a process the customer runs rather than for a device.
     pub fn server_side(&self) -> bool {
-        !self.api_secret.is_empty() || (self.api_key.is_empty() && !self.customer_id.is_empty())
+        !self.private_key.is_empty()
+            || !self.api_secret.is_empty()
+            || (self.api_key.is_empty() && !self.customer_id.is_empty())
+    }
+
+    pub fn uses_ed25519(&self) -> bool {
+        !self.private_key.is_empty()
     }
 
     /// What every request and socket handshake carries.
@@ -309,7 +338,10 @@ impl Backend {
         if !self.acting_for.is_empty() {
             headers.push(("X-Stream-User-Id", self.acting_for.clone()));
         }
-        if !self.authenticate && (self.team.is_some() || !self.usage_categories.is_empty()) {
+        if self.private_key.is_empty()
+            && !self.authenticate
+            && (self.team.is_some() || !self.usage_categories.is_empty())
+        {
             let mut named = self.usage_categories.clone();
             named.extend(self.team.iter().map(|team| format!("{TEAM_PREFIX}{team}")));
             named.sort();
@@ -324,6 +356,12 @@ impl Backend {
     }
 
     fn credentials(&self) -> Result<Vec<(&'static str, String)>> {
+        if !self.private_key.is_empty() {
+            return Ok(vec![(
+                "Authorization",
+                format!("Bearer {}", self.ed25519_token()?),
+            )]);
+        }
         if self.api_key.is_empty() {
             return Ok(vec![("X-Customer-Id", self.customer_id.clone())]);
         }
@@ -360,13 +398,41 @@ impl Backend {
 
     /// The WebSocket URL for a path on the router.
     pub fn socket_url(&self, path: &str) -> String {
-        if let Some(rest) = self.url.strip_prefix("https://") {
-            return format!("wss://{rest}{path}");
+        let mut target = if let Some(rest) = self.url.strip_prefix("https://") {
+            format!("wss://{rest}{path}")
+        } else if let Some(rest) = self.url.strip_prefix("http://") {
+            format!("ws://{rest}{path}")
+        } else {
+            format!("{}{path}", self.url)
+        };
+        if !self.private_key.is_empty() && !self.api_key.is_empty() {
+            let sep = if target.contains('?') { '&' } else { '?' };
+            target.push(sep);
+            target.push_str("api_key=");
+            target.push_str(&self.api_key);
         }
-        if let Some(rest) = self.url.strip_prefix("http://") {
-            return format!("ws://{rest}{path}");
+        target
+    }
+
+    fn ed25519_token(&self) -> Result<String> {
+        let mut claims = serde_json::Map::new();
+        if !self.customer_id.is_empty() {
+            claims.insert("customer_id".into(), json!(self.customer_id));
         }
-        format!("{}{path}", self.url)
+        if !self.app_id.is_empty() {
+            claims.insert("app_id".into(), json!(self.app_id));
+        }
+        if self.user_id.is_empty() {
+            claims.insert("kind".into(), json!("server"));
+        } else {
+            claims.insert("kind".into(), json!("authenticated"));
+            claims.insert("user_id".into(), json!(self.user_id));
+        }
+        sign_ed25519(
+            self.claimed(Value::Object(claims)),
+            &self.private_key,
+            TOKEN_VALIDITY_SECONDS,
+        )
     }
 
     /// The token the proxy is given, which names a user where there is one: the proxy has
@@ -420,6 +486,42 @@ pub fn sign_for(claims: Value, secret: &str, validity_seconds: u64) -> Result<St
     Ok(format!(
         "{signing}.{}",
         URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+    ))
+}
+
+fn ed25519_keypair(pem: &str) -> Result<Ed25519KeyPair> {
+    let body: String = pem
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .map(str::trim)
+        .collect();
+    let der = STANDARD
+        .decode(body)
+        .map_err(|_| Error::configuration("invalid Ed25519 PEM private_key"))?;
+    Ed25519KeyPair::from_pkcs8_maybe_unchecked(&der)
+        .map_err(|_| Error::configuration("private_key must be a PKCS#8 Ed25519 private key"))
+}
+
+/// Signs an EdDSA (Ed25519) JWT using a PEM-encoded PKCS#8 private key.
+pub fn sign_ed25519(claims: Value, private_key_pem: &str, validity_seconds: u64) -> Result<String> {
+    let pair = ed25519_keypair(private_key_pem)?;
+    let issued = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut payload = json!({"iat": issued, "exp": issued + validity_seconds});
+    if let (Some(payload), Value::Object(claims)) = (payload.as_object_mut(), claims) {
+        payload.extend(claims);
+    }
+    let signing = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","typ":"JWT"}"#),
+        URL_SAFE_NO_PAD.encode(payload.to_string())
+    );
+    let sig = pair.sign(signing.as_bytes());
+    Ok(format!(
+        "{signing}.{}",
+        URL_SAFE_NO_PAD.encode(sig.as_ref())
     ))
 }
 
@@ -580,5 +682,76 @@ mod tests {
                 other => panic!("{name:?} resolved: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn ed25519_signs_bearer_jwt_and_appends_api_key_on_socket_url() {
+        use ring::rand::SystemRandom;
+        use ring::signature::{ED25519, KeyPair, UnparsedPublicKey};
+
+        let doc = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(doc.as_ref()).unwrap();
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----",
+            STANDARD.encode(doc.as_ref())
+        );
+
+        let backend = Backend::with_env(
+            &ClientOptions {
+                url: Some("https://router.example.com".into()),
+                api_key: Some("pub-key".into()),
+                customer_id: Some("org-1".into()),
+                app_id: Some("app-1".into()),
+                private_key: Some(pem),
+                team: Some("sales".into()),
+                usage_categories: vec!["support".into()],
+                ..Default::default()
+            },
+            environment(&[]),
+        )
+        .unwrap();
+
+        assert!(backend.server_side());
+        let headers = backend.headers().unwrap();
+        let auth = headers
+            .iter()
+            .find(|(k, _)| *k == "Authorization")
+            .map(|(_, v)| v.as_str())
+            .unwrap();
+        let token = auth.strip_prefix("Bearer ").unwrap();
+        let parts: Vec<&str> = token.split('.').collect();
+        assert_eq!(parts.len(), 3);
+
+        let pub_key = UnparsedPublicKey::new(&ED25519, pair.public_key().as_ref());
+        let sig = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
+        pub_key
+            .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig)
+            .unwrap();
+
+        let claims: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
+        assert_eq!(claims["customer_id"], "org-1");
+        assert_eq!(claims["app_id"], "app-1");
+        assert_eq!(claims["kind"], "server");
+        assert_eq!(claims["team"], "sales");
+        assert_eq!(claims["usage_categories"], json!(["support"]));
+
+        assert_eq!(
+            backend.socket_url("/v1/dispatch?capacity=4"),
+            "wss://router.example.com/v1/dispatch?capacity=4&api_key=pub-key"
+        );
+    }
+
+    #[test]
+    fn invalid_ed25519_private_key_is_refused() {
+        let refused = Backend::with_env(
+            &ClientOptions {
+                url: Some("http://localhost:8080".into()),
+                private_key: Some("not-a-key".into()),
+                ..Default::default()
+            },
+            environment(&[]),
+        );
+        assert!(matches!(refused, Err(Error::Configuration(_))));
     }
 }

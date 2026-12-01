@@ -42,7 +42,7 @@ module GetStream
       # stolen one should stop working sooner than the credential behind it.
       TOKEN_VALIDITY = 60 * 60
 
-      attr_reader :url, :customer_id, :api_key, :user_id, :user, :team, :usage_categories
+      attr_reader :url, :customer_id, :app_id, :api_key, :user_id, :user, :team, :usage_categories
 
       # Every argument falls back to the environment, so a process deployed next to a router
       # needs none of them.
@@ -69,18 +69,20 @@ module GetStream
       #   the categories are signed into every token minted here, and sent in
       #   X-Stream-Usage-Categories to a router with no proxy in front of it. A token handed in
       #   carries the ones it was signed with, so neither can be passed with one.
-      def initialize(url: nil, customer_id: nil, api_key: nil, api_secret: nil, token: nil,
-                     user_id: nil, authenticate: nil, user: nil, acting_for: nil, region: nil,
-                     team: nil, usage_categories: [])
+      def initialize(url: nil, customer_id: nil, app_id: nil, api_key: nil, api_secret: nil,
+                     private_key: nil, token: nil, user_id: nil, authenticate: nil, user: nil,
+                     acting_for: nil, region: nil, team: nil, usage_categories: [])
         @url = locate(present(url), present(region)).chomp("/")
         @customer_id = customer_id || ENV.fetch(CUSTOMER_ENV, "")
+        @app_id = app_id.to_s
+        @private_key = private_key.to_s.strip
         # Naming a customer is choosing how a router with nothing in front of it is reached,
         # and a key that happens to be in the environment does not overrule the choice.
         @api_key = api_key || (@customer_id.empty? ? ENV.fetch(API_KEY_ENV, "") : "")
         @token = token.to_s
         # A token handed in is the caller's answer to who they are, so an ambient secret does
         # not turn a client built for a user into a backend.
-        @api_secret = api_secret || (@token.empty? ? ENV.fetch(API_SECRET_ENV, "") : "")
+        @api_secret = api_secret || (@token.empty? && @private_key.empty? ? ENV.fetch(API_SECRET_ENV, "") : "")
         @authenticate = if authenticate.nil?
                           flag(ENV.fetch(AUTHENTICATE_ENV, nil)) || hosted?(@url)
                         else
@@ -100,7 +102,11 @@ module GetStream
       # Only a server-side caller reaches the operations the spec does not mark client
       # accessible. Worth asking before a call rather than reading a 403 afterwards.
       def server_side?
-        !@api_secret.empty? || (@api_key.empty? && !@customer_id.empty?)
+        !@private_key.empty? || !@api_secret.empty? || (@api_key.empty? && !@customer_id.empty?)
+      end
+
+      def ed25519?
+        !@private_key.empty?
       end
 
       def authenticate?
@@ -153,7 +159,7 @@ module GetStream
         said = credentials(acting)
         said["X-Stream-User-Id"] = acting unless acting.empty?
         categories = named_categories
-        said[USAGE_CATEGORIES_HEADER] = categories.join(",") unless @authenticate || categories.empty?
+        said[USAGE_CATEGORIES_HEADER] = categories.join(",") unless @private_key != "" || @authenticate || categories.empty?
         said
       end
 
@@ -200,7 +206,30 @@ module GetStream
 
       # The WebSocket URL for a path on the router. Credentials travel as headers.
       def socket_url(path)
-        @url.sub(/\Ahttp/, "ws") + path
+        target = @url.sub(/\Ahttp/, "ws") + path
+        return target unless !@private_key.empty? && !@api_key.empty?
+
+        sep = target.include?("?") ? "&" : "?"
+        "#{target}#{sep}api_key=#{URI.encode_www_form_component(@api_key)}"
+      end
+
+      # Signs an EdDSA (Ed25519) JWT using a PEM-encoded PKCS#8 private key.
+      def self.sign_ed25519(claims, private_key_pem, validity: TOKEN_VALIDITY)
+        key = parse_ed25519_key(private_key_pem)
+        issued = Time.now.to_i
+        header = encode(JSON.generate({ alg: "EdDSA", typ: "JWT" }))
+        payload = encode(JSON.generate({ iat: issued, exp: issued + validity }.merge(claims)))
+        signing = "#{header}.#{payload}"
+        "#{signing}.#{encode(key.sign(nil, signing))}"
+      end
+
+      def self.parse_ed25519_key(private_key_pem)
+        key = OpenSSL::PKey.read(private_key_pem.to_s)
+        raise ConfigurationError, "private_key must be an Ed25519 private key" unless key.oid == "ED25519"
+
+        key
+      rescue OpenSSL::PKey::PKeyError => e
+        raise ConfigurationError, "invalid Ed25519 private_key: #{e.message}"
       end
 
       # Signs a Stream token: HS256 out of OpenSSL rather than a JWT gem, since issuing one
@@ -256,6 +285,7 @@ module GetStream
       end
 
       def credentials(acting)
+        return { "Authorization" => "Bearer #{ed25519_token}" } unless @private_key.empty?
         return { CUSTOMER_HEADER => @customer_id } if @api_key.empty?
 
         if @authenticate
@@ -278,6 +308,10 @@ module GetStream
       end
 
       def validate
+        unless @private_key.empty?
+          Backend.parse_ed25519_key(@private_key)
+          return
+        end
         if @authenticate && @api_key.empty?
           raise ConfigurationError,
                 "a router behind the proxy is reached with a credential; pass api_key or set #{API_KEY_ENV}"
@@ -304,6 +338,21 @@ module GetStream
         return sign(user_id: @user_id) unless @user_id.empty? || !acting.empty?
 
         sign(server: true)
+      end
+
+      def ed25519_token
+        claims = {}
+        claims[:customer_id] = @customer_id unless @customer_id.empty?
+        claims[:app_id] = @app_id unless @app_id.empty?
+        if @user_id.empty?
+          claims[:kind] = "server"
+        else
+          claims[:kind] = "authenticated"
+          claims[:user_id] = @user_id
+        end
+        claims[:team] = @team if @team
+        claims[:usage_categories] = @usage_categories unless @usage_categories.empty?
+        Backend.sign_ed25519(claims, @private_key)
       end
 
       # A token naming this backend's team and usage categories, each only when there is one.

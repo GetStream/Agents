@@ -476,11 +476,8 @@ func (p *Pipeline) Watch(ctx context.Context, session *acceleration.Session) err
 }
 
 func (p *Pipeline) socketFor(backend Backend, credentials http.Header, id string, asked url.Values) *Socket {
-	address := backend.SocketURL("/v1/agents/sessions/" + id + "/events")
-	if len(asked) > 0 {
-		address += "?" + asked.Encode()
-	}
-	return NewSocket(address, credentials, backend.HTTPClient, p.logger)
+	return NewSocket(backend.socketAddress("/v1/agents/sessions/"+id+"/events", asked),
+		credentials, backend.HTTPClient, p.logger)
 }
 
 // ready waits for a running Leave to finish, then returns the client to join with.

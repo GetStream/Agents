@@ -7,6 +7,10 @@ import re
 import time
 from dataclasses import dataclass, field, replace
 from typing import Optional, Sequence, Union
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from ._errors import raise_refusal
 from ._generated import AuthenticatedClient
@@ -166,8 +170,10 @@ class Backend:
 
     url: Optional[str] = None
     customer_id: Optional[str] = None
+    app_id: str = ""
     api_key: Optional[str] = None
     api_secret: Optional[str] = None
+    private_key: str = ""
     token: str = ""
     user_id: str = ""
     authenticate: Optional[bool] = None
@@ -205,12 +211,19 @@ class Backend:
         # header is missing.
         if self.api_key is None:
             self.api_key = "" if self.customer_id else os.environ.get(API_KEY_ENV, "")
+        self.private_key = self.private_key.strip()
+        if self.private_key:
+            _load_ed25519_private_key(self.private_key)
         # A token that was handed in is the caller's answer to who they are, so an ambient
         # secret does not overrule it: without this, a client built the way a device builds
         # one turns into a backend as soon as it runs in a process that happens to have the
         # secret in its environment, which is most of them and every test.
         if self.api_secret is None:
-            self.api_secret = "" if self.token else os.environ.get(API_SECRET_ENV, "")
+            self.api_secret = (
+                ""
+                if (self.token or self.private_key)
+                else os.environ.get(API_SECRET_ENV, "")
+            )
         if self.authenticate is None:
             self.authenticate = _flag(os.environ.get(AUTHENTICATE_ENV)) or _hosted(
                 self.url
@@ -218,6 +231,9 @@ class Backend:
 
         if self.user and not self.user_id:
             self.user_id = str(self.user.get("id", ""))
+
+        if self.private_key:
+            return
 
         # Falling back to the customer header would send a request the proxy refuses, and
         # report it as whatever the proxy says rather than as what it is. Checked here rather
@@ -245,7 +261,11 @@ class Backend:
         accessible, which is everything about how an agent is configured and the claiming of
         a guest. Worth asking before a call rather than reading a 403 afterwards.
         """
-        return bool(self.api_secret) or (not self.api_key and bool(self.customer_id))
+        return (
+            bool(self.private_key)
+            or bool(self.api_secret)
+            or (not self.api_key and bool(self.customer_id))
+        )
 
     def as_user(self, user: Union[str, dict[str, object]], token: str) -> "Backend":
         """A backend acting for one end user, holding the token that proves it.
@@ -294,7 +314,7 @@ class Backend:
 
         Behind the proxy they are on the token, and the proxy deletes the header.
         """
-        if self.authenticate or not (self.team or self.usage_categories):
+        if self.private_key or self.authenticate or not (self.team or self.usage_categories):
             return {}
         named = list(self.usage_categories)
         if self.team:
@@ -335,6 +355,8 @@ class Backend:
 
     def _credentials(self) -> dict[str, str]:
         """Who is calling, as headers."""
+        if self.private_key:
+            return {"Authorization": f"Bearer {self._ed25519_token()}"}
         if not self.api_key:
             return {CUSTOMER_HEADER: str(self.customer_id)}
 
@@ -367,7 +389,20 @@ class Backend:
         headers. Built per call rather than kept, which is also what keeps a minted token
         fresh. An answer outside 2xx raises RouterError before anything parses it.
         """
-        refusals = {"event_hooks": {"response": [raise_refusal]}}
+        refusals: dict[str, object] = {"event_hooks": {"response": [raise_refusal]}}
+        if self.private_key:
+            credentials = dict(self.headers)
+            authorization = credentials.pop("Authorization", "")
+            if self.api_key:
+                refusals["params"] = {"api_key": str(self.api_key)}
+            return AuthenticatedClient(
+                base_url=str(self.url),
+                token=authorization.removeprefix("Bearer "),
+                auth_header_name="Authorization",
+                prefix="Bearer",
+                headers=credentials,
+                httpx_args=refusals,
+            )
         if not self.api_key:
             headers = self._category_header()
             headers[CLIENT_HEADER] = CLIENT_SDK
@@ -402,10 +437,17 @@ class Backend:
         """
         base = str(self.url)
         if base.startswith("https://"):
-            return "wss://" + base[len("https://") :] + path
-        if base.startswith("http://"):
-            return "ws://" + base[len("http://") :] + path
-        return base + path
+            target = "wss://" + base[len("https://") :] + path
+        elif base.startswith("http://"):
+            target = "ws://" + base[len("http://") :] + path
+        else:
+            target = base + path
+        if self.private_key and self.api_key:
+            parts = urlsplit(target)
+            query = dict(parse_qsl(parts.query, keep_blank_values=True))
+            query["api_key"] = str(self.api_key)
+            return urlunsplit(parts._replace(query=urlencode(query)))
+        return target
 
     def stream_credentials(self) -> Optional[dict[str, object]]:
         """What Stream's own chat and video clients need to connect, or None.
@@ -431,6 +473,19 @@ class Backend:
                 str(self.api_secret),
             ),
         }
+
+    def _ed25519_token(self) -> str:
+        claims: dict[str, object] = {**self._category_claims()}
+        if self.customer_id:
+            claims["customer_id"] = self.customer_id
+        if self.app_id:
+            claims["app_id"] = self.app_id
+        if self.user_id:
+            claims["kind"] = "authenticated"
+            claims["user_id"] = self.user_id
+        else:
+            claims["kind"] = "server"
+        return _sign_ed25519(claims, self.private_key)
 
     def _server_token(self) -> str:
         """A token that speaks for the app itself, which is Stream's ``server: true``.
@@ -501,6 +556,30 @@ def _sign(
     )
     mac = hmac.new(secret.encode(), signing.encode(), hashlib.sha256).digest()
     return signing + "." + _b64(mac)
+
+
+def _load_ed25519_private_key(private_key_pem: str) -> Ed25519PrivateKey:
+    key = load_pem_private_key(private_key_pem.encode(), password=None)
+    if not isinstance(key, Ed25519PrivateKey):
+        raise ValueError("private_key must be a PEM-encoded Ed25519 private key")
+    return key
+
+
+def _sign_ed25519(
+    claims: dict[str, object],
+    private_key_pem: str,
+    validity_seconds: int = TOKEN_VALIDITY_SECONDS,
+) -> str:
+    key = _load_ed25519_private_key(private_key_pem)
+    issued = int(time.time())
+    payload = {"iat": issued, "exp": issued + validity_seconds, **claims}
+    signing = (
+        _b64(json.dumps({"alg": "EdDSA", "typ": "JWT"}, separators=(",", ":")).encode())
+        + "."
+        + _b64(json.dumps(payload, separators=(",", ":")).encode())
+    )
+    signature = key.sign(signing.encode())
+    return signing + "." + _b64(signature)
 
 
 def _b64(raw: bytes) -> str:

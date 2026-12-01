@@ -221,6 +221,9 @@ final readonly class Client
     public function request(string $method, string $path, array $params = [], array $query = [], array|\stdClass|null $body = null, bool $resend = true): mixed
     {
         $operation = "{$method} {$path}";
+        if ($this->backend->usesEd25519() && $this->backend->apiKey !== '') {
+            $query['api_key'] = $this->backend->apiKey;
+        }
         $url = $this->backend->url . self::expand($path, $params) . self::queryOf($query);
 
         $request = $this->requests->createRequest($method, $url)->withHeader('Accept', 'application/json');

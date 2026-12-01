@@ -396,7 +396,7 @@ func (d *Dispatch) connect(ctx context.Context, backend Backend) (*Socket, error
 	if err != nil {
 		return nil, err
 	}
-	socket := NewSocket(backend.SocketURL(DispatchPath)+"?"+d.waiting().Encode(),
+	socket := NewSocket(backend.socketAddress(DispatchPath, d.waiting()),
 		credentials, backend.HTTPClient, d.logger)
 	if err := socket.Open(ctx); err != nil {
 		return nil, err

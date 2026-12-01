@@ -708,7 +708,7 @@ func (r Router) open(ctx context.Context, modality string, options Frame) (*Sock
 		return nil, err
 	}
 	socket := NewSocket(
-		backend.SocketURL("/v1/"+modality+"/stream"),
+		backend.socketAddress("/v1/"+modality+"/stream", nil),
 		credentials,
 		backend.HTTPClient,
 		r.logger(),

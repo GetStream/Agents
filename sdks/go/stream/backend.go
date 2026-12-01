@@ -4,9 +4,12 @@ package stream
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -134,6 +137,9 @@ type Backend struct {
 	// back to STREAM_ACCELERATION_CUSTOMER_ID. A router behind the authenticating proxy
 	// works this out from the credential instead and ignores what it is told.
 	CustomerID string
+	// AppID is the app claim written into Ed25519 JWTs when talking directly to a router
+	// without a gateway (in api_key mode the router resolves it from api_key instead).
+	AppID string
 	// Authenticate says the router is reached through the proxy, so requests carry the app
 	// credential below rather than naming a customer. It is on whenever no customer id is
 	// set, whenever the router is the hosted one, and whenever a credential is passed in,
@@ -142,6 +148,10 @@ type Backend struct {
 	// APIKey and APISecret are the Stream app to authenticate as. Empty falls back to STREAM_API_KEY and STREAM_API_SECRET.
 	APIKey    string
 	APISecret string
+	// PrivateKey is a PEM-encoded PKCS#8 Ed25519 private key used to sign EdDSA JWTs.
+	// When set, requests send Authorization: Bearer <token> and api_key in the query string
+	// instead of legacy HS256 headers.
+	PrivateKey string
 	// UserID is the end user this SDK is acting for, if it is acting for one. Empty speaks
 	// for the app itself, which is what a backend does, and is what keeps the per-user
 	// daily limits out of it.
@@ -227,9 +237,18 @@ func (b Backend) Resolve() (Backend, error) {
 	// credential to a router with nothing in front of it reads as an end user's device.
 	// What does not depend on the environment does say: the hosted router, in any region,
 	// is always behind the proxy, and a credential passed in was passed in to be used.
-	passed := b.APIKey != "" && (b.APISecret != "" || b.Token != "")
+	passed := b.PrivateKey != "" || (b.APIKey != "" && (b.APISecret != "" || b.Token != ""))
 	if b.CustomerID == "" || hosted(b.URL) || passed {
 		b.Authenticate = true
+	}
+	if b.PrivateKey != "" {
+		if _, err := parseEd25519PrivateKey(b.PrivateKey); err != nil {
+			return b, err
+		}
+		if b.APIKey == "" {
+			b.APIKey = os.Getenv(APIKeyEnv)
+		}
+		return b, nil
 	}
 	if b.Authenticate {
 		if b.APIKey == "" {
@@ -247,6 +266,18 @@ func (b Backend) Resolve() (Backend, error) {
 	return b, nil
 }
 
+func parseEd25519PrivateKey(pemKey string) (ed25519.PrivateKey, error) {
+	parsed, err := jwt.ParseEdPrivateKeyFromPEM([]byte(strings.TrimSpace(pemKey)))
+	if err != nil {
+		return nil, fmt.Errorf("stream: parse Ed25519 private key: %w", err)
+	}
+	key, ok := parsed.(ed25519.PrivateKey)
+	if !ok {
+		return nil, errors.New("stream: private key is not an Ed25519 key")
+	}
+	return key, nil
+}
+
 // token mints what the proxy verifies: a token signed with the app's secret, naming a user
 // only when this SDK is acting for one.
 //
@@ -261,16 +292,39 @@ func (b Backend) token() (string, error) {
 		"iat": jwt.NewNumericDate(now),
 		"exp": jwt.NewNumericDate(now.Add(tokenValidity)),
 	}
-	if b.UserID == "" {
-		claims["server"] = true
-	} else {
-		claims["user_id"] = b.UserID
-	}
 	if b.Team != "" {
 		claims["team"] = b.Team
 	}
 	if len(b.UsageCategories) > 0 {
 		claims["usage_categories"] = b.UsageCategories
+	}
+	if b.PrivateKey != "" {
+		key, err := parseEd25519PrivateKey(b.PrivateKey)
+		if err != nil {
+			return "", err
+		}
+		if b.CustomerID != "" {
+			claims["customer_id"] = b.CustomerID
+		}
+		if b.AppID != "" {
+			claims["app_id"] = b.AppID
+		}
+		if b.UserID == "" {
+			claims["kind"] = "server"
+		} else {
+			claims["kind"] = "authenticated"
+			claims["user_id"] = b.UserID
+		}
+		signed, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims).SignedString(key)
+		if err != nil {
+			return "", fmt.Errorf("stream: signing an Ed25519 token: %w", err)
+		}
+		return signed, nil
+	}
+	if b.UserID == "" {
+		claims["server"] = true
+	} else {
+		claims["user_id"] = b.UserID
 	}
 	signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(b.APISecret))
 	if err != nil {
@@ -300,6 +354,10 @@ func (b Backend) Credentials() (http.Header, error) {
 	token, err := b.token()
 	if err != nil {
 		return nil, err
+	}
+	if b.PrivateKey != "" {
+		header.Set("Authorization", "Bearer "+token)
+		return header, nil
 	}
 	header.Set(APIKeyHeader, b.APIKey)
 	header.Set(AuthTypeHeader, AuthTypeJWT)
@@ -375,6 +433,11 @@ func (b Backend) Client() (*acceleration.ClientWithResponses, error) {
 			for name, values := range credentials {
 				request.Header[name] = values
 			}
+			if resolved.PrivateKey != "" && resolved.APIKey != "" {
+				q := request.URL.Query()
+				q.Set(APIKeyHeader, resolved.APIKey)
+				request.URL.RawQuery = q.Encode()
+			}
 			return nil
 		}),
 	}
@@ -391,4 +454,22 @@ func (b Backend) SocketURL(path string) string {
 	default:
 		return b.URL + path
 	}
+}
+
+func (b Backend) socketAddress(path string, query url.Values) string {
+	address := b.SocketURL(path)
+	var q url.Values
+	if len(query) > 0 {
+		q = maps.Clone(query)
+	}
+	if b.PrivateKey != "" && b.APIKey != "" {
+		if q == nil {
+			q = url.Values{}
+		}
+		q.Set(APIKeyHeader, b.APIKey)
+	}
+	if len(q) > 0 {
+		return address + "?" + q.Encode()
+	}
+	return address
 }

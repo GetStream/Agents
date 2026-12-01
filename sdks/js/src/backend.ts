@@ -223,6 +223,11 @@ export interface BackendOptions {
    */
   customerId?: string;
   /**
+   * The app claim written into Ed25519 JWTs when talking directly to a router without a
+   * gateway (in api_key mode the router resolves it from `apiKey` instead).
+   */
+  appId?: string;
+  /**
    * The public half of a Stream credential. Falls back to `STREAM_API_KEY`.
    *
    * Beside `customerId` it is Stream's alone: the router is still reached by customer id,
@@ -237,6 +242,12 @@ export interface BackendOptions {
    * Falls back to `STREAM_API_SECRET`.
    */
   apiSecret?: string;
+  /**
+   * PEM-encoded PKCS#8 Ed25519 private key used to sign EdDSA JWTs.
+   * Server side only. When set, requests send `Authorization: Bearer <token>` and `api_key`
+   * in the query string instead of legacy HS256 headers.
+   */
+  privateKey?: string;
   /**
    * A token an app's own backend minted for this end user to hold.
    *
@@ -322,6 +333,7 @@ export interface BackendOptions {
 export class Backend {
   readonly url: string;
   readonly customerId: string;
+  readonly appId: string;
   readonly apiKey: string;
   /** Whether the credential is spelled for Stream's proxy rather than for the router. */
   readonly authenticate: boolean;
@@ -335,6 +347,7 @@ export class Backend {
   readonly timeoutMs: number;
   /** Whether the router is told the customer rather than shown a credential. */
   private readonly byCustomer: boolean;
+  private readonly privateKey: string;
   /**
    * Mutable, and `declaredSecret` is what says whether it may be dropped: a secret that was
    * passed is the caller's own claim to be the app's backend, and one that was only lying
@@ -377,6 +390,8 @@ export class Backend {
     }
     this.url = routerUrl(options).replace(/\/+$/, "");
     this.customerId = options.customerId ?? env(CUSTOMER_ENV) ?? "";
+    this.appId = options.appId ?? "";
+    this.privateKey = options.privateKey?.trim() ?? "";
     // The same reasoning as the secret below: naming a customer is choosing the way a
     // router with nothing in front of it is reached, and a key that happens to be in the
     // environment does not overrule the choice. Otherwise pointing a client at a local
@@ -387,7 +402,7 @@ export class Backend {
     // secret does not overrule it. Without this a client built the way a browser builds
     // one turns into a backend as soon as it runs in a process that happens to have the
     // secret in its environment, which is most of them and every test.
-    this.apiSecret = options.apiSecret ?? (options.token ? "" : env(API_SECRET_ENV) ?? "");
+    this.apiSecret = options.apiSecret ?? (options.token || this.privateKey ? "" : env(API_SECRET_ENV) ?? "");
     this.declaredSecret = Boolean(options.apiSecret);
     this.token = options.token;
     this.userIdValue = options.userId ?? "";
@@ -408,7 +423,7 @@ export class Backend {
     // A customer that was named is chosen over a key that was also passed, because the key
     // is then there for Stream's own clients. The proxy reads no customer, so it never is.
     this.byCustomer =
-      !this.authenticate && Boolean(this.customerId) && (Boolean(options.customerId) || !this.apiKey);
+      !this.privateKey && !this.authenticate && Boolean(this.customerId) && (Boolean(options.customerId) || !this.apiKey);
     this.webSocketImpl = options.webSocket ?? globalWebSocket();
 
     // Bound, because a browser only lets fetch be called on the window: kept as a field and
@@ -425,7 +440,7 @@ export class Backend {
     // report it as whatever the proxy says rather than as what it is. This one is checked
     // here rather than at first use because it is a contradiction in what was passed, not a
     // credential that has yet to arrive.
-    if (this.authenticate && !this.apiKey) {
+    if (this.authenticate && !this.apiKey && !this.privateKey) {
       throw new ConfigurationError(
         `a router behind the proxy is reached with a credential; pass apiKey, or ${API_KEY_ENV}`,
       );
@@ -589,6 +604,9 @@ export class Backend {
    * `setUser`, and throwing on that line would make the shape impossible to write.
    */
   private assertCredentialed(): void {
+    if (this.privateKey) {
+      return;
+    }
     if (!this.apiKey && !this.customerId) {
       throw new ConfigurationError(
         `who is calling is not set; pass customerId or ${CUSTOMER_ENV} for a router that ` +
@@ -610,6 +628,9 @@ export class Backend {
    * before a call rather than reading a 403 afterwards.
    */
   get serverSide(): boolean {
+    if (this.privateKey) {
+      return true;
+    }
     // A router reached by customer id is never shown the secret, so there it is what the
     // requests say that counts: a page names its user and is that user.
     return this.byCustomer ? !this.isPage : Boolean(this.apiSecret);
@@ -631,7 +652,7 @@ export class Backend {
    * guest is asked for before there is one: `stream-auth-type: anonymous` and no token.
    */
   get anonymous(): boolean {
-    return Boolean(this.apiKey) && !this.byCustomer && !this.apiSecret && !this.token;
+    return Boolean(this.apiKey) && !this.byCustomer && !this.apiSecret && !this.privateKey && !this.token;
   }
 
   /**
@@ -654,6 +675,12 @@ export class Backend {
         : { "X-Api-Key": this.apiKey, "Stream-Auth-Type": "anonymous" };
     }
     this.assertCredentialed();
+    if (this.privateKey) {
+      return {
+        Authorization: `Bearer ${await this.ed25519Token()}`,
+        ...(this.actingForValue ? { "X-Stream-User-Id": this.actingForValue } : {}),
+      };
+    }
     const beside: Record<string, string> = {
       ...(this.actingForValue ? { "X-Stream-User-Id": this.actingForValue } : {}),
       ...this.categoryHeader(),
@@ -706,6 +733,12 @@ export class Backend {
       url.searchParams.set(name, value);
     }
 
+    if (this.privateKey) {
+      if (this.apiKey) {
+        url.searchParams.set("api_key", this.apiKey);
+      }
+      return url.toString();
+    }
     if (!this.byCustomer) {
       if (!this.socketCarriesHeaders) {
         const token = this.authenticate ? await this.proxyToken() : await this.userToken();
@@ -747,6 +780,9 @@ export class Backend {
       return undefined;
     }
     this.assertCredentialed();
+    if (this.privateKey) {
+      return { Authorization: `Bearer ${await this.ed25519Token()}` };
+    }
     if (this.authenticate) {
       return {
         api_key: this.apiKey,
@@ -763,7 +799,7 @@ export class Backend {
 
   /** Whether sockets carry the credential as headers: see `socketHeaders`. */
   private get socketCarriesHeaders(): boolean {
-    return !this.byCustomer && Boolean(this.apiSecret);
+    return Boolean(this.privateKey) || (!this.byCustomer && Boolean(this.apiSecret));
   }
 
   /**
@@ -785,6 +821,7 @@ export class Backend {
       ...(this.team ? { team: this.team } : {}),
       ...(this.usageCategories.length > 0 ? { usageCategories: [...this.usageCategories] } : {}),
       ...(this.apiSecret ? { apiSecret: REDACTED } : {}),
+      ...(this.privateKey ? { privateKey: REDACTED } : {}),
       ...(this.token ? { token: REDACTED } : {}),
     };
   }
@@ -829,6 +866,9 @@ export class Backend {
    * gives.
    */
   query(): Record<string, string> {
+    if (this.privateKey) {
+      return this.apiKey ? { api_key: this.apiKey } : {};
+    }
     if (!this.byCustomer || !this.userId) {
       return {};
     }
@@ -881,6 +921,16 @@ export class Backend {
    * It names no user by definition: one that named a user would be a token minted for that
    * user to hold. Which of its users a backend is acting for goes in a header instead.
    */
+  private ed25519Token(): Promise<string> {
+    const claims: Record<string, unknown> = {
+      ...(this.customerId ? { customer_id: this.customerId } : {}),
+      ...(this.appId ? { app_id: this.appId } : {}),
+      ...(this.userId ? { kind: "authenticated", user_id: this.userId } : { kind: "server" }),
+      ...this.categoryClaims(),
+    };
+    return signEd25519Token(claims, this.privateKey);
+  }
+
   private serverToken(): Promise<string> {
     return this.mint({ server: true, ...this.categoryClaims() });
   }
@@ -1061,6 +1111,39 @@ export async function signToken(
   );
   const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(signing));
   return `${signing}.${base64urlBytes(new Uint8Array(mac))}`;
+}
+
+/** Signs an EdDSA (Ed25519) JWT using Web Crypto with a PEM-encoded PKCS#8 private key. */
+export async function signEd25519Token(
+  claims: Record<string, unknown>,
+  privateKeyPem: string,
+  validitySeconds = TOKEN_VALIDITY_SECONDS,
+): Promise<string> {
+  if (!privateKeyPem) {
+    throw new ConfigurationError("an Ed25519 token cannot be signed without a private key");
+  }
+  const issued = Math.floor(Date.now() / 1000);
+  const payload = { iat: issued, exp: issued + validitySeconds, ...claims };
+  const signing = `${base64url(JSON.stringify({ alg: "EdDSA", typ: "JWT" }))}.${base64url(
+    JSON.stringify(payload),
+  )}`;
+
+  const key = await crypto.subtle.importKey("pkcs8", pemToDer(privateKeyPem), "Ed25519", false, ["sign"]);
+  const signature = await crypto.subtle.sign("Ed25519", key, new TextEncoder().encode(signing));
+  return `${signing}.${base64urlBytes(new Uint8Array(signature))}`;
+}
+
+function pemToDer(pem: string): ArrayBuffer {
+  const b64 = pem
+    .replace(/-----BEGIN [^-]+-----/g, "")
+    .replace(/-----END [^-]+-----/g, "")
+    .replace(/\s+/g, "");
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
 }
 
 function base64url(text: string): string {

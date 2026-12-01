@@ -2122,6 +2122,7 @@ dependencies = [
  "rand 0.10.3",
  "rcgen",
  "reqwest",
+ "ring",
  "schemars 1.2.3",
  "serde",
  "serde_json",
