@@ -1923,6 +1923,7 @@ void main() {
       await socket.done;
       expect(socket.closeCode, 1000);
       expect(chat.connection.value, const Disconnected());
+      expect(router.happened.where((route) => route.endsWith('/stop')), isEmpty);
     });
 
     test('closing keeps reading until the router hangs up', () async {
