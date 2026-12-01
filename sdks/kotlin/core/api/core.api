@@ -89,6 +89,7 @@ public final class io/getstream/agents/android/core/AgentEvent$Kind$Companion {
 	public final fun getDecision-U5o-5EQ ()Ljava/lang/String;
 	public final fun getDelegated-U5o-5EQ ()Ljava/lang/String;
 	public final fun getError-U5o-5EQ ()Ljava/lang/String;
+	public final fun getHealthcheck-U5o-5EQ ()Ljava/lang/String;
 	public final fun getHeard-U5o-5EQ ()Ljava/lang/String;
 	public final fun getHearing-U5o-5EQ ()Ljava/lang/String;
 	public final fun getInterrupted-U5o-5EQ ()Ljava/lang/String;
@@ -1288,9 +1289,10 @@ public final class io/getstream/agents/android/core/ShownToolCallsKt {
 }
 
 public final class io/getstream/agents/android/core/StreamAgents : java/lang/AutoCloseable {
-	public fun <init> (Lio/getstream/agents/android/core/Backend;)V
-	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lokhttp3/OkHttpClient;)V
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lokhttp3/OkHttpClient;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lio/getstream/agents/android/core/Backend;Landroid/content/Context;)V
+	public synthetic fun <init> (Lio/getstream/agents/android/core/Backend;Landroid/content/Context;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lokhttp3/OkHttpClient;Landroid/content/Context;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lokhttp3/OkHttpClient;Landroid/content/Context;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun agent (Ljava/lang/String;)Lio/getstream/agents/android/core/Agent;
 	public final fun attach (Ljava/lang/String;Ljava/util/List;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun attach$default (Lio/getstream/agents/android/core/StreamAgents;Ljava/lang/String;Ljava/util/List;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
