@@ -256,6 +256,30 @@ func (s *StreamAppSuite) TestACustomerWithNoIdentityHasNoAppAndNoError() {
 	s.Equal(Bound{}, bound)
 }
 
+// stopping fails a resolution whose context has ended, as a source that reads a database does.
+type stopping struct {
+	Source
+}
+
+func (c *stopping) For(ctx context.Context, customer string) (Identity, error) {
+	if err := ctx.Err(); err != nil {
+		return Identity{}, err
+	}
+	return c.Source.For(ctx, customer)
+}
+
+// A source asked with another context than the request's would keep on working for a caller that left.
+func (s *StreamAppSuite) TestACustomersAppIsResolvedWithTheContextOfTheRequest() {
+	clients := NewClients(&stopping{Source: deployment()}, ClientsOptions{})
+	ended, end := context.WithCancel(context.Background())
+	end()
+
+	_, ok, err := clients.OptionalFor(ended, "acme")
+
+	s.ErrorIs(err, context.Canceled)
+	s.False(ok)
+}
+
 // A resolution that failed is not a customer with no app: read as one, it would skip work that needs the app.
 func (s *StreamAppSuite) TestAFailedResolutionIsNotACustomerWithNoApp() {
 	clients := NewClients(&failingOnce{Source: deployment(), err: context.Canceled}, ClientsOptions{})
@@ -307,6 +331,7 @@ func (s *StreamAppSuite) TestTheDeploymentAppIsOwnedByItsOwnCustomerOnly() {
 	}), ClientsOptions{})
 
 	s.True(clients.OwnsApp("4242", 0))
+	s.False(clients.OwnsApp("4242", 7))
 	s.False(clients.OwnsApp("acme", 0))
 	s.False(clients.OwnsApp("acme", 4242))
 }
