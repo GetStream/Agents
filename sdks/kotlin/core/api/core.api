@@ -450,7 +450,6 @@ public final class io/getstream/agents/android/core/ChatKt {
 }
 
 public final class io/getstream/agents/android/core/Conversation {
-	public static final field PROMPT_INJECTION Ljava/lang/String;
 	public fun <init> (Ljava/util/List;Lio/getstream/agents/android/core/Conversation$State;Lio/getstream/agents/android/core/AgentsException;)V
 	public synthetic fun <init> (Ljava/util/List;Lio/getstream/agents/android/core/Conversation$State;Lio/getstream/agents/android/core/AgentsException;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/util/List;
