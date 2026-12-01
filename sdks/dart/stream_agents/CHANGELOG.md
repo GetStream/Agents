@@ -29,6 +29,9 @@
   call's controls over `voice.state` with `setMuted`, `setCameraEnabled` and `end`, and call
   `voice.join()` yourself. Render the call's video from `VoiceState.call` with
   `stream_video_flutter`, added to the app's own dependencies.
+- `AgentsException` has a fifth case, `GuestRenewalException`: a guest's token not renewed for
+  them, because they were signed out or replaced meanwhile, or the router answered with somebody
+  new. A `switch` over every case needs one more.
 - `VoiceState.isJoining` and `isEnded` are removed. A join is under way until `voice.join()`
   returns; after `leave` or `end`, `join` joins nothing and sets `VoiceState.failure` to a
   `StateError` saying why.
@@ -58,8 +61,6 @@
   picture.
 - `setUser`, `setGuest` and `clearUser` - change who one `StreamAgents` (or `Backend`) acts for
   while the app runs, such as on sign-in and sign-out. `Backend.user` is who it acts for.
-- `GuestRenewalException` - a guest's token not renewed for them, because they were signed out
-  or replaced meanwhile, or the router answered with somebody new.
 - `GuestOptions` - a new guest's name and custom data, and `fresh` to mint one whatever is
   remembered.
 - `Backend(httpClient:)` - the HTTP client the router is asked over; one passed in is the app's

@@ -2,6 +2,7 @@ import 'package:http/http.dart' as http;
 import 'package:meta/meta.dart';
 
 import 'convert.dart';
+import 'errors.dart';
 import 'generated/api.dart' as api;
 import 'guests.dart';
 import 'models.dart';

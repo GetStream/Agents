@@ -166,9 +166,10 @@ it is wrapped and the SDK's semver is not the schema's.
 
 `sealed class AgentsException implements Exception`: `RouterException` (status, message, the
 operation; `isServerSideOnly` on 403), `TransportException` (no answer at all),
-`UnreadableException` (an answer that is not what the spec says), `SocketClosedException`.
-Callers `switch` over it exhaustively. Never classify by parsing a message. Argument mistakes
-are `ArgumentError`, thrown before any I/O.
+`UnreadableException` (an answer that is not what the spec says), `SocketClosedException`, and
+`GuestRenewalException` (a guest's token not renewed for them, as Kotlin's `Configuration` and
+Swift's `configuration` are for the same case). Callers `switch` over it exhaustively. Never
+classify by parsing a message. Argument mistakes are `ArgumentError`, thrown before any I/O.
 
 `RouterException` also carries the envelope `{"error": {"message", "type", "code", "doc_url"}}`
 as `type` (a `RouterErrorType`, `unknown` for one newer than the SDK), `code` (an open string
