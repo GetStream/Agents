@@ -15,13 +15,14 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// tierReads counts the reads of organization_tiers a store makes.
+// tierReads counts the reads of an organization's tier a store makes (its tier and tier_seen_at
+// on organizations).
 type tierReads struct{ reads atomic.Int64 }
 
 func (*tierReads) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context { return ctx }
 
 func (r *tierReads) AfterQuery(_ context.Context, event *bun.QueryEvent) {
-	if strings.HasPrefix(strings.TrimSpace(event.Query), "SELECT") && strings.Contains(event.Query, "organization_tiers") {
+	if strings.HasPrefix(strings.TrimSpace(event.Query), "SELECT") && strings.Contains(event.Query, "tier_seen_at") {
 		r.reads.Add(1)
 	}
 }

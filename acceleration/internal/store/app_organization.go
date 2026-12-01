@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"maps"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -30,26 +29,39 @@ func (m *AppOrganization) Validate() error {
 		done()
 }
 
-// AppOrganizations are which organization each app was last seen under, in the shared
-// database. Every request that resolves a policy reads its app's, so they are cached by app.
+// AppOrganizations are which organization each app belongs to, in the shared database: its
+// apps row, whose organization a request naming another moves (auth-refactor T1; until then it
+// was app_organizations, a request's word, beside apps, the registration). Every request that
+// resolves a policy reads its app's, so they are cached by app.
 type AppOrganizations struct {
 	store *Store
 }
 
-// Upsert records that an app was seen under an organization now, in a write that outlives ctx
-// within the store's write timeout, and drops what every replica had cached of the app's
-// (detachedWrite).
+// Upsert records that an app was seen under an organization now: its apps row (and the
+// organization's, each made with an empty name when only a request ever named it) takes that
+// organization, in a write that outlives ctx within the store's write timeout, and drops what
+// every replica had cached of the app's (detachedWrite).
+//
+// app_organizations is written too, while routers of the release before still read it
+// (migration 20270301009900); the later migration that drops the table drops that write.
 func (r *AppOrganizations) Upsert(ctx context.Context, membership *AppOrganization) error {
 	if err := membership.Validate(); err != nil {
 		return stack.Wrap(err)
 	}
 	membership.SeenAt = time.Now().UTC()
 	err := r.store.detachedWrite(ctx, func(ctx context.Context, tx bun.Tx) error {
-		_, err := tx.NewInsert().Model(membership).
-			On("CONFLICT (app_id) DO UPDATE").
-			Set("organization_id = EXCLUDED.organization_id").
-			Set("seen_at = EXCLUDED.seen_at").
-			Exec(ctx)
+		// One statement, so the app, its organization and the legacy row move together. The
+		// organization a sibling of the statement inserts satisfies apps' foreign key, which is
+		// checked as the statement ends.
+		_, err := tx.NewRaw(`WITH organization AS (
+  INSERT INTO organizations (id, name) VALUES (?1, '') ON CONFLICT (id) DO NOTHING
+), legacy AS (
+  INSERT INTO app_organizations (app_id, organization_id, seen_at) VALUES (?0, ?1, ?2)
+  ON CONFLICT (app_id) DO UPDATE SET organization_id = EXCLUDED.organization_id, seen_at = EXCLUDED.seen_at
+)
+INSERT INTO apps AS ap (id, organization_id, name) VALUES (?0, ?1, '')
+ON CONFLICT (id) DO UPDATE SET organization_id = EXCLUDED.organization_id
+WHERE ap.organization_id <> EXCLUDED.organization_id`, membership.AppID, membership.OrganizationID, membership.SeenAt).Exec(ctx)
 		return err
 	}, func() []string {
 		return []string{appOrganizationKey(membership.AppID), appPoliciesKey(membership.AppID)}
@@ -60,24 +72,23 @@ func (r *AppOrganizations) Upsert(ctx context.Context, membership *AppOrganizati
 	return nil
 }
 
-// Get returns the organization an app was last seen under, through the cache, or the zero
-// membership for an app that has never named one.
+// Get returns the organization an app belongs to, through the cache, or the zero membership for
+// an app with no row. SeenAt is not kept on apps and is always zero.
 func (r *AppOrganizations) Get(ctx context.Context, appID string) (AppOrganization, error) {
 	return cached(ctx, r.store, appOrganizationKey(appID), func(ctx context.Context) (AppOrganization, error) {
-		var membership AppOrganization
-		err := r.store.global.NewSelect().Model(&membership).Where("app_id = ?", appID).Scan(ctx)
+		var app App
+		err := r.store.global.NewSelect().Model(&app).Column("id", "organization_id").Where("id = ?", appID).Scan(ctx)
 		if errors.Is(err, sql.ErrNoRows) {
 			return AppOrganization{}, nil
 		}
 		if err != nil {
 			return AppOrganization{}, stack.Wrap(fmt.Errorf("store: organization of: %w", err))
 		}
-		return membership, nil
+		return AppOrganization{AppID: app.ID, OrganizationID: app.OrganizationID}, nil
 	})
 }
 
-// Holds reports whether an app is the organization's: last seen under it by a request, or,
-// for an app never seen under any, registered under it.
+// Holds reports whether an app is the organization's.
 func (r *AppOrganizations) Holds(ctx context.Context, organizationID, appID string) (bool, error) {
 	if appID == "" || organizationID == "" {
 		return false, nil
@@ -89,60 +100,23 @@ func (r *AppOrganizations) Holds(ctx context.Context, organizationID, appID stri
 	return owner == organizationID, nil
 }
 
-// OrganizationOf is the organization an app was last seen under by a request, or, for an app
-// never seen under any, the one it is registered under. It is empty for an app neither names.
+// OrganizationOf is the organization an app belongs to, through the cache. It is empty for an
+// app with no row.
 func (r *AppOrganizations) OrganizationOf(ctx context.Context, appID string) (string, error) {
-	seen, err := r.Get(ctx, appID)
+	membership, err := r.Get(ctx, appID)
 	if err != nil {
 		return "", err
 	}
-	if seen.OrganizationID != "" {
-		return seen.OrganizationID, nil
-	}
-	registered, err := r.registered(ctx, []string{appID})
-	if err != nil {
-		return "", err
-	}
-	return registered[appID], nil
+	return membership.OrganizationID, nil
 }
 
 // OrganizationsOf is OrganizationOf of every app, read from Postgres rather than the cache, in
-// at most two statements however many there are. An app neither names is left out.
+// one statement however many there are. An app with no row is left out.
 func (r *AppOrganizations) OrganizationsOf(ctx context.Context, appIDs []string) (map[string]string, error) {
-	var seen []AppOrganization
-	err := r.store.global.NewSelect().Model(&seen).Column("app_id", "organization_id").
-		Where("app_id IN (?)", bun.In(appIDs)).Scan(ctx)
-	if err != nil {
-		return nil, stack.Wrap(fmt.Errorf("store: organizations of apps: %w", err))
-	}
-	owners := make(map[string]string, len(appIDs))
-	for _, membership := range seen {
-		owners[membership.AppID] = membership.OrganizationID
-	}
-	var unseen []string
-	for _, app := range appIDs {
-		if _, ok := owners[app]; !ok {
-			unseen = append(unseen, app)
-		}
-	}
-	if len(unseen) == 0 {
-		return owners, nil
-	}
-	registered, err := r.registered(ctx, unseen)
-	if err != nil {
-		return nil, err
-	}
-	maps.Copy(owners, registered)
-	return owners, nil
-}
-
-// registered is the organization each app is registered under, leaving out an app registered
-// under none.
-func (r *AppOrganizations) registered(ctx context.Context, appIDs []string) (map[string]string, error) {
 	var apps []App
 	err := r.store.global.NewSelect().Model(&apps).Column("id", "organization_id").Where("id IN (?)", bun.In(appIDs)).Scan(ctx)
 	if err != nil {
-		return nil, stack.Wrap(fmt.Errorf("store: organization of app: %w", err))
+		return nil, stack.Wrap(fmt.Errorf("store: organizations of apps: %w", err))
 	}
 	owners := make(map[string]string, len(apps))
 	for _, app := range apps {
@@ -169,40 +143,28 @@ func (r *AppOrganizations) Apps(ctx context.Context, organizationID string) ([]s
 	return apps, nil
 }
 
-// Members is every app of an organization, in order: those requests last named it for, and
-// those registered under it that no request named another for.
+// Members is every app of an organization, in order.
 func (r *AppOrganizations) Members(ctx context.Context, organizationID string) ([]string, error) {
-	// One statement, so an app a request records under the organization meanwhile is in one
-	// half or the other.
-	namedOther := r.store.global.NewSelect().Model((*AppOrganization)(nil)).
-		ColumnExpr("1").
-		Where("ao.app_id = ap.id AND ao.organization_id <> ?", organizationID)
-	named := r.store.global.NewSelect().Model((*AppOrganization)(nil)).Column("app_id").Where("organization_id = ?", organizationID).
-		Union(r.store.global.NewSelect().Model((*App)(nil)).
-			Column("id").
-			Where("ap.organization_id = ?", organizationID).
-			Where("NOT EXISTS (?)", namedOther))
 	var members []string
-	err := r.store.global.NewSelect().TableExpr("(?) AS member", named).Column("member.app_id").OrderExpr("1").Scan(ctx, &members)
+	err := r.store.global.NewSelect().Model((*App)(nil)).Column("id").
+		Where("organization_id = ?", organizationID).OrderExpr("1").Scan(ctx, &members)
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("store: organization apps: %w", err))
 	}
 	return members, nil
 }
 
-// ActivityApps is Apps for a read of what an organization did: the
-// app whose id is the organization's counts only when the organization is the one the latest
-// request named it for, or, when none did, the one it is registered under, so an app of
-// another organization with that id is not told as this one's.
+// ActivityApps is Apps for a read of what an organization did: the app whose id is the
+// organization's counts unless it belongs to another organization, so an app of another
+// organization with that id is not told as this one's.
 func (r *AppOrganizations) ActivityApps(ctx context.Context, organizationID string) ([]string, error) {
 	apps, err := r.Apps(ctx, organizationID)
 	if err != nil {
 		return nil, err
 	}
 	var own bool
-	err = r.store.global.NewRaw(`SELECT EXISTS (SELECT 1 FROM app_organizations WHERE app_id = ?0 AND organization_id = ?0)
-  OR (NOT EXISTS (SELECT 1 FROM app_organizations WHERE app_id = ?0)
-      AND NOT EXISTS (SELECT 1 FROM apps WHERE id = ?0 AND organization_id <> ?0))`, organizationID).Scan(ctx, &own)
+	err = r.store.global.NewRaw(`SELECT NOT EXISTS (SELECT 1 FROM apps WHERE id = ?0 AND organization_id <> ?0)`,
+		organizationID).Scan(ctx, &own)
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("store: organization activity apps: %w", err))
 	}

@@ -1078,7 +1078,10 @@ TABLE organization_tiers
 TABLE organizations
     created_at timestamp with time zone NOT NULL DEFAULT now()
     id text NOT NULL
+    kyc_verified boolean
     name text NOT NULL
+    tier text NOT NULL DEFAULT ''::text
+    tier_seen_at timestamp with time zone
     CONSTRAINT organizations_pkey PRIMARY KEY (id)
 
 TABLE phone_number_orders

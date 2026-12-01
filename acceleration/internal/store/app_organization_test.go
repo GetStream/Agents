@@ -100,25 +100,25 @@ func (s *StoreSuite) TestAppOrganizationQueryBudgets() {
 			s.True(held)
 		}), "an app seen under an organization is answered from the cache")
 	}
-	s.Equal(2, s.countQueries(func() {
+	s.Equal(1, s.countQueries(func() {
 		held, err := s.store.AppOrganizations.Holds(s.ctx, registered.OrganizationID, registered.ID)
 		s.Require().NoError(err)
 		s.True(held)
-	}), "an app never seen under one is looked up where it was registered")
+	}), "an app never seen under one is read from its row like any other")
 }
 
-func (s *StoreSuite) TestManyAppsOrganizationsAreReadInTwoStatements() {
+func (s *StoreSuite) TestManyAppsOrganizationsAreReadInOneStatement() {
 	registered, moved := s.app(), s.app()
 	seen := "app-" + uuid.NewString()
 	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: seen, OrganizationID: "org-1"}))
 	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: moved.ID, OrganizationID: "org-other"}))
 
 	var owners map[string]string
-	s.Equal(2, s.countQueries(func() {
+	s.Equal(1, s.countQueries(func() {
 		var err error
 		owners, err = s.store.AppOrganizations.OrganizationsOf(s.ctx, []string{registered.ID, moved.ID, seen, "app-never"})
 		s.Require().NoError(err)
-	}), "the apps seen, then where the others are registered")
+	}), "every app's row at once: a request naming another organization moved the row")
 
 	s.Equal(map[string]string{registered.ID: registered.OrganizationID, moved.ID: "org-other", seen: "org-1"}, owners,
 		"the organization last seen wins over the one registered, and an app neither names is left out")

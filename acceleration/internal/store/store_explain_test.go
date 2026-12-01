@@ -182,6 +182,9 @@ var seedStatements = []string{
 	// organization's apps sums more than one.
 	`INSERT INTO app_organizations (app_id, organization_id, seen_at)
 	VALUES ('customer-7', 'org-7', ?0), ('customer-107', 'org-7', ?0)`,
+	`INSERT INTO organizations (id, name) VALUES ('org-7', '') ON CONFLICT (id) DO NOTHING`,
+	`INSERT INTO apps (id, organization_id, name) VALUES ('customer-7', 'org-7', ''), ('customer-107', 'org-7', '')
+	ON CONFLICT (id) DO UPDATE SET organization_id = EXCLUDED.organization_id`,
 
 	// The rollups each shard ships, a row of each seeded request or session in one of four shards.
 	`INSERT INTO shard_spend_hourly (shard, started_at, dims, customer_id, organization_id, api_key, user_id,

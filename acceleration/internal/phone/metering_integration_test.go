@@ -869,10 +869,9 @@ func (s *MeteringSuite) TestALegTheSweepEndedDoesNotCountTowardTheSandboxsMinute
 
 func (s *MeteringSuite) TestALegCarriesItsAppsOrganization() {
 	organization := "org-" + uuid.NewString()
-	_, err := s.store.GlobalDB().NewInsert().Model(&store.AppOrganization{
-		AppID: s.customer, OrganizationID: organization, SeenAt: time.Now().UTC(),
-	}).Exec(s.ctx)
-	s.Require().NoError(err)
+	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{
+		AppID: s.customer, OrganizationID: organization,
+	}))
 
 	s.place()
 

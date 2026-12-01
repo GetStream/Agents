@@ -220,7 +220,11 @@ func (s *SelfHostedLimitsSuite) TestAnAppNoLongerInTheOrganizationOfItsOwnIdDoes
 	cached, err := s.store.AppOrganizations.Get(context.Background(), id)
 	s.Require().NoError(err)
 	s.Require().Equal(id, cached.OrganizationID)
+	// The app's row goes, as an app no request or registration names any longer. The legacy
+	// row goes with it, as the routers of the release before would read it.
 	_, err = s.store.GlobalDB().NewDelete().Model((*store.AppOrganization)(nil)).Where("app_id = ?", id).Exec(context.Background())
+	s.Require().NoError(err)
+	_, err = s.store.GlobalDB().NewDelete().Model((*store.App)(nil)).Where("id = ?", id).Exec(context.Background())
 	s.Require().NoError(err)
 
 	s.refusedAsManaged(own.call(http.MethodGet, "/v1/spend/limits", nil))
@@ -390,7 +394,8 @@ func (s *SelfHostedLimitsSuite) TestStaffManageTheLimitsOfASharedId() {
 func (s *SelfHostedLimitsSuite) TestLimitsAreNotReadWhileAnOrganizationsAppsCannotBe() {
 	own, organization, _ := s.sharedID()
 	s.limitAs(organization, teamLimit(4242))
-	s.failQueries("AS member")
+	// Members: an organization's apps, read from their rows.
+	s.failQueries(`"ap"."id" FROM "apps" AS "ap" WHERE (organization_id = `)
 
 	s.Equal(http.StatusInternalServerError, own.do(http.MethodGet, "/v1/spend/limits", nil, nil))
 }
@@ -398,8 +403,8 @@ func (s *SelfHostedLimitsSuite) TestLimitsAreNotReadWhileAnOrganizationsAppsCann
 func (s *SelfHostedLimitsSuite) TestALimitIsNotWrittenUnlessItsOrganizationIsRecorded() {
 	id, unread := s.utils.uuid(), s.utils.uuid()
 	for member, query := range map[string]string{
-		unread:         "app_id IN ('" + unread + "')",
-		s.utils.uuid(): `INSERT INTO "app_organizations"`,
+		unread:         "id IN ('" + unread + "')",
+		s.utils.uuid(): `INSERT INTO apps AS ap`,
 	} {
 		s.failQueries(query)
 		s.Equal(http.StatusInternalServerError, s.backend(member, id).do(http.MethodPost, "/v1/spend/limits", teamLimit(1), nil), query)

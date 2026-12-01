@@ -426,10 +426,17 @@ func (s *TelnyxHookSuite) TestASignedCallCarryingCredentialsRecordsNoUserAndJoin
 	s.Require().NoError(err)
 	s.Zero(recorded)
 
+	// The app keeps the organization it already had (its registration, or none): nothing the
+	// hook's caller wrote moves it.
+	before, err := s.store.AppOrganizations.OrganizationsOf(ctx, []string{s.customerID()})
+	s.Require().NoError(err)
 	s.Never(func() bool {
-		under, err := s.store.AppOrganizations.Get(ctx, s.customerID())
-		return err == nil && under.OrganizationID != ""
+		now, err := s.store.AppOrganizations.OrganizationsOf(ctx, []string{s.customerID()})
+		return err == nil && now[s.customerID()] != before[s.customerID()]
 	}, time.Second, 20*time.Millisecond)
+	joined, err := s.store.GlobalDB().NewSelect().Model((*store.AppOrganization)(nil)).Where("app_id = ?", s.customerID()).Count(ctx)
+	s.Require().NoError(err)
+	s.Zero(joined, "no request joined the app to an organization")
 	under, err := s.store.AppOrganizations.Get(ctx, claimed)
 	s.Require().NoError(err)
 	s.Empty(under.OrganizationID)
