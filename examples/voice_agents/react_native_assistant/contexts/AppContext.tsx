@@ -68,6 +68,11 @@ export type AppContextValue = {
   conversationsVersion: number;
   /** Why the last conversation couldn't be opened. */
   failure: string | undefined;
+  /**
+   * Whether the router knows who this is. Until then a request has no user, and in proxy mode the
+   * router takes it for the backend's, which sees everybody's conversations.
+   */
+  isReady: boolean;
   /** The open conversation's session id, or `undefined` for a new one that wasn't asked anything. */
   sessionId: string | undefined;
   /**
@@ -85,6 +90,7 @@ export const AppContext = React.createContext<AppContextValue>({
   conversation: undefined,
   conversationsVersion: 0,
   failure: undefined,
+  isReady: false,
   openConversation: () => {},
   sessionId: undefined,
   startConversation: () => {},
@@ -143,6 +149,7 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
   const [failure, setFailure] = useState<string>();
   const [agentState, setAgentState] = useState<SessionActivity>(IDLE);
   const [conversationsVersion, setConversationsVersion] = useState(0);
+  const [isReady, setIsReady] = useState(false);
   const current = useRef<Opened | undefined>(undefined);
   const chat = opened?.chat;
 
@@ -219,6 +226,7 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
         agents.use({ chat: client });
         if (!cancelled) {
           startConversation();
+          setIsReady(true);
         }
       } catch (error) {
         setFailure(messageOf(error));
@@ -238,6 +246,7 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
       conversation,
       conversationsVersion,
       failure,
+      isReady,
       openConversation,
       sessionId,
       startConversation,
@@ -248,6 +257,7 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
       conversation,
       conversationsVersion,
       failure,
+      isReady,
       openConversation,
       sessionId,
       startConversation,
