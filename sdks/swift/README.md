@@ -59,6 +59,11 @@ let asked = try await quiet.responses.create("And on Sundays?")
 let voice = try await VoiceSession.start(agents: agents, agent: "myagent")
 await voice.join()
 
+// Or a chat moved onto its call, on the chat's own session and socket.
+try await session.startVoice()
+let onCall = try VoiceSession(session)
+await onCall.join()
+
 // The Stream Chat channel the session is kept in.
 let channel = try await session.chat()
 ```
@@ -121,6 +126,14 @@ Ask with `session.responses.create`, from `AIComposerView`'s send; its stop butt
 this phone's tools. `agents.chat(...)` opens one the same way, held in writing, and
 `agents.voice(...)` opens a `VoiceSession`, as `VoiceSession.start` does; both take the same
 `SessionOptions`.
+
+A chat moved onto its call with `session.startVoice()` is joined with `VoiceSession(session)`,
+which throws `AgentsError.configuration` while voice is off. It is the chat's own session, so
+its socket goes on running the tools and holding `approvals`, and is resumed as a text session's
+is. What `leave()` does to the session depends on how the voice session came: one from `start`
+is closed, ending it; one from `attach`, which follows the session on a socket of its own, stops
+following it and leaves it running; one from `VoiceSession(session)` is left as it was, still
+followed, since the chat goes on. `end()` closes it in every case.
 
 A session's socket that drops is opened again by itself and carries on after the last event
 it read, a call's too: `isConnected` is false meanwhile, and `events()` reads on. That covers the router

@@ -1,0 +1,7 @@
+Swift's `VoiceSession` can be built on a session the app already holds (no spec change): `try VoiceSession(session)`, as JavaScript's `VoiceSession.of(session)`. It is for a chat moved onto its call with `startVoice()`, so the call is followed on the chat's own socket rather than on a second one from `attach`: the tools and approvals stay on one session, and the socket keeps the rules it opened with (a text session moved onto a call is resumed as a text one). It throws a configuration error, "this conversation is held in writing, so there is no call to join: start voice with session.startVoice() first", when the session has no call id.
+
+A voice session now says how it holds its session, in place of `createdLocally`: owned (`start`: `leave()` closes it), watching (`attach`: `leave()` detaches it) and handed (`of`: `leave()` leaves the call only, and the session stays followed, since the chat goes on). `end()` closes it in every case.
+
+Kotlin (`VoiceSession.kt`) and Dart (`voice_session.dart`) have only `start` and `attach`, with `createdLocally`: give them the same.
+
+What they will meet: the router sends the session's watchers the `left` of the agent it moves off on every `startVoice` and `stopVoice`, so the handed session's conversation state reads ended right after voice starts, until the next event moves it. A screen that hangs up when the session's state is ended hangs up at once on a handed session; on an attached one the second socket opens after that `left` and never sees it.

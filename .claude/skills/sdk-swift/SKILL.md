@@ -86,7 +86,11 @@ stopped. An attempt still connecting or reconnecting is over before that request
 carries an ended text conversation on when it is watched again. A socket the
 router refused never reads as connected. `detach()` closes the socket and leaves the session
 running, for a screen following a conversation something else holds; `VoiceSession.leave()` on an
-attached voice session does that.
+attached voice session does that. A `VoiceSession` holds its `AgentSession` one of three ways
+(`VoiceSession.Holding`), and `leave()` follows it: owned (`start`) closes it, watching
+(`attach`) detaches it, handed (`VoiceSession(_:)`, a chat moved onto its call) leaves it
+followed, since the chat goes on. `end()` closes it in every case, and `deinit` leaves the call
+only.
 
 - Exactly one `receive()` in flight per connection. Concurrent receives reorder frames.
 - Never `Task { @MainActor in }` per frame. It loses ordering and cancellation.
@@ -363,7 +367,9 @@ let turn = try await session.responses.create("Where is order 1042?")
 `sessions.create` returns once the session's socket is open, so the tools in its options are
 answered from the first turn, as in JS. `watch = false` opens it with no socket. `agents.chat`
 and `agents.voice` open as it does, the one held in writing and the other a `VoiceSession`, the
-same as `VoiceSession.start`, which takes `SessionOptions` too. `sessions.attach(_:)` returns
+same as `VoiceSession.start`, which takes `SessionOptions` too. `VoiceSession(session)` joins
+the call of a session already on one (`startVoice()`) with no second socket, and throws
+`.configuration` for one held in writing, as JavaScript's `VoiceSession.of` does. `sessions.attach(_:)` returns
 once the socket is open too, and throws if it cannot; `sessions.attach(_:start: false)` returns
 before, since watching an ended conversation waits seconds while the router carries it on, and
 a screen shows the conversation's channel meanwhile (`swift_assistant`'s `AgentChat`).
