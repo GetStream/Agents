@@ -76,6 +76,12 @@ interface Reader {
   wake: (() => void) | undefined;
   /** Fallen too far behind: it throws once it has read what it holds. */
   behind: boolean;
+  /**
+   * How many more than the bound it may hold: what a replay told it at once, given back as it
+   * reads. A reader that reads along is not behind for a replay, nor for what follows it before
+   * it has had the chance to read the replay.
+   */
+  room: number;
 }
 
 /** A call of one of the caller's functions, waiting for the person to allow it. */
@@ -648,11 +654,15 @@ export class Session {
       queue: this.readers.size === 0 ? this.backlog.splice(0) : [],
       wake: undefined,
       behind: false,
+      room: 0,
     };
     this.readers.add(reader);
     try {
       while (true) {
         const next = reader.queue.shift();
+        if (next !== undefined && reader.room > 0) {
+          reader.room -= 1;
+        }
         if (next !== undefined) {
           yield next;
           continue;
@@ -1051,6 +1061,10 @@ export class Session {
     this.detachStop = undefined;
     this.socket?.close();
     await this.finished.catch(() => undefined);
+    // One never watched has no socket whose end says so, and nothing else lets go of it.
+    if (!this.socket && !this.ended) {
+      this.end({ kind: "disconnected", reason: "closed" });
+    }
   }
 
   /**
@@ -1523,8 +1537,10 @@ export class Session {
         this.running.get(id)?.abort();
       }
       // No longer wanted, whether it was asked here or only shown in the conversation, which
-      // may still show it waiting: an answer to it from there must not run it now.
+      // may still show it waiting: an answer to it from there must not run it now, nor one
+      // already given there that waits for the call's arguments.
       this.answered.add(id);
+      this.allowedShown.delete(id);
       if (this.asking.delete(id)) {
         this.approvalsChanged();
       }
@@ -1584,11 +1600,14 @@ export class Session {
     this.replay = undefined;
     clearTimeout(replay.timer);
     this.publish();
-    // Told at once rather than a socket read apart, so a reader is given room for all of them:
-    // the router replays no more than a reader holds, and one reading along must not be taken
-    // to have fallen behind for it.
+    // Told at once rather than a socket read apart, so a reader is given room for all of them,
+    // kept until it has read them: the router replays no more than a reader holds, and one
+    // reading along must not be taken to have fallen behind for it.
+    for (const reader of this.readers) {
+      reader.room += replay.events.length;
+    }
     for (const event of replay.events) {
-      this.deliver(event, replay.events.length);
+      this.deliver(event);
     }
   }
 
@@ -1994,8 +2013,7 @@ export class Session {
     return { client: connected, call: connected.call("agent", this.id) };
   }
 
-  /** Tells everyone of `event`. `room` is how far past its bound a reader's queue may go, for a replay told at once. */
-  private deliver(event: SessionEvent, room = 0): void {
+  private deliver(event: SessionEvent): void {
     for (const handler of [...(this.handlers.get(event.kind) ?? [])]) {
       try {
         handler(event);
@@ -2012,7 +2030,7 @@ export class Session {
       return;
     }
     for (const reader of this.readers) {
-      if (reader.queue.length >= BUFFERED_EVENTS + room) {
+      if (reader.queue.length >= BUFFERED_EVENTS + reader.room) {
         reader.behind = true;
       } else if (!reader.behind) {
         reader.queue.push(event);

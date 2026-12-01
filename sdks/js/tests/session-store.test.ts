@@ -272,6 +272,22 @@ describe("session.state", () => {
     await session.close();
   });
 
+  it("does not run a call allowed from the conversation before its arguments came, once the model took it back", async () => {
+    const ran: string[] = [];
+    const [session, connection] = await opened({ tools: refunds(ran) });
+    // Allowed from its card, which did not carry the arguments: it would run when the call comes.
+    session.decide("call_7", { allowed: true, call: { name: "refund" } });
+    assert.equal((await connection.next())["type"], "tool_approval");
+
+    connection.send({ type: "tool_cancel", id: "call_7" });
+    connection.send({ type: "tool_call", id: "call_7", name: "refund", arguments: "{}" });
+    connection.send({ type: "heard", text: "marker" });
+    await until(() => session.state.getLatestValue().turns.length === 1);
+
+    assert.deepEqual(ran, []);
+    await session.close();
+  });
+
   it("does not run a call the model took back that was only shown in the conversation", async () => {
     const ran: string[] = [];
     const [session, connection] = await opened({ tools: refunds(ran) });
@@ -417,6 +433,19 @@ describe("session.state", () => {
       assert.deepEqual(told, ["john", ""]);
     });
 
+    it("lets go of a session nothing watches when it is detached, so nothing holds it after", async () => {
+      const page = new Client({ url: router.url, customerId: "local", maxRetries: 0 });
+      await page.setUser({ id: "john" }, "token-for-john");
+      const session = await Session.open(page, {}, { watch: false });
+
+      await session.detach();
+
+      assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "detached" });
+      // Signing out tells it nothing more: it has stopped following who is signed in.
+      page.clearUser();
+      assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "detached" });
+    });
+
     it("hands out no channel or call of a session let go of before its person signed out", async () => {
       const [page, session] = await openedAs("john");
       await session.detach();
@@ -526,7 +555,7 @@ describe("session.state", () => {
       await session.close();
     });
 
-    it("tells a reader reading along every event of a whole replay, rather than taking it to have fallen behind", async () => {
+    it("tells a reader reading along every event of a whole replay and what follows it, rather than taking it to have fallen behind", async () => {
       const session = await dropped();
       const second = await router.socket();
       await until(() => session.state.getLatestValue().connection.kind === "connected");
@@ -536,7 +565,7 @@ describe("session.state", () => {
         try {
           for await (const event of session.events()) {
             kinds.push(event.kind);
-            if (event.kind === "heard" && event.frame["cursor"] === "e1.257") return;
+            if (event.kind === "heard" && event.frame["cursor"] === "e1.260") return;
           }
         } catch (cause) {
           failure = cause;
@@ -545,13 +574,14 @@ describe("session.state", () => {
 
       // The router replays as much as it keeps, 256 frames.
       second.send({ type: "resumed", cursor: "e1.257", complete: true });
-      for (let seq = 2; seq <= 257; seq++) {
+      // Then live frames, straight after: the reader has not yet had the chance to read the replay.
+      for (let seq = 2; seq <= 260; seq++) {
         second.send({ type: "heard", text: `line ${seq}`, cursor: `e1.${seq}` });
       }
       await reading;
 
       assert.equal(failure, undefined);
-      assert.equal(kinds.filter((kind) => kind === "heard").length, 256);
+      assert.equal(kinds.filter((kind) => kind === "heard").length, 259);
       await session.close();
     });
 
