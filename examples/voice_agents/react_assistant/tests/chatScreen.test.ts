@@ -44,7 +44,8 @@ class FakeSession {
   readonly asked: { text: string; options: Record<string, unknown> }[] = [];
   /** What a session publishes, here as it is when nothing has happened yet. */
   readonly state = new StateStore<SessionState>({
-    session: { id: "s", agent_id: "juno", user_id: "juno-owner", call_id: "" } as Schemas["Session"],
+    // `user_id` is who the agent joins the call as: the router's own name for it, by default.
+    session: { id: "s", agent_id: "juno", user_id: "vision-agent", call_id: "" } as Schemas["Session"],
     connection: { kind: "connected" },
     turns: [],
     toolCalls: new Map(),
@@ -129,7 +130,12 @@ class Participants {
   }
 }
 
-/** The call voice mode joins, whose other participant is the agent. */
+/** The agent on the call, as the session's `user_id` names it. */
+const AGENT_ON_CALL = { userId: "vision-agent" };
+/** Somebody else on the call. */
+const GUEST = { userId: "guest" };
+
+/** The call voice mode joins, whose other participants are the agent and whoever else came. */
 const voiceCall = { state: { remoteParticipants$: new Participants() } };
 
 function router(channel = new FakeChannel()) {
@@ -306,13 +312,43 @@ describe("ChatScreen", () => {
     const { deps, open } = router();
     const screen = new ChatScreen(undefined, deps, () => undefined);
     open();
+    voiceCall.state.remoteParticipants$.next([]);
     await screen.talk();
-    voiceCall.state.remoteParticipants$.next([{ userId: "juno" }]);
+    voiceCall.state.remoteParticipants$.next([AGENT_ON_CALL]);
     expect(screen.get().isVoiceShown).toBe(true);
 
     voiceCall.state.remoteParticipants$.next([]);
 
     expect(screen.get().isVoiceShown).toBe(false);
+  });
+
+  it("closes voice mode when the agent leaves the call though somebody else stays on it", async () => {
+    const { deps, open } = router();
+    const screen = new ChatScreen(undefined, deps, () => undefined);
+    open();
+    voiceCall.state.remoteParticipants$.next([]);
+    await screen.talk();
+    voiceCall.state.remoteParticipants$.next([AGENT_ON_CALL, GUEST]);
+    expect(screen.get().isVoiceShown).toBe(true);
+
+    voiceCall.state.remoteParticipants$.next([GUEST]);
+
+    expect(screen.get().isVoiceShown).toBe(false);
+  });
+
+  it("keeps voice mode and the agent's call when somebody else comes and goes before the agent joins", async () => {
+    const { deps, sessions, open } = router();
+    const screen = new ChatScreen(undefined, deps, () => undefined);
+    open();
+    voiceCall.state.remoteParticipants$.next([]);
+    await screen.talk();
+
+    voiceCall.state.remoteParticipants$.next([GUEST]);
+    voiceCall.state.remoteParticipants$.next([]);
+    await settle();
+
+    expect(screen.get().isVoiceShown).toBe(true);
+    expect(sessions[0]?.voiceStarted).toBe(true);
   });
 
   it("shows a listed conversation's messages before its session is open", async () => {

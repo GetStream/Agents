@@ -218,13 +218,17 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
       if (over) return;
       await voice.join();
       // The agent leaving the call by itself ends voice mode too: the session goes on in writing,
-      // and nothing on its socket says the call lost the agent. Once somebody else was on the
-      // call, nobody left on it is the agent gone.
+      // and nothing on its socket says the call lost the agent. The agent is the participant the
+      // session names as `user_id`, who the router joins the call as (not `agent_id`, the agent's
+      // Chat user). Somebody else coming or going says nothing about it: only the agent having
+      // been on the call and no longer being on it does.
       const call = voice.state.getLatestValue().call;
       if (call && !over && this.get().voice === voice) {
         let joined = false;
         const participants = call.state.remoteParticipants$.subscribe((others) => {
-          if (others.length > 0) joined = true;
+          const agent = session.state.getLatestValue().session.user_id;
+          const isOn = others.some((each) => each.userId === agent);
+          if (isOn) joined = true;
           else if (joined) end();
         });
         follow(() => participants.unsubscribe());
