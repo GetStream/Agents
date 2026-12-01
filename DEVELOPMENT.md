@@ -21,6 +21,34 @@ Every port is published on `127.0.0.1` only. To reach the router from another de
 a phone running the Swift demo, set `ROUTER_PUBLISH_ADDRESS=0.0.0.0`: it then answers anyone on
 the network, with the credentials in `.env`.
 
+### A second, isolated stack
+
+The default project is `vision-agents`; its data is in the `vision-agents_pgdata19` volume
+and its image is `vision-agents-router`. To run another stack beside it, from a second
+checkout or this one, give it its own project name and move its host ports:
+
+```bash
+export ROUTER_PUBLISH_PORT=18080 USAGE_PUBLISH_PORT=18070 \
+       POSTGRES_PUBLISH_PORT=15433 REDIS_PUBLISH_PORT=16380
+docker compose -p mystack up -d --build router
+curl http://localhost:18080/health
+```
+
+Its containers, network, volume (`mystack_pgdata19`, so a fresh database) and router image
+(`mystack-router`) are its own, so building one stack never retags the image the other runs.
+Pass the same `-p` and ports to every later command, such as `docker compose -p mystack logs
+-f router`. Port variables set in the shell win over `.env`, so the default stack keeps its
+ports. The router itself still reads the checkout's `.env`, so a stack from the same checkout
+shares its credentials and `ROUTER_PUBLIC_URL`; run it from a separate checkout with its own
+`.env` when those must differ. A separate checkout can put `COMPOSE_PROJECT_NAME=mystack` and
+the four ports in its own `.env` instead of passing `-p` each time. Never put a project name
+in the `.env` of the checkout whose data is in `vision-agents_pgdata19`: its stack would move
+to a new, empty volume.
+
+The image tag follows the project name because Compose sets `COMPOSE_PROJECT_NAME` from `-p`
+(checked on Docker Compose v5). An older Compose that does not falls back to the shared
+`vision-agents-router`; `docker compose -p mystack config | grep image` shows which you get.
+
 Without Docker for the router itself (Postgres and Redis still from compose):
 
 ```bash

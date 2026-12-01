@@ -66,7 +66,7 @@ services:
         condition: service_started
 
   router-eu:
-    image: vision-agents-router
+    image: ${COMPOSE_PROJECT_NAME:-vision-agents}-router
     pull_policy: never
     env_file:
       - path: .env
@@ -84,7 +84,7 @@ services:
       ROUTER_USAGE_TOKEN: ${USAGE_INGEST_TOKEN:-local-usage-token}
       ROUTER_USAGE_REDIS_URL: redis://toxiproxy:16379
     ports:
-      - "${ROUTER_PUBLISH_ADDRESS:-127.0.0.1}:8081:8080"
+      - "${ROUTER_PUBLISH_ADDRESS:-127.0.0.1}:${ROUTER_EU_PUBLISH_PORT:-8081}:8080"
     depends_on:
       router:
         condition: service_started

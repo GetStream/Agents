@@ -3,6 +3,12 @@ name: vision-agents
 # Every port is published on this machine's loopback only: Postgres keeps its default
 # password, Redis has none, and the router may run with no auth. ROUTER_PUBLISH_ADDRESS
 # publishes the router on another address, such as 0.0.0.0 for a phone on the same network.
+#
+# A second, isolated stack: `docker compose -p <name>`, with the host ports moved by
+# ROUTER_PUBLISH_PORT, USAGE_PUBLISH_PORT, POSTGRES_PUBLISH_PORT and REDIS_PUBLISH_PORT.
+# Its containers, network, volume (<name>_pgdata19) and router image (<name>-router) are
+# all its own; compose sets COMPOSE_PROJECT_NAME from -p, from .env or from the name above.
+# Keep the name above: every existing stack's data is in the vision-agents_pgdata19 volume.
 services:
   postgres:
     image: postgres:19-alpine
@@ -10,7 +16,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: model_router
     ports:
-      - "127.0.0.1:55432:5432"
+      - "127.0.0.1:${POSTGRES_PUBLISH_PORT:-55432}:5432"
     volumes:
       - pgdata19:/var/lib/postgresql
     healthcheck:
@@ -21,7 +27,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "127.0.0.1:56379:6379"
+      - "127.0.0.1:${REDIS_PUBLISH_PORT:-56379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -30,7 +36,8 @@ services:
   router:
     build:
       context: ./acceleration
-    image: vision-agents-router
+    # Per project, so a build in one checkout or stack never retags the image another runs.
+    image: ${COMPOSE_PROJECT_NAME:-vision-agents}-router
     # Provider credentials come from the repo-root .env; the two below are the
     # ones that differ inside the network and so are set here instead.
     env_file:
@@ -55,7 +62,7 @@ services:
       # set ROUTER_LIMITS_MODE=enforce (or shadow) in .env to test limits.
       ROUTER_LIMITS_MODE: "${ROUTER_LIMITS_MODE:-off}"
     ports:
-      - "${ROUTER_PUBLISH_ADDRESS:-127.0.0.1}:8080:8080"
+      - "${ROUTER_PUBLISH_ADDRESS:-127.0.0.1}:${ROUTER_PUBLISH_PORT:-8080}:8080"
     depends_on:
       postgres:
         condition: service_healthy
@@ -75,9 +82,9 @@ services:
       postgres:
         condition: service_healthy
 
-  # Runs the router's image, which only the router builds: `docker compose build router`.
+  # Runs this project's router image, which only the router builds: `docker compose build router`.
   usage:
-    image: vision-agents-router
+    image: ${COMPOSE_PROJECT_NAME:-vision-agents}-router
     pull_policy: never
     entrypoint: ["usage"]
     environment:
@@ -90,7 +97,7 @@ services:
     volumes:
       - ./acceleration/tiers/dev.json:/etc/usage/tiers.json:ro
     ports:
-      - "127.0.0.1:8070:8070"
+      - "127.0.0.1:${USAGE_PUBLISH_PORT:-8070}:8070"
     healthcheck:
       test: ["CMD", "usage", "healthcheck"]
       interval: 5s
