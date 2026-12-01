@@ -380,5 +380,6 @@ final class ToolCallState {
 
 String _text(Object? value) => value is String ? value : '';
 
-/// The most milliseconds a [Duration] holds, which counts microseconds in 64 bits.
-const _longestMilliseconds = 9223372036854775;
+/// About the most milliseconds a [Duration] holds, which counts microseconds in 64 bits. A
+/// double, since a web build has no exact one for the true bound, 9223372036854775.
+const _longestMilliseconds = 9223372036854774.0;

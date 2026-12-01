@@ -2202,6 +2202,16 @@ void main() {
       expect(chat.connection.value, const Disconnected());
     });
 
+    test('closing a deleted conversation has nothing left to stop', () async {
+      router.answer('DELETE /v1/agents/sessions/s1', const Answer(204));
+      final chat = await agents.chat();
+      await chat.delete();
+
+      await chat.close();
+
+      expect(router.happened.where((route) => route.contains('/stop')), isEmpty);
+    });
+
     test('renaming refreshes the session and keeps the conversation open', () async {
       router.answer(
         'PATCH /v1/agents/sessions/s1',

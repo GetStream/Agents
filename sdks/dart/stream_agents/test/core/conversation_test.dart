@@ -1103,6 +1103,7 @@ void main() {
       expect(durationOf('1e400'), Duration.zero);
       expect(durationOf('1e300'), Duration.zero);
       expect(durationOf('-1e300'), Duration.zero);
+      expect(durationOf('9223372036854776.0'), Duration.zero);
       expect(durationOf('12.9'), const Duration(milliseconds: 12));
     });
 

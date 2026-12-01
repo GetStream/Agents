@@ -515,8 +515,9 @@ final class AgentSession {
   ///
   /// Over an open socket, the router is asked to stop and given up to 5 seconds to hang up
   /// before this side closes: a socket closed straight after the frame can lose it behind a
-  /// proxy, leaving the agent running with nobody on it. A session never connected, or whose
-  /// socket dropped, is stopped with a request instead.
+  /// proxy, leaving the agent running with nobody on it. Any other session, one never
+  /// connected or whose socket closed, is stopped with a request instead, once an opening still
+  /// under way is over: that can take the 15 seconds a socket has to open.
   ///
   /// Telling the router is a best effort: offline or refused, this still lets go of everything
   /// here and returns, and the router ends the session on its own timeout.
@@ -563,6 +564,8 @@ final class AgentSession {
   /// memory go with it.
   Future<void> delete() async {
     await _sessions.delete(id);
+    // Deleting it stopped it, so closing it afterwards has nothing to tell the router.
+    _closing ??= Future<void>.value();
     await _hangUp();
   }
 
