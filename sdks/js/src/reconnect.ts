@@ -28,7 +28,12 @@ export interface Resumption {
  * - `disconnected`: it will not come back by itself. `reason` says why: `closed` by this side,
  *   `ended` by the router (or the conversation is over), `refused` by the router, `gave_up`
  *   after trying for as long as it was allowed to, or `unwatched`, a session opened with
- *   `watch: false`. `cause` is the error behind it, when there was one.
+ *   `watch: false`. `cause` is the error behind it, when there was one. Two more are named
+ *   for the state a session is to hold and are not yet given: `detached`, this client let go
+ *   of a conversation that goes on, and `signed_out`, the person it was opened as signed out.
+ *
+ * More kinds and reasons can be added in a minor release: a `switch` over either needs a
+ * `default`.
  */
 export type ConnectionState =
   | { readonly kind: "connecting" }
@@ -43,7 +48,7 @@ export type ConnectionState =
   | { readonly kind: "offline"; readonly since: number; readonly cause: Error }
   | {
       readonly kind: "disconnected";
-      readonly reason: "closed" | "ended" | "refused" | "gave_up" | "unwatched";
+      readonly reason: "closed" | "ended" | "refused" | "gave_up" | "unwatched" | "detached" | "signed_out";
       readonly cause?: Error;
     };
 
