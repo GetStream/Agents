@@ -431,13 +431,14 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	if (errors.Is(err, oauth2code.ErrNoClient) || errors.Is(err, oauth2code.ErrRegistration)) && !unreached {
 		if failure, ok := missingOAuthClient(err, manifest, connection.ConnectorID, connectorCallbackURL(c.publicURL),
 			c.providerApps && whyNotManaged(latest.Manifest) == nil); ok {
-			return Authorization{}, failure
+			return Authorization{}, failure.because(loggedClientRefusal(err))
 		}
 		// The scheme wrote these for the backend to fix, and quotes the provider's refusal.
-		return Authorization{}, invalidRequest("the provider's consent could not be started: " + err.Error())
+		return Authorization{}, invalidRequest("the provider's consent could not be started: " + err.Error()).because(loggedClientRefusal(err))
 	}
 	if refused, ok := errors.AsType[*oauth2code.ManifestError](err); ok {
-		return Authorization{}, invalidRequest("the provider's consent could not be started: " + refused.Reason)
+		return Authorization{}, invalidRequest("the provider's consent could not be started: " + refused.Reason).
+			because("the connector's endpoints or its authorization server cannot start a consent")
 	}
 	if err != nil {
 		return Authorization{}, err
@@ -1097,6 +1098,15 @@ func (s *Server) attemptCookie(id, value string, expires time.Time) *http.Cookie
 		cookie.MaxAge = max(int(time.Until(expires).Seconds()), 1)
 	}
 	return cookie
+}
+
+// loggedClientRefusal is why a consent got no OAuth client, for the access line. The text of err
+// is not logged because a refused registration quotes the provider.
+func loggedClientRefusal(err error) string {
+	if errors.Is(err, oauth2code.ErrRegistration) {
+		return "the provider did not register an OAuth client"
+	}
+	return "no OAuth client is set for the connector"
 }
 
 // missingOAuthClient answers a consent that found no OAuth client (oauth2code.ErrNoClient), or

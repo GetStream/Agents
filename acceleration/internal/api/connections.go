@@ -318,21 +318,22 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 	sent := request.Body
 	ownerID, err := ownerOf(ctx, sent.Owner)
 	if err != nil {
-		return nil, invalidRequest(err.Error())
+		return nil, invalidRequest(err.Error()).because("the owner is not one a connection can have")
 	}
 	definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, sent.ConnectorID)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
-		return nil, invalidRequest(fmt.Sprintf("no such connector: %q", sent.ConnectorID))
+		return nil, invalidRequest(fmt.Sprintf("no such connector: %q", sent.ConnectorID)).because("no such connector")
 	}
 	if err != nil {
 		return nil, err
 	}
+	nameConnector(ctx, definition.ID)
 	scheme := sent.AuthScheme
 	if scheme == "" {
 		chosen, found := defaultScheme(definition.Manifest, s.connectors.Schemes)
 		if !found {
 			return nil, invalidRequest(fmt.Sprintf("auth_scheme is required: %s allows %s",
-				definition.ID, strings.Join(definition.Manifest.Schemes, ", ")))
+				definition.ID, strings.Join(definition.Manifest.Schemes, ", "))).because("auth_scheme is required")
 		}
 		scheme = chosen
 	}
@@ -340,7 +341,7 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 	// refuses here is one the connection could never be used with. Its errors name the input.
 	profile, err := definition.Resolve(scheme, sent.Inputs, nil)
 	if err != nil {
-		return nil, invalidRequest(err.Error())
+		return nil, invalidRequest(err.Error()).because("the connector's manifest refused the auth_scheme or an input")
 	}
 
 	connection := store.ConnectorConnection{
@@ -356,12 +357,12 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 	err = s.store.ConnectorConnections.Insert(ctx, s.connectors, &connection)
 	// Deleted since it was read above (store.ConnectorDefinitions.Delete), so answered as one never made.
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
-		return nil, invalidRequest(fmt.Sprintf("no such connector: %q", sent.ConnectorID))
+		return nil, invalidRequest(fmt.Sprintf("no such connector: %q", sent.ConnectorID)).because("no such connector")
 	}
 	if errors.Is(err, store.ErrUnregisteredScheme) {
 		known := slices.Sorted(maps.Keys(s.connectors.Schemes))
 		return nil, invalidRequest(fmt.Sprintf("auth_scheme %q is not one this deployment has (%s)",
-			scheme, strings.Join(known, ", ")))
+			scheme, strings.Join(known, ", "))).because("this deployment does not have the auth_scheme")
 	}
 	// Every other refusal a caller can cause is above, so what the store refuses here is a bug.
 	if err != nil {
@@ -715,6 +716,7 @@ func (s *Server) reachableConnection(ctx context.Context, id string) (store.Conn
 	if err != nil {
 		return store.ConnectorConnection{}, err
 	}
+	nameConnector(ctx, connection.ConnectorID)
 	return connection, nil
 }
 

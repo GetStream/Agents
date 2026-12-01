@@ -1176,9 +1176,14 @@ func (s *Server) withRequestLog(routes *chi.Mux, next http.Handler) http.Handler
 		fields = append(fields, failure.closed.fields()...)
 		if failure.err != nil {
 			fields = append(fields, "error", core.LoggedError(failure.err))
+		} else if recorder.reason != "" {
+			fields = append(fields, "error", recorder.reason)
 		}
 		if failure.trace != "" {
 			fields = append(fields, "stack", failure.trace)
+		}
+		if failure.connector != "" {
+			fields = append(fields, "connector", failure.connector)
 		}
 		fields = append(fields, s.accessFields(r, recorder, failure.operation)...)
 		if recorder.status() >= http.StatusInternalServerError {
@@ -1283,6 +1288,8 @@ type loggedResponse struct {
 	hijacked bool
 	// refusal is the error code the request was answered with (noteRefusal).
 	refusal string
+	// reason is why, as the access line may say it (APIError.because).
+	reason string
 }
 
 // status reports what the caller was told, filling in the two codes a handler can answer

@@ -187,6 +187,8 @@ type APIError struct {
 	Message string
 	// Limit is the limit a tier_limit_reached is over, empty for every other code.
 	Limit string
+	// reason is what the access line gives as error (because). The caller is not sent it.
+	reason string
 }
 
 func (e APIError) Error() string { return e.Message }
@@ -203,6 +205,14 @@ func (e APIError) Status() int {
 
 // GetStatus is Status, under the name Huma asks for it by.
 func (e APIError) GetStatus() int { return e.Status() }
+
+// because is the failure with the reason its access line gives as error. The answer's message is
+// not logged, since it can quote what the caller or a provider sent, so reason must be text we
+// wrote that holds nothing of either.
+func (e APIError) because(reason string) APIError {
+	e.reason = reason
+	return e
+}
 
 // apiError is the failure itself, which a type embedding it answers with too (noteRefusals).
 func (e APIError) apiError() APIError { return e }
@@ -356,6 +366,7 @@ func statusError(status int, message string) APIError {
 // operation answers with.
 func writeError(w http.ResponseWriter, failure APIError) {
 	noteRefusal(w, failure.Code)
+	noteReason(w, failure.reason)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(failure.Status())
 	_ = json.NewEncoder(w).Encode(failure)

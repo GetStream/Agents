@@ -64,12 +64,13 @@ func validRequestID(id string) bool {
 
 // requestFailure is the error behind a request's answer, left for withRequestLog to report:
 // the answer itself is deliberately vaguer than the error. It also holds the name of the
-// operation that served the request (nameOperation), the app of a hook it verified
+// operation that served the request (nameOperation) and its connector (nameConnector), the app of a hook it verified
 // (loggedHook) and why the socket it upgraded to closed (recordClose).
 type requestFailure struct {
 	err       error
 	trace     string
 	operation string
+	connector string
 	app       string
 	closed    socketEnd
 }
@@ -80,6 +81,14 @@ type requestFailureContextKey struct{}
 func nameOperation(ctx context.Context, name string) {
 	if failure, ok := ctx.Value(requestFailureContextKey{}).(*requestFailure); ok {
 		failure.operation = name
+	}
+}
+
+// nameConnector names the connector the request is about for the access line. Pass the id of a
+// connector the router found, never one as it was sent: a caller could put a secret there.
+func nameConnector(ctx context.Context, id string) {
+	if failure, ok := ctx.Value(requestFailureContextKey{}).(*requestFailure); ok {
+		failure.connector = id
 	}
 }
 

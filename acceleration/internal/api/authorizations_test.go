@@ -1194,6 +1194,74 @@ func (s *AuthorizationsSuite) TestAConsentWithoutAClientNamesEveryWayToGiveSlack
 	s.Equal(errorDocs+codeNoOAuthClient, failure.DocURL)
 }
 
+// Defect: a consent refused for want of an OAuth client logged as a bare no_oauth_client, so the
+// log says neither which connector it was nor why.
+func (s *AuthorizationsSuite) TestAConsentWithoutAClientLogsItsConnectorAndWhy() {
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	id := s.utils.uuid()
+
+	status, answer := s.refusedConsent("slack_bot", id)
+
+	s.Equal(http.StatusBadRequest, status)
+	line := s.accessLine(id)
+	s.Contains(line, " error_code=no_oauth_client ")
+	s.Contains(line, " connector=slack_bot ")
+	s.Contains(line, ` error="no OAuth client is set for the connector" `)
+	s.NotContains(answer, "no OAuth client is set for the connector", "the caller's answer is as it was")
+}
+
+// Defect: the answer's message logged, which quotes what the provider said.
+func (s *AuthorizationsSuite) TestAConsentWhoseRegistrationIsRefusedLogsNothingOfTheProvidersAnswer() {
+	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.RefusedRegistration)
+	for _, registration := range []string{"customer, dcr", "dcr"} {
+		connector := s.connectorRegistering(registration, "")
+		id := s.utils.uuid()
+
+		_, answer := s.refusedConsent(connector, id)
+
+		s.Require().Contains(answer, "scope is required", registration)
+		line := s.accessLine(id)
+		s.Contains(line, " connector="+connector+" ")
+		s.Contains(line, ` error="the provider did not register an OAuth client" `)
+		s.NotContains(line, "scope is required")
+	}
+}
+
+// Defect: an id, a scheme or an input as the caller sent it on the access line, where a token
+// pasted in the wrong field would be kept.
+func (s *AuthorizationsSuite) TestARefusedConnectionLogsNothingTheCallerSent() {
+	connector := s.connectorRegistering("customer", "")
+	sent := strings.ReplaceAll(s.utils.uuid(), "-", "")
+	owner := map[string]any{"type": "app"}
+	for name, refused := range map[string]struct {
+		body      map[string]any
+		connector string
+		reason    string
+	}{
+		"connector": {map[string]any{"connector_id": sent, "owner": owner}, "", "no such connector"},
+		"scheme": {map[string]any{"connector_id": connector, "owner": owner, "auth_scheme": sent}, connector,
+			"the connector's manifest refused the auth_scheme or an input"},
+		"input": {map[string]any{"connector_id": connector, "owner": owner, "inputs": map[string]string{sent: sent}}, connector,
+			"the connector's manifest refused the auth_scheme or an input"},
+		"owner": {map[string]any{"connector_id": connector, "owner": map[string]any{"type": "app", "user_id": sent}}, "",
+			"the owner is not one a connection can have"},
+	} {
+		id := s.utils.uuid()
+
+		status, payload := s.serverClient.with(RequestIDHeader, id).call(http.MethodPost, "/v1/agents/connections", refused.body)
+
+		s.Require().Equal(http.StatusBadRequest, status, name+": "+string(payload))
+		line := s.accessLine(id)
+		s.Contains(line, `error="`+refused.reason+`"`, name)
+		s.NotContains(line, sent, name)
+		if refused.connector == "" {
+			s.NotContains(line, " connector=", name)
+		} else {
+			s.Contains(line, " connector="+refused.connector+" ", name)
+		}
+	}
+}
+
 // TestAConsentWithoutAClientNamesOnlyTheWaysItsConnectorLists (AI-1357): a connector that
 // takes the app's own client alone, with no channel, is not offered an app the router creates,
 // and is asked for no signing secret.
@@ -1475,6 +1543,30 @@ func (s *AuthorizationsSuite) consentFailure(connector string) (int, ErrorDetail
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
 	return status, answered.Error
+}
+
+// refusedConsent is consentFailure with the consent's request under requestID, and its answer whole.
+func (s *AuthorizationsSuite) refusedConsent(connector, requestID string) (int, string) {
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	status, payload := s.serverClient.with(RequestIDHeader, requestID).
+		call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+	return status, string(payload)
+}
+
+// accessLine is the access line of the request sent under requestID, which is logged once the
+// answer is written.
+func (s *AuthorizationsSuite) accessLine(requestID string) string {
+	var found string
+	s.Require().Eventually(func() bool {
+		for line := range strings.Lines(s.logged.String()) {
+			if strings.Contains(line, "served a request") && strings.Contains(line, "request_id="+requestID) {
+				found = line
+			}
+		}
+		return found != ""
+	}, 5*time.Second, 5*time.Millisecond, "no access line for "+requestID)
+	return found
 }
 
 // putClient is the app's backend putting the fake's preregistered client as its own for
