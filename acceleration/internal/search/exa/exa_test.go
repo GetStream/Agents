@@ -171,6 +171,17 @@ func (s *ExaSuite) TestReadingAPageReturnsItAsMarkdown() {
 	s.Contains(page.Text, "A call costs a penny.")
 }
 
+func (s *ExaSuite) TestReadingAPageAsksForItLiveRatherThanFromExasCache() {
+	// Exa answers from its cache, whatever its age, unless the request says how old a copy
+	// may be, so a page read again would come back as it was the first time.
+	s.answer(http.StatusOK, "contents_pricing.json")
+
+	_, err := s.provider.Read(s.ctx, "https://example.com/pricing")
+	s.Require().NoError(err)
+
+	s.Equal(float64(0), s.web.body["maxAgeHours"])
+}
+
 func (s *ExaSuite) TestAPageThatCouldNotBeReadIsAnErrorEvenThoughTheCallSucceeded() {
 	// This endpoint reports a failed url in the body rather than in the status, so a
 	// caller trusting the 200 would store an empty page as though it had worked.

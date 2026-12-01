@@ -53,10 +53,13 @@ const (
 	// defaultTimeout is short because the search happens while somebody is waiting on the
 	// phone. An answer that has not arrived by now is worth less than the pause it costs.
 	defaultTimeout = 6 * time.Second
-	// crawlTimeoutMs is how long Exa may spend fetching a page it has no fresh copy of.
+	// crawlTimeoutMs is how long Exa may spend fetching a page live.
 	// Reading a URL is not on anybody's conversation, so it can wait for the crawl that a
 	// search could not.
 	crawlTimeoutMs = 12_000
+	// liveMaxAgeHours is the oldest cached copy a read accepts: none. Left out, Exa answers
+	// from its cache whatever its age, and reading a page again writes the old page back.
+	liveMaxAgeHours = 0
 )
 
 // errorBodyLimit caps how much of a failed response is read into an error message.
@@ -270,6 +273,8 @@ type contentsRequest struct {
 	URLs             []string `json:"urls"`
 	Text             bool     `json:"text"`
 	LivecrawlTimeout int      `json:"livecrawlTimeout"`
+	// MaxAgeHours is always sent: zero is the value that asks for the live page.
+	MaxAgeHours int `json:"maxAgeHours"`
 }
 
 type contentsResponse struct {
@@ -302,6 +307,7 @@ func (p *Provider) Read(ctx context.Context, url string) (search.Page, error) {
 		URLs:             []string{url},
 		Text:             true,
 		LivecrawlTimeout: crawlTimeoutMs,
+		MaxAgeHours:      liveMaxAgeHours,
 	}, &decoded)
 	if err != nil {
 		return search.Page{}, err
