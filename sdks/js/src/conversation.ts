@@ -659,13 +659,15 @@ interface PendingUI {
  * bracket or a string left open; or those `finished`, also leaving out the line no newline has
  * ended, which is still being written.
  */
-type OpenUIKeep = "all" | "closed" | "finished";
+export type OpenUIKeep = "all" | "closed" | "finished";
 
 /**
  * A program's statements: each line, or the lines a bracket or a string left open joined to the
  * one that closes it. Blank and comment lines are left out, and so is what `keep` leaves out.
+ *
+ * @internal
  */
-function splitOpenUIStatements(program: string, keep: OpenUIKeep = "all"): string[] {
+export function splitOpenUIStatements(program: string, keep: OpenUIKeep = "all"): string[] {
   const stmts: string[] = [];
   let current = "";
   let quote = "";
@@ -818,7 +820,8 @@ function participantTurn(said: string, participant: Participant | undefined, now
   });
 }
 
-function participantOf(frame: Frame): Participant | undefined {
+/** @internal The person a frame says spoke, when it says who. */
+export function participantOf(frame: Frame): Participant | undefined {
   const who = nested(frame, "participant");
   return who
     ? Object.freeze({ id: text(who, "id"), userId: text(who, "user_id"), name: text(who, "name") })
