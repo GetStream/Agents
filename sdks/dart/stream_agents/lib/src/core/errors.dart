@@ -112,14 +112,19 @@ final class RouterException extends AgentsException {
 
 /// The request never got an answer.
 final class TransportException extends AgentsException {
-  const TransportException(this.cause, {this.sent = true});
+  const TransportException(this.cause) : sent = true;
+
+  /// A failure for a request that [sent] says did or did not start going out.
+  @internal
+  const TransportException.internal(this.cause, {required this.sent});
 
   final Object cause;
 
   /// Whether the request had started going out when it failed, so the router may have acted
   /// on it.
   ///
-  /// False for one that never left: no connection, or a failed TLS handshake.
+  /// False for one that never left: no connection, a failed TLS handshake, or a token whose
+  /// own request failed.
   @internal
   final bool sent;
 

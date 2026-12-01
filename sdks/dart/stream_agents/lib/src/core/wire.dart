@@ -89,15 +89,20 @@ final class HttpWire implements Wire {
     // A redirect is answered as the refusal it is rather than followed, so the credential
     // never goes to another origin.
     final request = _Watched(method, backend.requestUri(path, query))..followRedirects = false;
-    request.headers.addAll(
-      anonymously
-          ? const {
-              'Stream-Auth-Type': 'anonymous',
-              'X-Stream-Client': streamClient,
-              'User-Agent': ?userAgent,
-            }
-          : await backend.headers(),
-    );
+    try {
+      request.headers.addAll(
+        anonymously
+            ? const {
+                'Stream-Auth-Type': 'anonymous',
+                'X-Stream-Client': streamClient,
+                'User-Agent': ?userAgent,
+              }
+            : await backend.headers(),
+      );
+    } on TransportException catch (error) {
+      // The token's own request failed, so this one never left.
+      throw TransportException.internal(error.cause, sent: false);
+    }
     if (body != null) {
       request.headers['Content-Type'] = 'application/json';
       request.body = body;
@@ -116,16 +121,17 @@ final class HttpWire implements Wire {
     } on AgentsException {
       rethrow;
     } on http.ClientException catch (error) {
-      throw TransportException(error, sent: request.sent);
+      throw TransportException.internal(error, sent: request.sent);
     } on TimeoutException {
       request.abandon();
-      throw TransportException(
+      throw TransportException.internal(
         '$operation got no answer within ${_answering.inSeconds} seconds',
         sent: request.sent,
       );
     } on Exception catch (error) {
-      // A failed TLS handshake, which the HTTP client does not wrap.
-      throw TransportException(error, sent: request.sent);
+      // Anything else the HTTP client throws, such as a failed TLS handshake, which it does not
+      // wrap.
+      throw TransportException.internal(error, sent: request.sent);
     }
   }
 }
@@ -138,8 +144,11 @@ final class HttpWire implements Wire {
 final class _Watched extends http.Request {
   _Watched(super.method, super.url);
 
-  /// Whether the HTTP client started writing this request.
-  bool sent = false;
+  var _written = false;
+
+  /// Whether the HTTP client may have sent this request: it started writing it, or it never
+  /// read it at all, as a client that sends a copy built from [bodyBytes] does.
+  bool get sent => _written || !finalized;
 
   var _abandoned = false;
 
@@ -158,7 +167,7 @@ final class _Watched extends http.Request {
             ..close();
           return;
         }
-        sent = true;
+        _written = true;
         out.addStream(body).whenComplete(out.close);
       }),
     );

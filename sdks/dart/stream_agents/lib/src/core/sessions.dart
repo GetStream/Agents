@@ -438,7 +438,9 @@ String? _named(String? name) => name == null || name.isEmpty ? null : name;
 /// was on its way may have delivered it, and an answer that could not be read came from a turn
 /// that started.
 bool _startedNothing(Object error) => switch (error) {
-  RouterException(:final status) => status >= 400 && status < 500,
+  // One for another operation came from the app's token provider: this one never left.
+  RouterException(:final status, :final operation) =>
+    operation != 'createResponse' || status >= 400 && status < 500,
   TransportException(:final sent) => !sent,
   AgentsException() => false,
   // The app's token provider, or an argument refused before anything was sent.

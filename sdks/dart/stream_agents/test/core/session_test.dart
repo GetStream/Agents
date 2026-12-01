@@ -255,6 +255,78 @@ void main() {
       expect(chat.turns, isEmpty);
     });
 
+    test('a question whose token the guest service refused is taken back', () async {
+      router.answer(
+        'POST /v1/agents/guests',
+        Answer(503, errorJson('unavailable', 'unavailable', 'try again later')),
+      );
+      final guests = StreamAgents(url: router.url, apiKey: 'key');
+      addTearDown(guests.close);
+      final keyed = StreamAgents(
+        url: router.url,
+        apiKey: 'key',
+        token: () async => (await guests.guestUser()).token,
+      );
+      addTearDown(keyed.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: keyed.backend,
+        sessions: keyed.sessions,
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<RouterException>().having((e) => e.status, 'status', 503)),
+      );
+
+      expect(chat.turns, isEmpty);
+    });
+
+    test('a question whose token request lost its connection is taken back', () async {
+      router.answer('POST /v1/agents/guests', const Answer.hangUp());
+      final guests = StreamAgents(url: router.url, apiKey: 'key');
+      addTearDown(guests.close);
+      final keyed = StreamAgents(
+        url: router.url,
+        apiKey: 'key',
+        token: () async => (await guests.guestUser()).token,
+      );
+      addTearDown(keyed.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: keyed.backend,
+        sessions: keyed.sessions,
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
+
+      expect(chat.turns, isEmpty);
+    });
+
+    test('a question sent through a client that copies requests stays when it drops', () async {
+      router.answer('POST /v1/agents/sessions/s1/responses', const Answer.hangUp());
+      final copying = _CopyingClient();
+      addTearDown(copying.close);
+      final copied = StreamAgents(url: router.url, customerId: 'acme', httpClient: copying);
+      addTearDown(copied.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: copied.backend,
+        sessions: copied.sessions,
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
+
+      expect(router.last('POST /v1/agents/sessions/s1/responses').json, isNotNull);
+      expect(chat.turns.map((turn) => turn.text), ['Where is order 1042?']);
+    });
+
     test('a question whose token the app could not renew after a refusal is taken back', () async {
       router.answer(
         'POST /v1/agents/sessions/s1/responses',
@@ -2354,6 +2426,25 @@ final class _LateClient extends http.BaseClient {
     } finally {
       _connected.complete();
     }
+  }
+
+  @override
+  void close() => _inner.close();
+}
+
+/// A client that sends a copy of each request rather than the request itself, as a client that
+/// logs or retries requests can.
+final class _CopyingClient extends http.BaseClient {
+  final _inner = http.Client();
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    final original = request as http.Request;
+    final copy = http.Request(original.method, original.url)
+      ..followRedirects = original.followRedirects
+      ..headers.addAll(original.headers)
+      ..bodyBytes = original.bodyBytes;
+    return _inner.send(copy);
   }
 
   @override
