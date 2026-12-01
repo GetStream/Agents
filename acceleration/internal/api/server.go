@@ -166,7 +166,7 @@ type Options struct {
 	// customer: tokens, guests and the transcripts read back. Absent when the deployment
 	// has no Stream app at all, in which case those paths say so.
 	Stream *streamapp.Clients
-	// UserTeams reads the teams of the end users. Nil is a resolver on Store and Stream.
+	// UserTeams reads the teams of end users. When it is nil, the server builds one from Store and Stream.
 	UserTeams *userteams.Resolver
 	// ProxyDeclaresKind is auth.proxy_declares_kind: the proxy in front says which kind of
 	// caller it verified. The server tokens it forwards are trusted only with it, since

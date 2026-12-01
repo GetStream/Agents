@@ -26,8 +26,8 @@ func (s *Server) userTeamsGate(ctx context.Context, customerID string, user rout
 	return teamsAnswer(s.userTeams.ForUser(ctx, customerID, user))
 }
 
-// teamsAnswer gives teams that could not be read the answer the API has for them, since any other
-// error would reach the caller as a 500.
+// teamsAnswer turns ErrUnreadable into the API's own error, because any other error would reach
+// the caller as a 500.
 func teamsAnswer(teams userteams.Scope, err error) (userteams.Scope, error) {
 	if errors.Is(err, userteams.ErrUnreadable) {
 		return userteams.Scope{}, errTeamsUnreadable
