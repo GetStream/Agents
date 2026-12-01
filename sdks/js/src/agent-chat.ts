@@ -336,7 +336,8 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
    * was opened here, after a restart or on another device, is answered too. Only a reply the
    * agent wrote counts: anybody else in the channel can post a message carrying a step, and its
    * arguments would otherwise reach a tool here. Rejects when neither the session nor a loaded
-   * message has the call waiting, so the card can offer to try again.
+   * message has the call waiting, so the card can offer to try again, and with
+   * `ToolCallNotYoursError` when the call waits for somebody else, whose it is to answer.
    */
   async decide(toolCallId: string, answer: { allowed: boolean; summary?: string }): Promise<void> {
     const session = await this.session();

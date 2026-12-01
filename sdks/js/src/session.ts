@@ -1,7 +1,7 @@
 import { followRewinds, heldIds, pruneRewound } from "./branches.js";
 import type { Client, Schemas } from "./client.js";
 import { Conversation } from "./conversation.js";
-import { ConfigurationError, EventsOverrunError, RouterError, reportListenerError } from "./errors/index.js";
+import { ConfigurationError, EventsOverrunError, RouterError, ToolCallNotYoursError, reportListenerError } from "./errors/index.js";
 import { CameraFrames } from "./frames.js";
 import { Responses } from "./responses.js";
 import { Socket, type Frame, flag, nested, text } from "./socket.js";
@@ -404,7 +404,8 @@ export class Session {
    * shows of it, which `AgentChat.decide` reads for you: an allowed call of one of this
    * session's tools then runs here. Without `call`, such a call is left alone, so answering
    * twice does nothing; the router ignores an answer that reaches no waiting call. If the answer
-   * cannot be sent, the call goes on waiting.
+   * cannot be sent, the call goes on waiting. A call the conversation shows waiting for somebody
+   * other than the user signed in here throws `ToolCallNotYoursError`: it is theirs to answer.
    */
   decide(id: string, answer: ToolDecision): void {
     const waiting = this.asking.get(id);
@@ -456,7 +457,7 @@ export class Session {
     // A call the step says waits for somebody else is theirs to answer, not this client's.
     const me = this.client.backend.userId;
     if (call.targetUserId && me && call.targetUserId !== me) {
-      return;
+      throw new ToolCallNotYoursError(id, call.targetUserId);
     }
     const ids = {
       ...(call.requestId ? { request_id: call.requestId } : {}),

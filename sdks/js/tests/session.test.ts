@@ -10,6 +10,7 @@ import {
   RouterError,
   Session,
   Socket,
+  ToolCallNotYoursError,
   ToolOutput,
   Tools,
   branchErrorOf,
@@ -1267,14 +1268,17 @@ describe("Session", () => {
         await session.close();
       });
 
-      it("leaves alone a call the conversation shows waiting for somebody else", async () => {
+      it("refuses a call the conversation shows waiting for somebody else, and sends nothing", async () => {
         const page = new Client({ url: router.url, customerId: "local", apiKey: "vak_live_x" });
         await page.setUser({ id: "bob" }, "token-for-bob");
         const opening = Session.open(page, { start_voice: true }, { tools: refunds() });
         const connection = await router.socket();
         const session = await opening;
 
-        session.decide("call_1", { allowed: true, call: { ...shown, targetUserId: "ana" } });
+        assert.throws(
+          () => session.decide("call_1", { allowed: true, call: { ...shown, targetUserId: "ana" } }),
+          (raised: unknown) => raised instanceof ToolCallNotYoursError && raised.waitsFor === "ana",
+        );
         session.say("still there?");
 
         assert.deepEqual(await connection.next(), { type: "say", text: "still there?" });

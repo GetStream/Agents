@@ -129,6 +129,7 @@ export {
   RouterError,
   SocketClosedError,
   StreamAgentsError,
+  ToolCallNotYoursError,
   UnnamedTurnError,
   type RouterErrorType,
 } from "./errors/index.js";
