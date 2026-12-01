@@ -8,29 +8,30 @@ import (
 
 // A constructor that takes another type's code or status would send a client down the wrong branch.
 func (s *APIErrSuite) TestEveryConstructorAnswersItsOwnStatusTypeAndCode() {
-	for failure, want := range map[APIError]struct {
+	for _, want := range []struct {
+		failure   APIError
 		status    int
 		errorType string
 		code      string
 	}{
-		InvalidRequest("x"):              {400, "invalid_request", "invalid_request"},
-		Unauthenticated("x"):             {401, "authentication", "unauthenticated"},
-		PaymentRequired("top_up", "x"):   {402, "payment_required", "top_up"},
-		Forbidden("x"):                   {403, "permission", "forbidden"},
-		NotFound("x"):                    {404, "not_found", "not_found"},
-		Conflict("x"):                    {409, "conflict", "conflict"},
-		Gone("x"):                        {410, "gone", "gone"},
-		PayloadTooLarge("x"):             {413, "payload_too_large", "payload_too_large"},
-		RateLimited("x"):                 {429, "rate_limited", "rate_limited"},
-		Unavailable("x"):                 {503, "unavailable", "unavailable"},
-		NotConfigured("x"):               {400, "invalid_request", "not_configured"},
-		InvalidTimezone("x"):             {400, "invalid_request", "invalid_timezone"},
-		New(ErrorTypeNotAcceptable, "x"): {406, "not_acceptable", "not_acceptable"},
+		{InvalidRequest("x"), 400, "invalid_request", "invalid_request"},
+		{Unauthenticated("x"), 401, "authentication", "unauthenticated"},
+		{PaymentRequired("top_up", "x"), 402, "payment_required", "top_up"},
+		{Forbidden("x"), 403, "permission", "forbidden"},
+		{NotFound("x"), 404, "not_found", "not_found"},
+		{Conflict("x"), 409, "conflict", "conflict"},
+		{Gone("x"), 410, "gone", "gone"},
+		{PayloadTooLarge("x"), 413, "payload_too_large", "payload_too_large"},
+		{RateLimited("x"), 429, "rate_limited", "rate_limited"},
+		{Unavailable("x"), 503, "unavailable", "unavailable"},
+		{NotConfigured("x"), 400, "invalid_request", "not_configured"},
+		{InvalidTimezone("x"), 400, "invalid_request", "invalid_timezone"},
+		{New(ErrorTypeNotAcceptable, "x"), 406, "not_acceptable", "not_acceptable"},
 	} {
-		s.Equal(want.status, failure.Status(), want.code)
-		s.Equal(want.errorType, string(failure.Type), want.code)
-		s.Equal(want.code, failure.Code)
-		s.Equal("x", failure.Message, want.code)
+		s.Equal(want.status, want.failure.Status(), want.code)
+		s.Equal(want.errorType, string(want.failure.Type), want.code)
+		s.Equal(want.code, want.failure.Code)
+		s.Equal("x", want.failure.Message, want.code)
 	}
 }
 
