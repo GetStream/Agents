@@ -676,12 +676,22 @@ final class Conversation {
 
   static List<String> _skills(List<_Delegation> delegated) => [for (final d in delegated) d.skill];
 
-  /// The last turn's id, when it is a question typed here, not heard back yet, of these words.
+  /// The oldest question typed here since the agent last spoke, not heard back yet, of these
+  /// words, so the same words typed twice are each heard back once.
   ///
   /// What was typed is shown trimmed, so the echo is compared trimmed too.
   String? _typedAndUnheard(String text) {
-    final last = turns.lastOrNull;
-    return last != null && _unheard.contains(last.id) && last.text == text.trim() ? last.id : null;
+    final words = text.trim();
+    String? oldest;
+    for (final turn in turns.reversed) {
+      if (turn.speaker.isAgent) {
+        break;
+      }
+      if (_unheard.contains(turn.id) && turn.text == words) {
+        oldest = turn.id;
+      }
+    }
+    return oldest;
   }
 
   /// Changes the agent turn this event belongs to, starting one if the router sent a delta

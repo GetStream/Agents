@@ -103,6 +103,28 @@ void main() {
       ]);
     });
 
+    test('a question typed twice before its echo is shown twice', () {
+      final conversation = const Conversation()
+          .said('what are your hours')
+          .said('what are your hours')
+          .apply(frame('{"type":"heard","participant":{},"text":"what are your hours"}'))
+          .apply(frame('{"type":"heard","participant":{},"text":"what are your hours"}'));
+
+      expect(conversation.turns.map((turn) => turn.text), [
+        'what are your hours',
+        'what are your hours',
+      ]);
+    });
+
+    test('a question typed before the agent answered is not what is heard after it', () {
+      final conversation = const Conversation()
+          .said('yes')
+          .apply(frame('{"type":"responding","turn_id":"t1"}'))
+          .apply(frame('{"type":"heard","participant":{},"text":"yes"}'));
+
+      expect(conversation.turns.map((turn) => turn.text), ['yes', '', 'yes']);
+    });
+
     test('a question taken back leaves the conversation as it was', () {
       final asked = const Conversation().said('what are your hours');
 
