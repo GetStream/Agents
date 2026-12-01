@@ -123,18 +123,22 @@ final class HttpWire implements Wire {
       }().timeout(answering);
     } on AgentsException {
       rethrow;
-    } on http.ClientException catch (error) {
-      throw TransportException.internal(error, sent: request.sent);
+    } on http.ClientException catch (error, stack) {
+      Error.throwWithStackTrace(TransportException.internal(error, sent: request.sent), stack);
     } on TimeoutException {
       request.abandon();
       throw TransportException.internal(
         '$operation got no answer within ${answering.inSeconds} seconds',
         sent: request.sent,
       );
-    } on Exception catch (error) {
+    } on FormatException {
+      // A request the HTTP client refused to build, such as a header value with a newline,
+      // which asking again cannot fix.
+      rethrow;
+    } on Exception catch (error, stack) {
       // Anything else the HTTP client throws, such as a failed TLS handshake, which it does not
       // wrap.
-      throw TransportException.internal(error, sent: request.sent);
+      Error.throwWithStackTrace(TransportException.internal(error, sent: request.sent), stack);
     }
   }
 }

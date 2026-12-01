@@ -1217,6 +1217,14 @@ void main() {
       await expectLater(tls.sessions.get('s1'), throwsA(isA<TransportException>()));
       tls.close();
     });
+
+    test('a header the HTTP client refuses is not a transport failure', () async {
+      // A token ending in a newline is not a header value.
+      final keyed = StreamAgents(url: router.url, apiKey: 'key', token: () async => 'tok\n');
+
+      await expectLater(keyed.sessions.get('s1'), throwsFormatException);
+      keyed.close();
+    });
   });
 
   group('Responses', () {
