@@ -2,10 +2,20 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/refusal"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 )
 
 // CreateSession joins a call and returns the session running it.
@@ -78,4 +88,53 @@ func (c CreateSession) Handle(ctx context.Context, in *payload.CreateSessionInpu
 	}
 	c.Deps.RememberTimezone(ctx, identity.AppID, spec)
 	return &payload.CreateSessionOutput{Body: c.Deps.SessionOf(ctx, created)}, nil
+}
+
+// CreateSessionFailure turns an error from creating a session into the answer createSession gives.
+func CreateSessionFailure(ctx context.Context, logger *slog.Logger, appID string, err error) error {
+	if errors.Is(err, session.ErrSessionExists) {
+		return apierr.Conflict(err.Error())
+	}
+	if errors.Is(err, session.ErrNoAgentCallType) {
+		return refusal.ErrNoAgentCallType
+	}
+	if unanswered, ok := errors.AsType[*session.CallUnansweredError](err); ok {
+		return callUnanswered(unanswered.Outcome)
+	}
+	if errors.Is(err, streamapp.ErrDeploymentAppUnknown) {
+		return err
+	}
+	LogNotConfigured(ctx, logger, appID, err)
+	// Everything that can go wrong here is the caller's spec, a provider that would not
+	// start, or a refusal about money, and each is worth reading rather than a 500 with
+	// the detail in a log the caller cannot see.
+	return refusal.RefusedRequest(refusal.RefusalFor(reqctx.ServerSideFrom(ctx), err))
+}
+
+// callUnanswered refuses a phone session whose placed call already ended, nobody having
+// answered; ended is how.
+func callUnanswered(ended outcome.Outcome) apierr.APIError {
+	return apierr.APIError{Type: apierr.ErrorTypeConflict, Code: apierr.CodeCallUnanswered,
+		Message: "the call ended without an answer: " + string(ended)}
+}
+
+// RememberTimezone stores the zone a session was opened in as its user's zone, so what a
+// task scheduled later runs at is the hour this user means. The latest explicit zone wins,
+// a session that names none says nothing, and an incognito session speaks for nobody. Nor
+// does an anonymous caller: the user id it goes by is a claim nobody checked (api.recordUser).
+func RememberTimezone(ctx context.Context, st *store.Store, logger *slog.Logger, appID string, spec session.Spec) {
+	if st == nil || spec.Timezone == "" || spec.Incognito || reqctx.KindFrom(ctx) == auth.KindAnonymous {
+		return
+	}
+	caller := reqctx.CallerFrom(ctx)
+	if caller.UserID == "" {
+		return
+	}
+	kind := store.UserKindAuthenticated
+	if reqctx.KindFrom(ctx) == auth.KindGuest {
+		kind = store.UserKindGuest
+	}
+	if err := st.Users.SetTimezone(ctx, appID, caller.UserID, kind, spec.Timezone); err != nil {
+		logger.Error("could not store the user's timezone", "user", caller.UserID, "error", err)
+	}
 }

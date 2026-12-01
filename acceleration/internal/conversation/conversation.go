@@ -430,9 +430,9 @@ func RouterOpensThread(ctx context.Context, cid string) context.Context {
 type threadBarred struct{}
 
 // BarThread is ctx carrying the Router's word that cid is a thread channel the caller may not
-// write in: an end user's device named it by its agent id (internal/api/threadhooks.go). A
-// session it opens writes no transcript there (Barred), as a request naming it opens no
-// conversation there (Openable).
+// write in: an end user's device named it by its agent id
+// (internal/api/sessions/controller/thread.go). A session it opens writes no transcript there
+// (Barred), as a request naming it opens no conversation there (Openable).
 func BarThread(ctx context.Context, cid string) context.Context {
 	return context.WithValue(ctx, threadBarred{}, cid)
 }
