@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 
+	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
@@ -21,63 +21,25 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-// createSession joins a call and returns the session running it.
-func (s *Server) createSession(ctx context.Context, request *createSessionRequest) (*createSessionResponse, error) {
-	customerID, ok := CustomerFrom(ctx)
-	if !ok {
-		return nil, errMissingCustomer
-	}
-	if s.sessions == nil {
-		return nil, errNoSessions
-	}
-	if failure := s.refuseCall(ctx, customerID, request.Body); failure != nil {
-		return nil, failure
-	}
-
-	// A config is read before the session is created rather than inside it, so a caller
-	// naming one that is not theirs is told so instead of getting a session that quietly
-	// ignored it.
-	config, failure := s.configFor(ctx, customerID, request.Body.ConfigId, request.Body.Agent)
-	if failure != nil {
-		return nil, failure
-	}
-	if failure, refused := s.sessionFloorRefusal(ctx, request.Body); refused {
-		return nil, failure
-	}
-
-	spec := specOf(request.Body, customerID, config)
-	keyDeviceAgent(ctx, &spec)
-	ctx = s.threadConversation(ctx, customerID, &spec)
-	// Who asked comes from the credential rather than from specOf, which merges the request
-	// with the config and so only ever sees what the caller was willing to say about
-	// themselves. Both halves are recorded, because the name is only worth what the kind
-	// says it is: this pair is what the session is owned by and what every later request
-	// for it is matched against.
-	spec.Caller = CallerFrom(ctx)
-	spec.CallerKind = KindFrom(ctx)
-	spec.NameProject(request.Body.ProjectId, spec.CallerKind)
-	created, err := s.sessions.Create(ctx, spec)
+// createSessionFailure turns an error from creating a session into the answer createSession gives.
+func (s *Server) createSessionFailure(ctx context.Context, customerID string, err error) error {
 	if errors.Is(err, session.ErrSessionExists) {
-		return nil, conflict(err.Error())
+		return conflict(err.Error())
 	}
 	if errors.Is(err, session.ErrNoAgentCallType) {
-		return nil, errNoAgentCallType
+		return errNoAgentCallType
 	}
 	if unanswered, ok := errors.AsType[*session.CallUnansweredError](err); ok {
-		return nil, callUnanswered(unanswered.Outcome)
+		return callUnanswered(unanswered.Outcome)
 	}
 	if errors.Is(err, streamapp.ErrDeploymentAppUnknown) {
-		return nil, err
+		return err
 	}
-	if err != nil {
-		s.logNotConfigured(ctx, customerID, err)
-		// Everything that can go wrong here is the caller's spec, a provider that would not
-		// start, or a refusal about money, and each is worth reading rather than a 500 with
-		// the detail in a log the caller cannot see.
-		return nil, refusedRequest(refusalFor(ctx, err))
-	}
-	s.rememberTimezone(ctx, customerID, spec)
-	return &createSessionResponse{Body: sessionOf(ctx, created)}, nil
+	s.logNotConfigured(ctx, customerID, err)
+	// Everything that can go wrong here is the caller's spec, a provider that would not
+	// start, or a refusal about money, and each is worth reading rather than a 500 with
+	// the detail in a log the caller cannot see.
+	return refusedRequest(refusalFor(ctx, err))
 }
 
 // logNotConfigured logs why a session was refused for a setting of this deployment, under the
@@ -212,22 +174,19 @@ var errDeviceAgentID = forbidden("agent_id is sent server-side: the agent's Chat
 var errAnonymousConversation = forbidden("conversation_id needs a verified caller: an anonymous caller " +
 	"carries its conversation on by its session id")
 
-// Resolve refuses a new session's request before anything is made for it, as Huma runs it
-// after the request is read and before createSession. The session socket reads the same
-// request from its first frame and refuses it with refuseSessionRequest, so both answer alike.
-func (r *CreateSessionRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
-	return r.problems(ctx.Context(), prefix)
+func init() {
+	sessionpayload.CreateSessionProblems = sessionProblems
 }
 
-// problems is what is wrong with the request, as the caller is told it. A device's request
+// sessionProblems is what is wrong with the request, as the caller is told it. A device's request
 // that names who the agent is, or whose memories to read, in a way its credential does not
 // allow is refused alone with the 403 that says so, and a caller acting for a user Stream
 // keeps for itself is refused alone too. Otherwise it is every field that is wrong.
-func (r *CreateSessionRequest) problems(ctx context.Context, prefix *huma.PathBuffer) []error {
+func sessionProblems(ctx context.Context, r *CreateSessionRequest, prefix *huma.PathBuffer) []error {
 	if failure, refused := refuseReservedActingFor(ctx, "CreateSession"); refused {
 		return []error{failure}
 	}
-	if failure, refused := r.refuseDeviceIdentity(ctx); refused {
+	if failure, refused := refuseDeviceIdentity(ctx, r); refused {
 		return []error{failure}
 	}
 	var problems []error
@@ -284,7 +243,7 @@ func (r *CreateSessionRequest) problems(ctx context.Context, prefix *huma.PathBu
 //
 // Why: clients generated before the schema dropped its defaults (CHA-7262) fill them in for
 // user_id and user_name, so a device sending exactly those is let through rather than refused.
-func (r *CreateSessionRequest) refuseDeviceIdentity(ctx context.Context) (APIError, bool) {
+func refuseDeviceIdentity(ctx context.Context, r *CreateSessionRequest) (APIError, bool) {
 	if value(r.LegacyConversationId) != "" && !KindFrom(ctx).Verified() {
 		return errAnonymousConversation, true
 	}
@@ -326,7 +285,7 @@ func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (AP
 	}
 	var prefix huma.PathBuffer
 	prefix.Push("body")
-	if problems := request.problems(ctx, &prefix); len(problems) > 0 {
+	if problems := sessionProblems(ctx, &request, &prefix); len(problems) > 0 {
 		return validationRefusal(problems), true
 	}
 	return APIError{}, false
@@ -407,35 +366,4 @@ func memoryUserID(memory *SessionMemory) string {
 		return ""
 	}
 	return value(memory.UserId)
-}
-
-// registerSessionCreate declares the operations served in session_create.go.
-func (s *Server) registerSessionCreate(api huma.API) {
-	register(api, huma.Operation{
-		OperationID: "createSession",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/sessions",
-		Summary:     "Join a call as a voice agent",
-		Description: "The whole conversation runs here: the agent joins the call, transcribes what it hears, " +
-			"answers it and speaks back, all through the routers. The caller keeps the session id " +
-			"and watches the conversation over the events socket.\n" +
-			"It returns once the agent is in the call, so a session that comes back is one that is " +
-			"already listening. Tools declared here are the caller's own: the model asks for them " +
-			"over the events socket and waits for the caller to answer.",
-		Extensions:    map[string]any{clientAccessibleExtension: true},
-		DefaultStatus: http.StatusCreated,
-		Responses: map[string]*huma.Response{
-			"201": {Description: "The agent is in the call"},
-			"409": errorResponse("A session with that id already exists, another session holds the conversation it names open, or the call placed for this phone session ended without an answer (call_unanswered)"),
-		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.createSession)
-}
-
-type createSessionRequest struct {
-	Body CreateSessionRequest
-}
-
-type createSessionResponse struct {
-	Body Session
 }

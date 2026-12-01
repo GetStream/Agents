@@ -47,6 +47,9 @@ private const val MAX_ERROR_BODY = 512
  * One sent [once] is never sent again by OkHttp itself, as a request otherwise is when its
  * connection drops before the answer: the router may have acted on it, and the answer to a copy
  * would be taken for its own. The drop is then [AgentsException.Transport].
+ *
+ * [leaving] hears `true` just before a request goes out, once its token is in hand, and `false`
+ * when the router refused it for its token, which it then acted on no more than on one never sent.
  */
 internal suspend fun <T> Backend.send(
     method: HttpMethod,
@@ -56,13 +59,15 @@ internal suspend fun <T> Backend.send(
     body: String? = null,
     anonymously: Boolean = false,
     once: Boolean = false,
+    leaving: (Boolean) -> Unit = {},
 ): T? {
-    var response = attempt(method, path, query, body, anonymously, once)
+    var response = attempt(method, path, query, body, anonymously, once, leaving)
     if (anonymously && response.status.value == 401) {
         throw AgentsException.Configuration(ANONYMOUS_GUEST_REFUSED)
     }
     if (response.status.value == 401 && expireToken(response.call.request.headers[HttpHeaders.Authorization].orEmpty())) {
-        response = attempt(method, path, query, body, anonymously, once)
+        leaving(false)
+        response = attempt(method, path, query, body, anonymously, once, leaving)
     }
 
     val text = try {
@@ -104,6 +109,7 @@ private suspend fun Backend.attempt(
     body: String?,
     anonymously: Boolean,
     once: Boolean,
+    leaving: (Boolean) -> Unit,
 ): HttpResponse {
     val headers = if (anonymously) {
         mapOf(
@@ -114,8 +120,10 @@ private suspend fun Backend.attempt(
     } else {
         headers()
     }
+    val url = url(*path.toTypedArray(), query = query)
+    leaving(true)
     return try {
-        http.request(url(*path.toTypedArray(), query = query)) {
+        http.request(url) {
             this.method = method
             headers.forEach { (name, value) -> header(name, value) }
             if (once) {

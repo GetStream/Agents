@@ -31,6 +31,16 @@ final class FakeRouter {
   /// Holds the answer to `METHOD /path` back until [until] completes.
   void hold(String route, Future<void> until) => _holds[route] = until;
 
+  /// Holds each socket upgrade back until it completes, as the router does while it carries
+  /// an ended conversation on.
+  Future<void>? socketsHeld;
+
+  /// Answers each socket upgrade with a 404, as a router that cannot carry the session on does.
+  bool refuseSockets = false;
+
+  /// How many socket upgrades were refused.
+  var refused = 0;
+
   /// The socket of the session opened [index]th, from the router's end, once it is open.
   Future<WebSocket> socket([int index = 0]) async {
     await until(() => _sockets.length > index);
@@ -46,6 +56,13 @@ final class FakeRouter {
 
   Future<void> _handle(HttpRequest request) async {
     if (WebSocketTransformer.isUpgradeRequest(request)) {
+      await socketsHeld;
+      if (refuseSockets) {
+        request.response.statusCode = 404;
+        await request.response.close();
+        refused++;
+        return;
+      }
       final socket = await WebSocketTransformer.upgrade(request);
       // Read, which also lets the socket notice the app closing its end.
       socket.listen((message) {

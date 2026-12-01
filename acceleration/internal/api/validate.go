@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 )
 
 // How the router validates what a request sends, in the order a request meets it:
@@ -37,25 +39,28 @@ func isServerSideField(field reflect.StructField) bool {
 	return field.Tag.Get(serverSideTag) == "true"
 }
 
-// registered is set by the tests that check every operation's request, and nil otherwise.
-var registered func(operation huma.Operation, input reflect.Type)
+// validators run in order before the handler of every operation, the ones register declares
+// and the controllers humabind registers.
+var validators = []humabind.ValidateFunc{
+	validateServerSideFields,
+}
 
 // register declares an operation. Use it, not huma.Register, so that a field marked
 // serverside is refused from a client-side caller without the handler checking it.
 func register[I, O any](api huma.API, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
-	if registered != nil {
-		registered(operation, reflect.TypeFor[I]())
+	humabind.RegisterOperation(api, operation, validators, handler)
+}
+
+// validateServerSideFields refuses a request when a caller that is not server-side sent a field
+// marked serverside.
+func validateServerSideFields(ctx context.Context, input any) error {
+	if ServerSideFrom(ctx) || len(serverSideFieldsOf(reflect.TypeOf(input))) == 0 {
+		return nil
 	}
-	if len(serverSideFieldsOf(reflect.TypeFor[I]())) > 0 {
-		next := handler
-		handler = func(ctx context.Context, input *I) (*O, error) {
-			if failure, refused := refuseServerSideFields(ctx, input); refused {
-				return nil, failure
-			}
-			return next(ctx, input)
-		}
+	if failure, refused := refuseServerSideFields(ctx, input); refused {
+		return failure
 	}
-	huma.Register(api, operation, handler)
+	return nil
 }
 
 // refuseServerSideFields is the failure a request is refused with when a caller that is not

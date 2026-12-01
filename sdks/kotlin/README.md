@@ -73,7 +73,8 @@ session to ask for `chat()` or `join()` builds the client, and every session aft
 that one, so the user is one connection and one presence to Stream however many conversations
 are open. Leaving a call or closing a session disconnects nothing. Signing out (`clearUser` or
 `forgetGuest`), or setting another user, disconnects the clients built for the last one, and so
-does `agents.disconnect()`.
+does `agents.disconnect()`. The next user's clients open once those are gone, waiting no longer
+than the `OkHttpClient`'s connect and read timeouts for one that is still opening.
 
 An app that already has a `ChatClient` or a `StreamVideo` hands it over, connected as the same
 user, and it is used instead of a second one and never disconnected here:
@@ -102,6 +103,11 @@ The channel from `chat(context)` is what Stream Chat's AI components show: the r
 streaming in, its reasoning and tool calls, and the approvals waiting on the person. On a call,
 `voice.call` is the Stream `Call` that Stream Video's Compose views render.
 
+An approval card tapped in that channel is answered with
+`chat.decide(chat.shownToolCall(messages, toolCallId) ?: return, allowed)`. `shownToolCall` reads
+the call only from a reply the agent wrote, still waiting and asking this person, since anybody
+in the channel can post a card, and an allowed call runs with the arguments it shows.
+
 An `incognito` session has no channel, so `chat(context)` throws. Show it from its socket
 instead: `chat.turnMessages` is a `Flow` of the conversation in the same shape, one
 `TurnMessage` per question and reply, each reply's rounds of thinking and tool calls as steps
@@ -129,7 +135,8 @@ stops what it is saying first rather than waiting for it to finish.
 
 `sessions.create` opens a conversation and watches it. `SessionOptions(startVoice = true)` puts
 the agent on the session's call as well; `agents.agent("docs").chat(...)` and `.voice(...)` are
-the same call with `startVoice` false and true. `SessionOptions(watch = false)` opens one with no
+the same call with `startVoice` false and true, and `.voice(...)` always watches, since the call's
+transcript and tools are what it is for. `SessionOptions(watch = false)` opens one with no
 socket and declares no tools: its turns go through `responses.create` and come back from
 `responses.items()`, and `say`, `interrupt`, `decide` and `addTools` throw
 `AgentsException.Configuration`. The router's row is `.session` either way.
@@ -370,6 +377,19 @@ token lasts carries on. With no user set the guest is asked for anonymously; a r
 callers, Stream's hosted one for now, throws `AgentsException.Configuration`, and your backend
 mints the guest instead. Against a router with an api key, `setUser(user, TokenProvider)` is asked for a token
 when one is needed and again after a 401, never on every request.
+
+An app that kept its guest in `filesDir` moves the file before the first `guestUser`, so the
+guest carries over and its secret stops being backed up:
+
+```kotlin
+val old = File(filesDir, "guest.json")
+val kept = File(noBackupFilesDir, "guest.json")
+if (old.exists() && !kept.exists()) {
+    old.copyTo(kept)
+    old.delete()
+}
+val guest = agents.guestUser(GuestOptions(name = "Ada"), FileGuestStore(kept))
+```
 
 ## What is deliberately not here
 

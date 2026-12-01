@@ -1,3 +1,4 @@
+import { reportListenerError } from "./errors/index.js";
 import type { Schemas } from "./client.js";
 import { nested, number, text, type Frame } from "./socket.js";
 
@@ -8,6 +9,9 @@ export type ToolCallState = Schemas["ToolCallState"];
 export type ToolCallStatus = Schemas["ToolCallStatus"];
 
 const frameTypes: ReadonlySet<string> = new Set(["tool_call.started", "tool_call.progress", "tool_call.finished"]);
+
+/** What a turn that called nothing answers, the same array every time. */
+const noCalls: readonly ToolCallState[] = Object.freeze([]);
 
 /**
  * The session's tool calls by `tool_call_id`, in the order they started, each as the session
@@ -36,6 +40,12 @@ export class ToolCalls {
     let calls = this.byTurn.get(turnId);
     if (calls === undefined) {
       calls = Object.freeze([...this.snapshot.values()].filter((call) => call.turn_id === turnId));
+      if (calls.length === 0) {
+        // Every message of a list asks, and most turns call nothing: kept, they would hold an
+        // entry each for as long as the session lasts. Only a turn with calls is kept, so what
+        // is held never outgrows the calls themselves.
+        return noCalls;
+      }
       this.byTurn.set(turnId, calls);
     }
     return calls;
@@ -65,9 +75,7 @@ export class ToolCalls {
       } catch (cause) {
         // The session's socket is read on this call, and one listener's mistake must not
         // stop it. Reported the way a DOM event listener's is, without the others missing out.
-        queueMicrotask(() => {
-          throw cause;
-        });
+        reportListenerError(cause);
       }
     }
   }

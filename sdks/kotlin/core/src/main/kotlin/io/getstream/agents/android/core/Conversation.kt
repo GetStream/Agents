@@ -187,20 +187,25 @@ public class Conversation private constructor(
      * merges a patch onto it.
      */
     private val cut: Set<String>,
+    /**
+     * The questions typed here not yet heard back, by turn id: the router echoing one of them is
+     * not shown twice, and anything else heard is a line of its own.
+     */
+    private val unheard: Set<String>,
 ) {
     /** A conversation holding these, empty and idle by default. */
     public constructor(
         turns: List<Turn> = emptyList(),
         state: State = State.Idle,
         failure: String? = null,
-    ) : this(turns, state, failure, emptyMap(), emptyMap(), emptySet())
+    ) : this(turns, state, failure, emptyMap(), emptyMap(), emptySet(), emptySet())
 
     /** This conversation with the given parts changed, and the UI being written kept. */
     public fun copy(
         turns: List<Turn> = this.turns,
         state: State = this.state,
         failure: String? = this.failure,
-    ): Conversation = Conversation(turns, state, failure, uiWritten, resumedAt, cut)
+    ): Conversation = Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard)
 
     public operator fun component1(): List<Turn> = turns
 
@@ -216,18 +221,19 @@ public class Conversation private constructor(
             failure == other.failure &&
             uiWritten == other.uiWritten &&
             resumedAt == other.resumedAt &&
-            cut == other.cut
+            cut == other.cut &&
+            unheard == other.unheard
 
-    override fun hashCode(): Int = listOf(turns, state, failure, uiWritten, resumedAt, cut).hashCode()
+    override fun hashCode(): Int = listOf(turns, state, failure, uiWritten, resumedAt, cut, unheard).hashCode()
 
     override fun toString(): String = "Conversation(turns=$turns, state=$state, failure=$failure)"
 
     private fun writing(uiWritten: Map<String, UiWritten>): Conversation =
-        Conversation(turns, state, failure, uiWritten, resumedAt, cut)
+        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard)
 
     /** This conversation with agent turn [turnId] taken up again [at], or done with for null. */
     private fun resumed(turnId: String, at: Instant?): Conversation =
-        Conversation(turns, state, failure, uiWritten, if (at == null) resumedAt - turnId else resumedAt + (turnId to at), cut)
+        Conversation(turns, state, failure, uiWritten, if (at == null) resumedAt - turnId else resumedAt + (turnId to at), cut, unheard)
 
     /** What a turn's UI block wrote, and how. */
     private data class UiWritten(val format: String, val version: String?, val mode: String, val text: String) {
@@ -256,7 +262,15 @@ public class Conversation private constructor(
 
     /** Whatever the caller typed, shown before the router has confirmed hearing it. */
     public fun said(text: String, at: Instant = Clock.System.now()): Conversation =
-        copy(turns = turns + Turn(UUID.randomUUID().toString(), Turn.Speaker.Person(null), text, at))
+        asked(UUID.randomUUID().toString(), text, at)
+
+    /** Shows what the caller asked as turn [id], so it can be taken back if the router never took it. */
+    internal fun asked(id: String, text: String, at: Instant = Clock.System.now()): Conversation =
+        Conversation(turns + Turn(id, Turn.Speaker.Person(null), text, at), state, failure, uiWritten, resumedAt, cut, unheard + id)
+
+    /** Takes back the question shown as turn [id], which started no turn. */
+    internal fun takenBack(id: String): Conversation =
+        Conversation(turns.filterNot { !it.isAgent && it.id == id }, state, failure, uiWritten, resumedAt, cut, unheard - id)
 
     /**
      * Folds one event into the conversation.
@@ -269,12 +283,17 @@ public class Conversation private constructor(
 
     private fun fold(event: AgentEvent, at: Instant): Conversation =
         when (event.kind) {
-            // A text session echoes nothing back, so what the caller typed is already here. A
-            // call transcribes what was spoken, which is the first anyone hears of it.
+            // What the caller typed is already here, so its echo is only marked heard. A call
+            // transcribes what was spoken, which is the first anyone hears of it, and the same
+            // words said twice are two lines.
             AgentEvent.Kind.Heard -> {
-                val echoed = turns.lastOrNull()?.let { !it.isAgent && it.text == event.text } ?: false
-                val heard = Turn(UUID.randomUUID().toString(), Turn.Speaker.Person(event.participant), event.text, at)
-                copy(turns = if (echoed) turns else turns + heard, state = State.Idle)
+                val last = turns.lastOrNull()
+                if (last != null && last.id in unheard && last.text == event.text) {
+                    Conversation(turns, State.Idle, failure, uiWritten, resumedAt, cut, unheard - last.id)
+                } else {
+                    val heard = Turn(UUID.randomUUID().toString(), Turn.Speaker.Person(event.participant), event.text, at)
+                    copy(turns = turns + heard, state = State.Idle)
+                }
             }
 
             AgentEvent.Kind.Hearing -> copy(state = State.Listening)
@@ -493,7 +512,7 @@ public class Conversation private constructor(
         if (turns.none { it.id == turnId && it.isAgent && it.ui != null }) {
             this
         } else {
-            Conversation(turns, state, failure, uiWritten, resumedAt, cut + turnId)
+            Conversation(turns, state, failure, uiWritten, resumedAt, cut + turnId, unheard)
         }
 
     /**

@@ -5,11 +5,18 @@ import io.getstream.agents.android.core.generated.AgentResponseItem as ItemSchem
 import io.getstream.agents.android.core.generated.GuestUser as GuestSchema
 import io.getstream.agents.android.core.generated.ImageSource as ImageSchema
 import io.getstream.agents.android.core.generated.Session as SessionSchema
-import io.getstream.agents.android.core.generated.SessionModality
-import io.getstream.agents.android.core.generated.SessionState
 import kotlin.time.Instant
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 
 /** A running or finished conversation. */
 public data class Session(
@@ -49,29 +56,44 @@ public data class Session(
     /** When this was pinned, or null for one that is not. */
     val pinnedAt: Instant? = null,
 ) {
-    /** Whether the session is still running. */
-    public enum class State {
-        /** Running: it can be watched and asked things. */
-        Live,
+    /**
+     * Whether the session is still running. A state the router added after this SDK shipped
+     * keeps its name in [wire] and is none of the constants here, so a `when` over it needs an
+     * `else`.
+     */
+    @JvmInline
+    public value class State(public val wire: String) {
+        public companion object {
+            /** Running: it can be watched and asked things. */
+            public val Live: State = State("live")
 
-        /** Stopped. It can still be read, renamed and deleted. */
-        Ended,
+            /** Stopped. It can still be read, renamed and deleted. */
+            public val Ended: State = State("ended")
+        }
     }
 
-    /** How the user took part. */
-    public enum class Modality {
-        /** Held in writing. */
-        Text,
-        /** A call. */
-        Voice,
-        /** A call in which the agent has seen the user's video. */
-        Video,
-        /** A modality this SDK has never heard of. */
-        Unknown,
+    /**
+     * How the user took part. A modality the router added after this SDK shipped keeps its name
+     * in [wire] and is none of the constants here.
+     */
+    @JvmInline
+    public value class Modality(public val wire: String) {
+        public companion object {
+            /** Held in writing. */
+            public val Text: Modality = Modality("text")
+
+            /** A call. */
+            public val Voice: Modality = Modality("voice")
+
+            /** A call in which the agent has seen the user's video. */
+            public val Video: Modality = Modality("video")
+        }
     }
 
     internal companion object {
-        fun of(schema: SessionSchema): Session = Session(
+        fun of(read: Read<SessionSchema>): Session = of(read.schema, read)
+
+        private fun of(schema: SessionSchema, read: Read<SessionSchema>): Session = Session(
             id = schema.id,
             callId = schema.callId,
             callType = schema.callType,
@@ -79,13 +101,8 @@ public data class Session(
             agent = schema.agent.orEmpty(),
             configId = schema.configId.orEmpty(),
             isText = schema.text ?: false,
-            state = if (schema.state == SessionState.live) State.Live else State.Ended,
-            modality = when (schema.modality) {
-                SessionModality.text -> Modality.Text
-                SessionModality.voice -> Modality.Voice
-                SessionModality.video -> Modality.Video
-                else -> Modality.Unknown
-            },
+            state = State(read.wire("state")),
+            modality = Modality(read.wire("modality")),
             title = schema.title.orEmpty(),
             description = schema.description.orEmpty(),
             projectId = schema.projectId.orEmpty(),
@@ -129,35 +146,41 @@ public data class AgentResponse(
     val createdAt: Instant,
     val finishedAt: Instant?,
 ) {
-    /** How answering the turn went. */
-    public enum class Status {
-        /** Still being answered. */
-        Running,
+    /**
+     * How answering the turn went. A status the router added after this SDK shipped keeps its
+     * name in [wire] and is none of the constants here.
+     */
+    @JvmInline
+    public value class Status(public val wire: String) {
+        public companion object {
+            /** Still being answered. */
+            public val Running: Status = Status("running")
 
-        /** Answered. */
-        Completed,
+            /** Answered. */
+            public val Completed: Status = Status("completed")
 
-        /** Ended by a failure, which [error] says. */
-        Failed,
+            /** Ended by a failure, which [AgentResponse.error] says. */
+            public val Failed: Status = Status("failed")
 
-        /** Interrupted by the caller, which is not a failure: what was said still counts. */
-        Cancelled,
-        /** A status this SDK has never heard of. */
-        Unknown,
+            /** Interrupted by the caller, which is not a failure: what was said still counts. */
+            public val Cancelled: Status = Status("cancelled")
+
+            /**
+             * Refused by the prompt injection screen. A rewind or a fork carries what it asked
+             * forward as withheld.
+             */
+            public val Refused: Status = Status("refused")
+        }
     }
 
     internal companion object {
-        fun of(schema: ResponseSchema): AgentResponse = AgentResponse(
+        fun of(read: Read<ResponseSchema>): AgentResponse = of(read.schema, read)
+
+        private fun of(schema: ResponseSchema, read: Read<ResponseSchema>): AgentResponse = AgentResponse(
             id = schema.id,
             sessionId = schema.sessionId,
             said = schema.said.orEmpty(),
-            status = when (schema.status) {
-                ResponseSchema.Status.running -> Status.Running
-                ResponseSchema.Status.completed -> Status.Completed
-                ResponseSchema.Status.failed -> Status.Failed
-                ResponseSchema.Status.cancelled -> Status.Cancelled
-                else -> Status.Unknown
-            },
+            status = Status(read.wire("status")),
             error = schema.error.orEmpty(),
             createdAt = instant(schema.createdAt),
             finishedAt = instantOrNull(schema.finishedAt),
@@ -178,47 +201,46 @@ public data class ResponseItem(
     val payload: JsonObject,
     val at: Instant,
 ) {
-    /** What the item is. */
-    public enum class Kind {
-        /** What the person asked: [text] is their words. */
-        Said,
+    /**
+     * What the item is. A kind the router added after this SDK shipped keeps its name in [wire]
+     * and is none of the constants here.
+     */
+    @JvmInline
+    public value class Kind(public val wire: String) {
+        public companion object {
+            /** What the person asked: [ResponseItem.text] is their words. */
+            public val Said: Kind = Kind("said")
 
-        /** The model's reasoning before it answered: [text] is what it thought. */
-        Thought,
+            /** The model's reasoning before it answered: [ResponseItem.text] is what it thought. */
+            public val Thought: Kind = Kind("thought")
 
-        /** The model calling a tool: [toolName] is which, and [payload] holds its arguments. */
-        ToolCall,
+            /**
+             * The model calling a tool: [ResponseItem.toolName] is which, and
+             * [ResponseItem.payload] holds its arguments.
+             */
+            public val ToolCall: Kind = Kind("tool_call")
 
-        /** What a tool answered: [toolName] is which, and [text] is what it returned. */
-        ToolResult,
+            /** What a tool answered: [ResponseItem.toolName] is which, and [ResponseItem.text] is what it returned. */
+            public val ToolResult: Kind = Kind("tool_result")
 
-        /** The agent's reply: [text] is what it said. */
-        Answer,
+            /** The agent's reply: [ResponseItem.text] is what it said. */
+            public val Answer: Kind = Kind("answer")
 
-        /** A guardrail stopped the turn: [payload] holds why. */
-        Blocked,
+            /** A guardrail stopped the turn: [ResponseItem.payload] holds why. */
+            public val Blocked: Kind = Kind("blocked")
 
-        /** The turn failed: [text] says how. */
-        Error,
-
-        /** A kind this SDK has never heard of. */
-        Unknown,
+            /** The turn failed: [ResponseItem.text] says how. */
+            public val Error: Kind = Kind("error")
+        }
     }
 
     internal companion object {
-        fun of(schema: ItemSchema): ResponseItem = ResponseItem(
+        fun of(read: Read<ItemSchema>): ResponseItem = of(read.schema, read)
+
+        private fun of(schema: ItemSchema, read: Read<ItemSchema>): ResponseItem = ResponseItem(
             responseId = schema.responseId,
             ordinal = schema.ordinal,
-            kind = when (schema.kind) {
-                ItemSchema.Kind.said -> Kind.Said
-                ItemSchema.Kind.thought -> Kind.Thought
-                ItemSchema.Kind.tool_call -> Kind.ToolCall
-                ItemSchema.Kind.tool_result -> Kind.ToolResult
-                ItemSchema.Kind.answer -> Kind.Answer
-                ItemSchema.Kind.blocked -> Kind.Blocked
-                ItemSchema.Kind.error -> Kind.Error
-                else -> Kind.Unknown
-            },
+            kind = Kind(read.wire("kind")),
             text = schema.text.orEmpty(),
             toolName = schema.toolName.orEmpty(),
             payload = JsonObject(schema.payload.orEmpty()),
@@ -283,3 +305,38 @@ public data class ImageSource(
 
 /** An empty map is the same as none: it is left off the wire. */
 internal fun Map<String, JsonElement>.orNull(): Map<String, JsonElement>? = ifEmpty { null }
+
+/**
+ * A generated model and the object it was read from. The generated enums read a value they were
+ * not generated with as `unknown_default_open_api`, so a value the router added later is taken
+ * from [json] as it came.
+ */
+internal class Read<T>(val schema: T, val json: JsonObject) {
+    /** The string the router sent as [key], or the empty string. */
+    fun wire(key: String): String = (json[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+
+    /** Each of [items], the ones this object holds as `items`, with the object it was read from. */
+    fun <I> items(items: List<I>): List<Read<I>> {
+        val objects = json["items"] as? JsonArray
+        return items.mapIndexed { index, item ->
+            Read(item, objects?.getOrNull(index) as? JsonObject ?: JsonObject(emptyMap()))
+        }
+    }
+}
+
+/** Reads what [this] reads, keeping the object it was read from. */
+internal val <T> KSerializer<T>.kept: KSerializer<Read<T>> get() = Keeping(this)
+
+private class Keeping<T>(private val schema: KSerializer<T>) : KSerializer<Read<T>> {
+    override val descriptor: SerialDescriptor get() = schema.descriptor
+
+    override fun deserialize(decoder: Decoder): Read<T> {
+        val input = decoder as JsonDecoder
+        val json = input.decodeJsonElement().jsonObject
+        return Read(input.json.decodeFromJsonElement(schema, json), json)
+    }
+
+    override fun serialize(encoder: Encoder, value: Read<T>) {
+        encoder.encodeSerializableValue(schema, value.schema)
+    }
+}

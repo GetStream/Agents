@@ -1,5 +1,5 @@
 import type { Backend, StreamCredentials, StreamUser } from "./backend.js";
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError } from "./errors/index.js";
 
 /** The parts of a `StreamChat` this package touches. */
 export interface ChatClient {

@@ -261,7 +261,7 @@ public struct Backend: Sendable {
     }
 
     /// The socket URL for a path under the router.
-    public func socketURL(path: String, query: [String: String] = [:]) -> URL {
+    func socketURL(path: String, query: [String: String] = [:]) -> URL {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
         components.scheme = components.scheme == "https" ? "wss" : "ws"
         components.path = path

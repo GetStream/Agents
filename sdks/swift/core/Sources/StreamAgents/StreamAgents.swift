@@ -205,38 +205,18 @@ public struct StreamAgents: Sendable {
     /// Holds a conversation in writing: no call is joined, nothing is transcribed or spoken.
     ///
     /// The replies still come through the model with the same instructions, skills and
-    /// knowledge a call would have had, and arrive as deltas on the session's socket. The
-    /// socket opens on `start()`, so whatever is read from `events()` before it is every event;
-    /// `agent(_:).sessions.create` opens it straight away.
+    /// knowledge a call would have had, and arrive as deltas on the session's socket. It opens
+    /// as `sessions.create` does: watched by the time it returns, so its tools are answered from
+    /// the first turn.
     public func chat(agent: String? = nil, tools: [AgentTool] = []) async throws -> AgentSession {
-        var options = SessionOptions(agent: agent)
-        options.tools = tools
-        return try await chat(options)
+        try await chat(SessionOptions(agent: agent, tools: tools))
     }
 
-    /// Holds a conversation in writing, configured in full.
+    /// Holds a conversation in writing, configured in full. `startVoice` is ignored.
     public func chat(_ options: SessionOptions) async throws -> AgentSession {
         var options = options
         options.startVoice = false
-        return try await open(options, start: false)
-    }
-
-    /// Puts an agent on the session's own call, `agent:<session id>`, and follows it.
-    ///
-    /// The agent joins as soon as this returns. Joining the same call from this device is what
-    /// `VoiceSession` is for; this only starts the agent and gives you the state layer, whose
-    /// socket opens on `start()`.
-    public func voice(agent: String? = nil, tools: [AgentTool] = []) async throws -> AgentSession {
-        var options = SessionOptions(agent: agent)
-        options.tools = tools
-        return try await voice(options)
-    }
-
-    /// Puts an agent on the session's own call, configured in full.
-    public func voice(_ options: SessionOptions) async throws -> AgentSession {
-        var options = options
-        options.startVoice = true
-        return try await open(options, start: false)
+        return try await sessions.create(options)
     }
 
     /// Opens a session, and with `start` watches it before returning. One whose socket cannot

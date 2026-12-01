@@ -21,6 +21,10 @@ type Capabilities struct {
 	ReasoningEfforts []string
 	// DefaultEffort is what the provider uses when a request names none.
 	DefaultEffort string
+	// ThinksOnlyWhenAsked reports that the model is not thinking and a request naming an
+	// effort switches thinking on for itself. Without a ladder that is thinking in full,
+	// whatever rung was named.
+	ThinksOnlyWhenAsked bool
 	// StreamsReasoning reports whether the model emits ReasoningTextDelta events before
 	// its answer. A caller on the live path uses it to decide whether to wait for the
 	// first OutputTextDelta or to show thinking in the meantime.

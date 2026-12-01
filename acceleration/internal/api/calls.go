@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -1373,19 +1374,7 @@ type CallTokenRequest struct {
 	UserName *string `json:"user_name,omitempty" doc:"The name the other participants see. Defaults to the user id."`
 }
 
-// CallUsage What the call spent, summed over every request it made. Counted once the call is over, so it is absent while one is still running. Requests that failed are included: a model that read the prompt and then fell over is still billed for it.
-type CallUsage struct {
-	CachedInputTokens int64 `json:"cached_input_tokens" doc:"The part of those prompts a provider served from its own cache."`
-	CostMicros        int64 `json:"cost_micros" doc:"Millionths of a dollar, priced from the providers' configured rates."`
-	InputTokens       int64 `json:"input_tokens" doc:"Every prompt the models read, the cached part included."`
-	OutputTokens      int64 `json:"output_tokens" doc:"Everything the models generated, reasoning included."`
-	Requests          int64 `json:"requests" doc:"How many calls to a model it took, transcription and speech included."`
-}
-
-func (*CallUsage) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "What the call spent, summed over every request it made. Counted once the call is over, so it is absent while one is still running. Requests that failed are included: a model that read the prompt and then fell over is still billed for it."
-	return schema
-}
+type CallUsage = schema.CallUsage
 
 // CallTokens What a call's models read and wrote, summed over every request, with what their prompts were made of.
 type CallTokens struct {

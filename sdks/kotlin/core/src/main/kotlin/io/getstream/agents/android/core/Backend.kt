@@ -16,9 +16,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 
 /**
@@ -116,8 +119,19 @@ public class Backend(
     /** The router's base URL, with no trailing slash. */
     public val url: String = url.trimEnd('/')
 
-    internal val http: HttpClient = (okHttpClient ?: OkHttpClient()).let { client ->
-        HttpClient(OkHttp) {
+    /**
+     * How long a client built next waits for the last user's to be disconnected: no longer than
+     * OkHttp waits to connect and read an answer, since a token fetch or a connect can hang. Zero
+     * when both of those wait for good, and so does this.
+     */
+    private val letGoLimit: Long
+
+    internal val http: HttpClient
+
+    init {
+        val client = okHttpClient ?: OkHttpClient()
+        letGoLimit = client.connectTimeoutMillis.toLong() + client.readTimeoutMillis
+        http = HttpClient(OkHttp) {
             expectSuccess = false
             install(WebSockets)
             engine {
@@ -224,14 +238,20 @@ public class Backend(
     }
 
     /**
-     * A fresh token for a Stream Chat or Video client whose token expired, or the empty string
-     * when none can be had, such as offline or with the app's provider throwing. Both take a
-     * provider that never throws, and read an empty token as none: the request that needed it
-     * fails, rather than the exception reaching the thread that asked, which can be one of
-     * OkHttp's.
+     * A fresh token for a Stream Chat or Video client whose token, [refused], expired, or the
+     * empty string when none can be had, such as offline or with the app's provider throwing.
+     * Both take a provider that never throws, and read an empty token as none: the request that
+     * needed it fails, rather than the exception reaching the thread that asked, which can be one
+     * of OkHttp's.
+     *
+     * The provider is asked only while [refused] is still the token held: one renewed since, for
+     * a router request refused for the same token, is handed over as it is, since asking again
+     * would renew a guest twice.
      */
-    internal suspend fun refreshedStreamToken(): String = try {
-        streamCredentials(refresh = true).token
+    internal suspend fun refreshedStreamToken(refused: String): String = try {
+        val who = identity ?: throw AgentsException.Configuration("Stream Chat and Video need a user: call setUser")
+        if (apiKey.isEmpty()) throw AgentsException.Configuration("Stream Chat and Video need the app's Stream key")
+        token(who, stale = refused)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -300,40 +320,51 @@ public class Backend(
     internal suspend fun disconnectStream() {
         val (opened, gone) = synchronized(built) { built.values.toList().also { built.clear() } to leaving }
         gone?.join()
-        for (entry in opened) {
-            val client = try {
-                entry.opening.await()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // One that never opened has nothing to disconnect, and its opener was told why.
-                continue
-            }
+        for (entry in opened) goodbye(entry)
+    }
+
+    /**
+     * Disconnects one client built here once it has opened. One that never opened has nothing to
+     * disconnect, and its opener was told why. One that fails to disconnect, a cancellation of its
+     * own included, is written to the standard error stream, where it shows in logcat, and the
+     * clients after it are disconnected all the same: nobody else is waiting to hear of it.
+     */
+    private suspend fun goodbye(entry: Built) {
+        val client = try {
+            entry.opening.await()
+        } catch (_: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            return
+        } catch (_: Exception) {
+            return
+        }
+        try {
             entry.disconnect(client)
+        } catch (e: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            System.err.println("a Stream client could not be disconnected: $e")
+        } catch (e: Exception) {
+            System.err.println("a Stream client could not be disconnected: $e")
         }
     }
 
     /**
-     * Takes every client built here out of [built] and disconnects them in the background, after
-     * whatever was being let go before. Called holding [built].
+     * Takes every client built here out of [built] and disconnects them in the background. A
+     * client built next waits for that, after whatever was being let go before, but no longer
+     * than [letGoLimit]: one still opening may never finish, and is disconnected whenever it
+     * does. Called holding [built].
      */
     private fun letGo() {
         if (built.isEmpty()) return
         val gone = built.values.toList()
         built.clear()
+        val goodbyes = opening.launch {
+            for (entry in gone) goodbye(entry)
+        }
         val before = leaving
         leaving = opening.launch {
             before?.join()
-            for (entry in gone) {
-                try {
-                    entry.disconnect(entry.opening.await())
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    // One that never opened has nothing to disconnect, and nobody is waiting to
-                    // hear that one failed to: the user it was connected as is gone.
-                }
-            }
+            if (letGoLimit > 0) withTimeoutOrNull(letGoLimit) { goodbyes.join() } else goodbyes.join()
         }
     }
 
@@ -482,6 +513,11 @@ public class Backend(
         URLBuilder(url(*segments, query = query)).apply {
             protocol = if (protocol == URLProtocol.HTTPS) URLProtocol.WSS else URLProtocol.WS
         }.buildString()
+
+    /** Runs [block] outside any caller, for what must be done whether or not anybody waits for it. */
+    internal fun background(block: suspend () -> Unit) {
+        opening.launch { block() }
+    }
 
     override fun close() {
         opening.cancel()

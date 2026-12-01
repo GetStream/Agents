@@ -118,8 +118,9 @@ reply and its id: every reply numbers its steps from `r1`. The same events contr
 
 Ask with `session.responses.create`, from `AIComposerView`'s send; its stop button is
 `session.interrupt()`. A session from `sessions.create` is watched already, so its socket runs
-this phone's tools. `agents.chat(...)` and `agents.voice(...)` open one too, without its
-socket: call `start()` on it once you are reading its `events()`.
+this phone's tools. `agents.chat(...)` opens one the same way, held in writing, and
+`agents.voice(...)` opens a `VoiceSession`, as `VoiceSession.start` does; both take the same
+`SessionOptions`.
 
 An incognito session has no channel, so `chat()` throws. Show it from its socket instead:
 `session.turnMessages` is the conversation in the same shape, one reply per question with its
