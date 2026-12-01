@@ -159,7 +159,8 @@ final class VoiceSession {
       }
       return;
     }
-    if (_sessionEnded()) {
+    if (_sessionEnded) {
+      _state.value = _state.value._with(failure: _ended());
       return;
     }
     _phase = next;
@@ -167,22 +168,26 @@ final class VoiceSession {
     Object? error;
     video.Call? dialed;
     video.Call? published;
-    var muted = false;
+    var joinedMuted = false;
     try {
       final joined = (await _client()).makeCall(
         callType: video.StreamCallType.fromString(session.session.callType),
         id: session.session.callId,
       );
-      if (!_phase.isCurrent(generation) || _sessionEnded()) {
+      if (!_phase.isCurrent(generation)) {
+        return;
+      }
+      if (_sessionEnded) {
+        error = _ended();
         return;
       }
       dialed = joined;
-      muted = _state.value.isMuted;
+      joinedMuted = _state.value.isMuted;
       // `join` creates the call too: which of the agent and this device arrives first is a
       // race.
       final result = await joined.join(
         connectOptions: video.CallConnectOptions(
-          microphone: video.TrackOption.fromSetting(enabled: !muted),
+          microphone: video.TrackOption.fromSetting(enabled: !joinedMuted),
           camera: video.TrackOption.fromSetting(enabled: camera),
           cameraFacingMode: video.FacingMode.environment,
           // Remote audio otherwise plays out of the earpiece, and an agent you talk to
@@ -223,26 +228,19 @@ final class VoiceSession {
     }
     // Muted or unmuted while the call was being joined, which [setMuted] could only remember:
     // the call ends as the last word on it said, or shows what it joined with when that fails.
-    if (published != null && _state.value.isMuted != muted) {
+    if (published != null && _state.value.isMuted != joinedMuted) {
       try {
-        await _setMicrophone(published, muted: _state.value.isMuted, failedShows: muted);
+        await _setMicrophone(published, muted: _state.value.isMuted, failedShows: joinedMuted);
       } on Exception catch (exception) {
         if (identical(call, published)) {
-          _state.value = _state.value._with(isMuted: muted, failure: exception);
+          _state.value = _state.value._with(isMuted: joinedMuted, failure: exception);
         }
       }
     }
   }
 
-  /// Whether [session] ended normally, so there is no conversation left to join; if so,
-  /// [VoiceState.failure] says so.
-  bool _sessionEnded() {
-    if (session.connection.value case Disconnected(failure: null)) {
-      _state.value = _state.value._with(failure: _ended());
-      return true;
-    }
-    return false;
-  }
+  /// Whether [session] ended normally, so there is no conversation left to join.
+  bool get _sessionEnded => session.connection.value is Disconnected && session.failure == null;
 
   /// Turns this device's microphone on or off. The agent stays on the call either way.
   ///

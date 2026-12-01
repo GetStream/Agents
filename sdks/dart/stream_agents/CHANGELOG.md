@@ -10,9 +10,10 @@
   returns; after `leave` or `end`, `join` joins nothing and sets `VoiceState.failure` to a
   `StateError` saying why.
   returns, and after `leave` or `end` the voice session joins nothing.
-- `VoiceSession.setMuted` before the call is joined, or while it is being joined, is kept: `join`
-  turns the microphone on only if not muted, and a mute made while joining reaches the call once
-  joined. It was dropped before, and `join` always turned the microphone on.
+- `VoiceSession.setMuted` before the call is joined is kept, and `join` turns the microphone on
+  only if not muted. It was dropped before, and `join` always turned the microphone on.
+- `VoiceSession.setMuted` while the call is being joined reaches the call as soon as it is joined.
+  It was dropped before.
 - A `VoiceSession` whose session ends while the call is joined, closed from another screen or
   ended by the router, leaves the call, and `VoiceState.failure` is a `StateError` saying so.
 - `VoiceSession.join` once its session has ended joins nothing, and sets `VoiceState.failure` to

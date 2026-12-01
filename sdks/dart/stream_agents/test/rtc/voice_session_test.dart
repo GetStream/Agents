@@ -358,7 +358,7 @@ void main() {
       keyed.close();
     });
 
-    test('a join once its session has ended joins nothing, and says why', () async {
+    test('a join once its session has ended says why', () async {
       final keyed = StreamAgents(
         url: router.url,
         customerId: 'acme',
