@@ -99,8 +99,9 @@ The router serves its API with [chi](https://github.com/go-chi/chi) and [Huma](h
 The Go structs are the source of truth: `acceleration/api/openapi.yaml` is rendered from them and
 is never edited by hand.
 
-- Declare an operation with `register` (`internal/api/validate.go`, not `huma.Register`) in the file
-  for its resource, with its request and response bodies as Go structs beside it. `internal/api/policies.go` is the example to copy.
+- A new operation is a controller: read `acceleration/internal/api/AGENTS.md`. The operations
+  still in `package api` use `register` (the function in `internal/api/validate.go`, not
+  `huma.Register`), as `internal/api/policies.go` does; do not add new ones that way.
 - Describe fields with `doc:` tags and constrain them with `minimum:`, `enum:`, `readOnly:` and
   the rest, so what validates a request is also what documents it. A type's own description goes
   in a `TransformSchema` method, and a named string enum in a `Schema` method using `namedEnum`.
@@ -123,8 +124,9 @@ is never edited by hand.
     read later has its `Resolve` read it.
   - Changing a tag changes `openapi.yaml` and so every SDK. A rule that would add `minLength`
     or the like to a published field is a `Resolve` when the spec must not move.
-  - `TestRequestsFollowTheValidationRules` fails on a `serverside` field that nil cannot say, a
-    `serverside` tag whose value is not `"true"`, a pointer body tagged `required`, and `SkipValidateBody`.
+  - `TestRequestsFollowTheValidationRules` and `TestRequestStructsFollowTheValidationRules` fail on a
+    `serverside` field that nil cannot say, a `serverside` tag whose value is not `"true"`, a pointer
+    body tagged `required`, and `SkipValidateBody`.
 - Fail with an `APIError` (`internal/api/apierror.go`): `invalidRequest(...)`, `notFound(...)`
   and their siblings, whose type decides the status. A failure answered from several places is
   an `APIError` value of its own, named `errX` (`errUnknownConfig`, `errNoSessions`, built with
@@ -132,7 +134,8 @@ is never edited by hand.
   everywhere. Every failure is the `{"error": {"message", "type", "code",
   "doc_url"}}` envelope; any other error an operation returns is a 500 saying only "something went
   wrong", logged with its stack. A request that fails validation is a 400 `validation_failed`.
-- An operation is server-side only unless it sets `Extensions: {"x-client-accessible": true}`.
+- An operation is server-side only unless it sets `Extensions: {"x-client-accessible": true}`
+  (a controller: `Access: endpoint.AccessClientAccessible` in its `Spec`).
 - List endpoints page by cursor. Read the `pagination` skill
   (`.claude/skills/pagination/SKILL.md`) before adding one or a `limit` parameter.
 - After changing an operation, run `go run ./cmd/openapi` in `acceleration/`, then regenerate the

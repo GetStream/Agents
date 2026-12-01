@@ -2215,7 +2215,6 @@ offered custom voices and the router routes around it for calls that want one.
 | ---------------------------------------- | -------------------------------------------------- |
 | `requests`                               | Unit of work: a turn, a synthesis, a completion, a memory call, a number bought |
 | `stats_hourly`, `stats_daily`            | Bucket, modality, customer, provider and model      |
-| `stats_tags_hourly`, `stats_tags_daily`  | Bucket, modality, customer and one cost label       |
 | `turn_stats_hourly`                      | Hour, customer and agent: turns, interruptions, audio |
 | `turn_latency_hourly`                    | Hour, customer, agent, leg and latency bin           |
 | `customer_activity`                      | App, area of the API, client and UTC day: requests, refusals, first and last |
@@ -2230,12 +2229,12 @@ offered custom voices and the router routes around it for calls that want one.
 Four things fall out of this that are worth stating.
 
 **Cost tags are the customer's own labels.** Any keys they like, up to sixteen per request,
-carried onto every row a session produces. They get their own rollup tables rather than more
-columns on `stats_hourly`, because a request carries a set of labels rather than one more
-dimension: a request tagged `{project, environment}` is unrolled into both breakdowns. Ask
-what drives spend with `GET /v1/{modality}/stats/tags?key=project`, or narrow the ordinary
-stats with a repeatable `tag=project:support`. Filtering reads the raw request rows, since a
-rollup bucket has already forgotten which labels its requests carried.
+carried onto every row a session produces. The breakdown is summed from the request rows (with
+shards, from the copies each shard ships). A request carries a set of labels, so a request
+tagged `{project, environment}` is unrolled into both breakdowns. Ask what drives spend with
+`GET /v1/{modality}/stats/tags?key=project`, or narrow the ordinary stats with a repeatable
+`tag=project:support`. Filtering reads the raw request rows, since a rollup bucket has already
+forgotten which labels its requests carried.
 
 A session's `project_id` is also its `project` tag when a backend sent it. An end user's device
 may send one too, which groups and filters its sessions and is no tag.
@@ -2483,12 +2482,18 @@ printf 'X-Activity-Key: %s\n' "$ROUTER_AUTH_ACTIVITY_KEY" | curl -H @- "localhos
 characters, time and cost), and `first_seen` and `last_seen` the first and last request of any
 area. A hook counts under the app its signature or token was checked for, from client `api`:
 `phone_sms` for a phone or SMS vendor's, else `hooks_in`. A forward to an event destination
-counts once under `webhooks_out` from `api`, refused when given up. A socket refused in a frame
-after its 101 counts as refused, with the code. Work the router starts itself also counts from
-`api`, once each: a scheduled task's occurrence or run by hand under `scheduling` (refused when
-missed or failed), a campaign dial under `phone_sms`, and a simulation run under `evals`
-(refused when it errored). A signed MCP event counts under `hooks_in`, and a signed 10DLC report
-on an app's campaign under `phone_sms`.
+counts once under `webhooks_out` from `router`, refused when given up. A socket refused in a frame
+after its 101 counts as refused, with the code. Other work the router starts itself also counts
+from `router`, once each: a scheduled task's occurrence or run by hand under `scheduling` (refused
+when missed or failed), a campaign dial under `phone_sms`, and a simulation run under `evals`
+(refused when it errored). A request that starts such work, such as a run by hand, counts too,
+from its own client. A caller that sends `X-Stream-Client: router` counts from `api`. A signed MCP event counts under `hooks_in`, and a signed 10DLC report
+on an app's campaign or brand under `phone_sms`. Where every customer writes in the deployment's
+own Stream app, a message hook counts under the customer of its linked thread, of the session
+running in its channel on any node, or of the agent its channel names or last ran. Such a hook is
+queued, so it counts once something has taken the message. A try that nothing took counts nothing. A call hook answered 200 whose agent then cannot answer, its config
+gone or its session not opened, adds a refusal with its code to the call's one request; a
+second delivery while the first one's agent is on the call adds none.
 
 `furthest_step` is the furthest of `dashboard_reads`, `agent_setup`, `workers`, `conversations`,
 `voice_video` and `phone_sms` (`activity.Steps`), in that order, with a request answered rather than refused, or `steady_use` once conversations or model calls
@@ -2506,6 +2511,7 @@ A GET of a route in a step area, from any client, and a search of the sessions
 held. They move `furthest_step` no further than `dashboard_reads`; the `client` of the item tells
 the dashboard's reads from the SDK's, the CLI's and the API's. A GET that opens a socket
 (`/v1/agents/socket`, `/v1/agents/sessions/{id}/events`, `/v1/dispatch`) counts under its own area.
+A browser's socket cannot send headers, so on a socket route only it may name its client in the `X-Stream-Client` query parameter; the header wins when both are sent, and a value that is no known client counts as `api`.
 
 `sessions` reads `agent_sessions` on every shard in `shards`, from `since`: `opened` and
 `running` count the sessions the organization's apps opened, `ended` counts the others by end

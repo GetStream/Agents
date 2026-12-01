@@ -120,7 +120,7 @@ import Testing
     /// Stream Video token comes from `gate`.
     private static func voice(_ gate: TokenGate) -> VoiceSession {
         let backend = Backend(url: URL(string: "http://127.0.0.1:9")!, customerID: "test", apiKey: "key")
-        backend.setUser(User(id: "john")) { try await gate.token() }
+        backend.identity.set(User(id: "john")) { try await gate.token() }
         let session = AgentSession(
             backend: backend,
             session: Session(

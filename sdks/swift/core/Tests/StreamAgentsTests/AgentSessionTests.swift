@@ -896,7 +896,7 @@ import os
     let asked = OSAllocatedUnfairLock(initialState: false)
     let (token, giveToken) = AsyncStream<String>.makeStream()
     let backend = Backend(apiKey: "key", url: try await server.url())
-    backend.setUser(User(id: "jlahey")) {
+    backend.identity.set(User(id: "jlahey")) {
       asked.withLock { $0 = true }
       for await given in token { return given }
       throw CancellationError()
@@ -1167,7 +1167,7 @@ import os
     defer { server.listener.cancel() }
     let attempts = OSAllocatedUnfairLock(initialState: 0)
     let backend = Backend(apiKey: "key", url: try await server.url())
-    backend.setUser(User(id: "jlahey")) {
+    backend.identity.set(User(id: "jlahey")) {
       let first = attempts.withLock {
         $0 += 1
         return $0 == 1

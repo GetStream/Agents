@@ -92,8 +92,17 @@ public struct Conversation: Sendable, Hashable {
     public var state: State = .idle
 
     /// What the agent reported going wrong, or nil. Errors arrive as events rather than being
-    /// thrown, because nobody is awaiting the socket.
+    /// thrown, because nobody is awaiting the socket. The next question, or the next reply,
+    /// clears it.
     public var failure: String?
+
+    /// The questions typed here that the router has not said it heard yet, by turn id. A
+    /// `heard` with the same words is that question coming back, not somebody saying it again.
+    private var unheard: Set<String> = []
+
+    /// The lines the agent said as written (`said`), by turn id, until one of their sounds is
+    /// heard: an `interrupted` before then means the caller heard none of it.
+    private var unspoken: Set<String> = []
 
     /// The skills the agent handed work to and has not heard back from, oldest first. Kept apart
     /// from `state`, which a reply or somebody talking changes while they run.
@@ -132,8 +141,22 @@ public struct Conversation: Sendable, Hashable {
 
     /// Whatever the caller typed, shown before the router has confirmed hearing it.
     public mutating func said(_ text: String, at now: Date = Date()) {
-        turns.append(
-            Turn(id: UUID().uuidString, speaker: .participant(nil), text: text, at: now))
+        _ = asked(text, at: now)
+    }
+
+    /// Shows what the caller asked, and names the turn it is shown as, so it can be taken back.
+    mutating func asked(_ text: String, at now: Date = Date()) -> String {
+        let id = UUID().uuidString
+        turns.append(Turn(id: id, speaker: .participant(nil), text: text, at: now))
+        unheard.insert(id)
+        failure = nil
+        return id
+    }
+
+    /// Takes back the question shown as turn `id`, which started no turn.
+    mutating func takeBack(_ id: String) {
+        turns.removeAll { $0.id == id }
+        unheard.remove(id)
     }
 
     /// Folds one event into the conversation.
@@ -144,8 +167,11 @@ public struct Conversation: Sendable, Hashable {
         switch event.kind {
         case .heard:
             // A text session echoes nothing back, so what the caller typed is already here.
-            // A call transcribes what was spoken, which is the first anyone hears of it.
-            if !matchesLastParticipantTurn(event.text) {
+            // A call transcribes what was spoken, which is the first anyone hears of it, even
+            // when it is what they said last.
+            if let typed = typedAndUnheard(event.text) {
+                unheard.remove(typed)
+            } else {
                 turns.append(
                     Turn(
                         id: UUID().uuidString, speaker: .participant(event.participant),
@@ -158,6 +184,8 @@ public struct Conversation: Sendable, Hashable {
 
         case .responding:
             state = .responding
+            // A reply under way says the last thing that went wrong is past.
+            failure = nil
             turns.append(Turn(id: event.turnID, speaker: .agent, text: "", at: now))
             resumedAt[event.turnID] = now
 
@@ -233,6 +261,17 @@ public struct Conversation: Sendable, Hashable {
             }
             state = resting
 
+        case .said:
+            // A line the agent says as written, such as a call's greeting, which a voice reports
+            // in place of `responded`, before any of it is heard. It is the whole turn, and done:
+            // nothing more is written.
+            write(event.text, to: event.turnID, at: now) { $0 = event.text }
+            amend(event.turnID) { $0.isDone = true }
+            unspoken.insert(event.turnID)
+
+        case .speaking:
+            unspoken.remove(event.turnID)
+
         case .delegated:
             delegated.append(Delegation(task: event.string("task_id"), skill: event.string("skill")))
             state = .working(delegated.map(\.skill))
@@ -250,6 +289,13 @@ public struct Conversation: Sendable, Hashable {
             state = delegated.isEmpty ? .responding : .working(delegated.map(\.skill))
 
         case .interrupted:
+            // A line said as written that was cut off before any of it was heard, as when the
+            // voice refused it, was never said: the router takes it back out of what the model
+            // was told, and the transcript does the same.
+            if unspoken.remove(event.turnID) != nil, event.string("synthesis_id").isEmpty {
+                turns.removeAll { $0.id == event.turnID && $0.speaker.isAgent }
+                return
+            }
             resumedAt[event.turnID] = nil
             amend(event.turnID) {
                 $0.settle(at: now)
@@ -278,9 +324,11 @@ public struct Conversation: Sendable, Hashable {
         delegated.isEmpty ? .idle : .working(delegated.map(\.skill))
     }
 
-    private func matchesLastParticipantTurn(_ text: String) -> Bool {
-        guard case .participant = turns.last?.speaker else { return false }
-        return turns.last?.text == text
+    /// The last turn, when it is a question typed here, not heard back yet, of these words.
+    private func typedAndUnheard(_ text: String) -> String? {
+        guard let last = turns.last, case .participant = last.speaker, unheard.contains(last.id), last.text == text
+        else { return nil }
+        return last.id
     }
 
     /// The prompt injection screen refused the reply being written. What it streamed before the

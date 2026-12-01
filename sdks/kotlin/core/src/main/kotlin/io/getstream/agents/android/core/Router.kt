@@ -20,6 +20,7 @@ import io.getstream.agents.android.core.generated.SearchResult
  * which the router refuses a device, so a pipeline of your own belongs to a backend.
  */
 public class Router internal constructor(
+    /** Where the router is and who is asking. */
     public val backend: Backend,
     /** A stored router config, by name or id. Empty means every call says what it wants. */
     public val config: String = "",

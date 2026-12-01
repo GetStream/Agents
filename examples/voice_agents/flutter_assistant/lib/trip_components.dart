@@ -68,6 +68,7 @@ class PlaceCardComponent extends AIUIComponent<PlaceArguments> {
   Widget build(BuildContext context, PlaceArguments place, AIUIComponentContext ui) => PlaceCard(
     title: place.title,
     note: place.note,
+    animates: ui.isStreaming,
     onAsk: () => ui.emit(
       'ask_about',
       label: 'Tell me more about ${place.title}',
@@ -78,10 +79,20 @@ class PlaceCardComponent extends AIUIComponent<PlaceArguments> {
 
 /// One place of a plan, with its photo and summary from Wikipedia. Tapping it asks about it.
 class PlaceCard extends StatefulWidget {
-  const PlaceCard({super.key, required this.title, this.note, required this.onAsk});
+  const PlaceCard({
+    super.key,
+    required this.title,
+    this.note,
+    required this.animates,
+    required this.onAsk,
+  });
 
   final String title;
   final String? note;
+
+  /// Whether the photo eases in as it arrives: only while the agent writes the plan, not when a
+  /// written one shows again.
+  final bool animates;
   final VoidCallback onAsk;
 
   @override
@@ -91,13 +102,14 @@ class PlaceCard extends StatefulWidget {
 class _PlaceCardState extends State<PlaceCard> {
   static const _photoSide = 88.0;
 
-  WikipediaSummary? _summary;
-  var _isLoading = true;
+  // A place shown before, such as in a conversation opened again, has its summary at once.
+  late WikipediaSummary? _summary = Wikipedia.cached(widget.title);
+  late var _isLoading = _summary == null;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    if (_isLoading) _load();
   }
 
   @override
@@ -105,9 +117,9 @@ class _PlaceCardState extends State<PlaceCard> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.title != widget.title) {
       // The last place's photo and summary are not this one's.
-      _summary = null;
-      _isLoading = true;
-      _load();
+      _summary = Wikipedia.cached(widget.title);
+      _isLoading = _summary == null;
+      if (_isLoading) _load();
     }
   }
 
@@ -148,7 +160,9 @@ class _PlaceCardState extends State<PlaceCard> {
                     child: SizedBox.square(
                       dimension: _photoSide,
                       child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 300),
+                        duration: widget.animates
+                            ? const Duration(milliseconds: 300)
+                            : Duration.zero,
                         child: summary?.thumbnail == null
                             ? ColoredBox(
                                 key: const ValueKey(false),
@@ -174,8 +188,10 @@ class _PlaceCardState extends State<PlaceCard> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     spacing: 4,
                     children: [
+                      // The title stays the agent's and three summary lines are kept, so the
+                      // card does not change height when its summary arrives.
                       Text(
-                        summary?.title ?? widget.title,
+                        widget.title,
                         style: text.bodyEmphasis.copyWith(color: colors.textPrimary),
                       ),
                       if (widget.note case final note?)
@@ -183,13 +199,18 @@ class _PlaceCardState extends State<PlaceCard> {
                           note,
                           style: text.captionDefault.copyWith(color: colors.accentPrimary),
                         ),
-                      if (summary?.extract case final extract?)
-                        Text(
-                          extract,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: text.captionDefault.copyWith(color: colors.textSecondary),
-                        ),
+                      Stack(
+                        children: [
+                          Text('\n\n', style: text.captionDefault),
+                          if (summary?.extract case final extract?)
+                            Text(
+                              extract,
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: text.captionDefault.copyWith(color: colors.textSecondary),
+                            ),
+                        ],
+                      ),
                     ],
                   ),
                 ),
@@ -208,13 +229,21 @@ typedef WikipediaSummary = ({String title, String? extract, String? thumbnail});
 /// Places' summaries on Wikipedia, kept while the app runs.
 abstract final class Wikipedia {
   static final _summaries = <String, Future<WikipediaSummary?>>{};
+  static final _loaded = <String, WikipediaSummary>{};
+
+  /// The summary of the article titled [title] loaded before, or null.
+  static WikipediaSummary? cached(String title) => _loaded[title];
 
   /// The summary of the article titled [title], or null when it can't be loaded. Cards asking
   /// for the same place at once share one request.
   static Future<WikipediaSummary?> summary(String title) =>
       _summaries[title] ??= _fetch(title).then((summary) {
         // Asked for again next time, rather than kept as missing.
-        if (summary == null) _summaries.remove(title);
+        if (summary == null) {
+          _summaries.remove(title);
+        } else {
+          _loaded[title] = summary;
+        }
         return summary;
       });
 
@@ -436,7 +465,13 @@ class CalendarCheck extends StatefulWidget {
 }
 
 class _CalendarCheckState extends State<CalendarCheck> {
-  List<CalendarDay> _days = const [];
+  /// A row of one line for each day from the start, so the card keeps its height as their
+  /// events are read.
+  late List<CalendarDay> _days = [
+    for (final date in DeviceTools.calendarDates(widget.start, widget.end))
+      (date: date, events: const []),
+  ];
+  var _isRead = false;
   String? _failure;
 
   @override
@@ -457,6 +492,7 @@ class _CalendarCheckState extends State<CalendarCheck> {
     if (!mounted || start != widget.start || end != widget.end) return;
     setState(() {
       _days = days ?? const [];
+      _isRead = days != null;
       _failure = days == null
           ? 'Let Juno see your calendar in Settings to check these days.'
           : null;
@@ -501,13 +537,29 @@ class _CalendarCheckState extends State<CalendarCheck> {
                     ),
                   ),
                   Expanded(
-                    child: entry.events.isEmpty
+                    child: !_isRead
+                        ? Align(
+                            alignment: Alignment.centerLeft,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: colors.backgroundSurfaceStrong,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                'Free',
+                                style: text.captionDefault.copyWith(color: Colors.transparent),
+                              ),
+                            ),
+                          )
+                        : entry.events.isEmpty
                         ? Text(
                             'Free',
                             style: text.captionDefault.copyWith(color: colors.accentSuccess),
                           )
                         : Text(
                             entry.events.join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: text.captionDefault.copyWith(color: colors.textPrimary),
                           ),
                   ),
