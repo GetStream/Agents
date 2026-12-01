@@ -211,6 +211,7 @@ final class AgentSession {
       _starting = null;
       if (_phase == _Phase.connecting) {
         _phase = _Phase.idle;
+        _socket = null;
       }
       rethrow;
     }

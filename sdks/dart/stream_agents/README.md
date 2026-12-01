@@ -257,12 +257,6 @@ Otherwise the SDK connects a `StreamVideo` with the agents' API key, user and to
 time a session joins, and reuses it for that user's calls on the same `StreamAgents`.
 `agents.disconnect()` closes the client the SDK connected and leaves the app's own alone.
 
-An approval card tapped in that channel is answered with
-`session.decideShown(shown, allowed: allowed)`, where `shown` is
-`session.shownToolCall(channel.state!.messages, toolCallId)`. `shownToolCall` reads the call
-only from a reply the agent wrote, still waiting and asking this user, since anybody in the
-channel can post a card, and an allowed call runs with the arguments it shows.
-
 ## Main types
 
 - `StreamAgents` - the client: `agent(name)`, `sessions`, `guestUser`, `withUser`, `useChat`,

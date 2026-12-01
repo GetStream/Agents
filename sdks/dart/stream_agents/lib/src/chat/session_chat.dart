@@ -89,11 +89,11 @@ extension SessionChat on AgentSession {
             final String name => name,
             _ => '',
           },
-          // Kept as JSON on the step, and left off one too long to show.
+          // Kept as a JSON object on the step, and left off one too long to show.
           arguments: switch (step['arguments']) {
-            null => null,
-            final String json => json,
-            final Object value => jsonEncode(value),
+            final Map<String, Object?> value => jsonEncode(value),
+            final List<Object?> value => jsonEncode(value),
+            _ => null,
           },
           requestId: switch (runtime) {
             {'command_id': final String id} => id,

@@ -1150,6 +1150,14 @@ void main() {
       expect(url.hasQuery, isFalse);
     });
 
+    test('a step-up without a launch URL has no authorization URL', () {
+      final asked = frame(
+        '{"type":"connector_scope_required","name":"crm","handoff_token":"handoff"}',
+      ).connectorScopeRequired!;
+
+      expect(asked.authorizationUrl, isNull);
+    });
+
     test('arguments that are not an object decode to nothing rather than throwing', () {
       const call = ToolCall(id: 'c1', name: 'x', arguments: 'not json');
 

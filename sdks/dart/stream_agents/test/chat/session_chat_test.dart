@@ -139,6 +139,14 @@ void main() {
       expect(session.shownToolCall([reply('a1')], 'c2'), isNull);
     });
 
+    test('reads arguments that are not a JSON object as null', () {
+      final shown = session.shownToolCall([
+        reply('a1', arguments: r'"arguments":"{\"amount\":5000}",'),
+      ], 'c1')!;
+
+      expect(shown.arguments, isNull);
+    });
+
     test('reads arguments too long for the step to keep as null', () {
       final shown = session.shownToolCall([reply('a1', arguments: '')], 'c1')!;
 

@@ -2070,6 +2070,13 @@ void main() {
         await expectLater(held.start(), throwsA(isA<TransportException>()));
       });
 
+      test('talking to it after its socket was refused is a StateError', () async {
+        router.refuseSockets = true;
+        await expectLater(chat.start(), throwsA(isA<TransportException>()));
+
+        expect(() => chat.say('Hello'), throwsStateError);
+      });
+
       test('a refused socket with no token to renew is dialled once', () async {
         router.refuseSockets = true;
 

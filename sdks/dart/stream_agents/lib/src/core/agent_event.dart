@@ -233,8 +233,14 @@ final class ConnectorScopeRequired {
   final DateTime? expiresAt;
 
   /// What an app opens to grant it: [launchUrl] with [handoffToken] in its fragment, which no
-  /// server and no Referer sees. Null when [launchUrl] is not a URL.
-  Uri? get authorizationUrl => Uri.tryParse('$launchUrl#handoff_token=$handoffToken');
+  /// server and no Referer sees. Null when [launchUrl] is not an absolute URL.
+  Uri? get authorizationUrl {
+    final launch = Uri.tryParse(launchUrl);
+    if (launch == null || !launch.hasScheme) {
+      return null;
+    }
+    return launch.replace(fragment: 'handoff_token=$handoffToken');
+  }
 }
 
 /// A request from the model to run one of the caller's functions.
