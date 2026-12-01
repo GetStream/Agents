@@ -33,7 +33,8 @@ typedef TokenProvider = Future<String> Function();
 /// Only the [id] reaches the router; the token is what proves it. The [name] and [image] are
 /// carried so Stream Chat and Stream Video have something to show without a second lookup.
 final class StreamUser {
-  const StreamUser({required this.id, this.name, this.image});
+  const StreamUser({required this.id, this.name, this.image})
+    : assert(id != '', 'a user needs an id');
 
   final String id;
   final String? name;

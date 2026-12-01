@@ -285,25 +285,16 @@ void main() {
       );
     });
 
-    test('a user with no id is refused', () {
-      final backend = _signedIn('john');
-
-      expect(
-        () => backend.setUser(const StreamUser(id: ''), token: () async => 'token'),
-        throwsArgumentError,
-      );
+    test('a user with no id is refused where it is made', () {
+      expect(() => StreamUser(id: ''), throwsA(isA<AssertionError>()));
     });
 
-    test('a user refused for no id leaves whoever was set', () {
-      final backend = _signedIn('john');
+    test('a guest with no id is refused where it is made', () {
+      expect(() => Guest(id: '', token: 't1'), throwsA(isA<AssertionError>()));
+    });
 
-      try {
-        backend.setUser(const StreamUser(id: ''), token: () async => 'token');
-      } on ArgumentError {
-        // Refused, as the test above checks.
-      }
-
-      expect(backend.user, const StreamUser(id: 'john'));
+    test('a guest with no token is refused where it is made', () {
+      expect(() => Guest(id: 'guest-1', token: ''), throwsA(isA<AssertionError>()));
     });
 
     test('a guest is acted as under its name', () async {

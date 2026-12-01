@@ -314,7 +314,8 @@ final class Guest {
     this.name = '',
     this.custom = const {},
     this.expiresAt,
-  });
+  }) : assert(id != '', 'a guest needs an id'),
+       assert(token != '', 'a guest needs a token');
 
   final String id;
   final String token;

@@ -1917,6 +1917,17 @@ void main() {
       expect(() => minted.custom['plan'] = 'pro', throwsUnsupportedError);
     });
 
+    test('a remembered guest with no id is unreadable, so a new one is minted', () async {
+      router.answer('POST /v1/agents/guests', Answer(201, guest('guest-1')));
+      final store = MemoryGuestStore();
+      final later = DateTime.utc(2999).toIso8601String();
+      await store.write('{"id":"","token":"t0","expires_at":"$later"}');
+
+      final minted = await agents.guestUser(store: store);
+
+      expect(minted.id, 'guest-1');
+    });
+
     test("a remembered guest's custom data cannot be changed after the fact", () async {
       final store = MemoryGuestStore();
       final later = DateTime.utc(2999).toIso8601String();

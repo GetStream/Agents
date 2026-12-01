@@ -67,7 +67,9 @@ Chat and Stream Video. The client is built without a user, as in Swift and Kotli
 `setUser(StreamUser(id:, name:, image:), token:)` names one, `setGuest(guest)` acts as a guest
 (Dart has no overloading, so not a `setUser` taking a guest), and `clearUser()` (or
 `forgetGuest`, which also clears the store) signs out. `StreamUser` is not `User`, which
-`stream_chat` and `stream_video` both export. An empty id is an `ArgumentError`.
+`stream_chat` and `stream_video` both export. An empty id fails an assert where the `StreamUser`
+(or `Guest`, which also needs a token) is made, and `setUser` refuses one with an `ArgumentError`
+in a release build, where asserts do not run.
 
 `Backend` follows Kotlin's shape: one `_identity` (user and token provider) replaced whole by
 `setUser` and cleared by `clearUser`, a token fetched single-flighted once and reused across router

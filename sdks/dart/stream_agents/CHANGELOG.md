@@ -44,6 +44,8 @@
 - `StreamCredentials` and `Guest` never print their token: `toString()` shows who they are and
   `[redacted]`.
 - `Guest` equality also compares `name`, `custom` and `expiresAt`, not only `id` and `token`.
+- `StreamUser` with an empty id, and `Guest` with an empty id or token, fail an assert where
+  they are made. A stored guest with either empty is unreadable, so a new one is minted.
 - `StreamCredentials` are equal when the key, the user and the token are, so a renewed token is
   a new credential. They were equal only to themselves.
 - `useChat` and `useVideo` keep the app's client whoever `setUser` names next. A client connected

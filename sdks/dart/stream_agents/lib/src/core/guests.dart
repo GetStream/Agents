@@ -128,7 +128,11 @@ Future<RememberedGuest?> readGuest(GuestStore store) async {
   }
   try {
     final decoded = jsonDecode(held);
-    if (decoded is! Map || decoded['id'] is! String || decoded['token'] is! String) {
+    if (decoded is! Map ||
+        decoded['id'] is! String ||
+        decoded['token'] is! String ||
+        decoded['id'] == '' ||
+        decoded['token'] == '') {
       return null;
     }
     final expires = decoded['expires_at'];
