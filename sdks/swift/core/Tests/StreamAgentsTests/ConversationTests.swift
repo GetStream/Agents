@@ -198,6 +198,28 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.turns.filter { !$0.speaker.isAgent }.map(\.text) == ["yes", "thanks", "yes"])
     }
 
+    /// What the person did in a card goes to the router with their words, and it hears back and
+    /// answers both, the note after a blank line. That is still the question typed: heard back
+    /// on a call it shows once, and answered in writing it is not taken for the same words said
+    /// on a call later.
+    @Test(arguments: [true, false])
+    func aQuestionCarryingWhatThePersonDidInACardIsStillTheOneTyped(onACall: Bool) throws {
+        var conversation = Conversation()
+        let told =
+            #"Book Kaneo\n\n(They did this in the openui UI of your earlier reply \"Two tables are free tonight.\": book, with {\"place\":\"kaneo\"})"#
+
+        conversation.said("Book Kaneo")
+        if onACall {
+            conversation.apply(try event(Self.heardTyped(told)))
+        }
+        conversation.apply(try event(Self.respondingTo(told, turn: "t1")))
+        conversation.apply(try event(#"{"type":"responded","turn_id":"t1","text":"Booked."}"#))
+        conversation.apply(
+            try event(#"{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"Book Kaneo"}"#))
+
+        #expect(conversation.turns.filter { !$0.speaker.isAgent }.map(\.text) == ["Book Kaneo", "Book Kaneo"])
+    }
+
     /// A typed question heard back, as `frameOf` writes it: its participant is the typed caller.
     private static func heardTyped(_ text: String) -> String {
         #"{"type":"heard","participant":{"id":"caller","user_id":"","name":""},"text":"\#(text)","language":""}"#

@@ -185,11 +185,12 @@ public struct Conversation: Sendable, Hashable {
             // A reply under way says the last thing that went wrong is past.
             reported = nil
             // The question it answers: one heard back already, or else one typed here that the
-            // router never hears back, which a line said later in the same words is not.
+            // router never hears back, which a line said later in the same words is not. A reply
+            // that carries on after its tools names no question.
             let prompt = event.string("prompt")
             if let index = echoed.firstIndex(of: prompt) {
                 echoed.remove(at: index)
-            } else if let typed = typedAndUnheard(prompt) {
+            } else if !prompt.isEmpty, let typed = typedAndUnheard(prompt) {
                 unheard.remove(typed)
             }
             turns.append(Turn(id: event.turnID, speaker: .agent, text: "", at: now))
@@ -334,11 +335,14 @@ public struct Conversation: Sendable, Hashable {
         delegated.isEmpty ? .idle : .working(delegated.map(\.skill))
     }
 
-    /// The oldest question typed here, not heard back yet, of these words. Not only the last
+    /// The oldest question typed here, not heard back yet, that `text` is. Not only the last
     /// turn: a second question can be typed, or a reply begun, before the first is heard back.
+    /// The router hears back and answers a question as typed, but for a note it adds after a
+    /// blank line, such as what the person did in a card (`uiAction`).
     private func typedAndUnheard(_ text: String) -> String? {
         turns.first { turn in
-            if case .participant = turn.speaker { unheard.contains(turn.id) && turn.text == text } else { false }
+            guard case .participant = turn.speaker, unheard.contains(turn.id) else { return false }
+            return text == turn.text || text.hasPrefix(turn.text + "\n\n")
         }?.id
     }
 
