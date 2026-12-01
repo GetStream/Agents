@@ -162,6 +162,39 @@ describe("Session reconnecting", () => {
     await session.close();
   });
 
+  it("keeps the cursor it asked with when a resumed names the newest frame, so a second drop loses nothing", async () => {
+    const [session, first] = await opened();
+    let heard = 0;
+    void (async () => {
+      for await (const event of session.events()) if (event.kind === "hearing") heard += 1;
+    })();
+    // The first socket's resumed says where the stream starts: there is no cursor before it.
+    first.send({ type: "resumed", cursor: "c0", complete: true });
+    first.send({ type: "hearing", text: "uh" });
+    await until(() => heard === 1);
+    first.socket.terminate();
+
+    const second = await router.socket();
+    assert.equal(second.query.get("cursor"), "c0");
+    // Back at c0, with c1 to c5 still to come after it: the drop comes first.
+    second.send({ type: "resumed", cursor: "c5", complete: true });
+    second.send({ type: "hearing", text: "uh" });
+    await until(() => heard === 2);
+    second.socket.terminate();
+
+    const third = await router.socket();
+    assert.equal(third.query.get("cursor"), "c0", "what was missed is asked for again, not skipped");
+    // A router that restarted numbers afresh: the old cursor means nothing to it.
+    third.send({ type: "resumed", cursor: "e1", complete: false });
+    third.send({ type: "hearing", text: "uh" });
+    await until(() => heard === 3);
+    third.socket.terminate();
+
+    const fourth = await router.socket();
+    assert.equal(fourth.query.get("cursor"), "e1", "the new stream's, once the old cursor is no good");
+    await session.close();
+  });
+
   it("dials again after a router restart or a relay ending, and not after a normal close", async () => {
     for (const code of [1012, 1011]) {
       const [session, first] = await opened();
@@ -225,6 +258,28 @@ describe("Session reconnecting", () => {
     const attempts = seen.flatMap((state) => (state.kind === "reconnecting" ? [state.attempt] : []));
     assert.deepEqual(attempts.slice(0, 4), [1, 2, 3, 4], "a connection that did not last carries the waits on");
     await session.close();
+  });
+
+  it("gives up on a link that takes the socket and drops it at once, counting the window from the first drop", async () => {
+    const [session, first] = await opened({ reconnect: { ...QUICK, windowMs: 300 } });
+    const seen = record(session.connection);
+    let flapping = true;
+    void (async () => {
+      while (flapping) (await router.socketWithin(50))?.socket.terminate();
+    })();
+    first.socket.terminate();
+    try {
+      await until(() => session.connection.get().kind === "disconnected", "never gave up");
+    } finally {
+      flapping = false;
+      await session.close().catch(() => undefined);
+    }
+
+    const state = session.connection.get();
+    assert.equal(state.kind === "disconnected" && state.reason, "gave_up");
+    const since = new Set(seen.flatMap((state) => (state.kind === "reconnecting" ? [state.since] : [])));
+    assert.ok(seen.filter((state) => state.kind === "connected").length >= 2, "the link did take the socket");
+    assert.equal(since.size, 1, "since is the first drop's, not each one's");
   });
 
   it("starts the waits over once a connection lasted", async () => {
@@ -551,6 +606,43 @@ describe("Session reconnecting", () => {
     assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 0);
   });
 
+  it("interrupts and speaks over HTTP on a socket that went quiet, where a frame would be lost", async () => {
+    router.serve("POST", "/v1/agents/sessions/sess_1/interrupt", { status: 204 });
+    router.serve("POST", "/v1/agents/sessions/sess_1/say", { body: LIVE });
+    const [session, first] = await opened();
+    const written: string[] = [];
+    first.socket.on("message", (data) => written.push(String(data)));
+    first.send({ type: "healthcheck", interval_ms: 200 });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // Longer than an interval with nothing, short of the two and a half that drop it.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(session.connection.get().kind, "connected");
+
+    await session.interrupt();
+    await session.say("One moment.");
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/interrupt").length, 1);
+    assert.deepEqual(router.requestsTo("POST", "/v1/agents/sessions/sess_1/say")[0]?.body, { text: "One moment." });
+    assert.deepEqual(written, [], "nothing written into the quiet socket");
+    await session.close();
+  });
+
+  it("opens, and dials again, where the runtime has no AbortSignal.timeout or AbortSignal.any, as Hermes", async () => {
+    const { timeout, any } = AbortSignal;
+    const statics = AbortSignal as unknown as Record<string, unknown>;
+    statics["timeout"] = undefined;
+    statics["any"] = undefined;
+    try {
+      const [session, first] = await opened();
+      first.socket.terminate();
+      assert.ok(await router.socketWithin(1_000), "dialled again");
+      await until(() => session.connection.get().kind === "connected");
+      await session.close();
+    } finally {
+      statics["timeout"] = timeout;
+      statics["any"] = any;
+    }
+  });
+
   it("gives up on a dial nothing answers, and dials again", async () => {
     const [session, first] = await opened({ reconnect: { ...QUICK, dialTimeoutMs: 50 } });
     const seen = record(session.connection);
@@ -797,6 +889,34 @@ describe("Dispatch reconnecting", () => {
  * Rendered on the server, since this suite has no DOM to re-render in: what it checks is that
  * the hook reads where the socket is now, from the store it is given.
  */
+describe("SocketConnection", () => {
+  it("reports a listener that throws, and still tells the listeners after it", () => {
+    const connection = new SocketConnection({ kind: "connecting" });
+    const reported: unknown[] = [];
+    const page = globalThis as { reportError?: (error: unknown) => void };
+    const before = page.reportError;
+    page.reportError = (error) => reported.push(error);
+    try {
+      const mistake = new Error("a page's mistake");
+      let told = 0;
+      connection.subscribe(() => {
+        throw mistake;
+      });
+      connection.subscribe(() => (told += 1));
+      connection.set({ kind: "connected" });
+
+      assert.equal(told, 1);
+      assert.deepEqual(reported, [mistake], "reported where it happened, not thrown again from nowhere");
+    } finally {
+      if (before) {
+        page.reportError = before;
+      } else {
+        delete page.reportError;
+      }
+    }
+  });
+});
+
 describe("useConnection", () => {
   it("reads where the socket is", () => {
     const connection = new SocketConnection({ kind: "connected" });

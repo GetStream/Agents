@@ -1082,8 +1082,8 @@ seconds, and a socket that reads nothing at all for two and a half of them is ta
 and dialled again, with `cause` a `SocketSilentError`. Each socket is watched from its first
 healthcheck: a router older than healthchecks sends none, and its quiet sockets are left alone.
 Healthchecks are not events. A dial that nothing answers fails after `dialTimeoutMs`, the first
-one included, and `close()` on a socket that has been quiet for an interval tells the router over
-HTTP, where a close written into the socket might never arrive.
+one included, and `close()`, `interrupt()` and `say()` on a socket that has been quiet for an
+interval go over HTTP, where a frame written into the socket might never arrive.
 
 The router keeps a session's last 256 frames. A socket away longer than that, or across a router
 restart that lost them, comes back with `resumed.complete` false. Read what was missed back from
@@ -1101,6 +1101,8 @@ session.on("resumed", () => {
 
 `reconnect` in the session options tunes it (`windowMs`, `baseDelayMs`, `maxDelayMs`,
 `steadyMs`, and `dialTimeoutMs`, how long one dial may hang before it counts as failed), and `reconnect: false` ends the session with its socket, as before.
+The window is counted from the first of drops in a row: a link that takes the socket and drops it
+at once, again and again, gives up once it is out, rather than be given the whole window on each.
 `dispatch.connection` is the same store for a dispatch worker's own socket, for a health check.
 
 ## Sockets

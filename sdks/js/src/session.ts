@@ -22,6 +22,7 @@ import {
   type Resumption,
   reconnectDelay,
   reconnectOptionsOf,
+  timeoutSignal,
   wait,
   Watchdog,
 } from "./reconnect.js";
@@ -32,7 +33,7 @@ import { ConversationState } from "./state.js";
 import { ToolCalls, type ToolCallState } from "./tool-calls.js";
 import type { ChatClient, VideoClient } from "./stream.js";
 import { Holds, socketLine, toolCallContextOf } from "./tool_line.js";
-import { type ToolApproval, Tools } from "./tools.js";
+import { anySignal, type ToolApproval, Tools } from "./tools.js";
 
 /** The router's healthcheck interval when a healthcheck names none. */
 const DEFAULT_HEALTHCHECK_MS = 10_000;
@@ -280,7 +281,13 @@ export class Session {
   private awaiting = "";
   /** Dials in a row that did not get a lasting socket back, which the next wait grows with. */
   private attempts = 0;
-  /** Starts the waits over once a socket has lasted. */
+  /**
+   * When the first of drops in a row happened, none of whose sockets lasted: the window to give
+   * up in is counted from it, so a link that takes the socket and drops it at once is not given
+   * the whole window again on each.
+   */
+  private outage: number | undefined;
+  /** Starts the waits, and the window, over once a socket has lasted. */
   private steady: ReturnType<typeof setTimeout> | undefined;
   /** Watches the socket carrying the conversation for going quiet, once it sends healthchecks. */
   private watchdog: Watchdog | undefined;
@@ -455,10 +462,14 @@ export class Session {
     const path = `/v1/agents/sessions/${encodeURIComponent(created.id)}/events`;
     // A network that answers nothing would otherwise hold the open for minutes.
     const { dialTimeoutMs } = redialing ?? RECONNECT_DEFAULTS;
-    const late = AbortSignal.timeout(dialTimeoutMs);
-    const socket = await Socket.dial(client.backend, path, query, late).catch((cause: unknown) => {
-      throw late.aborted ? new SocketClosedError(`the router did not open the socket within ${dialTimeoutMs} ms`) : cause;
-    });
+    const late = timeoutSignal(dialTimeoutMs);
+    const socket = await Socket.dial(client.backend, path, query, late.signal)
+      .catch((cause: unknown) => {
+        throw late.signal.aborted
+          ? new SocketClosedError(`the router did not open the socket within ${dialTimeoutMs} ms`)
+          : cause;
+      })
+      .finally(late.clear);
     return new Session(client, created, { socket, path, query, redialing }, options);
   }
 
@@ -651,20 +662,23 @@ export class Session {
 
   /**
    * Speaks text without going through the model, for when you know what should be said. Sent
-   * over HTTP while the socket is coming back, and the promise says whether that went. A session
+   * over HTTP while the socket is coming back or has gone quiet, and the promise says whether
+   * that went. A session
    * that is not watched, or has ended, throws at once, as it always did.
    */
   say(said: string, options: { interrupt?: boolean } = {}): Promise<void> {
     const socket = this.held();
-    if (socket.open) {
+    if (this.writable(socket)) {
       if (options.interrupt) {
         socket.send({ type: "interrupt" });
       }
       socket.send({ type: "say", text: said });
       return Promise.resolve();
     }
-    this.comingBack(socket);
-    // The socket is coming back: the same commands go over HTTP meanwhile.
+    if (!socket.open) {
+      this.comingBack(socket);
+    }
+    // The socket is coming back, or went quiet: the same commands go over HTTP meanwhile.
     return (async () => {
       if (options.interrupt) {
         await this.client.post("/v1/agents/sessions/{id}/interrupt", { path: { id: this.id } });
@@ -675,20 +689,22 @@ export class Session {
 
   /**
    * Abandons the reply being spoken, or with `requestId` the one answering that request. Sent
-   * over HTTP while the socket is coming back, so a stop button works through a drop, and the
+   * over HTTP while the socket is coming back or has gone quiet, so a stop button works through a drop, and the
    * promise says whether that went. A session that is not watched, or has ended, throws at once,
    * as it always did.
    */
   interrupt(options: { requestId?: string } = {}): Promise<void> {
     const socket = this.held();
-    if (socket.open) {
+    if (this.writable(socket)) {
       socket.send({
         type: "interrupt",
         ...(options.requestId ? { request_id: options.requestId } : {}),
       });
       return Promise.resolve();
     }
-    this.comingBack(socket);
+    if (!socket.open) {
+      this.comingBack(socket);
+    }
     if (options.requestId) {
       return this.client
         .post("/v1/agents/sessions/{id}/commands/{request_id}/interrupt", {
@@ -1026,7 +1042,7 @@ export class Session {
     }
     // A socket that went quiet may be gone without a word, and a close written into it would
     // never arrive: the router is told over HTTP instead.
-    if (this.socket?.open && !this.watchdog?.quiet()) {
+    if (this.socket && this.writable(this.socket)) {
       this.socket.send({ type: "close" });
     } else {
       try {
@@ -1122,6 +1138,7 @@ export class Session {
     if (this.redialing) {
       this.steady = setTimeout(() => {
         this.attempts = 0;
+        this.outage = undefined;
       }, this.redialing.steadyMs);
       (this.steady as { unref?: () => void }).unref?.();
     }
@@ -1135,7 +1152,8 @@ export class Session {
   private async redial(dropped: Error): Promise<Socket | Extract<ConnectionState, { kind: "disconnected" }>> {
     const { windowMs, baseDelayMs, maxDelayMs, dialTimeoutMs } = this.redialing ?? RECONNECT_DEFAULTS;
     const stopping = this.unwatching.signal;
-    const since = Date.now();
+    this.outage ??= Date.now();
+    const since = this.outage;
     const deadline = since + windowMs;
     let cause = dropped;
     // Woken by the network coming back or by `reconnect()`: dial at once rather than wait.
@@ -1147,7 +1165,7 @@ export class Session {
       const hurried = new AbortController();
       this.hurry = () => hurried.abort();
       const stopWatchingNetwork = this.network.watch(this.hurry);
-      const until = AbortSignal.any([stopping, hurried.signal]);
+      const until = anySignal([stopping, hurried.signal]);
       try {
         if (this.network.offline()) {
           // Nothing to dial while the device has no network: wait for it.
@@ -1172,7 +1190,14 @@ export class Session {
       // on the call: one on a call is looked up first, and left ended.
       const onCall = this.voice.started;
       // Looked up within the time a dial gets: a router that answers nothing answers this neither.
-      const lookUp = () => this.gone(AbortSignal.any([stopping, AbortSignal.timeout(dialTimeoutMs)]));
+      const lookUp = async () => {
+        const late = timeoutSignal(dialTimeoutMs);
+        try {
+          return await this.gone(anySignal([stopping, late.signal]));
+        } finally {
+          late.clear();
+        }
+      };
       if (onCall) {
         const gone = await lookUp();
         if (gone) {
@@ -1183,9 +1208,9 @@ export class Session {
         }
       }
       // A dial into a network that went quiet is never answered: it fails after a while instead.
-      const late = AbortSignal.timeout(dialTimeoutMs);
+      const late = timeoutSignal(dialTimeoutMs);
       try {
-        const dialing = AbortSignal.any([stopping, late]);
+        const dialing = anySignal([stopping, late.signal]);
         const socket = await Socket.dial(this.client.backend, this.socketPath, this.resumeQuery(), dialing);
         if (stopping.aborted) {
           socket.close();
@@ -1196,7 +1221,7 @@ export class Session {
         if (stopping.aborted) {
           break;
         }
-        cause = late.aborted
+        cause = late.signal.aborted
           ? new SocketClosedError(`the router did not open the socket within ${dialTimeoutMs} ms`)
           : failure instanceof Error
             ? failure
@@ -1209,6 +1234,8 @@ export class Session {
         if (gone) {
           return { kind: "disconnected", reason: gone, cause };
         }
+      } finally {
+        late.clear();
       }
     }
     return { kind: "disconnected", reason: "closed" };
@@ -1280,7 +1307,10 @@ export class Session {
         continue;
       }
       const cursor = text(message, "cursor");
-      if (cursor) {
+      // A `resumed` names the newest frame, and what was missed comes after it: taken, a drop
+      // before those are read would skip them for good. Only where there is no cursor yet, or
+      // the one asked with is no good any more (a router that restarted numbers afresh).
+      if (cursor && (message.type !== "resumed" || !this.cursor || message["complete"] === false)) {
         this.cursor = cursor;
       }
       if (message.type === "resumed") {
@@ -1407,6 +1437,15 @@ export class Session {
       socket.send(frame);
     }
     kept.sentOn = socket;
+  }
+
+  /**
+   * Whether what is written into `socket` will arrive: it is open, and has not gone quiet. One
+   * that heard nothing for a whole healthcheck interval may be gone without a word, and a frame
+   * written into it would be lost until the watchdog drops it: the router is told over HTTP.
+   */
+  private writable(socket: Socket): boolean {
+    return socket.open && !(socket === this.socket && this.watchdog?.quiet());
   }
 
   /**

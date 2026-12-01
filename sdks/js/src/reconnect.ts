@@ -1,5 +1,5 @@
 import type { Schemas } from "./client.js";
-import { ConfigurationError } from "./errors/index.js";
+import { ConfigurationError, reportListenerError } from "./errors/index.js";
 
 /**
  * What a socket that came back was told: `resumed`.
@@ -21,8 +21,9 @@ export interface Resumption {
  * - `connecting`: the first dial is under way.
  * - `connected`: carrying the conversation. `resumed` is set once it came back after a drop.
  * - `reconnecting`: it dropped and is being dialled again. `attempt` counts from 1, `retryAt` is
- *   when the next dial goes (milliseconds since the epoch), `since` when it dropped, and `cause`
- *   what dropped it or what the last dial failed with.
+ *   when the next dial goes (milliseconds since the epoch), `since` when it dropped (the first of
+ *   drops in a row, none of whose sockets lasted `steadyMs`), and `cause` what dropped it or what
+ *   the last dial failed with.
  * - `offline`: it dropped while the device has no network. Nothing is dialled until it has.
  * - `disconnected`: it will not come back by itself. `reason` says why: `closed` by this side,
  *   `ended` by the router (or the conversation is over), `refused` by the router, `gave_up`
@@ -55,7 +56,11 @@ export type ConnectionState =
  * and drops at once is not dialled twice a second.
  */
 export interface ReconnectOptions {
-  /** How long to keep trying before giving up, in milliseconds. Five minutes by default. */
+  /**
+   * How long to keep trying before giving up, in milliseconds. Five minutes by default. Counted
+   * from the first of drops in a row: a link that takes the socket and drops it at once is not
+   * given the whole window again on each.
+   */
   windowMs?: number;
   /** The first wait. 500 ms by default. */
   baseDelayMs?: number;
@@ -144,9 +149,7 @@ export class SocketConnection {
         listener();
       } catch (cause) {
         // Set on the socket's own read, which one listener's mistake must not stop.
-        queueMicrotask(() => {
-          throw cause;
-        });
+        reportListenerError(cause);
       }
     }
   }
@@ -306,6 +309,18 @@ export function reconnectDelay(
 ): number {
   const ceiling = Math.min(maxMs, baseMs * 2 ** (attempt - 1));
   return ceiling / 2 + Math.random() * (ceiling / 2);
+}
+
+/**
+ * @internal A signal that aborts after `ms`, as `AbortSignal.timeout`, which some runtimes the
+ * package runs in, such as React Native's Hermes, do not have. `clear` lets go of its timer once
+ * what it bounds is over.
+ */
+export function timeoutSignal(ms: number): { readonly signal: AbortSignal; clear(): void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  (timer as { unref?: () => void }).unref?.();
+  return { signal: controller.signal, clear: () => clearTimeout(timer) };
 }
 
 /** Waits, or stops waiting as soon as `signal` aborts. */
