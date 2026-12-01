@@ -1484,6 +1484,20 @@ func (s *AuthorizationsSuite) TestAChatConsentWithoutAClientNamesProviderAppOnly
 	s.Contains(err.Error(), "oauth-client")
 }
 
+// Defect: the Warn line of a consent begun from the chat logged the answer's message, which
+// quotes what the provider refused a registration with.
+func (s *AuthorizationsSuite) TestAChatConsentIsLoggedByItsReasonNotWhatTheProviderSaid() {
+	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.RefusedRegistration)
+	connector := s.connectorRegistering("dcr", "")
+	request := session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: connector, UserID: "chat-user"}
+
+	_, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(), request)
+
+	s.Require().Error(err)
+	s.Contains(err.Error(), "scope is required", "the session is still given the provider's words")
+	s.Equal("the provider did not register an OAuth client", core.LoggedError(err))
+}
+
 // TestAConsentWithoutAClientForAPublicClientAsksForNoSecret (AI-1357): PUT oauth-client
 // refuses a client_secret for auth_method none, so the answer asks for the client_id alone.
 func (s *AuthorizationsSuite) TestAConsentWithoutAClientForAPublicClientAsksForNoSecret() {

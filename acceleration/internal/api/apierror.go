@@ -218,6 +218,9 @@ func (e APIError) because(reason loggedReason) APIError {
 	return e
 }
 
+// LoggedText is the reason the failure is logged with (core.LoggedError), empty when it has none.
+func (e APIError) LoggedText() string { return string(e.reason) }
+
 // apiError is the failure itself, which a type embedding it answers with too (noteRefusals).
 func (e APIError) apiError() APIError { return e }
 
