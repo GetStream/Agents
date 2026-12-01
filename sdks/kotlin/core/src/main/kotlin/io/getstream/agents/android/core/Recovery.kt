@@ -34,6 +34,13 @@ internal class Recovery {
         /** The app went to the background: none of its activities is started any more. */
         data object Background : Signal
 
+        /**
+         * What the app was doing when the watch began: [appStarted] when one of its activities is
+         * started. One that is not, such as a process woken by a push or a worker, is in the
+         * background, though it never went there while watched.
+         */
+        data class Watching(val appStarted: Boolean) : Signal
+
         /** The app's grace period in the background, from its last [Background], is over. */
         data object GraceOver : Signal
 
@@ -57,6 +64,9 @@ internal class Recovery {
 
         /** Cuts a wait to open the socket again short: one could get through now. */
         Wake,
+
+        /** Starts the app's grace period in the background, over in a [Signal.GraceOver]. */
+        TimeGrace,
     }
 
     /** What the device last said of the network: null before it said anything. */
@@ -115,11 +125,8 @@ internal class Recovery {
                     null -> Decision.None
                 }
             }
-            Signal.Background -> {
-                isAway = true
-                hasTime = true
-                Decision.None
-            }
+            Signal.Background -> away()
+            is Signal.Watching -> if (signal.appStarted) Decision.None else away()
             Signal.GraceOver -> {
                 // Late, after the app came back, or after it went again and started another.
                 if (!isAway || !hasTime) return Decision.None
@@ -135,6 +142,12 @@ internal class Recovery {
                 Decision.Wake
             }
         }
+    }
+
+    private fun away(): Decision {
+        isAway = true
+        hasTime = true
+        return Decision.TimeGrace
     }
 
     /** Whether [decision] lets the socket go, for a session that is [onCall] or not. */

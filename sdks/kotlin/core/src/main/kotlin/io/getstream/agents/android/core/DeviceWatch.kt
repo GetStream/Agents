@@ -6,6 +6,7 @@ import android.net.Network
 import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import kotlin.time.Duration.Companion.seconds
@@ -60,11 +61,7 @@ internal class DeviceWatch(
             act(recovery.on(Recovery.Signal.Foreground))
         }
 
-        override fun onStop(owner: LifecycleOwner) {
-            act(recovery.on(Recovery.Signal.Background))
-            main.removeCallbacks(graceOver)
-            main.postDelayed(graceOver, BACKGROUND_GRACE.inWholeMilliseconds)
-        }
+        override fun onStop(owner: LifecycleOwner) = act(recovery.on(Recovery.Signal.Background))
     }
 
     fun start() {
@@ -72,9 +69,13 @@ internal class DeviceWatch(
             if (started || stopped) return
             started = true
             // Observing a lifecycle that is started already replays its start, which is not the app
-            // coming back; one that is not says nothing until it starts or stops.
+            // coming back; one that is not says nothing until it starts or stops, so what it is
+            // doing is read as it is added.
             onMain {
-                if (synchronized(lock) { !stopped }) ProcessLifecycleOwner.get().lifecycle.addObserver(app)
+                if (synchronized(lock) { stopped }) return@onMain
+                val lifecycle = ProcessLifecycleOwner.get().lifecycle
+                lifecycle.addObserver(app)
+                act(recovery.on(Recovery.Signal.Watching(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))))
             }
             val manager = connectivity ?: return
             watchingNetwork = try {
@@ -115,6 +116,11 @@ internal class DeviceWatch(
     }
 
     private fun act(decision: Recovery.Decision) {
+        if (decision == Recovery.Decision.TimeGrace) {
+            main.removeCallbacks(graceOver)
+            main.postDelayed(graceOver, BACKGROUND_GRACE.inWholeMilliseconds)
+            return
+        }
         if (!recovery.letsGo(decision, onCall())) return
         lost(
             when {

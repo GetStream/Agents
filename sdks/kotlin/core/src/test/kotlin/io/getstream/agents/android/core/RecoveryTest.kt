@@ -102,7 +102,7 @@ class RecoveryTest {
 
     @Test
     fun `the app going to the background keeps the socket for its grace period, then lets it go`() {
-        assertEquals(Decision.None, recovery.on(Signal.Background))
+        assertEquals(Decision.TimeGrace, recovery.on(Signal.Background))
         assertFalse(recovery.mayTry(onCall = false), "an attempt would be made in the background")
 
         val over = recovery.on(Signal.GraceOver)
@@ -153,6 +153,38 @@ class RecoveryTest {
         assertEquals(Decision.Wake, recovery.on(Signal.Foreground))
 
         withTimeout(1.seconds) { waiting.join() }
+    }
+
+    @Test
+    fun `a session watched from the background is in the background, and let go once its grace period is over`() {
+        assertEquals(Decision.TimeGrace, recovery.on(Signal.Watching(appStarted = false)))
+        assertTrue(recovery.isAway)
+        assertFalse(recovery.mayTry(onCall = false), "an attempt would be made in the background")
+        assertFalse(recovery.letsGoOnOpening(onCall = false), "a socket opened within the grace period was let go")
+
+        val over = recovery.on(Signal.GraceOver)
+
+        assertEquals(Decision.LetGoInBackground, over)
+        assertTrue(recovery.letsGo(over, onCall = false))
+        assertTrue(recovery.letsGoOnOpening(onCall = false))
+        assertEquals(Decision.Wake, recovery.on(Signal.Foreground))
+    }
+
+    @Test
+    fun `a session on a call watched from the background keeps its socket`() {
+        recovery.on(Signal.Watching(appStarted = false))
+
+        assertFalse(recovery.letsGo(recovery.on(Signal.GraceOver), onCall = true))
+        assertTrue(recovery.mayTry(onCall = true))
+        assertFalse(recovery.letsGoOnOpening(onCall = true))
+    }
+
+    @Test
+    fun `a session watched from the foreground is not away`() {
+        assertEquals(Decision.None, recovery.on(Signal.Watching(appStarted = true)))
+
+        assertFalse(recovery.isAway)
+        assertEquals(Decision.None, recovery.on(Signal.GraceOver))
     }
 
     @Test

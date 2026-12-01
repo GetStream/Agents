@@ -78,8 +78,10 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   attempt is made until `ON_START`, which wakes the wait. A socket that opens in the background
   with the grace over is let go at once (`letGoIfAway`). A session moved onto a call
   (`session.callId` not empty) keeps its socket and may reopen it in the background; the network
-  going still lets it go. Only a change counts here too: a process already in the background when
-  the watch starts is not taken as away. The watch stops on `close()`, `detach()`, the socket stopping, and
+  going still lets it go. A process already in the background when the watch starts (the
+  observer is added while `ProcessLifecycleOwner` is below `STARTED`, so no `ON_STOP` comes) is
+  taken as away: `Recovery.Signal.Watching(appStarted = false)` decides `TimeGrace`, as `ON_STOP`
+  does, and the grace timer starts. The watch stops on `close()`, `detach()`, the socket stopping, and
   a `start()` that failed; one stopped before it started never registers. Without a `Context`
   only the healthchecks notice a drop, and only the waits pace the attempts. Nothing is resent; meanwhile `isConnected` is false, `events()` collectors
   collect on, approvals wait and tools run, and a result that could not be sent (`deliver`) waits
