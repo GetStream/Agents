@@ -2031,18 +2031,23 @@ void main() {
       expect(chat.state, ConversationState.ended);
     });
 
-    test('closing with the router out of reach still ends the conversation here', () async {
-      router.answer('POST /v1/agents/sessions/s1/stop', const Answer.hangUp());
+    test('closing ends the conversation here before the router answers the stop', () async {
+      final answered = Completer<void>();
+      router
+        ..answer('POST /v1/agents/sessions/s1/stop', const Answer(204))
+        ..hold('POST /v1/agents/sessions/s1/stop', answered.future);
       final chat = AgentSession(
         Session(id: 's1', createdAt: DateTime.utc(2026)),
         backend: agents.backend,
         sessions: agents.sessions,
       );
 
-      // Only what closing leaves behind is checked here.
-      await chat.close().catchError((Object _) {});
+      final closing = chat.close();
+      await until(() => router.happened.contains('POST /v1/agents/sessions/s1/stop'));
 
       expect(chat.state, ConversationState.ended);
+      answered.complete();
+      await closing;
     });
 
     test('a session whose socket could not get a token is stopped, not left running', () async {
@@ -2130,9 +2135,11 @@ void main() {
         final starting = chat.start();
         await until(() => router.upgrades.isNotEmpty);
 
-        final closing = chat.close();
-        // Time for a stop sent too early to reach the router; nothing else is waited on.
-        await Future<void>.delayed(const Duration(milliseconds: 200));
+        var closed = false;
+        final closing = chat.close().then((_) => closed = true);
+        await until(() => chat.state == ConversationState.ended);
+
+        expect(closed, isFalse);
         upgrade.complete();
         await closing;
         await starting;
