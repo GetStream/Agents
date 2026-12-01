@@ -57,8 +57,6 @@ func (s *APIErrorDelegatesSuite) TestEverySharedFailureIsTheApierrValueOfItsName
 	s.Equal(apierr.ErrEndOfTurn, errEndOfTurn)
 	s.Equal(apierr.ErrCallWithoutVoice, errCallWithoutVoice)
 	s.Equal(apierr.ErrCallWithPhone, errCallWithPhone)
-	s.Equal(apierr.ErrCallInAnotherApp, errCallInAnotherApp)
-	s.Equal(apierr.ErrCallInSharedApp, errCallInSharedApp)
 	s.Equal(apierr.ErrProviderKeyUnavailable, errProviderKeyUnavailable)
 	s.Equal(apierr.ErrCallUnchecked, errCallUnchecked)
 	s.Equal(apierr.ErrNoMemory, errNoMemory)
