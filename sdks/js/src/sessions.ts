@@ -1,6 +1,6 @@
 import type { Client, Schemas } from "./client.js";
 import { checkTeam } from "./backend.js";
-import { ConfigurationError, NoCallError } from "./errors.js";
+import { ConfigurationError, NoCallError } from "./errors/index.js";
 import { Responses } from "./responses.js";
 import { Session, type ForkOptions, type ResumeOptions, type SessionOptions } from "./session.js";
 

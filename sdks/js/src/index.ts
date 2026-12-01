@@ -11,23 +11,15 @@
  */
 
 export {
-  API_KEY_ENV,
-  API_SECRET_ENV,
-  AUTHENTICATE_ENV,
   Backend,
-  CUSTOMER_ENV,
   DEFAULT_URL,
-  REGION_ENV,
-  URL_ENV,
-  USAGE_CATEGORIES_HEADER,
   VERSION,
-  regionUrl,
-  signToken,
   type BackendOptions,
   type StreamCredentials,
   type StreamUser,
   type TokenSource,
   type UserTokenOptions,
+  type VerifiedToken,
   type HeaderWebSocketConstructor,
   type WebSocketConstructor,
   type WebSocketInit,
@@ -108,7 +100,6 @@ export {
 } from "./branches.js";
 
 export {
-  GUEST_STORAGE_KEY,
   browserStore,
   claimGuestUser,
   forgetGuest,
@@ -119,35 +110,34 @@ export {
 } from "./guests.js";
 
 export {
+  CallNotHeldError,
   ConfigurationError,
+  EventsOverrunError,
   HostingRefusedError,
   NoCallError,
+  NoFrames,
   RouterError,
   SocketClosedError,
   SocketSilentError,
+  StreamAgentsError,
+  ToolCallNotYoursError,
   UnnamedTurnError,
   type RouterErrorType,
-} from "./errors.js";
-
-export type { components, operations, paths } from "./generated/api.js";
+} from "./errors/index.js";
 
 export {
   Socket,
   flag,
-  nested,
-  number,
   text,
   type Frame,
   type Message,
 } from "./socket.js";
 
 export {
-  CallNotHeldError,
   ToolCallContext,
   ToolOutput,
   type ToolOutputPart,
   Tools,
-  render,
   type ParameterSchema,
   type StandardIssue,
   type StandardToolSchema,
@@ -162,7 +152,6 @@ export {
 } from "./tools.js";
 
 export { LiveReasoning } from "./reasoning.js";
-export { LiveUI } from "./live-ui.js";
 export {
   compileUIPrompt,
   uiPascalName,
@@ -192,7 +181,7 @@ export {
   type TurnUI,
 } from "./conversation.js";
 
-export { CameraFrames, NoFrames, type CameraFrame } from "./frames.js";
+export { CameraFrames, type CameraFrame } from "./frames.js";
 
 export type { ChatClient, StreamClients, VideoClient } from "./stream.js";
 
@@ -200,7 +189,6 @@ export {
   Session,
   Voice,
   connectorScopeRequiredOf,
-  eventOf,
   type ConnectorScopeRequired,
   type ForkOptions,
   type Participant,
@@ -214,8 +202,6 @@ export {
 } from "./session.js";
 
 export {
-  DEFAULT_CHARS_PER_MS,
-  SPEECH_GRACE_MS,
   Speech,
   type HeardSpeech,
   type SpeechOptions,
@@ -224,7 +210,6 @@ export {
 
 export {
   Agent,
-  USER_KEY,
   daytona,
   userIdOf,
   type AgentOptions,
@@ -249,7 +234,7 @@ export {
   type User,
 } from "./edge.js";
 
-export { callOf, messageOf, type InboundCall, type InboundImage, type InboundMessage } from "./inbound.js";
+export type { InboundCall, InboundImage, InboundMessage } from "./inbound.js";
 
 export {
   Dispatch,

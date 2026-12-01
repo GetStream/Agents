@@ -1,3 +1,4 @@
+import { reportListenerError } from "./errors/index.js";
 import { text, type Frame } from "./socket.js";
 
 /**
@@ -28,8 +29,9 @@ const snapshots: Record<Exclude<AgentState, "working">, ConversationSnapshot> = 
 /**
  * What the agent is doing, folded from the session's socket: `session.state`.
  *
- * Not the session's lifecycle, which is `session.created.state` (`live`, …): this is the
- * moment to moment of a conversation, for a listening or thinking indicator.
+ * Not the session's lifecycle, which `session.live` and `session.wait()` say (`session.created`
+ * is the session as it was opened, and never changes): this is the moment to moment of a
+ * conversation, for a listening or thinking indicator.
  *
  * Fed beside `events()` rather than from it, so it takes nothing from the one reader that
  * stream allows. `get` and `subscribe` are bound, so a page can hand them over as they are:
@@ -127,9 +129,7 @@ export class ConversationState {
       } catch (cause) {
         // The session's socket is read on this call, and one listener's mistake must not
         // stop it. Reported the way a DOM event listener's is, without the others missing out.
-        queueMicrotask(() => {
-          throw cause;
-        });
+        reportListenerError(cause);
       }
     }
   }

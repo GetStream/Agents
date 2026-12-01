@@ -1,4 +1,5 @@
-import type { components } from "./generated/api.js";
+import type { components } from "../generated/api.js";
+import { StreamAgentsError } from "./stream-agents-error.js";
 
 /**
  * The kind of failure, which decides the status: one the spec names, or one a newer router
@@ -7,7 +8,7 @@ import type { components } from "./generated/api.js";
 export type RouterErrorType = components["schemas"]["ErrorType"] | (string & {});
 
 /** What the router said went wrong. */
-export class RouterError extends Error {
+export class RouterError extends StreamAgentsError {
   /** The HTTP status, or 0 when the request never got an answer. */
   readonly status: number;
   /** The method and path that was asked for, for a log line that says which call failed. */
@@ -26,6 +27,8 @@ export class RouterError extends Error {
    * "something went wrong", and this is how the rest of it is found.
    */
   readonly requestId: string | undefined;
+  /** Whether making the call again repeats nothing it did. */
+  private readonly idempotent: boolean;
 
   constructor(
     status: number,
@@ -36,6 +39,11 @@ export class RouterError extends Error {
       readonly code?: string | undefined;
       readonly docUrl?: string | undefined;
       readonly requestId?: string | undefined;
+      /**
+       * Whether making the call again repeats nothing it did, as the request that failed said.
+       * Left out, it is read from the method: a GET, a PUT or a DELETE is, a POST is not.
+       */
+      readonly idempotent?: boolean | undefined;
       /** What failed underneath, such as the network error a request that never arrived hit. */
       readonly cause?: unknown;
     } = {},
@@ -48,108 +56,18 @@ export class RouterError extends Error {
     this.code = detail.code;
     this.docUrl = detail.docUrl;
     this.requestId = detail.requestId;
+    this.idempotent = detail.idempotent ?? /^(GET|HEAD|PUT|DELETE) /.test(operation);
   }
-}
 
-/** A socket that is no longer open was written to. */
-export class SocketClosedError extends Error {
   /**
-   * The close code the socket ended with, when it was closed rather than failed: 1011 or 1012
-   * for a router going away, 4009 for a reader that fell behind. Undefined otherwise.
+   * A request told to slow down, which the router refused before doing anything, or one that
+   * got no answer, timed out or met a router failure, when making it again repeats nothing.
    */
-  readonly code: number | undefined;
-
-  constructor(message = "the socket is not open", code?: number) {
-    super(message);
-    this.name = "SocketClosedError";
-    this.code = code;
-  }
-}
-
-/**
- * A socket that went quiet: the router sends a `healthcheck` on a schedule, and nothing at all
- * arrived for several of them. A network that went away without a close (a laptop that slept,
- * a change of wifi) looks like this, since a browser is never shown the WebSocket pings that
- * would say so. The socket is taken for dropped, and dialled again when the session reconnects.
- */
-export class SocketSilentError extends SocketClosedError {
-  /** How long nothing arrived for, in milliseconds. */
-  readonly silentForMs: number;
-
-  constructor(silentForMs: number) {
-    super(`nothing arrived on the socket for ${Math.round(silentForMs)} ms, past the router's healthchecks`);
-    this.name = "SocketSilentError";
-    this.silentForMs = silentForMs;
-  }
-}
-
-/**
- * A session's timeline or decisions were asked for, and it has no call to read them from.
- *
- * A session starts a new call each time voice is started or stopped on it, and the timeline
- * and decisions are its newest call's. A session held only in writing, an incognito one, or
- * one the router does not know has none.
- */
-export class NoCallError extends Error {
-  /** The session that has no call. */
-  readonly sessionId: string;
-
-  constructor(sessionId: string) {
-    super(`the session has no call: ${sessionId}`);
-    this.name = "NoCallError";
-    this.sessionId = sessionId;
-  }
-}
-
-/**
- * The router would not run a worker's hosted tools for an agent.
- *
- * Kept apart from RouterError because no request failed: the socket is fine, and asking
- * again would only be told the same thing.
- */
-export class HostingRefusedError extends Error {
-  /** Why the router said no. */
-  readonly reason: string;
-
-  constructor(reason: string) {
-    super(`the router refused to host tools: ${reason}`);
-    this.name = "HostingRefusedError";
-    this.reason = reason;
-  }
-}
-
-/**
- * What the items of a turn with no id answer.
- *
- * The router names no turn for a session that records nothing (incognito), for a
- * speech-to-speech session, whose model decides what a turn is, and for the retry of a
- * `request_id` it already took. Reading that turn's items would read every turn in the
- * session instead, so nothing is asked: an incognito session's answer is on
- * `session.events()` alone, and the other two record theirs, which `session.responses.items`
- * reads.
- */
-export class UnnamedTurnError extends Error {
-  constructor() {
-    super(
-      "the turn has no id, so it has no items of its own to read: the router names no turn for an " +
-        "incognito session, a speech-to-speech session or the retry of a request_id already taken; " +
-        "follow the answer on session.events(), or read session.responses.items for a session that " +
-        "records its turns",
-    );
-    this.name = "UnnamedTurnError";
-  }
-}
-
-/**
- * The SDK was configured in a way that cannot work.
- *
- * Kept apart from RouterError because nothing was sent: there is no status, and the fix is
- * here rather than at the other end.
- */
-export class ConfigurationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ConfigurationError";
+  override get retryable(): boolean {
+    if (this.status === 429) {
+      return true;
+    }
+    return this.idempotent && (this.status === 0 || this.status === 408 || this.status >= 500);
   }
 }
 
@@ -166,6 +84,7 @@ export async function errorOf(
   response: Response,
   operation: string,
   answeredBy = "the router",
+  idempotent?: boolean,
 ): Promise<RouterError> {
   const requestId = response.headers.get("X-Request-Id") || undefined;
   const text = await response.text().catch(() => "");
@@ -176,7 +95,7 @@ export async function errorOf(
       response.status,
       operation,
       clipped(text.trim()) || `${answeredBy} answered ${response.status}`,
-      { requestId },
+      { requestId, idempotent },
     );
   }
   return new RouterError(response.status, operation, message, {
@@ -184,6 +103,7 @@ export async function errorOf(
     code: stringOf(error["code"]),
     docUrl: stringOf(error["doc_url"]),
     requestId,
+    idempotent,
   });
 }
 

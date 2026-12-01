@@ -1,7 +1,15 @@
 import { followRewinds, heldIds, pruneRewound } from "./branches.js";
 import type { Client, Schemas } from "./client.js";
 import { Conversation } from "./conversation.js";
-import { ConfigurationError, RouterError, SocketClosedError, SocketSilentError } from "./errors.js";
+import {
+  ConfigurationError,
+  EventsOverrunError,
+  RouterError,
+  SocketClosedError,
+  SocketSilentError,
+  ToolCallNotYoursError,
+  reportListenerError,
+} from "./errors/index.js";
 import { CameraFrames } from "./frames.js";
 import {
   SocketConnection,
@@ -44,7 +52,7 @@ const BUFFERED_EVENTS = 256;
 interface Reader {
   queue: SessionEvent[];
   wake: (() => void) | undefined;
-  /** Fallen too far behind: it ends once it has read what it holds. */
+  /** Fallen too far behind: it throws once it has read what it holds. */
   behind: boolean;
 }
 
@@ -79,6 +87,8 @@ export interface ToolDecision {
     readonly arguments?: string;
     readonly requestId?: string;
     readonly turnId?: string;
+    /** The person the step waits for, when it names one. Another person's call is left alone. */
+    readonly targetUserId?: string;
   };
 }
 
@@ -221,7 +231,8 @@ export class Session {
   /**
    * What the agent is doing: listening, responding, working or idle, and ended once the
    * conversation is over. Fed from the socket beside `events()`, like `speech`, so a page can
-   * show it without a loop of its own. Not the lifecycle, which is `created.state`.
+   * show it without a loop of its own. Not the lifecycle: `created` is the session as it was
+   * opened and never changes; `live`, `wait()` and a state of `ended` say whether it goes on.
    */
   readonly state = new ConversationState();
   /**
@@ -327,6 +338,8 @@ export class Session {
   private readonly finished: Promise<void>;
   private ended = false;
   private stopped = false;
+  /** Let go of with `detach`, which ends nothing but this client's socket. */
+  private wasDetached = false;
   /** The stop under way, or done, which a second `close()` waits for rather than sending again. */
   private closing: Promise<void> | undefined;
 
@@ -491,7 +504,8 @@ export class Session {
    * shows of it, which `AgentChat.decide` reads for you: an allowed call of one of this
    * session's tools then runs here. Without `call`, such a call is left alone, so answering
    * twice does nothing; the router ignores an answer that reaches no waiting call. If the answer
-   * cannot be sent, the call goes on waiting.
+   * cannot be sent, the call goes on waiting. A call the conversation shows waiting for somebody
+   * other than the user signed in here throws `ToolCallNotYoursError`: it is theirs to answer.
    */
   decide(id: string, answer: ToolDecision): void {
     const waiting = this.asking.get(id);
@@ -540,6 +554,11 @@ export class Session {
     if (this.answered.has(id)) {
       return;
     }
+    // A call the step says waits for somebody else is theirs to answer, not this client's.
+    const me = this.client.backend.userId;
+    if (call.targetUserId && me && call.targetUserId !== me) {
+      throw new ToolCallNotYoursError(id, call.targetUserId);
+    }
     const ids = {
       ...(call.requestId ? { request_id: call.requestId } : {}),
       ...(call.turnId ? { turn_id: call.turnId } : {}),
@@ -572,7 +591,9 @@ export class Session {
    *
    * Each loop over it is told everything from when it started reading, so a caption view and a
    * latency panel can each have one. The first loop also gets what arrived while nobody was
-   * reading. A loop that falls 256 events behind is ended rather than left with a hole.
+   * reading. A loop that falls 256 events behind throws an `EventsOverrunError` once it has
+   * read what it holds, rather than going on with a hole or ending as though the conversation
+   * had: the session still answers its tool calls, and its stores still hold what was said.
    */
   async *events(): AsyncGenerator<SessionEvent> {
     const reader: Reader = {
@@ -588,7 +609,10 @@ export class Session {
           yield next;
           continue;
         }
-        if (this.ended || reader.behind) {
+        if (reader.behind) {
+          throw new EventsOverrunError(BUFFERED_EVENTS);
+        }
+        if (this.ended) {
           return;
         }
         await new Promise<void>((resolve) => {
@@ -936,20 +960,51 @@ export class Session {
   }
 
   /**
-   * @internal Stops watching the conversation without ending it, for a watcher of its own such
-   * as an attached `VoiceSession`'s: the socket closes, and the session goes on for whoever
-   * else holds it.
+   * Stops watching the conversation without ending it: this client lets go, and the session
+   * goes on for every other page, device or watcher of it, which `close` would end it for.
+   * What a page leaving a conversation does, such as a chat screen unmounting.
+   *
+   * A conversation kept in Stream Chat that nobody watches any more is ended by the router a
+   * few minutes later, keeping what it recorded, so letting go is not leaving it running for
+   * ever; one opened again in that time carries on where it was. A call is the exception: the
+   * router keeps it going while voice is on, so stop voice, or `close`, to end it. Safe to call
+   * twice.
    */
-  async stopWatching(): Promise<void> {
+  async detach(): Promise<void> {
+    this.wasDetached = true;
+    // Stops the dialling too: a socket that is away must not come back after the page let go.
     this.unwatching.abort();
+    this.unfollowRewinds?.();
+    this.unfollowRewinds = undefined;
+    this.detachStop?.();
+    this.detachStop = undefined;
     this.socket?.close();
     await this.finished.catch(() => undefined);
   }
 
   /**
-   * Stops the conversation. Safe to call after it has already ended, and while it is being
-   * stopped: a second call waits for the first rather than stopping it again. Everything it
-   * recorded and remembered is kept; `delete` is what takes those away.
+   * Whether this client let go of the session with `detach`, so a socket it ended says nothing
+   * of whether the session did.
+   *
+   * @internal
+   */
+  get detached(): boolean {
+    return this.wasDetached;
+  }
+
+  /**
+   * @internal
+   * @deprecated `detach`, which this was called before it was public.
+   */
+  stopWatching(): Promise<void> {
+    return this.detach();
+  }
+
+  /**
+   * Ends the conversation, for everyone watching it, not only this client: `detach` is how to
+   * let go of it without ending it. Safe to call after it has already ended, and while it is
+   * being stopped: a second call waits for the first rather than stopping it again. Everything
+   * it recorded and remembered is kept; `delete` is what takes those away.
    */
   close(): Promise<void> {
     if (!this.closing) {
@@ -1393,6 +1448,9 @@ export class Session {
     this.ended = true;
     clearTimeout(this.steady);
     this.answers.clear();
+    // The button goes back to whatever it did before, rather than trying a socket that is gone.
+    this.detachStop?.();
+    this.detachStop = undefined;
     this.speech.close();
     this.state.end();
     this.asking.clear();
@@ -1603,7 +1661,8 @@ export class Session {
       this.unfollowRewinds?.();
       this.unfollowRewinds = followRewinds(connected, opened.channel, channel);
       this.detachStop?.();
-      this.detachStop = interruptsOnStop(opened.channel, () => this.interrupt());
+      // Nor for a session whose socket has already ended, which has nothing left to interrupt.
+      this.detachStop = this.ended ? undefined : interruptsOnStop(opened.channel, () => this.interrupt());
     }
     this.chatOpened = opened;
     return opened;
@@ -1644,9 +1703,7 @@ export class Session {
         handler(event);
       } catch (cause) {
         // A handler runs on the socket's read, which one mistake must not stop.
-        queueMicrotask(() => {
-          throw cause;
-        });
+        reportListenerError(cause);
       }
     }
     if (this.readers.size === 0) {
@@ -1729,29 +1786,63 @@ interface StopsAIResponse {
 
 /**
  * Makes the channel's `stopAIResponse`, which the default stop button of Stream Chat's composers
- * calls, stop the reply through `interrupt`. Stream Chat's own only sends `ai_indicator.stop`,
- * which the agent does not act on; it still goes out after, for the views that follow it, such
- * as a reply that stops typing itself out. Returns what gives the channel its own back, undefined
- * for a channel that has none.
+ * calls, stop the reply through `interrupt`. What the button did before still runs after: Stream
+ * Chat's own only sends `ai_indicator.stop`, which the agent does not act on, but the views that
+ * follow it need it, such as a reply that stops typing itself out. Returns what gives the channel
+ * back what it had, undefined for a channel that has no `stopAIResponse`.
  */
+/**
+ * The stop hooks sessions have put on channels, and what each found there: a hook let go of
+ * while another session's was on top of it stays in that one's chain until the top one goes,
+ * which then puts back what the dead one found rather than the dead one.
+ */
+const stopHooks = new WeakMap<object, { readonly before: () => Promise<void>; readonly setOnChannel: boolean; released: boolean }>();
+
 function interruptsOnStop(channel: unknown, interrupt: () => Promise<void>): (() => void) | undefined {
   if (typeof channel !== "object" || channel === null) {
     return undefined;
   }
-  // Stream Chat's own, from the class rather than the channel, so a session that opens the
-  // channel while another still has it replaces that one's rather than calling through it.
-  const own = (Object.getPrototypeOf(channel) as Partial<StopsAIResponse> | null)?.stopAIResponse;
-  if (typeof own !== "function") {
+  // Whatever the button calls now, not only Stream Chat's own from the class: the client hands
+  // every caller the same channel object, so an app may have set its own on it, or another
+  // session still holding the channel its hook. Replacing either would lose it for good.
+  const stoppable = channel as Partial<StopsAIResponse>;
+  const before = stoppable.stopAIResponse;
+  if (typeof before !== "function") {
     return undefined;
   }
-  const stoppable = channel as Partial<StopsAIResponse>;
+  const setOnChannel = Object.prototype.hasOwnProperty.call(channel, "stopAIResponse");
+  // Dropped once let go of, so a hook left in another's chain holds no session.
+  let interrupting: (() => Promise<void>) | undefined = interrupt;
   const stop = async (): Promise<void> => {
-    await interrupt();
-    await own.call(channel);
+    if (interrupting) {
+      try {
+        // Over HTTP while the socket is away, so a blip does not leave the reply running.
+        await interrupting();
+      } catch {
+        // The router could not be told, and the button must still do what it did before
+        // rather than reject.
+      }
+    }
+    await before.call(channel);
   };
+  const hook = { before, setOnChannel, released: false };
+  stopHooks.set(stop, hook);
   stoppable.stopAIResponse = stop;
   return () => {
-    if (stoppable.stopAIResponse === stop) {
+    interrupting = undefined;
+    hook.released = true;
+    // Let go of out of order, under another session's hook, this one only passes through.
+    if (stoppable.stopAIResponse !== stop) {
+      return;
+    }
+    // What this one found, past any hooks under it that were let go of already.
+    let restored = { before, setOnChannel };
+    for (let under = stopHooks.get(before); under?.released; under = stopHooks.get(restored.before)) {
+      restored = { before: under.before, setOnChannel: under.setOnChannel };
+    }
+    if (restored.setOnChannel) {
+      stoppable.stopAIResponse = restored.before;
+    } else {
       delete stoppable.stopAIResponse;
     }
   };

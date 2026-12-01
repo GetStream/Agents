@@ -1,4 +1,4 @@
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError } from "./errors/index.js";
 import { A2UI_BASIC_CATALOG } from "./generated/a2ui.js";
 import { A2UI_IDENTIFIER, compileA2UIPrompt } from "./ui-a2ui.js";
 import { checkBlueprint, extractFence, uiOpening, uiPascalName, uiRules, UI_BLUEPRINTS_HEADING } from "./ui-prompt.js";

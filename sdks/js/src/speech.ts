@@ -1,3 +1,4 @@
+import { reportListenerError } from "./errors/index.js";
 import { messageField } from "./message-field.js";
 import { flag, number, text, type Frame } from "./socket.js";
 
@@ -190,14 +191,15 @@ export class Speech {
    * an utterance starts, is measured or is cut off, a reply starts or stops being held for
    * its voice. It returns what stops it. Between those, `heard` moves with the clock alone,
    * so a page animating a reply reads it each frame rather than waiting to be told. `get`
-   * describes the voice only, so it does not change with a reply being held.
+   * describes the voice only, so it does not change with a reply being held. Bound, as `get`
+   * is, so a page can hand both to `useSyncExternalStore` as they are.
    */
-  subscribe(listener: () => void): () => void {
+  readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
     };
-  }
+  };
 
   /**
    * Whether a reply is known to be coming on the call and its voice has not started: one
@@ -214,9 +216,7 @@ export class Speech {
   }
 
   /** Where the voice last was, undefined until it has said anything. The same object until it changes. */
-  get(): SpeechSnapshot | undefined {
-    return this.snapshot;
-  }
+  readonly get = (): SpeechSnapshot | undefined => this.snapshot;
 
   /**
    * How much of a turn has been heard by `now`, or undefined for a turn the voice has not
@@ -660,9 +660,7 @@ export class Speech {
       } catch (cause) {
         // The session's socket is read on this call, and one listener's mistake must not
         // stop it. Reported the way a DOM event listener's is, without the others missing out.
-        queueMicrotask(() => {
-          throw cause;
-        });
+        reportListenerError(cause);
       }
     }
   }

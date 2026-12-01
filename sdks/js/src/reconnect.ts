@@ -1,5 +1,5 @@
 import type { Schemas } from "./client.js";
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError } from "./errors/index.js";
 
 /**
  * What a socket that came back was told: `resumed`.

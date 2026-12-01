@@ -20,6 +20,8 @@ describe("useTool", () => {
   /** The names the router offers the model, kept the way it keeps them. */
   let offered: Set<string>;
   let failures: Error[];
+  /** What the hook answers: the last outcome reported, as its state would hold it. */
+  let failure: Error | undefined;
   let queue: { current: Promise<void> };
 
   beforeEach(async () => {
@@ -38,6 +40,7 @@ describe("useTool", () => {
     });
     offered = new Set();
     failures = [];
+    failure = undefined;
     queue = { current: Promise.resolve() };
     router.serve("POST", TOOLS, ({ body }) => {
       const names = (body as { tools: { name: string }[] }).tools.map(({ name }) => name);
@@ -62,7 +65,12 @@ describe("useTool", () => {
   }
 
   function mount(latest: { current: Tool<Record<string, never>> }): () => void {
-    return offerTool(session, latest, queue, (cause) => failures.push(cause));
+    return offerTool(session, latest, queue, (reported) => {
+      failure = reported;
+      if (reported) {
+        failures.push(reported);
+      }
+    });
   }
 
   async function call(id: string): Promise<unknown> {
@@ -150,6 +158,23 @@ describe("useTool", () => {
     assert.deepEqual([...offered], ["read_cart"]);
     assert.equal(router.requestsTo("DELETE", `${TOOLS}/read_cart`).length, 0);
     assert.equal(await call("call-1"), "the session's own");
+  });
+
+  it("stops reporting a refused add once a later one works, so a failure put right is not still shown", async () => {
+    await open();
+    offered.add("read_cart");
+    const unmount = mount({ current: cart(["socks"]) });
+    await queue.current;
+    assert.match(failure?.message ?? "", /taken/);
+
+    unmount();
+    await queue.current;
+    offered.delete("read_cart");
+    mount({ current: cart(["shoes"]) });
+    await queue.current;
+
+    assert.equal(failure, undefined);
+    assert.equal(await call("call-1"), "shoes");
   });
 });
 
