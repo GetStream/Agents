@@ -1039,10 +1039,6 @@ func (s *Server) anotherCustomersSession(ctx context.Context, customerID, id str
 	return err != nil, nil
 }
 
-func (s *Server) callPinApp(ctx context.Context, customerID, callType, callID string) (int64, error) {
-	return callapp.PinApp(ctx, s.store, s.stream, customerID, callType, callID)
-}
-
 // registerPhone declares the operations served in phone.go.
 func (s *Server) registerPhone(api huma.API) {
 	register(api, huma.Operation{

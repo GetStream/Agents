@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -17,22 +18,13 @@ var errTeamsUnreadable = apierr.ErrTeamsUnreadable
 // teamsGateFor reads the settings and the caller's teams before any config is looked up, so
 // that a failed read answers alike for a config that exists and one that does not.
 func (s *Server) teamsGateFor(ctx context.Context, customerID string) (userteams.Scope, error) {
-	return teamsAnswer(s.userTeams.For(ctx, customerID, CallerFrom(ctx), ServerSideFrom(ctx)))
+	return agentconfig.TeamsAnswer(s.userTeams.For(ctx, customerID, CallerFrom(ctx), ServerSideFrom(ctx)))
 }
 
 // userTeamsGate is the gate of an end user, named outright where no request of theirs says
 // who is asking.
 func (s *Server) userTeamsGate(ctx context.Context, customerID string, user routing.Caller) (userteams.Scope, error) {
-	return teamsAnswer(s.userTeams.ForUser(ctx, customerID, user))
-}
-
-// teamsAnswer gives teams that could not be read the answer the API has for them, since any other
-// error would reach the caller as a 500.
-func teamsAnswer(teams userteams.Scope, err error) (userteams.Scope, error) {
-	if errors.Is(err, userteams.ErrUnreadable) {
-		return userteams.Scope{}, errTeamsUnreadable
-	}
-	return teams, err
+	return agentconfig.TeamsAnswer(s.userTeams.ForUser(ctx, customerID, user))
 }
 
 // configOpenedWith is the config a session was opened with, as it is now, for a fork or a

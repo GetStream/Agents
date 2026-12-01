@@ -8,18 +8,69 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
-// SessionStateOf maps internal session lifecycle states onto the two-value API enum.
-func SessionStateOf(state session.State) payload.SessionState {
+// SessionOf renders a session for the wire. Its instructions go only to a backend: they are
+// the backend's to set, and a brief the person using the agent is not meant to see would be
+// read straight off their own session.
+func SessionOf(serverSide bool, found *session.Session) payload.Session {
+	spec := found.Spec()
+	stt, model, voice, think := found.Resolved()
+	instructions := spec.Instructions
+
+	rendered := payload.Session{
+		ConversationId: &spec.ConversationID, ContextTruncated: &spec.ContextTruncated,
+		Id:        found.ID(),
+		CallId:    spec.CallID,
+		CallType:  spec.CallType,
+		UserId:    spec.UserID,
+		AgentId:   spec.AgentID,
+		State:     sessionStateOf(found.State()),
+		Modality:  payload.SessionModality(found.Modality()),
+		CreatedAt: found.CreatedAt(),
+	}
+	if found.CapturesVideo() {
+		rendered.Video = &schema.SessionVideo{Source: &spec.VideoSource, MaxFrames: &spec.VideoMaxFrames}
+	}
+	if spec.Text {
+		rendered.Text = &spec.Text
+	}
+	describe(&rendered, spec)
+	if stt != "" {
+		rendered.Stt = &stt
+	}
+	if model != "" {
+		rendered.Llm = &model
+	}
+	if voice != "" {
+		rendered.Tts = &voice
+	}
+	if think != "" {
+		rendered.Subagent = &think
+	}
+	if speech := found.Speech(); speech != "" {
+		rendered.Sts = &speech
+	}
+	_, speaking := found.Voice()
+	rendered.Voice = schema.Optional(speaking)
+	mode := schema.SessionMode(found.Mode())
+	rendered.Mode = &mode
+	if instructions != "" && serverSide {
+		rendered.Instructions = &instructions
+	}
+	return rendered
+}
+
+// sessionStateOf maps internal session lifecycle states onto the two-value API enum.
+func sessionStateOf(state session.State) payload.SessionState {
 	if state == session.Ended {
 		return payload.Ended
 	}
 	return payload.Live
 }
 
-// Describe puts the caller's own labels on a rendered session. They are the same fields on
+// describe puts the caller's own labels on a rendered session. They are the same fields on
 // either side of the wire, so a caller reads back what they asked for rather than having to
 // remember it.
-func Describe(rendered *payload.Session, spec session.Spec) {
+func describe(rendered *payload.Session, spec session.Spec) {
 	if spec.AgentName != "" {
 		rendered.Agent = &spec.AgentName
 	}

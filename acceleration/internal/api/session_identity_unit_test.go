@@ -90,11 +90,34 @@ func TestADevicesVoiceSessionIsNotKeyedUnderTheIdItChose(t *testing.T) {
 	}
 }
 
-func TestABackendsVoiceSessionIsStillKeyedUnderItsCall(t *testing.T) {
-	spec := session.Spec{ID: "bob"}
-	keyDeviceAgent(backendAsking(), &spec)
+// Two sessions under one agent id would write to one Chat channel.
+func TestADevicesVoiceSessionsAreEachGivenAnAgentIdOfTheirOwn(t *testing.T) {
+	first, second := session.Spec{ID: "bob"}, session.Spec{ID: "bob"}
+	keyDeviceAgent(deviceAsking(auth.KindAuthenticated, "alice"), &first)
+	keyDeviceAgent(deviceAsking(auth.KindAuthenticated, "alice"), &second)
 
-	require.Empty(t, spec.AgentID, "Normalize keys it under its call id")
+	require.NotEqual(t, first.AgentID, second.AgentID)
+}
+
+// A device that names no user is still a device, so the user id does not tell one from a backend.
+func TestADeviceThatNamesNoUserIsGivenAnAgentIdToo(t *testing.T) {
+	spec := session.Spec{ID: "bob"}
+	keyDeviceAgent(deviceAsking(auth.KindAnonymous, ""), &spec)
+
+	require.NotEmpty(t, spec.AgentID)
+	require.NotEqual(t, "bob", spec.AgentID)
+}
+
+func TestABackendsVoiceSessionIsStillKeyedUnderItsCall(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"for itself": backendAsking(),
+		"for a user": routing.WithCaller(backendAsking(), routing.Caller{UserID: "alice"}),
+	} {
+		spec := session.Spec{ID: "bob"}
+		keyDeviceAgent(ctx, &spec)
+
+		require.Empty(t, spec.AgentID, name+": Normalize keys it under its call id")
+	}
 }
 
 // A text session gets a fresh agent id from Normalize, and a resumed one its conversation's.

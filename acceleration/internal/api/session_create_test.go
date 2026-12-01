@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
@@ -1086,4 +1087,27 @@ func (s *SessionCreateSuite) TestASpokenLineWrittenAsTheSessionsUserIsTheAgents(
 	s.Require().NoError(err)
 	agentLines := transcript()
 	s.True(agentLines[writer+": "+spoken], "a spoken line written as the session's user_id is the agent's: %v", agentLines)
+}
+
+// Finding a config without its app would open another app's agent, and an answer of its own would tell which ids and
+// names other apps hold.
+func (s *SessionCreateSuite) TestAnotherAppsConfigIsAnsweredAsOneThatDoesNotExist() {
+	config := s.data.createAgentConfig()
+	stranger := s.data.backendOfAnotherApp()
+	missingID, missingName := s.utils.uuid(), "nope-"+s.utils.uuid()
+
+	status, theirs := stranger.call(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{ConfigId: &config.Id})
+	missingStatus, missing := stranger.call(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{ConfigId: &missingID})
+	s.Equal(http.StatusNotFound, status)
+	s.Equal(missingStatus, status)
+	var refused, unknown ErrorResponse
+	s.Require().NoError(json.Unmarshal(theirs, &refused))
+	s.Require().NoError(json.Unmarshal(missing, &unknown))
+	s.Equal(unknown, refused)
+
+	for _, name := range []string{config.Name, missingName} {
+		status, message := stranger.failure(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{Agent: &name})
+		s.Equal(http.StatusNotFound, status, name)
+		s.Equal("there is no agent called "+name, message)
+	}
 }

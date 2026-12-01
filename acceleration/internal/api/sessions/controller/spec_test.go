@@ -49,7 +49,7 @@ func (s *SpecSuite) TestASessionTakesTheConfigsIdentityWhereTheRequestNamedNone(
 		},
 	} {
 		spec := c.asked
-		IdentifyAs(&spec, config)
+		identifyAs(&spec, config)
 
 		s.Equal(c.want, spec, name)
 	}
@@ -67,7 +67,7 @@ func (s *SpecSuite) TestAConfigsIdentityFieldLeftEmptyNamesNothing() {
 		"display name": {identity: store.AgentIdentity{UserName: "Support"}, want: session.Spec{UserID: session.DefaultUserID, UserName: "Support"}},
 	} {
 		spec := session.Spec{UserID: session.DefaultUserID, UserName: session.DefaultUserName}
-		IdentifyAs(&spec, c.identity)
+		identifyAs(&spec, c.identity)
 
 		s.Equal(c.want, spec, name)
 	}

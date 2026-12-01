@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -50,7 +51,7 @@ func (s *CallAppSuite) TestTheAppOfACallASessionIsRunningIsTheSessions() {
 	live, err := s.router.callApp(s.T().Context(), s.customerID(), call.Type, call.Id)
 	s.NoError(err)
 	s.Equal(s.own, live)
-	pinned, err := s.router.callPinApp(s.T().Context(), s.customerID(), call.Type, call.Id)
+	pinned, err := callapp.PinApp(s.T().Context(), s.store, s.stream, s.customerID(), call.Type, call.Id)
 	s.NoError(err)
 	s.Equal(int64(4242), pinned)
 	s.Equal(apierr.ErrCallInAnotherApp, s.router.refuseCallOutside(s.T().Context(), s.customerID(), call, 4242))
@@ -102,7 +103,7 @@ func (s *CallAppSuite) TestAnAppThatCannotBeReadIsAnErrorAndNotNoApp() {
 	cancelled, cancel := context.WithCancel(s.T().Context())
 	cancel()
 
-	_, err := s.router.callPinApp(cancelled, s.customerID(), call.Type, call.Id)
+	_, err := callapp.PinApp(cancelled, s.store, s.stream, s.customerID(), call.Type, call.Id)
 	s.ErrorIs(err, context.Canceled)
 	_, err = s.router.callApp(cancelled, s.customerID(), call.Type, call.Id)
 	s.ErrorIs(err, context.Canceled)

@@ -265,6 +265,26 @@ func (s *SessionOwnershipSuite) TestASessionCarriedOnOrForkedWritesAsTheConfigsU
 	}
 }
 
+// A resumed session that took its config's new agent id would open the conversation as another agent, which is refused.
+func (s *SessionOwnershipSuite) TestAResumedSessionKeepsTheAgentIdItWasOpenedUnder() {
+	identity := AgentIdentity{AgentId: "support-" + s.utils.uuid(), UserId: "support-bot-" + s.utils.uuid(), UserName: "Support"}
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support-" + s.utils.uuid(), "identity": identity}, &config))
+	guest := s.data.createGuest()
+	opened := guest.createSession(CreateSessionRequest{ConfigId: &config.Id})
+	renamed := identity
+	renamed.AgentId = "sales-" + s.utils.uuid()
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+config.Id,
+		map[string]any{"identity": renamed}, nil))
+	guest.stopSession(opened.Id)
+
+	var resumed Session
+	s.Require().Equal(http.StatusOK, guest.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", map[string]any{}, &resumed))
+
+	s.Equal(identity.AgentId, resumed.AgentId)
+}
+
 // Defect (R1.5): a text session writes its messages as the agent id's Chat user, which the router
 // made with no name, so a chat widget showed a nameless agent whatever the config's user_name.
 // The user is made with it; a config naming no user_name, and a fork, which writes as an agent

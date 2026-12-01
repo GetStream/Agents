@@ -87,7 +87,7 @@ func (s *SessionVoiceSuite) TestACallNamedForASessionHeldInWritingIsRefused() {
 		CreateSessionRequest{Call: &call})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(errCallWithoutVoice.Message, failure)
+	s.Equal(apierr.ErrCallWithoutVoice.Message, failure)
 }
 
 func (s *SessionVoiceSuite) TestACallNamedForAPhoneSessionIsRefused() {
