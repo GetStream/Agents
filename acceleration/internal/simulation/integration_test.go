@@ -258,7 +258,7 @@ func (s *IntegrationSuite) judged(simulationID string) store.SimulationCase {
 
 // runs starts a simulation and waits for it to be over.
 func (s *IntegrationSuite) runs(simulationID string) store.SimulationRun {
-	started, err := s.runner.Start(s.ctx, s.customerID, simulationID)
+	started, err := s.runner.Start(s.ctx, nil, s.customerID, simulationID)
 	s.Require().NoError(err)
 
 	var finished store.SimulationRun

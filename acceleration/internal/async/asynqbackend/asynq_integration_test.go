@@ -103,6 +103,44 @@ func TestAsynqTerminalFailureDoesNotArchiveAndAllowsTaskIDReuse(t *testing.T) {
 	require.Eventually(t, func() bool { return h.ran.Load() == 2 }, 5*time.Second, 25*time.Millisecond)
 }
 
+// Code outside the backend matches async's errors, so asynq's must arrive as those.
+func TestAsynqPublishedTasksConflictWithTheErrorsOfTask(t *testing.T) {
+	addr := redisAddrOrSkip(t)
+	reg := async.NewRegistry()
+	async.Register(reg, &asynqFailingHandler{})
+	rt := asynctest.Redis(t, config.Redis{Addr: addr}, nil, reg)
+	ctx := t.Context()
+	tasks := async.NewManager(rt.Dispatcher())
+	later := async.WithProcessIn(time.Hour)
+
+	_, err := tasks.Publish(ctx, asynqFailingTask{ID: "1"}, async.WithTaskID("conflict-id"), later)
+	require.NoError(t, err)
+	_, err = tasks.Publish(ctx, asynqFailingTask{ID: "1"}, async.WithTaskID("conflict-id"), later)
+	require.ErrorIs(t, err, async.ErrTaskIDConflict)
+
+	_, err = tasks.Publish(ctx, asynqFailingTask{ID: "2"}, async.WithUnique(time.Minute), later)
+	require.NoError(t, err)
+	_, err = tasks.Publish(ctx, asynqFailingTask{ID: "2"}, async.WithUnique(time.Minute), later)
+	require.ErrorIs(t, err, async.ErrDuplicateTask)
+}
+
+func TestAsynqACancelledTaskFreesItsID(t *testing.T) {
+	addr := redisAddrOrSkip(t)
+	reg := async.NewRegistry()
+	async.Register(reg, &asynqFailingHandler{})
+	rt := asynctest.Redis(t, config.Redis{Addr: addr}, nil, reg)
+	ctx := t.Context()
+	tasks := async.NewManager(rt.Dispatcher())
+	later := async.WithProcessIn(time.Hour)
+
+	id, err := tasks.Publish(ctx, asynqFailingTask{ID: "1"}, async.WithTaskID("cancelled-id"), later)
+	require.NoError(t, err)
+	require.NoError(t, tasks.Cancel(ctx, asynqFailingTask{}, id))
+
+	_, err = tasks.Publish(ctx, asynqFailingTask{ID: "1"}, async.WithTaskID("cancelled-id"), later)
+	require.NoError(t, err)
+}
+
 type asynqPeriodicTask struct{}
 
 func (asynqPeriodicTask) TaskType() string   { return "test:asynq_periodic" }

@@ -876,6 +876,7 @@ func (s *RouterSuite) SetupSuite() {
 		Shards:            s.shards,
 		Phone:             s.telephony(logger),
 		Simulations:       s.simulations(sessions, streams, logger),
+		Async:             s.suiteAsync(),
 		Channels:          s.inbound,
 		DLC:               s.registrations(listener, logger),
 		Gate:              s.gate,
@@ -1897,9 +1898,6 @@ func (s *RouterSuite) simulations(sessions *session.Manager, streams *Streams, l
 		Store: s.store, Sessions: sessions, LLM: streams.LLM,
 		TTS: streams.TTS, STT: streams.STT, Logger: logger,
 	}
-	if s.simulationTasks != nil {
-		options.Dispatcher = s.simulationTasks
-	}
 	runner, err := simulation.New(options)
 	s.Require().NoError(err)
 	s.T().Cleanup(runner.Close)
@@ -1907,6 +1905,14 @@ func (s *RouterSuite) simulations(sessions *session.Manager, streams *Streams, l
 		simtasks.Register(s.simulationTasks.Registry(), simtasks.Deps{Executor: runner})
 	}
 	return runner
+}
+
+// suiteAsync is the server's queue: simulationTasks when a suite set it, otherwise none.
+func (s *RouterSuite) suiteAsync() async.Dispatcher {
+	if s.simulationTasks == nil {
+		return nil
+	}
+	return s.simulationTasks
 }
 
 // meteringRecorder is the recorder the suite's memory, knowledge and voice cloning record

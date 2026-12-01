@@ -87,22 +87,18 @@ type Options struct {
 	STT *sttrouter.Router
 	// Activity counts each run that ends under its app, as area evals. Nil counts none.
 	Activity *activity.Recorder
-	// Dispatcher enqueues simulation runs onto the shared async runtime (QueueSimulations).
-	// When nil, Start runs the simulation in a local goroutine.
-	Dispatcher async.Dispatcher
-	Logger     *slog.Logger
+	Logger   *slog.Logger
 }
 
 // Runner works through the simulation runs that have been started.
 type Runner struct {
-	store      *store.Store
-	sessions   *session.Manager
-	llm        *llmrouter.Router
-	tts        *ttsrouter.Router
-	stt        *sttrouter.Router
-	activity   *activity.Recorder
-	dispatcher async.Dispatcher
-	logger     *slog.Logger
+	store    *store.Store
+	sessions *session.Manager
+	llm      *llmrouter.Router
+	tts      *ttsrouter.Router
+	stt      *sttrouter.Router
+	activity *activity.Recorder
+	logger   *slog.Logger
 
 	mu sync.Mutex
 	// running is how a run is cancelled: the entry is the way to stop its conversations.
@@ -139,7 +135,6 @@ func New(options Options) (*Runner, error) {
 		tts:         options.TTS,
 		stt:         options.STT,
 		activity:    options.Activity,
-		dispatcher:  options.Dispatcher,
 		logger:      options.Logger,
 		running:     map[string]context.CancelFunc{},
 		stopKeeping: stop,
@@ -157,7 +152,10 @@ func (r *Runner) Abandon(ctx context.Context) error {
 
 // Start has the conversations a simulation asks for and returns the run they happen under.
 // It returns as soon as the run is written: the conversations outlive the request.
-func (r *Runner) Start(ctx context.Context, customerID, id string) (store.SimulationRun, error) {
+//
+// tasks puts the run on the simulations queue for a worker to have. When it is nil the
+// conversations are had in this process.
+func (r *Runner) Start(ctx context.Context, tasks async.Manager, customerID, id string) (store.SimulationRun, error) {
 	simulation, err := r.store.Simulations.Get(ctx, customerID, id)
 	if err != nil {
 		return store.SimulationRun{}, err
@@ -184,7 +182,7 @@ func (r *Runner) Start(ctx context.Context, customerID, id string) (store.Simula
 	}
 	r.mu.Unlock()
 
-	if r.dispatcher != nil {
+	if tasks != nil {
 		active, err := r.store.SimulationRuns.CountRunning(ctx)
 		if err != nil {
 			return store.SimulationRun{}, err
@@ -213,15 +211,15 @@ func (r *Runner) Start(ctx context.Context, customerID, id string) (store.Simula
 	// waiting behind busy simulation slots is not prematurely abandoned before a worker picks
 	// it up. ExecuteAsyncRun immediately resets the lease to holdFor and starts renewing it.
 	initialLease := holdFor
-	if r.dispatcher != nil {
+	if tasks != nil {
 		initialLease = runTimeout
 	}
 	if err := r.store.SimulationRuns.Start(ctx, &run, cases, initialLease); err != nil {
 		return store.SimulationRun{}, err
 	}
 
-	if r.dispatcher != nil {
-		if _, err := async.Enqueue(ctx, r.dispatcher, simtasks.RunSimulation{
+	if tasks != nil {
+		if _, err := tasks.Publish(ctx, simtasks.RunSimulation{
 			CustomerID: customerID,
 			RunID:      run.ID,
 		}, async.WithTaskID("simulation:run:"+run.ID)); err != nil &&

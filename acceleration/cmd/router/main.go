@@ -1359,11 +1359,10 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			LLM:      streams.LLM,
 			// Speech is what an audio simulation needs and a text one does not, so it is
 			// passed where it exists rather than required.
-			TTS:        streams.TTS,
-			STT:        streams.STT,
-			Activity:   activityRecord,
-			Dispatcher: asyncDispatcher,
-			Logger:     logger,
+			TTS:      streams.TTS,
+			STT:      streams.STT,
+			Activity: activityRecord,
+			Logger:   logger,
 		})
 		if err != nil {
 			return err

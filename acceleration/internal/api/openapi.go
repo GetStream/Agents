@@ -23,6 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations"
 	simulationctl "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/apispec"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 )
 
 const specDescription = `Routes speech-to-text and text-to-speech traffic across providers and reports what it cost. Every path is scoped by modality, so the same provider serving two modalities is reported on separately. Who the caller is depends on ROUTER_AUTH_MODE: ` + "`api_key`" + `, the default, wants an API key and a token signed with its secret; ` + "`proxy`" + ` believes the X-Stream- headers something in front of the router set; ` + "`noauth`" + ` reads a trusted X-Customer-Id header and takes every caller for that customer's own backend.
@@ -362,7 +363,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerConversations(api)
 	s.registerCampaigns(api)
 	s.registerCampaignContacts(api)
-	simulations.Register(api, simulationctl.Deps{Store: s.store, Runner: s.simulations})
+	simulations.Register(api, simulationctl.Deps{Store: s.store, Runner: s.simulations, Tasks: async.NewManager(s.async)})
 	s.registerCalls(api)
 	s.registerReviews(api)
 	sessions.Register(api, s.sessionDeps())
