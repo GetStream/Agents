@@ -9,6 +9,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
@@ -380,4 +381,102 @@ func (s *AgentSuite) TestASessionMovesOntoASpeechToSpeechModelAndBackWithoutLeav
 		defer s.edge.mu.Unlock()
 		s.False(s.edge.left, "the call is never left")
 	})
+}
+
+// turnFrames counts what the agent reported of a turn: that it began answering it, that it
+// answered it, and that it cut it off.
+func (s *AgentSuite) turnFrames(turnID string) (responding, responded, interrupted int) {
+	for _, event := range s.reported() {
+		switch typed := event.(type) {
+		case Responding:
+			if typed.TurnID == turnID {
+				responding++
+			}
+		case Responded:
+			if typed.TurnID == turnID {
+				responded++
+			}
+		case Interrupted:
+			if typed.TurnID == turnID {
+				interrupted++
+			}
+		}
+	}
+	return responding, responded, interrupted
+}
+
+// A question typed while the tools change was told it was being answered, then dropped: the
+// person was left at "responding" with no reply and no end.
+func (s *AgentSuite) TestAQuestionTypedWhileTheToolsChangeIsAnsweredOnceTheyHave() {
+	s.onFakeClock(func() {
+		s.joinText()
+		var turnID string
+		s.Require().NoError(s.agent.SetTools(s.ctx, harness.Tools{}, func() {
+			id, err := s.agent.RespondTo(s.ctx, "where is my order", nil, options.LLM{})
+			s.Require().NoError(err)
+			turnID = id
+			s.never(func() bool { return len(s.model.turns()) > 0 },
+				"the question was put to the model while its tools were still changing")
+		}))
+
+		s.eventually(func() bool { _, responded, _ := s.turnFrames(turnID); return responded > 0 },
+			"the question typed while the tools changed was never answered")
+		responding, responded, interrupted := s.turnFrames(turnID)
+		s.Equal(1, responding)
+		s.Equal(1, responded)
+		s.Zero(interrupted)
+		s.Require().Len(s.model.turns(), 1)
+		input := harness.WithoutNotes(s.model.turns()[0].Input)
+		s.Equal("where is my order", input[len(input)-1].Content)
+	})
+}
+
+func (s *AgentSuite) TestAQuestionTakenBackWhileTheToolsChangeIsNotAnsweredOnceTheyHave() {
+	s.onFakeClock(func() {
+		s.joinText()
+		var turnID string
+		s.Require().NoError(s.agent.SetTools(s.ctx, harness.Tools{}, func() {
+			id, err := s.agent.RespondTo(s.ctx, "where is my order", nil, options.LLM{})
+			s.Require().NoError(err)
+			turnID = id
+			s.agent.Interrupt()
+		}))
+
+		s.never(func() bool { return len(s.model.turns()) > 0 }, "a question taken back was put to the model")
+		responding, responded, interrupted := s.turnFrames(turnID)
+		s.Equal(1, responding)
+		s.Zero(responded)
+		s.Equal(1, interrupted, "the question is cut off once, when it was taken back")
+	})
+}
+
+// Off the fake clock: Close waits on the swap's lock, and a goroutine waiting on a mutex does
+// not let the fake clock move.
+func (s *AgentSuite) TestAQuestionTypedWhileTheToolsChangeIsCutOffWhenTheAgentLeavesMeanwhile() {
+	s.joinText()
+	var turnID string
+	closing := make(chan error, 1)
+	s.Require().NoError(s.agent.SetTools(s.ctx, harness.Tools{}, func() {
+		id, err := s.agent.RespondTo(s.ctx, "where is my order", nil, options.LLM{})
+		s.Require().NoError(err)
+		turnID = id
+		go func() { closing <- s.agent.Close() }()
+		s.eventually(func() bool {
+			s.agent.mu.Lock()
+			defer s.agent.mu.Unlock()
+			return s.agent.closed
+		}, "the agent never began to leave")
+	}))
+	s.Require().NoError(<-closing)
+
+	s.eventually(func() bool { return s.cutOff(turnID) }, "a question the agent left without answering was never ended")
+	responding, responded, interrupted := s.turnFrames(turnID)
+	s.Equal(1, responding)
+	s.Zero(responded)
+	s.Equal(1, interrupted)
+	s.Zero(countOf[Error](s.reported()), "a session fails every turn still open on an error, and nothing failed")
+	s.agent.mu.Lock()
+	phase := s.agent.turnPhaseLocked()
+	s.agent.mu.Unlock()
+	s.Equal(turnIdle, phase, "the turn that was never answered is not left generating")
 }
