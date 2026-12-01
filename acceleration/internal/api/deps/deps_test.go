@@ -58,14 +58,17 @@ func (s *LayersSuite) TestALayerIsTheOneThatWasWired() {
 
 // A lost caller or kind would open a session nobody owns, and a lost app one that nobody pays for.
 func (s *LayersSuite) TestIdentityIsTheAppTheCallerTheirKindAndWhetherTheyAreABackend() {
-	caller := routing.Caller{UserID: "anya", IP: "203.0.113.7"}
-	ctx := reqctx.WithCustomer(routing.WithCaller(s.T().Context(), caller), "app-1")
-	ctx = reqctx.WithServerSide(reqctx.WithKind(ctx, auth.KindServer), true)
+	expected := reqctx.Identity{
+		AppID:      "app-1",
+		Caller:     routing.Caller{UserID: "anya", IP: "203.0.113.7"},
+		Kind:       auth.KindServer,
+		ServerSide: true,
+	}
 
-	identity, err := Layers{}.Identity(ctx)
+	identity, err := Layers{}.Identity(reqctx.WithIdentity(s.T().Context(), expected))
 
 	s.Require().NoError(err)
-	s.Equal(reqctx.Identity{AppID: "app-1", Caller: caller, Kind: auth.KindServer, ServerSide: true}, identity)
+	s.Equal(expected, identity)
 }
 
 // A request with no customer would act for an app named "".

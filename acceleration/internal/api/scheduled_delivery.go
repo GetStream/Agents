@@ -1362,10 +1362,12 @@ func (s *Server) scheduledOwnerContext(ctx context.Context, delivery scheduledDe
 	if err != nil {
 		return nil, err
 	}
-	ctx = reqctx.WithCustomer(ctx, delivery.CustomerID)
-	ctx = reqctx.WithServerSide(ctx, true)
-	ctx = reqctx.WithKind(ctx, auth.Kind(delivery.CallerKind))
-	ctx = routing.WithCaller(ctx, caller)
+	ctx = reqctx.WithIdentity(ctx, reqctx.Identity{
+		AppID:      delivery.CustomerID,
+		Caller:     caller,
+		Kind:       auth.Kind(delivery.CallerKind),
+		ServerSide: true,
+	})
 	ctx = routing.WithAttribution(ctx, delivery.attribution())
 	return routing.WithScheduledTurn(ctx), nil
 }

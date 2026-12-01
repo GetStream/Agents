@@ -132,9 +132,11 @@ func (s *UsageIdentitySuite) TestAChatCarriedOnInAnotherProcessKeepsItsKeyAndCat
 	opener.stopSession(opened.Id)
 	_, other := s.otherRouter(nil)
 	// What the request carrying it on there says: its own key and categories.
-	ctx := reqctx.WithCustomer(context.Background(), s.customerID())
-	ctx = reqctx.WithKind(ctx, auth.KindAuthenticated)
-	ctx = routing.WithCaller(ctx, routing.Caller{UserID: opener.userID})
+	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
+		AppID:  s.customerID(),
+		Caller: routing.Caller{UserID: opener.userID},
+		Kind:   auth.KindAuthenticated,
+	})
 	ctx = routing.WithAttribution(ctx, routing.Attribution{
 		APIKey: "key-of-whoever-carries-it-on", UserID: opener.userID, UsageCategories: []string{"project:elsewhere"},
 	})

@@ -37,6 +37,50 @@ func (s *ReqCtxSuite) TestIdentityFromReadsAllRequestIdentityFields() {
 	s.Equal(&Identity{AppID: "acme", Caller: caller, Kind: auth.KindGuest, ServerSide: true}, IdentityFrom(ctx))
 }
 
+// It catches a field WithIdentity drops or writes under the wrong key, so callers reading either
+// IdentityFrom or an individual ...From function would miss it.
+func (s *ReqCtxSuite) TestWithIdentityRoundTripsThroughIdentityFromAndIndividualReaders() {
+	expected := Identity{
+		AppID:      "acme",
+		Caller:     routing.Caller{UserID: "jane", IP: "192.0.2.1", ServerSide: true, Verified: true, Guest: true},
+		Kind:       auth.KindGuest,
+		ServerSide: true,
+	}
+
+	ctx := WithIdentity(s.T().Context(), expected)
+
+	s.Equal(&expected, IdentityFrom(ctx))
+	customer, ok := CustomerFrom(ctx)
+	s.True(ok)
+	s.Equal(expected.AppID, customer)
+	s.Equal(expected.Caller, CallerFrom(ctx))
+	caller, callerOK := routing.CallerFrom(ctx)
+	s.True(callerOK)
+	s.Equal(expected.Caller, caller)
+	s.Equal(expected.Kind, KindFrom(ctx))
+	s.True(ServerSideFrom(ctx))
+}
+
+// It catches a zero field in a replacement Identity leaking the parent context's value, and an
+// empty AppID surviving as a non-nil identity.
+func (s *ReqCtxSuite) TestWithIdentityOverwritesEveryFieldOfAParentIdentity() {
+	parent := WithIdentity(s.T().Context(), Identity{
+		AppID:      "old-app",
+		Caller:     routing.Caller{UserID: "jane", IP: "192.0.2.1", Verified: true},
+		Kind:       auth.KindGuest,
+		ServerSide: true,
+	})
+
+	replaced := WithIdentity(parent, Identity{AppID: "new-app"})
+	s.Equal(&Identity{AppID: "new-app"}, IdentityFrom(replaced))
+
+	cleared := WithIdentity(parent, Identity{})
+	s.Nil(IdentityFrom(cleared))
+	s.Zero(CallerFrom(cleared))
+	s.Empty(KindFrom(cleared))
+	s.False(ServerSideFrom(cleared))
+}
+
 // It catches a setter that ignores its argument, so an end user's device would pass for the customer's backend.
 func (s *ReqCtxSuite) TestServerSideFromReadsBackFalse() {
 	ctx := WithServerSide(WithCustomer(s.T().Context(), "acme"), true)

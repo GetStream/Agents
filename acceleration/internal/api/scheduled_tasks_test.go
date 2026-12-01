@@ -1504,7 +1504,7 @@ func (s *ScheduledTasksSuite) TestACallerThatHangsUpAfterTheDeleteStillLeavesIts
 	_, err = hold.ExecContext(ctx, "SELECT 1 FROM scheduled_tasks WHERE id = ? FOR UPDATE", created.Id)
 	s.Require().NoError(err)
 
-	request, hangUp := context.WithCancel(reqctx.WithServerSide(reqctx.WithCustomer(ctx, s.customerID()), true))
+	request, hangUp := context.WithCancel(reqctx.WithIdentity(ctx, reqctx.Identity{AppID: s.customerID(), ServerSide: true}))
 	defer hangUp()
 	answered := make(chan error, 1)
 	go func() {
@@ -1539,7 +1539,7 @@ func (s *ScheduledTasksSuite) TestThePauseAfterADeleteGivesUpWhenATaskRowStaysLo
 	_, err = hold.ExecContext(ctx, "SELECT 1 FROM scheduled_tasks WHERE id = ? FOR UPDATE", created.Id)
 	s.Require().NoError(err)
 
-	request := reqctx.WithServerSide(reqctx.WithCustomer(ctx, s.customerID()), true)
+	request := reqctx.WithIdentity(ctx, reqctx.Identity{AppID: s.customerID(), ServerSide: true})
 	answered := make(chan error, 1)
 	go func() {
 		_, err := s.router.deleteAgentConfig(request, &deleteAgentConfigRequest{Id: config})

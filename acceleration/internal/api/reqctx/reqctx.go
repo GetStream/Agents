@@ -58,6 +58,15 @@ func WithRequestID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, requestIDKey{}, id)
 }
 
+// WithIdentity sets who made the request, which IdentityFrom and the individual
+// ...From functions read back.
+func WithIdentity(ctx context.Context, identity Identity) context.Context {
+	ctx = WithCustomer(ctx, identity.AppID)
+	ctx = routing.WithCaller(ctx, identity.Caller)
+	ctx = WithKind(ctx, identity.Kind)
+	return WithServerSide(ctx, identity.ServerSide)
+}
+
 // CustomerFrom returns the customer identifier carried by the request.
 func CustomerFrom(ctx context.Context) (string, bool) {
 	customerID, ok := ctx.Value(customerKey{}).(string)
