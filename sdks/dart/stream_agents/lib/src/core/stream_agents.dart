@@ -49,14 +49,16 @@ final class StreamAgents {
   StreamAgents.withBackend(this.backend, {http.Client? httpClient})
     : _client = httpClient ?? http.Client(),
       _ownsClient = httpClient == null {
-    _operations = api.Operations(HttpWire(backend, _client));
-    sessions = Sessions(_operations, backend);
+    _wire = HttpWire(backend, _client);
+    _operations = api.Operations(_wire);
+    sessions = Sessions(_operations, _wire, backend);
     scheduledTasks = ScheduledTasks(_operations);
   }
 
   final Backend backend;
   final http.Client _client;
   final bool _ownsClient;
+  late final HttpWire _wire;
   late final api.Operations _operations;
 
   /// This caller's conversations, whichever agent held them.
@@ -193,7 +195,7 @@ const _leeway = Duration(minutes: 1);
 /// agent's, unless the options name another config.
 final class Agent {
   Agent._(StreamAgents agents, this.name)
-    : sessions = Sessions(agents._operations, agents.backend, agent: name);
+    : sessions = Sessions(agents._operations, agents._wire, agents.backend, agent: name);
 
   /// The name its config was stored under.
   final String name;

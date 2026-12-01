@@ -16,12 +16,19 @@ abstract interface class Wire {
   /// Sends one request and returns its decoded JSON body, or null for a response with none.
   ///
   /// A query value that is null is left out rather than sent as the word.
+  ///
+  /// [leaving] hears `true` once the request is on its way: its token is in hand and the
+  /// client has started writing it, which outside a browser is once its connection is open, so
+  /// the router may act on it.
+  /// It hears `false` when the router refused it for its token and it is sent again, since the
+  /// router acted on the refused one no more than on one never sent.
   Future<Object?> send(
     String method,
     String path, {
     required String operation,
     Map<String, String?> query,
     Object? body,
+    void Function(bool left)? leaving,
   });
 }
 
@@ -39,6 +46,7 @@ final class HttpWire implements Wire {
     required String operation,
     Map<String, String?> query = const {},
     Object? body,
+    void Function(bool left)? leaving,
   }) async {
     final anonymously = operation == 'createGuestUser' && backend.anonymous;
     final encoded = body == null ? null : jsonEncode(body);
@@ -49,6 +57,7 @@ final class HttpWire implements Wire {
       query: query,
       body: encoded,
       anonymously: anonymously,
+      leaving: leaving,
     );
     if (anonymously && response.statusCode == 401) {
       throw StateError(_anonymousGuestRefused);
@@ -56,6 +65,7 @@ final class HttpWire implements Wire {
     if (!anonymously &&
         response.statusCode == 401 &&
         expireBackendToken(backend, response.request!.headers)) {
+      leaving?.call(false);
       response = await _attempt(
         method,
         path,
@@ -63,6 +73,7 @@ final class HttpWire implements Wire {
         query: query,
         body: encoded,
         anonymously: false,
+        leaving: leaving,
       );
     }
     if (response.statusCode < 200 || response.statusCode > 299) {
@@ -85,10 +96,16 @@ final class HttpWire implements Wire {
     required Map<String, String?> query,
     required String? body,
     required bool anonymously,
+    required void Function(bool left)? leaving,
   }) async {
     // A redirect is answered as the refusal it is rather than followed, so the credential
     // never goes to another origin.
-    final request = http.Request(method, backend.requestUri(path, query))..followRedirects = false;
+    final request = _Leaving(
+      method,
+      backend.requestUri(path, query),
+      body == null ? const [] : utf8.encode(body),
+      leaving,
+    )..followRedirects = false;
     request.headers.addAll(
       anonymously
           ? const {
@@ -99,8 +116,7 @@ final class HttpWire implements Wire {
           : await backend.headers(),
     );
     if (body != null) {
-      request.headers['Content-Type'] = 'application/json';
-      request.body = body;
+      request.headers['Content-Type'] = 'application/json; charset=utf-8';
     }
     try {
       return await () async {
@@ -113,11 +129,42 @@ final class HttpWire implements Wire {
           request: request,
         );
       }().timeout(_answering);
-    } on http.ClientException catch (error) {
-      throw TransportException(error);
+    } on AgentsException {
+      rethrow;
     } on TimeoutException {
       throw TransportException('$operation got no answer within ${_answering.inSeconds} seconds');
+    } on Exception catch (error) {
+      // Whatever else the HTTP client throws, a failed TLS handshake included.
+      throw TransportException(error);
     }
+  }
+}
+
+/// A request that says when the client starts writing it.
+///
+/// A client reads the body only once the connection is open, its TLS handshake included, so
+/// a failure before then is one the router never saw.
+final class _Leaving extends http.BaseRequest {
+  _Leaving(super.method, super.url, this._body, this._leaving) {
+    contentLength = _body.length;
+  }
+
+  final List<int> _body;
+  final void Function(bool left)? _leaving;
+
+  @override
+  http.ByteStream finalize() {
+    super.finalize();
+    late final StreamController<List<int>> body;
+    body = StreamController(
+      onListen: () {
+        _leaving?.call(true);
+        body
+          ..add(_body)
+          ..close();
+      },
+    );
+    return http.ByteStream(body.stream);
   }
 }
 

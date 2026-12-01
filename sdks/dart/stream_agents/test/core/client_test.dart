@@ -1206,6 +1206,17 @@ void main() {
       await expectLater(unreachable.sessions.get('s1'), throwsA(isA<TransportException>()));
       unreachable.close();
     });
+
+    test('a TLS handshake that fails is a transport failure', () async {
+      // The router speaks plain HTTP, so a TLS handshake with it fails.
+      final tls = StreamAgents(
+        url: router.url.replace(scheme: 'https'),
+        customerId: 'acme',
+      );
+
+      await expectLater(tls.sessions.get('s1'), throwsA(isA<TransportException>()));
+      tls.close();
+    });
   });
 
   group('Responses', () {

@@ -7,6 +7,7 @@ import 'errors.dart';
 import 'generated/api.dart' as api;
 import 'models.dart';
 import 'tools.dart';
+import 'wire.dart';
 
 /// How many items are read per request while unwinding.
 const _itemPage = 200;
@@ -17,9 +18,12 @@ const _itemPage = 200;
 /// because reading a conversation back is not holding one and most of these are over.
 /// `StreamAgents.attach` follows one that is still running.
 final class Sessions {
-  Sessions(this._operations, this._backend, {this.agent});
+  Sessions(this._operations, this._wire, this._backend, {this.agent});
 
   final api.Operations _operations;
+
+  /// What a question is asked over, which says whether it left this device.
+  final Wire _wire;
 
   /// Where sessions opened here are followed, and who is asking, which is whose memories a
   /// session reads.
@@ -159,7 +163,7 @@ final class Sessions {
       sessionOf(await _operations.forkSession(id: id, body: forkRequestOf(options)));
 
   /// A conversation's turns, whether or not this process is holding it.
-  Responses responses(String id) => Responses._(_operations, id);
+  Responses responses(String id) => Responses._(_operations, _wire, id);
 
   Future<AgentSession> _open(SessionOptions options, {required bool voice}) async {
     // Taken before the request, so what is declared is what is answered here.
@@ -275,18 +279,21 @@ api.SessionSort _sortOf(SessionSort sort) {
 }
 
 /// The turns of a session being held here, which show each question in [asking] as it is
-/// asked. What [asking] returns takes the question back, for one the router never took.
+/// asked.
+///
+/// What [asking] returns takes the question back, for one that started no turn.
 Responses heldResponses(
   Sessions sessions,
   String id, {
   required void Function() Function(String text) asking,
-}) => Responses._(sessions._operations, id, asking: asking);
+}) => Responses._(sessions._operations, sessions._wire, id, asking: asking);
 
 /// A conversation's turns, and what each was made of.
 final class Responses {
-  Responses._(this._operations, this.sessionId, {this._asking});
+  Responses._(this._operations, this._wire, this.sessionId, {this._asking});
 
   final api.Operations _operations;
+  final Wire _wire;
   final String sessionId;
   final void Function() Function(String text)? _asking;
 
@@ -294,9 +301,10 @@ final class Responses {
   ///
   /// It returns as soon as the turn has started, not when it has finished, so what comes back
   /// is a handle: [items] with its id reads what has been written down so far, and the
-  /// session's events are what watch it arrive. Every question carries a fresh request id,
-  /// so a retry of the same request starts no second turn. A conversation kept in Stream Chat
-  /// takes [images] as data URIs only, and uploads them to its channel.
+  /// session's events are what watch it arrive. The question carries a request id of its own,
+  /// so the request sent again after a refused token starts no second turn; calling this again
+  /// asks again. A conversation kept in Stream Chat takes [images] as data URIs only, and
+  /// uploads them to its channel.
   ///
   /// [maxOutputTokens] caps this answer, reasoning included, and [reasoningEffort] is how long
   /// the model may think first, one of the efforts the session's model accepts. Both cover the
@@ -308,8 +316,11 @@ final class Responses {
   /// JSON. Their message carries it, and the model is told it after the text. An empty one is
   /// not sent.
   ///
-  /// A question the router did not take is taken back out of the conversation, and the
-  /// failure thrown.
+  /// A session held here shows the question in its conversation at once. If this throws a
+  /// [RouterException] with a 4xx, or fails before the question left the device (the app's
+  /// token provider throwing, or no connection to be had), the question is taken back out. A
+  /// 5xx, or a connection lost once the question was on its way, may come after the turn
+  /// started, so then it stays for its answer.
   Future<AgentResponse> create(
     String text, {
     List<AgentImage> images = const [],
@@ -318,22 +329,26 @@ final class Responses {
     Map<String, Object?>? uiAction,
   }) async {
     final takeBack = _asking?.call(text);
+    // Whether the question may have reached the router.
+    var left = false;
     try {
-      return responseOf(
-        await _operations.createResponse(
-          id: sessionId,
-          body: api.CreateResponseRequest(
-            text: text,
-            images: imagesOf(images),
-            maxOutputTokens: maxOutputTokens,
-            reasoningEffort: reasoningEffort,
-            requestId: _requestId(),
-            uiAction: uiAction == null || uiAction.isEmpty ? null : uiAction,
-          ),
-        ),
+      final created = await _wire.send(
+        'POST',
+        '/v1/agents/sessions/${Uri.encodeComponent(sessionId)}/responses',
+        operation: 'createResponse',
+        body: api.CreateResponseRequest(
+          text: text,
+          images: imagesOf(images),
+          maxOutputTokens: maxOutputTokens,
+          reasoningEffort: reasoningEffort,
+          requestId: _requestId(),
+          uiAction: uiAction == null || uiAction.isEmpty ? null : uiAction,
+        ).toJson(),
+        leaving: (sent) => left = sent,
       );
-    } on Object {
-      takeBack?.call();
+      return responseOf(api.AgentResponse.fromJson(created));
+    } on Object catch (error) {
+      if (!left || _refused(error)) takeBack?.call();
       rethrow;
     }
   }
@@ -424,6 +439,12 @@ Future<void> removeSessionTool(Sessions sessions, String id, String name) =>
 
 /// A name left empty, which means the same as leaving it out.
 String? _named(String? name) => name == null || name.isEmpty ? null : name;
+
+/// Whether the router refused a question (a 4xx), which then started no turn.
+///
+/// A 5xx can come from a gateway after the turn started.
+bool _refused(Object error) =>
+    error is RouterException && error.status >= 400 && error.status < 500;
 
 /// A fresh request id: 32 hex digits, within what the router accepts.
 String _requestId() =>

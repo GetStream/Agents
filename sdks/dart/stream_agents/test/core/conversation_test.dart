@@ -83,6 +83,26 @@ void main() {
       expect(conversation.turns, hasLength(1));
     });
 
+    test('a line said twice on a call is shown twice', () {
+      final conversation = const Conversation()
+          .apply(frame('{"type":"heard","participant":{},"text":"yes"}'))
+          .apply(frame('{"type":"heard","participant":{},"text":"yes"}'));
+
+      expect(conversation.turns.map((turn) => turn.text), ['yes', 'yes']);
+    });
+
+    test('a typed question said again after its echo is shown again', () {
+      final conversation = const Conversation()
+          .said('what are your hours')
+          .apply(frame('{"type":"heard","participant":{},"text":"what are your hours"}'))
+          .apply(frame('{"type":"heard","participant":{},"text":"what are your hours"}'));
+
+      expect(conversation.turns.map((turn) => turn.text), [
+        'what are your hours',
+        'what are your hours',
+      ]);
+    });
+
     test('a delegated skill is named while it runs', () {
       var conversation = const Conversation().apply(
         frame('{"type":"delegated","task_id":"k1","skill":"lookup_order"}'),
@@ -737,6 +757,12 @@ void main() {
       );
 
       expect(conversation.failure, 'the voice is unknown');
+    });
+
+    test('a new question clears the failure', () {
+      const failed = Conversation(failure: 'the voice is unknown');
+
+      expect(failed.said('try again').failure, isNull);
     });
 
     test('a failure is cleared once the conversation moves on to a new turn', () {

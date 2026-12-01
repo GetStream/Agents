@@ -114,6 +114,110 @@ void main() {
       await chat.close();
     });
 
+    test('a question answered with a 502 stays for its answer', () async {
+      router.answer('POST /v1/agents/sessions/s1/responses', const Answer(502, 'Bad Gateway'));
+      final chat = await agents.chat();
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<RouterException>().having((e) => e.status, 'status', 502)),
+      );
+
+      expect(chat.turns.map((turn) => turn.text), ['Where is order 1042?']);
+      await chat.close();
+    });
+
+    test('a question whose connection drops once it arrived stays for its answer', () async {
+      router.answer('POST /v1/agents/sessions/s1/responses', const Answer.hangUp());
+      final chat = await agents.chat();
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
+
+      expect(router.last('POST /v1/agents/sessions/s1/responses').json, isNotNull);
+      expect(chat.turns.map((turn) => turn.text), ['Where is order 1042?']);
+      await chat.close();
+    });
+
+    test('a question with nothing listening for it is taken back', () async {
+      final unreachable = StreamAgents(url: Uri.parse('http://127.0.0.1:1'), customerId: 'acme');
+      addTearDown(unreachable.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: unreachable.backend,
+        sessions: unreachable.sessions,
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
+
+      expect(chat.turns, isEmpty);
+    });
+
+    test('a question whose TLS handshake fails is taken back', () async {
+      // The router speaks plain HTTP, so a TLS handshake with it fails before anything is sent.
+      final tls = StreamAgents(
+        url: router.url.replace(scheme: 'https'),
+        customerId: 'acme',
+      );
+      addTearDown(tls.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: tls.backend,
+        sessions: tls.sessions,
+      );
+
+      await expectLater(chat.responses.create('Where is order 1042?'), throwsA(anything));
+
+      expect(chat.turns, isEmpty);
+    });
+
+    test('a question whose token the app could not give is taken back', () async {
+      final keyed = StreamAgents(
+        url: router.url,
+        apiKey: 'key',
+        token: () async => throw StateError('signed out'),
+      );
+      addTearDown(keyed.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: keyed.backend,
+        sessions: keyed.sessions,
+      );
+
+      await expectLater(chat.responses.create('Where is order 1042?'), throwsStateError);
+
+      expect(chat.turns, isEmpty);
+    });
+
+    test('a question whose token the app could not renew after a refusal is taken back', () async {
+      router.answer(
+        'POST /v1/agents/sessions/s1/responses',
+        Answer(401, errorJson('unauthorized', 'token_expired', 'the token has expired')),
+      );
+      final tokens = ['tok'];
+      final keyed = StreamAgents(
+        url: router.url,
+        apiKey: 'key',
+        token: () async => tokens.isEmpty ? throw StateError('signed out') : tokens.removeAt(0),
+      );
+      addTearDown(keyed.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: keyed.backend,
+        sessions: keyed.sessions,
+      );
+
+      await expectLater(chat.responses.create('Where is order 1042?'), throwsStateError);
+
+      expect(router.last('POST /v1/agents/sessions/s1/responses').json, isNotNull);
+      expect(chat.turns, isEmpty);
+    });
+
     test('names each question with a fresh request id, one that shows an image too', () async {
       router.answer('POST /v1/agents/sessions/s1/responses', Answer(202, responseJson('r1')));
       final chat = await agents.chat();

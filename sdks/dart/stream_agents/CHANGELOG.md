@@ -14,6 +14,15 @@
   `AgentSession` once the socket is open, and answers the device's tools. It returned a `Session`
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with
   `startVoice` false and true.
+- `responses.create` takes the question back out of `conversation` only when the router refused
+  it (a `RouterException` with a 4xx) or it never left the device: the token provider threw, or
+  no connection could be opened. After a 5xx, or a connection lost once the question was on its
+  way, the question stays, since the turn may have started and its answer may still arrive. It
+  was taken back on any failure before.
+- A line heard on a call that repeats the one before it is shown, so "yes" said twice shows
+  twice. Only the echo of a question typed here is skipped.
+- `Conversation.said` clears `failure`, as the next reply and the next line heard already did.
+- A TLS handshake that fails throws `TransportException`, not `dart:io`'s `HandshakeException`.
 
 ✅ Added
 
