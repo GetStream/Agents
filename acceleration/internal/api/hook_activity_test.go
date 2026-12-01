@@ -25,6 +25,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -770,6 +771,22 @@ func (s *MessageHooksSuite) TestAMessageToASessionOnAnotherNodeIsCountedOnce() {
 	s.askedOf(s.vision, asked)
 
 	s.countedOnceInAll()
+}
+
+// Defect: a message counted under the customer its channel names, who runs no session there.
+func (s *MessageHooksSuite) TestAMessageIsNotCountedUnderACustomerItsChannelOnlyNames() {
+	named := s.customerID()
+	s.useApp(s.data.createApp())
+	s.runsOnAnotherNode()
+	ctx, note := activity.WithNote(context.Background())
+	origin := hookOrigin{app: suiteStreamApp, deployment: true, handOver: func(context.Context, string) (*node.ForwardResponse, error) {
+		return nil, errors.New("handed over")
+	}}
+
+	s.router.routeArrivingMessage(ctx, origin, messageEvent{ChannelType: chatlog.ChannelType, ChannelID: s.channelID,
+		ChannelCustom: map[string]any{conversation.CustomerField: named}})
+
+	s.Empty(note.AppID)
 }
 
 // Defect: a queued message from a customer's own app counted when it arrives and again when its
