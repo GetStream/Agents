@@ -1,7 +1,19 @@
 ## Upcoming
 
-🔄 Changed
+💥 Breaking
 
+- `AgentSession.rewind` is removed: call `session.responses.rewind`.
+- `AgentSession.interim` is removed, with nothing in its place: no session asks for
+  `hearing` events while somebody is part way through saying something.
+- `ResponseItem.sessionId` is removed: read items through `session.responses`, whose
+  `sessionId` names the session.
+- The constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`, and
+  `Backend`'s `headers`, `requestUri`, `give`, `shared`, `disconnectStream` and `anonymous`,
+  are `@internal`. Open sessions with `sessions.create`, `chat`, `voice` and `attach`, and hand
+  Stream clients over with `useChat` and `useVideo`.
+- `Backend.token` is private: the token provider is still passed as `token:`, and
+  `streamCredentials()` hands over a fetched token.
+- `Sessions.agent` is private: it is the name passed to `agents.agent(name)`.
 - `VoiceCallView` and `AgentVideoView` are removed: the package ships no widgets. Draw the
   call's controls over `voice.state` with `setMuted`, `setCameraEnabled` and `end`, and call
   `voice.join()` yourself. Render the call's video from `VoiceState.call` with
