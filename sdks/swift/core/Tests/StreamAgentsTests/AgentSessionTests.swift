@@ -1184,6 +1184,51 @@ import os
     #expect(session.approvals.isEmpty, "the closed session shows a call waiting")
   }
 
+  @available(iOS 26, *)
+  private func scratchRun(_ variant: String, _ i: Int, summaryLength: Int) async throws {
+    let server = try HeldServer(greeting: [
+      #"{"type":"tool_call","id":"c1","name":"issue_refund","arguments":"{}","request_id":"m1","turn_id":"t1"}"#
+    ])
+    defer { server.listener.cancel() }
+    let ran = OSAllocatedUnfairLock(initialState: false)
+    let refund = AgentTool(
+      name: "issue_refund", description: "Refund an order", approval: .init(title: "Refund the order?")
+    ) { (_: [String: RawJSON]) -> String in
+      ran.withLock { $0 = true }
+      return "Refunded"
+    }
+    let session = AgentSession(
+      backend: Backend(url: try await server.url(), customerID: "test"), session: Self.session, tools: [refund])
+    await session.start()
+    try #require(await until { session.approvals.count == 1 })
+    let deciding = Task.immediate {
+      try await session.decide("c1", allowed: true, summary: String(repeating: "x", count: summaryLength))
+    }
+    await session.close()
+    var outcome = "returned"
+    do {
+      try await deciding.value
+    } catch AgentsError.transport(let error) {
+      let e = error as NSError
+      outcome = "threw transport \(e.domain) \(e.code)"
+    }
+    try #require(await until { server.hungUp })
+    let ranLate = await until(1) { ran.withLock { $0 } }
+    scratchLog("\(variant) i=\(i) outcome=\(outcome) ran=\(ranLate) approvalsAfter=\(session.approvals.count)")
+    #expect(!ranLate, "the call ran once the session closed")
+    #expect(session.approvals.isEmpty, "the closed session shows a call waiting")
+  }
+
+  @available(iOS 26, *)
+  @Test(.serialized, arguments: Array(0..<200)) func scratchSmall(_ i: Int) async throws {
+    try await scratchRun("small", i, summaryLength: 0)
+  }
+
+  @available(iOS 26, *)
+  @Test(.serialized, arguments: Array(0..<200)) func scratchBig(_ i: Int) async throws {
+    try await scratchRun("big", i, summaryLength: 1 << 18)
+  }
+
   /// A call the router cancels while the person's answer to it is on its way is neither run
   /// nor answered: the router has answered it itself. So whether it was allowed or declined, and
   /// whether it waited in `approvals` or is one the conversation shows.
@@ -1709,5 +1754,16 @@ private final class HeldServer: Sendable {
     let payload = Data((0..<length).map { bytes[offset + $0] ^ mask[$0 % 4] })
     buffer = Data(bytes[(offset + length)...])
     return (bytes[0] & 0x0f, payload)
+  }
+}
+
+private func scratchLog(_ line: String) {
+  print("SCRATCH \(line)")
+  let path = "/tmp/ai4510-scratch.log"
+  if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+  if let handle = FileHandle(forWritingAtPath: path) {
+    handle.seekToEndOfFile()
+    handle.write(Data((line + "\n").utf8))
+    try? handle.close()
   }
 }
