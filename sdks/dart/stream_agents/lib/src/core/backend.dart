@@ -347,15 +347,15 @@ final class Backend {
       built = _Built(
         who.user.id,
         (() async {
-          // Only awaited when there is something to wait for: an `await` always yields, and
-          // with nothing being disconnected the opening starts now, as the user it is kept
-          // under.
+          // Only awaited once something has been let go: an `await` always yields, so until
+          // then the opening starts now, as the user it is kept under. After that it yields,
+          // and the check below catches a user change meanwhile.
           if (leaving != null) {
             await leaving;
-            // Let go while it waited: the user changed or signed out, so it is not opened at
-            // all, rather than as whoever is set now.
+            // Let go while it waited: the user changed or signed out, or the clients were
+            // disconnected, so it is not opened at all, rather than as whoever is set now.
             if (built.disconnected) {
-              throw _letGo();
+              throw _letGo(kind);
             }
           }
           return open(await streamCredentials());
@@ -374,13 +374,13 @@ final class Backend {
       rethrow;
     }
     if (entry.disconnected) {
-      throw _letGo();
+      throw _letGo(kind);
     }
     return client;
   }
 
-  /// Disconnects every Stream client built here, for every user, once those being let go are,
-  /// and none the app gave.
+  /// Disconnects the Stream clients built here for the current user, once those being let go
+  /// are, and none the app gave.
   @internal
   Future<void> disconnectStream() async {
     // Chained like a sign-out, so a client built while these are disconnected waits for them.
@@ -606,10 +606,10 @@ final class _Built {
 bool expireBackendToken(Backend backend, Map<String, String> refused, {required String? sentFor}) =>
     backend._expireToken(refused, sentFor: sentFor);
 
-/// What a session waiting on a client that was let go or disconnected is told.
-StateError _letGo() => StateError(
-  'this Stream client was disconnected while it was opening: the user signed out or changed, '
-  'or the clients were disconnected',
+/// What a session waiting on a client of [kind] that was let go or disconnected is told.
+StateError _letGo(String kind) => StateError(
+  'the Stream $kind client was let go before it was handed over, as the user signed out or '
+  'changed or the clients were disconnected: set the user and ask again',
 );
 
 /// A token about to expire is as good as expired by the time it reaches the router.
