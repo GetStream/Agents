@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -228,7 +229,7 @@ func (s *SessionVoiceSuite) TestStartingVoiceOnACallInAnotherAppIsRefused() {
 		StartSessionVoiceRequest{Call: &call})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(errCallInAnotherApp.Message, failure)
+	s.Equal(apierr.ErrCallInAnotherApp.Message, failure)
 }
 
 // Another session runs the call in the app it was created in, and the call's lines have
@@ -243,7 +244,7 @@ func (s *SessionVoiceSuite) TestCreatingASessionOnACallInAnotherAppIsRefused() {
 		CreateSessionRequest{StartVoice: pointerTo(true), Call: &call})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(errCallInAnotherApp.Message, failure)
+	s.Equal(apierr.ErrCallInAnotherApp.Message, failure)
 }
 
 // The session ended, so voice is started on it again from its row alone, as another process
@@ -346,7 +347,7 @@ func (s *SessionVoiceSuite) TestACustomerInASharedAppMayNotNameACall() {
 			CreateSessionRequest{StartVoice: pointerTo(true), Call: &call})
 
 		s.Equal(http.StatusForbidden, status, call.Type)
-		s.Equal(errCallInSharedApp.Message, failure, call.Type)
+		s.Equal(apierr.ErrCallInSharedApp.Message, failure, call.Type)
 	}
 	s.Equal(Live, otherCustomer.getSession(other.Id).State, "the other customer's agent stays on its call")
 }
@@ -359,7 +360,7 @@ func (s *SessionVoiceSuite) TestStartingVoiceOnANamedCallInASharedAppIsRefused()
 		StartSessionVoiceRequest{Call: &call})
 
 	s.Equal(http.StatusForbidden, status)
-	s.Equal(errCallInSharedApp.Message, failure)
+	s.Equal(apierr.ErrCallInSharedApp.Message, failure)
 	s.Empty(s.serverClient.getSession(opened.Id).CallId, "the session stays in writing")
 }
 
@@ -455,7 +456,7 @@ func (s *DeploymentNamedCallSuite) TestAnotherCustomerOfTheDeploymentAppMayNotNa
 		CreateSessionRequest{StartVoice: pointerTo(true), Call: &call})
 
 	s.Equal(http.StatusForbidden, status)
-	s.Equal(errCallInSharedApp.Message, failure)
+	s.Equal(apierr.ErrCallInSharedApp.Message, failure)
 }
 
 // The control: another customer of the shared app still opens a session on its own call.
@@ -517,5 +518,5 @@ func (s *AppModeNamedCallSuite) TestACustomerFallingBackToTheDeploymentAppMayNot
 		CreateSessionRequest{StartVoice: pointerTo(true), Call: &call})
 
 	s.Equal(http.StatusForbidden, status)
-	s.Equal(errCallInSharedApp.Message, failure)
+	s.Equal(apierr.ErrCallInSharedApp.Message, failure)
 }

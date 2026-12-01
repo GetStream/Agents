@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -44,9 +45,7 @@ var errChannelOfAnother = invalidRequest("agent_id names a conversation this cus
 // nobody is still on, which is the same bet the Python examples make.
 const listenerTokenValidity = time.Hour
 
-// defaultCallType is what a call is joined as when nothing said otherwise. It matches the
-// session default, which is what created the call in the first place.
-const defaultCallType = "agent"
+const defaultCallType = callapp.DefaultCallType
 
 // listCalls returns the calling customer's calls, newest first.
 func (s *Server) listCalls(ctx context.Context, request *listCallsRequest) (*listCallsResponse, error) {
