@@ -96,8 +96,30 @@ that closes it in `onCleared`. Closing stops the session and keeps what it recor
 remembered; `detach()` lets go of it without stopping it, for a screen that only follows a
 conversation others are watching too; `delete()` (or `agents.sessions.delete(id)`) deletes it,
 turns and memories included. Always do one of the three: nothing ends a session for you, and
-one that is dropped keeps its socket open and stays a watcher on the router until the socket
-drops or the process ends.
+one that is dropped keeps its socket open, a text session's opened again when it drops, and
+stays a watcher on the router until the session ends or the process does.
+
+A text session's socket that drops, because the network went, the app was in the background or
+the router restarted, is opened again by itself and carries on after the last event it read.
+One that went quiet counts as dropped too: it asks for the router's healthchecks, and once one
+has come, three of their intervals (30 seconds) with nothing read is a lost connection.
+Give the client a context, `StreamAgents(url = ..., context = applicationContext)`, and it also
+watches the network: the socket is let go of when the network goes, no attempt is made until it
+is back, and the first after it is at once. One moving to another network, such as from Wi-Fi to
+cellular, is let go of and opened again at once on the new one. It needs `ACCESS_NETWORK_STATE`, which the library's
+manifest brings. It watches the app too: once the app is in the background the socket is kept
+for 10 seconds, so a reply in flight can finish, then let go of, and opened again as soon as the
+app is back. That goes for a session started while the app is already in the background, such
+as from a push or a worker, too. A session moved onto a call keeps its socket in the background.
+Meanwhile `isConnected` is false, `failure` stays null, `events()` collects on, approvals wait
+and tools keep running. A tool's result is kept until the router says the call settled, and sent
+again on the socket that comes back, so one written into a connection that was dropping is not
+lost. Opening the socket again is tried at once, then at waits growing to 25 seconds, each a
+random point in its second half so phones dropped together don't all ask at once, with no time
+limit. A question the router stopped answering on its way down is asked once more, which a
+conversation kept in Stream Chat shows as the person's message a second time. It stops when
+the session ends, when it is closed or detached, or for good when the router refuses it back,
+which `failure` says. A call's socket is not opened again; attach to the session again.
 
 The channel from `chat(context)` is what Stream Chat's AI components show: the reply
 streaming in, its reasoning and tool calls, and the approvals waiting on the person. On a call,
@@ -126,9 +148,11 @@ chat.turnMessages.collect { messages ->
 ```
 
 `chat.conversation`'s turns hold the same as `Turn.steps` (`TurnStep.Reasoning`,
-`TurnStep.ToolCall`) and `Turn.isDone`, folded from the socket's `reasoning_delta`,
-`tool_started`, `tool_updated` and `tool_ran`. A round of thinking is timed from when the model
-was asked or went on after writing, not from its first words.
+`TurnStep.ToolCall`) and `Turn.isDone`, folded from the socket's `reasoning_delta` and
+`tool_call.*` frames. A `TurnStep.ToolCall` holds its call's latest `ToolCallState`: running,
+waiting for the person or how it ended, with its title, progress and custom data, which is
+where a turn's calls are read. A round of thinking is timed from when the model was asked or
+went on after writing, not from its first words.
 
 `say(text)` has the agent speak words as written, without the model; `say(text, interrupt = true)`
 stops what it is saying first rather than waiting for it to finish.
@@ -335,7 +359,7 @@ the `id` of an `AgentResponse`, not the `turnId` a socket event carries:
 ```kotlin
 val turns = chat.responses.list().items
 chat.responses.rewind(turns[0])
-val branch = agents.attach(chat.fork(ForkOptions(responseId = turns[0].id)).id)
+val branch = agents.sessions.attach(chat.fork(ForkOptions(responseId = turns[0].id)).id)
 ```
 
 A session, typed or spoken, is kept in Stream Chat unless it is `incognito`, and a conversation
@@ -351,11 +375,18 @@ is told when it comes due, is your backend's:
 
 ```kotlin
 val tasks = agents.scheduledTasks
-val page = tasks.list(ScheduledTaskQuery(state = ScheduledTask.State.Active))
-tasks.update(page.items[0].id, next = ScheduledTask.Next.After("PT15M"))   // snooze
-tasks.pause(page.items[0].id)
-val runs = tasks.runs(page.items[0].id)
+val task = tasks.list(ScheduledTaskQuery(state = ScheduledTask.State.Active)).items[0]
+task.nextRunAt?.let { due ->
+    // Snooze: 15 minutes past the run still to come.
+    tasks.update(task.id, next = ScheduledTask.Next.After((due - Clock.System.now() + 15.minutes).toIsoString()))
+}
+tasks.pause(task.id)
+val runs = tasks.runs(task.id)
 ```
+
+A device moves a run only later: `next`, or a new `schedule`, that lands before the run still to
+come is refused with a 400 whose code is `interval_too_short`, and so is `next` on a task with no
+run to come. So a snooze is counted from when the run is due, not from now.
 
 `update` also replaces the schedule, the title, where an occurrence is delivered (`deliverTo`,
 empty for the conversation alone) and the quiet hours (both ends empty clears them); `resume`

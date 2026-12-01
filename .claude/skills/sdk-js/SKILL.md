@@ -151,10 +151,18 @@ would hang on a session nobody is watching.
   something useful about a tool that did not work if it is told that it did not work. What it
   says is `Tools.failure`: the `onError` of the `Tools` the function was registered in, else the
   error's message, cut to 1,024 characters either way. Session and Dispatch both go through it.
-- `tool_cancel` aborts that call's `AbortController`; ending the session aborts all of them.
+- `tool_cancel` aborts that call's `AbortController`; ending the session aborts all of them. The
+  function sees it as `toolCallContext.signal`, which also aborts on its timeout. Combine signals
+  with `anySignal` (`tools.ts`), not `AbortSignal.any`, which React Native's Hermes lacks.
+- A call shown in the conversation is only answered from a reply the agent wrote (its
+  `user.id` is `created.agent_id`), as the router reads a turn of the agent's: anybody else in
+  the channel could post a step whose arguments would reach a tool here.
+- `close()` ends the session for every watcher; `detach()` lets go of it. A page leaving a
+  conversation detaches.
 - `events()` gives each loop its own queue, from when it started reading; the first loop also
-  gets what arrived while nobody read (256, oldest dropped). A loop that falls 256 behind is
-  ended rather than left with a hole, as Swift's are. Neither ever drops a turn, because turns
+  gets what arrived while nobody read (256, oldest dropped). A loop that falls 256 behind throws
+  `EventsOverrunError` once it has read what it holds, rather than being left with a hole or
+  ending as though the conversation had. Neither ever drops a turn, because turns
   are answered by `watch`.
 
 ## Stores fed beside `events()`
@@ -320,7 +328,13 @@ checked.
 - `export function` helpers at the bottom of the module, not a `utils.ts`.
 - `unknown` over `any`, always. There is no `any` in this package and no `// @ts-ignore`.
 - One error type per failure kind: `RouterError` (status, operation, what the router said),
-  `SocketClosedError`, `ConfigurationError`. A request that never arrived is `status: 0`,
+  `SocketClosedError`, `ConfigurationError`, each extending `StreamAgentsError`, whose `retryable`
+  says whether the same call is safe to make again as it is and could work (a POST that got no
+  answer may already have done its work, so it is not, unless the request was idempotent). Each lives in its own file under
+  `src/errors/`, kebab-cased after the class (`router-error.ts`), and modules import them from
+  `errors/index.js`; the entries name which they export. A listener or handler that throws is
+  reported with `reportListenerError` (`reportError`, else the console), never thrown again
+  from a microtask, which would end a Node process. A request that never arrived is `status: 0`,
   because a caller retrying a network failure and one retrying a 500 are different.
 - Every non-2xx response becomes a `RouterError` through `errorOf`, which reads the envelope
   into `type` (the generated `ErrorType`, open to one it does not know), `code` and `docUrl`,

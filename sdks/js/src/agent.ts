@@ -2,7 +2,7 @@ import type { BackendOptions } from "./backend.js";
 import { Client, type Schemas } from "./client.js";
 import { Dispatch } from "./dispatch.js";
 import { DEFAULT_CALL_TYPE, Edge } from "./edge.js";
-import { ConfigurationError, RouterError, SocketClosedError } from "./errors.js";
+import { ConfigurationError, EventsOverrunError, RouterError, SocketClosedError } from "./errors/index.js";
 import { Session, type ResumeOptions, type SessionOptions } from "./session.js";
 import { Tools } from "./tools.js";
 import type { UIDeclaration } from "./ui-catalog.js";
@@ -459,7 +459,9 @@ export class Agent {
       },
     });
     if (!placed.session_id) {
-      throw new RouterError(0, "startCall", "the router placed the call for no session");
+      // Answered, and the call placed: not the status 0 of a request that never arrived, which a
+      // caller would retry, ringing the person a second time.
+      throw new RouterError(200, "startCall", "the router placed the call for no session", { code: "no_session" });
     }
 
     return this.open(
@@ -524,9 +526,24 @@ export class Agent {
     await running;
 
     const session = await this.answer(call, options);
-    for await (const event of session.events()) {
-      if (event.kind === "heard") {
-        return session;
+    // A reader that fell behind may have missed the caller's first words, which the session's
+    // own transcript keeps; while they have not spoken, it reads again from now.
+    const spoke = () => session.conversation.get().turns.some((turn) => turn.speaker === "participant");
+    while (session.live) {
+      try {
+        for await (const event of session.events()) {
+          if (event.kind === "heard") {
+            return session;
+          }
+        }
+        break;
+      } catch (cause) {
+        if (!(cause instanceof EventsOverrunError)) {
+          throw cause;
+        }
+        if (spoke()) {
+          return session;
+        }
       }
     }
     await session.close();

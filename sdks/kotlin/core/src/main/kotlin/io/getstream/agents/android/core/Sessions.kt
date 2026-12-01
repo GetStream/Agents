@@ -16,14 +16,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 
 /**
- * Conversations: opening one, finding the ones there were, and acting on one by id.
+ * Conversations: opening one, finding the ones there were, and everything done to one by its id.
  *
  * Opening one is holding it. The rest come back as the router's rows rather than live handles,
  * because reading a conversation back is not the same as holding one and most of them are
- * over; [StreamAgents.attach] holds one by id.
+ * over; [attach] holds one by id.
  *
- * From [Agent.sessions] every call is about that agent: opening names it, and listing is
- * narrowed to it.
+ * From [Agent.sessions] opening names that agent, and listing is narrowed to it. A call by id
+ * acts on that session whichever agent holds it.
  */
 public class Sessions internal constructor(
     private val backend: Backend,
@@ -192,7 +192,7 @@ public class Sessions internal constructor(
     /**
      * Continues a conversation as a new session held in writing, leaving the parent as it was.
      *
-     * Follow the fork the way any session is followed, with [StreamAgents.attach].
+     * Follow the fork the way any session is followed, with [attach].
      */
     public suspend fun fork(id: String, options: ForkOptions = ForkOptions()): Session {
         val request = ForkSessionRequest(
@@ -217,6 +217,35 @@ public class Sessions internal constructor(
 
     /** A session's turns: asking, reading back, and rewinding. */
     public fun responses(id: String): Responses = Responses(backend, id)
+
+    /**
+     * Follows a session this caller already has open, without creating one.
+     *
+     * Use this after a relaunch, on another screen, or for a fork: it is how a conversation is
+     * carried on. A session opened by somebody else is not found, because reading one is
+     * reading a conversation. One whose socket cannot open throws why, and is left running.
+     *
+     * With [start] false it comes back before its socket opens, which can take seconds while the
+     * router carries an ended conversation on, so a screen can show the conversation's history
+     * meanwhile. [AgentSession.start] then follows it.
+     */
+    public suspend fun attach(
+        id: String,
+        tools: List<AgentTool> = emptyList(),
+        start: Boolean = true,
+    ): AgentSession {
+        val attached = AgentSession(backend, get(id), tools)
+        if (!start) return attached
+        try {
+            attached.start()
+        } catch (e: Throwable) {
+            // Nothing here follows it, but the session is the caller's to end, so it is let go of
+            // rather than stopped, even when the caller was cancelled.
+            withContext(NonCancellable) { attached.detach() }
+            throw e
+        }
+        return attached
+    }
 
     /**
      * The filter that is sent: the caller's, with the words of a search and this handle's agent

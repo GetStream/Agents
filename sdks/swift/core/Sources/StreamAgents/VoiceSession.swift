@@ -58,9 +58,10 @@ public final class VoiceSession: ObservableObject {
     /// Whether this device's camera is on.
     @Published public private(set) var isCameraEnabled = false
 
-    /// Why joining failed, or nil. Set rather than thrown because joining happens in a
-    /// `task`, where there is nobody to throw to.
-    @Published public private(set) var failure: (any Error)?
+    /// Why joining, muting or the camera failed, or nil. Set rather than thrown because joining
+    /// happens in a `task`, where there is nobody to throw to. Stream Video's own errors are
+    /// `.transport`, with Stream's error inside.
+    @Published public private(set) var failure: AgentsError?
 
     /// Passes the conversation's changes on as this one's.
     private var following: AnyCancellable?
@@ -106,7 +107,7 @@ public final class VoiceSession: ObservableObject {
         sessionID: String,
         tools: [AgentTool] = []
     ) async throws -> VoiceSession {
-        let session = try await agents.attach(sessionID: sessionID, tools: tools)
+        let session = try await agents.sessions.attach(sessionID, tools: tools)
         return VoiceSession(agents: agents, session: session, createdLocally: false)
     }
 
@@ -198,8 +199,8 @@ public final class VoiceSession: ObservableObject {
             isCameraEnabled = camera
             failure = nil
         } catch {
-            if phase.failed(generation), !(error is CancellationError) {
-                failure = error
+            if phase.failed(generation), let failure = AgentsError(reporting: error) {
+                self.failure = failure
             }
         }
     }
@@ -220,8 +221,8 @@ public final class VoiceSession: ObservableObject {
             }
             isMuted = muted
         } catch {
-            if phase.isCurrent(generation) {
-                failure = error
+            if phase.isCurrent(generation), let failure = AgentsError(reporting: error) {
+                self.failure = failure
             }
         }
     }
@@ -254,8 +255,8 @@ public final class VoiceSession: ObservableObject {
             }
             isCameraEnabled = enabled
         } catch {
-            if phase.isCurrent(generation) {
-                failure = error
+            if phase.isCurrent(generation), let failure = AgentsError(reporting: error) {
+                self.failure = failure
             }
         }
     }

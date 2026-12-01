@@ -1,7 +1,10 @@
 package io.getstream.agents.android.core
 
+import kotlinx.coroutines.CancellationException
+
 /**
- * What went wrong talking to the router.
+ * What went wrong talking to the router, or, for a voice session, to Stream Video or the
+ * device's microphone and camera.
  *
  * Cancellation is never one of these. A cancelled coroutine throws `CancellationException`,
  * which is left alone so that a screen that goes away mid-request is not reported as a failure.
@@ -34,9 +37,12 @@ public sealed class AgentsException(message: String, cause: Throwable? = null) :
         "the router answered $status: $reason" + requestId?.let { " (request $it)" }.orEmpty(),
     )
 
-    /** The request never got an answer. */
+    /**
+     * The request never got an answer. On a voice session it is also whatever Stream Video or the
+     * device failed with, such as a microphone the person did not allow, which [cause] says.
+     */
     public class Transport(cause: Throwable) :
-        AgentsException("could not reach the router: ${cause.message}", cause)
+        AgentsException("could not get through: ${cause.message}", cause)
 
     /** The socket ended before the session did. */
     public class SocketClosed(public val code: Int, public val reason: String) :
@@ -59,10 +65,51 @@ public sealed class AgentsException(message: String, cause: Throwable? = null) :
     public class CallFailed(reason: String) : AgentsException(reason)
 
     /**
+     * The agent reported something going wrong in the conversation, over its socket rather than
+     * in answer to a request: [Conversation.failure]. [code] is what a program branches on, such
+     * as `prompt_injection` for a question the screen refused, and empty when the router named
+     * none; [context] is the part of the agent that failed, such as `stt`, `llm`, `tts` or
+     * `edge`, and empty when the router named none; the message is for a person, and is never
+     * empty: when the agent gave no sentence it says what the report does name, such as
+     * "the agent reported a failure in llm (rate_limited)", so a banner showing it is never blank.
+     *
+     * Compared by what it holds, so a conversation that reports the same thing is the same.
+     */
+    public class Reported(public val code: String, public val context: String, message: String) :
+        AgentsException(message.ifEmpty { said(code, context) }) {
+        override fun equals(other: Any?): Boolean =
+            other is Reported && code == other.code && context == other.context && message == other.message
+
+        override fun hashCode(): Int = listOf(code, context, message).hashCode()
+
+        override fun toString(): String = "Reported(code=$code, context=$context, message=$message)"
+
+        private companion object {
+            fun said(code: String, context: String): String =
+                "the agent reported a failure" +
+                    (if (context.isEmpty()) "" else " in $context") +
+                    (if (code.isEmpty()) "" else " ($code)")
+        }
+    }
+
+    /**
      * A 403 whose code is `server_side_only`: what a device gets for a path or a field only a
      * backend may send. The router also answers 403 for a suspended account, a tier limit and an
      * app that admits no guests, which a backend would not get past either, so those are not this.
      */
     public val isServerSideOnly: Boolean
         get() = this is Http && status == 403 && code == "server_side_only"
+
+    internal companion object {
+        /**
+         * What to report [error] as: nothing for none or a cancellation, which is a leave or a
+         * screen going away rather than a failure; itself when it is one of these; and otherwise
+         * a failure to get through, which keeps it.
+         */
+        fun reporting(error: Throwable?): AgentsException? = when (error) {
+            null, is CancellationException -> null
+            is AgentsException -> error
+            else -> Transport(error)
+        }
+    }
 }

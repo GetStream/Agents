@@ -1,5 +1,6 @@
 package io.getstream.agents.android.core
 
+import android.util.Log
 import java.util.Collections
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -55,19 +56,16 @@ class StreamClientsTest {
     }
 
     @Test
-    fun `a token Chat or Video cannot be given says why on the standard error stream`() = runTest {
+    fun `a token Chat or Video cannot be given is empty, and says why in logcat`() = runTest {
         val backend = Backend(apiKey = "key")
-        backend.setUser(User("john")) { throw AgentsException.Configuration("pass the new guest to setUser") }
-        val written = java.io.ByteArrayOutputStream()
-        val before = System.err
-        System.setErr(java.io.PrintStream(written, true))
-        try {
-            assertEquals("", backend.refreshedStreamToken(refused = ""))
-        } finally {
-            System.setErr(before)
-        }
+        val refusal = AgentsException.Configuration("pass the new guest to setUser")
+        backend.setUser(User("john")) { throw refusal }
+        val before = Log.logged.size
 
-        assertTrue("pass the new guest to setUser" in written.toString(), written.toString())
+        assertEquals("", backend.refreshedStreamToken(refused = ""))
+
+        val said = Log.logged.drop(before).single()
+        assertEquals(Log.Entry(Log.WARN, "StreamAgents", "a token for Stream Chat or Video could not be had, so it is empty", refusal), said)
     }
 
     @Test
@@ -293,30 +291,33 @@ class StreamClientsTest {
     }
 
     @Test
-    fun `signing out goes on past a client that failed to disconnect, and says so`() = runTest {
+    fun `signing out goes on past a client that failed to disconnect, and says so in logcat`() = runTest {
         val backend = signedIn("john")
         val video = Peers()
-        val failing: suspend (Peer) -> Unit = { throw java.util.concurrent.CancellationException("the socket was already gone") }
-        val refusing: suspend (Peer) -> Unit = { throw java.io.IOException("offline") }
+        val gone = java.util.concurrent.CancellationException("the socket was already gone")
+        val offline = java.io.IOException("offline")
+        val failing: suspend (Peer) -> Unit = { throw gone }
+        val refusing: suspend (Peer) -> Unit = { throw offline }
+        val before = Log.logged.size
         backend.shared("chat", Peers().open, failing)
         backend.shared("feeds", Peers().open, refusing)
         val left = backend.shared("video", video.open, video.disconnect)
-        val written = java.io.ByteArrayOutputStream()
-        val before = System.err
-        System.setErr(java.io.PrintStream(written, true))
-        try {
-            backend.clearUser()
-            backend.setUser(User("jane"), "token-for-jane")
-            withContext(Dispatchers.Default) {
-                withTimeout(2_000) { backend.shared("video", video.open, video.disconnect) }
-            }
-        } finally {
-            System.setErr(before)
+        backend.clearUser()
+        backend.setUser(User("jane"), "token-for-jane")
+        withContext(Dispatchers.Default) {
+            withTimeout(2_000) { backend.shared("video", video.open, video.disconnect) }
         }
 
         assertFalse(left.connected, "a client after the one that failed was never disconnected")
-        assertTrue("the socket was already gone" in written.toString(), written.toString())
-        assertTrue("offline" in written.toString(), written.toString())
+        val said = Log.logged.drop(before).filter { it.tag == "StreamAgents" }
+        assertEquals(
+            setOf(
+                Log.Entry(Log.WARN, "StreamAgents", "a Stream client could not be disconnected", gone),
+                Log.Entry(Log.WARN, "StreamAgents", "a Stream client could not be disconnected", offline),
+            ),
+            said.toSet(),
+        )
+        assertEquals(2, said.size)
     }
 
     @Test

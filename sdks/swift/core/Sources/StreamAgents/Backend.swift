@@ -76,7 +76,8 @@ public struct Backend: Sendable {
         return url
     }
 
-    /// The router's base URL, with no path.
+    /// The router's base URL, with no path. One given with a trailing slash, such as
+    /// `http://localhost:8080/`, is kept without it.
     public let url: URL
 
     /// The app's public API key. Beside a customer id it is Stream's alone: the router is still
@@ -94,7 +95,7 @@ public struct Backend: Sendable {
     let guests = Guests()
 
     public init(apiKey: String, url: URL = Backend.defaultURL, urlSession: URLSession = .shared) {
-        self.url = url
+        self.url = Self.base(url)
         self.apiKey = apiKey
         customerID = ""
         self.urlSession = urlSession
@@ -102,10 +103,20 @@ public struct Backend: Sendable {
 
     /// A router running locally with nothing in front of it.
     public init(url: URL, customerID: String, apiKey: String = "", urlSession: URLSession = .shared) {
-        self.url = url
+        self.url = Self.base(url)
         self.apiKey = apiKey
         self.customerID = customerID
         self.urlSession = urlSession
+    }
+
+    /// `url` without the slashes it ends in. The generated client joins every path onto it as
+    /// text, and the router routes `//v1/...` nowhere.
+    private static func base(_ url: URL) -> URL {
+        var text = url.absoluteString
+        while text.hasSuffix("/") {
+            text.removeLast()
+        }
+        return URL(string: text) ?? url
     }
 
     /// Who this is acting for, or nil until `setUser`.
