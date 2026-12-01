@@ -2,9 +2,7 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -43,12 +41,11 @@ const (
 // failure has the code of its type.
 const (
 	codeValidationFailed         = "validation_failed"
-	codeMissingCustomer          = "missing_customer"
 	codeMissingOrganization      = "missing_organization"
 	codeServerSideOnly           = "server_side_only"
-	codeNotConfigured            = "not_configured"
+	codeNotConfigured            = apierr.CodeNotConfigured
 	codeModalityNotRouted        = "modality_not_routed"
-	codeAgentConfigNotFound      = "agent_config_not_found"
+	codeAgentConfigNotFound      = apierr.CodeAgentConfigNotFound
 	codeCallNotFound             = "call_not_found"
 	codeCampaignNotFound         = "campaign_not_found"
 	codeContactNotFound          = "contact_not_found"
@@ -64,7 +61,7 @@ const (
 	codeKnowledgeDocNotFound     = "knowledge_document_not_found"
 	codeKnowledgeURLNotFound     = "knowledge_url_not_found"
 	codeRouterConfigNotFound     = "router_config_not_found"
-	codeSessionNotFound          = "session_not_found"
+	codeSessionNotFound          = apierr.CodeSessionNotFound
 	codeSimulationNotFound       = "simulation_not_found"
 	codeSimulationRunNotFound    = "simulation_run_not_found"
 	codeSkillNotFound            = "skill_not_found"
@@ -84,15 +81,14 @@ const (
 	codeImportRunning            = "import_running"
 	codeShardUnavailable         = "shard_unavailable"
 	codeScheduledTaskNotFound    = "scheduled_task_not_found"
-	codeInvalidTimezone          = "invalid_timezone"
+	codeInvalidTimezone          = apierr.CodeInvalidTimezone
 	codeTooManyTasks             = "too_many_tasks"
 	codeTaskChanged              = "task_changed"
 	codeRoleTaken                = "role_taken"
 	codeChannelConnectionTaken   = "channel_connection_taken"
-	codeCallUnanswered           = "call_unanswered"
+	codeCallUnanswered           = apierr.CodeCallUnanswered
 	codeNoOAuthClient            = "no_oauth_client"
 	codeInvalidConfig            = "invalid_config"
-	codeToolNotConfigured        = "tool_not_configured"
 	codeConcurrencyLimited       = "concurrency_limited"
 	codeModelFailed              = "model_failed"
 	codePromptInjection          = "prompt_injection"
@@ -122,17 +118,17 @@ const (
 	codePriceListNotSeeded   = "price_list_not_seeded"
 	codePriceListBusy        = "price_list_busy"
 	// Admission's refusals about money (money.go).
-	codeAccountSuspended    = "account_suspended"
-	codeInsufficientCredits = "insufficient_credits"
-	codeTopUpRequired       = "top_up_required"
-	codeSystemLimitReached  = "system_limit_reached"
-	codeSpendLimitReached   = "spend_limit_reached"
-	codeUserLimitReached    = "user_limit_reached"
+	codeAccountSuspended    = apierr.CodeAccountSuspended
+	codeInsufficientCredits = apierr.CodeInsufficientCredits
+	codeTopUpRequired       = apierr.CodeTopUpRequired
+	codeSystemLimitReached  = apierr.CodeSystemLimitReached
+	codeSpendLimitReached   = apierr.CodeSpendLimitReached
+	codeUserLimitReached    = apierr.CodeUserLimitReached
 	// Work the organization's tier limits refuse, with the limit in ErrorDetail.Limit.
 	codeTierLimitReached = "tier_limit_reached"
 	// codeSpendCheckUnavailable is billable work refused while this router cannot share what it
 	// holds with the others (money.go).
-	codeSpendCheckUnavailable = "spend_check_unavailable"
+	codeSpendCheckUnavailable = apierr.CodeSpendCheckUnavailable
 	// A policy that still sends a budget, which spend limits replaced (policies.go).
 	codeBudgetMoved = "budget_moved"
 	// An account read on a deployment, or for an app, that the usage service bills nothing for
@@ -142,96 +138,27 @@ const (
 	codePhoneNumberHeldElsewhere = "phone_number_held_elsewhere"
 )
 
-// newAPIError is a failure of errorType with the code of its type. A failure a client
-// tells apart by more than its type is an APIError value of its own, with a code of its own.
-func newAPIError(errorType ErrorType, message string) APIError {
-	return APIError{Type: errorType, Code: errorType.Code(), Message: message}
-}
+// The constructors live in apierr, so a controller can use them too. These delegates spare the call sites here.
 
-func invalidRequest(message string) APIError {
-	return newAPIError(ErrorTypeInvalidRequest, message)
-}
-
-func unauthenticated(message string) APIError {
-	return newAPIError(ErrorTypeAuthentication, message)
-}
-
-func forbidden(message string) APIError {
-	return newAPIError(ErrorTypePermission, message)
-}
-
-// paymentRequired is work refused for money: the code says whose money and why.
-func paymentRequired(code, message string) APIError {
-	return APIError{Type: ErrorTypePaymentRequired, Code: code, Message: message}
-}
-
-func notFound(message string) APIError {
-	return newAPIError(ErrorTypeNotFound, message)
-}
-
-// unknownOr returns unknown if err wraps missing, the error of the store when it has no such row.
-// It returns all other errors without change, so that the router logs them and sends a 500.
+func newAPIError(errorType ErrorType, message string) APIError { return apierr.New(errorType, message) }
+func invalidRequest(message string) APIError                   { return apierr.InvalidRequest(message) }
+func unauthenticated(message string) APIError                  { return apierr.Unauthenticated(message) }
+func forbidden(message string) APIError                        { return apierr.Forbidden(message) }
+func paymentRequired(code, message string) APIError            { return apierr.PaymentRequired(code, message) }
+func notFound(message string) APIError                         { return apierr.NotFound(message) }
 func unknownOr(err, missing error, unknown APIError) error {
-	if errors.Is(err, missing) {
-		return unknown
-	}
-	return err
+	return apierr.UnknownOr(err, missing, unknown)
 }
-
-func conflict(message string) APIError {
-	return newAPIError(ErrorTypeConflict, message)
-}
-
-func gone(message string) APIError {
-	return newAPIError(ErrorTypeGone, message)
-}
-
-func payloadTooLarge(message string) APIError {
-	return newAPIError(ErrorTypePayloadTooLarge, message)
-}
-
-func rateLimited(message string) APIError {
-	return newAPIError(ErrorTypeRateLimited, message)
-}
-
-func unavailable(message string) APIError {
-	return newAPIError(ErrorTypeUnavailable, message)
-}
-
-// notConfigured is a feature this deployment does not offer: the caller asked for it, so
-// it is the request that cannot be served, whatever it says.
-func notConfigured(message string) APIError {
-	return APIError{Type: ErrorTypeInvalidRequest, Code: codeNotConfigured, Message: message}
-}
-
-// toolNotConfigured is a function a session under an agent config was asked to offer that
-// none of the config's tool groups names.
-func toolNotConfigured(err error) APIError {
-	return APIError{Type: ErrorTypeInvalidRequest, Code: codeToolNotConfigured,
-		Message: strings.TrimPrefix(err.Error(), "session: ") + ": name it in a tool group under tools in agent.yaml or the agent config"}
-}
-
-// invalidTimezone is a zone a request named that nobody knows.
-func invalidTimezone(message string) APIError {
-	return APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidTimezone, Message: message}
-}
-
-// internalError is the answer to a failure that is not the caller's.
-func internalError() APIError {
-	return newAPIError(ErrorTypeInternal, somethingWentWrong)
-}
-
-// statusError is the failure Huma reports with a status of its own: a body it could not
-// read, one that does not validate, a media type it does not serve.
-func statusError(status int, message string) APIError {
-	if status >= http.StatusInternalServerError {
-		return internalError()
-	}
-	if errorType, ok := apierr.TypeOfStatus(status); ok {
-		return newAPIError(errorType, message)
-	}
-	return invalidRequest(message)
-}
+func conflict(message string) APIError                { return apierr.Conflict(message) }
+func gone(message string) APIError                    { return apierr.Gone(message) }
+func payloadTooLarge(message string) APIError         { return apierr.PayloadTooLarge(message) }
+func rateLimited(message string) APIError             { return apierr.RateLimited(message) }
+func unavailable(message string) APIError             { return apierr.Unavailable(message) }
+func notConfigured(message string) APIError           { return apierr.NotConfigured(message) }
+func toolNotConfigured(err error) APIError            { return apierr.ToolNotConfigured(err) }
+func invalidTimezone(message string) APIError         { return apierr.InvalidTimezone(message) }
+func internalError() APIError                         { return apierr.Internal() }
+func statusError(status int, message string) APIError { return apierr.StatusError(status, message) }
 
 // writeError answers a request served by hand with failure, in the envelope every
 // operation answers with.

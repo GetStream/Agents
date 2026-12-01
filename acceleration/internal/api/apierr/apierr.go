@@ -76,26 +76,6 @@ func (ErrorType) Schema(registry huma.Registry) *huma.Schema {
 		"unavailable 503, timeout 504.", values...)
 }
 
-// Code is the code a failure of the type has when nothing names it better, empty for a type that is not known.
-func (t ErrorType) Code() string {
-	for _, known := range errorTypes {
-		if known.errorType == t {
-			return known.code
-		}
-	}
-	return ""
-}
-
-// TypeOfStatus is the type answered with status, and false when no type is.
-func TypeOfStatus(status int) (ErrorType, bool) {
-	for _, known := range errorTypes {
-		if known.status == status {
-			return known.errorType, true
-		}
-	}
-	return "", false
-}
-
 // APIError is a failure an operation answers with on purpose: its type decides the
 // status, and the client reads all of it. Any other error an operation returns is answered
 // as an internal one, saying nothing of what went wrong.

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
@@ -1010,8 +1011,7 @@ func phoneTags(tags *map[string]string) routing.Tags {
 
 var errSessionTaken = conflict("session_id is taken")
 
-// errCallUnchecked refuses a session id whose call the router could not tell the customer of.
-var errCallUnchecked = unavailable("could not tell whose call that session id is, try again")
+var errCallUnchecked = apierr.ErrCallUnchecked
 
 var errNoTelephony = notConfigured("phone numbers are not available: no telephony configured")
 
