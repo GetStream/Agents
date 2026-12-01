@@ -402,8 +402,8 @@ func (c *cadence) Drop(candidateID string) {
 
 // Hold removes a settled candidate from active listening while a reply finishes. The
 // candidate stays owned by its queue so a numbered revision can replace it and Waiting
-// can commit exactly this turn when it is answered. It clears ready's utterance number when
-// a new transcriber took over since ready was put (Renumbered).
+// can commit exactly this turn when it is answered. It gives ready the number its words have
+// now, which is another when a new transcriber took over since ready was put (Renumbered).
 func (c *cadence) Hold(ready *candidate) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -416,10 +416,7 @@ func (c *cadence) Hold(ready *candidate) bool {
 			current.timer.Stop()
 			current.timer = nil
 		}
-		if current.utterance == 0 {
-			// Renumbered since ready was put.
-			ready.Utterance = 0
-		}
+		ready.Utterance = current.utterance
 		current.held = &heldTranscript{
 			candidate:  *ready,
 			carried:    current.carried,

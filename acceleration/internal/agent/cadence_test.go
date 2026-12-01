@@ -925,3 +925,20 @@ func (s *CadenceSuite) TestWordsSaidSinceTheOnesLetGoOfAreStillPut() {
 
 	s.Equal("book a table for two", s.ready().Text)
 }
+
+// A new transcriber that hears the words being ruled on too has its own number for them. Queued,
+// they are known by it: its utterance with the old transcriber's number is another turn.
+func (s *CadenceSuite) TestAQueuedTurnHasTheNumberOfTheTranscriberThatHeardItLast() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 3, Text: "book a table"})
+	ruling := s.ready()
+	s.cadence.Renumbered(alice.ID)
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "book a table"})
+	s.Require().True(s.cadence.Hold(&ruling))
+	s.Equal(int64(1), ruling.Utterance)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 3, Text: "what name did I tell you"})
+
+	s.Equal("what name did I tell you", s.ready().Text)
+	s.True(s.cadence.CommitHeld(ruling.ID), "the queued turn is still queued")
+}
