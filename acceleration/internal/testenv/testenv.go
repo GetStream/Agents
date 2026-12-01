@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 	"github.com/uptrace/bun/driver/pgdriver"
@@ -130,15 +131,44 @@ func createDatabase(dsn string) {
 		panic(fmt.Sprintf("testenv: database name %q is %d bytes and Postgres keeps %d: shorten the suite's name", name, len(name), maxDatabaseName))
 	}
 	parsed.Path = "/postgres"
-	db := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(parsed.String())))
+	// DROP and CREATE DATABASE wait on a checkpoint, which takes longer than the driver's
+	// default read timeout when every package of `go test ./...` is migrating at once.
+	db := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(parsed.String()), pgdriver.WithTimeout(2*time.Minute)))
 	defer db.Close()
 
 	ctx := context.Background()
 	var exists bool
-	if err := db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)", name).Scan(&exists); err != nil || exists {
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)", name).Scan(&exists); err != nil {
 		return
 	}
-	if _, err := db.ExecContext(ctx, `CREATE DATABASE "`+strings.ReplaceAll(name, `"`, `""`)+`"`); err != nil {
+	quoted := `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+	if exists {
+		if !strings.HasSuffix(name, "_test") || !splitHistoryMissing(ctx, dsn) {
+			return
+		}
+		// A suite's own database from before the migrations were split, which the store
+		// refuses to migrate ("recreate it"). It holds nothing but an earlier run's rows.
+		fmt.Fprintf(os.Stderr, "testenv: %s ran the migrations from before they were split: recreating it\n", name)
+		if _, err := db.ExecContext(ctx, `DROP DATABASE `+quoted+` WITH (FORCE)`); err != nil {
+			// The server may have dropped it all the same: the CREATE below says which.
+			fmt.Fprintf(os.Stderr, "testenv: drop database %s: %v\n", name, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `CREATE DATABASE `+quoted); err != nil {
 		fmt.Fprintf(os.Stderr, "testenv: create database %s: %v\n", name, err)
 	}
+}
+
+// splitHistoryMissing reports whether the database dsn names ran the single migration history
+// from before the global and shard sets were split: it holds the tables of that history
+// (agent_configs, requests) and neither set's version table. The store refuses such a database
+// (store.checkHistory); a test database is only ever an earlier run's leftovers, so testenv
+// recreates it instead. A database it cannot read is left as it is.
+func splitHistoryMissing(ctx context.Context, dsn string) bool {
+	db := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dsn)))
+	defer db.Close()
+	var legacy, split bool
+	err := db.QueryRowContext(ctx, `SELECT to_regclass('agent_configs') IS NOT NULL OR to_regclass('requests') IS NOT NULL,
+		to_regclass('goose_global_version') IS NOT NULL OR to_regclass('goose_shard_version') IS NOT NULL`).Scan(&legacy, &split)
+	return err == nil && legacy && !split
 }
