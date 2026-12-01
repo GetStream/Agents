@@ -287,8 +287,14 @@ public struct ResponseItem: Sendable, Hashable {
     public let ordinal: Int
     public let kind: Kind
     public let text: String
-    /// The tool called, for an item that records a tool call.
+    /// The tool called, for an item that records a tool call or its result.
     public let toolName: String
+    /// What the kind carries that `text` cannot, as the router wrote it: the `call_id` that ties a
+    /// tool call to its result, a result's `arguments` and `error`, a guardrail's reason. A tool
+    /// item a retention policy redacted has `redacted: true`, and no arguments. Empty for none.
+    public let payload: [String: RawJSON]
+    /// When it happened.
+    public let at: Date
 
     /// What an item records. A kind the router added after this SDK shipped is kept as it came.
     public struct Kind: RawRepresentable, Sendable, Hashable {
@@ -297,9 +303,10 @@ public struct ResponseItem: Sendable, Hashable {
 
         public static let said = Kind(rawValue: "said")
         public static let thought = Kind(rawValue: "thought")
-        /// A tool the agent called, with its arguments in `payload` on the wire.
+        /// A tool the agent called. `payload["call_id"]` names the call, as its result does.
         public static let toolCall = Kind(rawValue: "tool_call")
-        /// What a tool the agent called gave back.
+        /// What a tool the agent called gave back, as `text`, with what it was called with as
+        /// `payload["arguments"]` and why it failed, if it did, as `payload["error"]`.
         public static let toolResult = Kind(rawValue: "tool_result")
         public static let answer = Kind(rawValue: "answer")
         public static let blocked = Kind(rawValue: "blocked")
@@ -312,6 +319,8 @@ public struct ResponseItem: Sendable, Hashable {
         kind = Kind(rawValue: schema.kind.rawValue)
         text = schema.text ?? ""
         toolName = schema.toolName ?? ""
+        payload = schema.payload ?? [:]
+        at = schema.at
     }
 }
 

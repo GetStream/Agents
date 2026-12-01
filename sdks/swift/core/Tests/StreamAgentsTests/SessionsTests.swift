@@ -224,6 +224,37 @@ import os
         }
     }
 
+    /// A tool's call and its result are tied by the `call_id` both carry, and the result says what
+    /// the tool was called with and why it failed: what a screen that replays a turn's tools
+    /// reads. An item that carries nothing more has an empty payload.
+    @Test func aToolsCallAndResultReadWhatTheyCarry() async throws {
+        let server = try SessionServer(
+            answer: .init(
+                status: 200, headers: ["Content-Type": "application/json"],
+                body: #"""
+                    {"items":[
+                      {"response_id":"r1","ordinal":0,"kind":"tool_call","tool_name":"lookup_order","at":"2026-10-27T08:00:00Z",
+                       "payload":{"call_id":"call_1","product":"","sdk":""}},
+                      {"response_id":"r1","ordinal":1,"kind":"tool_result","tool_name":"lookup_order","text":"",
+                       "at":"2026-10-27T08:00:01.25Z",
+                       "payload":{"call_id":"call_1","arguments":"{\"order\":\"1042\"}","tokens":12,"error":"no such order"}},
+                      {"response_id":"r1","ordinal":2,"kind":"answer","text":"I could not find it.","at":"2026-10-27T08:00:02Z"}
+                    ],"has_more":false}
+                    """#))
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+
+        let items = try await agents.sessions.responses("s1").items(responseID: "r1").items
+
+        #expect(items.map(\.kind) == [.toolCall, .toolResult, .answer])
+        #expect(items[0].payload["call_id"] == .string("call_1"))
+        #expect(items[1].payload["call_id"] == items[0].payload["call_id"])
+        #expect(items[1].payload["arguments"] == .string(#"{"order":"1042"}"#))
+        #expect(items[1].payload["error"] == .string("no such order"))
+        #expect(items[1].at == Date(timeIntervalSince1970: 1_793_088_001.25))
+        #expect(items[2].payload.isEmpty)
+    }
+
     @Test func everyItemIsReadInOrderAndNoMoreIsAskedForAfterTheLastPage() async throws {
         let server = try SessionServer(
             answer: .init(
