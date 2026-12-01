@@ -478,7 +478,7 @@ var errApprovalNeedsTurn = errors.New("tool_approval reached no call: the call o
 // errDeviceSay answers a say sent by an end user's device.
 var errDeviceSay = APIError{
 	Type: ErrorTypePermission, Code: codeServerSideOnly,
-	Message: "say is server-side only: an end user's device cannot have the agent say words the model did not choose",
+	Message: "say is server-side only: an end user's device cannot make the agent say words the model did not choose. Send say from your backend instead",
 }
 
 // errToolResultNeedsCall answers a tool_result that names no call.
@@ -579,7 +579,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 				"session", found.ID(), "call", command.ToolCallID)
 			return true
 		}
-		// As with say, a device's update is told in the agent's own words, never as written.
+		// From a device, verbatim is ignored, as its say is refused: exact words are a backend's to send.
 		found.ToolUpdate(command.ToolCallID, command.Text, command.Verbatim && owner.Kind == auth.KindServer, command.Custom)
 
 	case "tool_approval":
@@ -612,7 +612,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		found.IgnoreApproval(command.ToolCallID, command.CommandID, command.TurnID, errNoApprovalWaits)
 
 	case "say":
-		// As saySession is: a device has the agent say only what the model chose.
+		// say is server-side only: a device cannot have the agent say words the model did not choose.
 		if owner.Kind != auth.KindServer {
 			found.Report(errDeviceSay, "command")
 			return true
