@@ -139,7 +139,7 @@ Future<RememberedGuest?> readGuest(GuestStore store) async {
         token: decoded['token'] as String,
         name: decoded['name'] is String ? decoded['name'] as String : '',
         custom: decoded['custom'] is Map
-            ? (decoded['custom'] as Map).cast<String, Object?>()
+            ? Map.unmodifiable((decoded['custom'] as Map).cast<String, Object?>())
             : const {},
         expiresAt: expires is String ? parseRouterDate(expires) : null,
       ),

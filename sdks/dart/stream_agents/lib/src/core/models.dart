@@ -319,6 +319,9 @@ final class Guest {
   final String id;
   final String token;
   final String name;
+
+  /// What the app attached to the guest. Equality reads it, so a map passed in is not changed
+  /// afterwards; guests the SDK hands out carry an unmodifiable one.
   final Map<String, Object?> custom;
 
   /// When the token stops working, or null when the router did not say.

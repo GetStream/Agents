@@ -1903,6 +1903,32 @@ void main() {
       );
     });
 
+    test("a minted guest's custom data cannot be changed after the fact", () async {
+      router.answer(
+        'POST /v1/agents/guests',
+        Answer(201, {
+          ...guest('guest-1'),
+          'custom': {'plan': 'free'},
+        }),
+      );
+
+      final minted = await agents.guestUser();
+
+      expect(() => minted.custom['plan'] = 'pro', throwsUnsupportedError);
+    });
+
+    test("a remembered guest's custom data cannot be changed after the fact", () async {
+      final store = MemoryGuestStore();
+      final later = DateTime.utc(2999).toIso8601String();
+      await store.write(
+        '{"id":"guest-1","token":"t1","custom":{"plan":"free"},"expires_at":"$later"}',
+      );
+
+      final remembered = await agents.guestUser(store: store);
+
+      expect(() => remembered.custom['plan'] = 'pro', throwsUnsupportedError);
+    });
+
     test('asks as the guest afterwards', () async {
       router
         ..answer('POST /v1/agents/guests', Answer(201, guest('guest-1')))
