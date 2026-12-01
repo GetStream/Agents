@@ -130,6 +130,10 @@ dispatch, and the four modality streams.
   parameter only as `jwt` or `anonymous`, only in `proxy` mode without declared kinds, and
   never over the header; the hosted proxy reads it only as `jwt`. That is what stops a
   socket opened from a browser claiming to be a backend. Never send `server` there.
+- A page's socket names the SDK as the `X-Stream-Client` query parameter (`openSocket`), since it
+  cannot send the header. The router reads that parameter on a socket route when the header is
+  absent, only to count the socket under client `sdk` rather than `api`. A socket passed in as
+  the `webSocket` option gets neither the header nor the parameter.
 - **No automatic reconnection.** `respond` and `tool_result` are not idempotent and the
   protocol has no sequence number to resume from. Replaying would duplicate turns and tool
   results. Adding reconnection means adding resume semantics to the router first.
@@ -169,6 +173,21 @@ loop over `events()`.
 - A tool returns words, or a `ToolOutput` with `images`, which goes on the wire as parts.
 - Session options keep the wire's snake_case names, with camelCase only where the phones' name
   differs from the wire's and a port would reach for it: `modelOverwrites`, `returnUrl`.
+
+## Stream Chat and Video clients belong to the signed-in user
+
+`StreamPeers` (`stream.ts`) builds one `StreamChat` and one `StreamVideoClient` per key and user,
+shared by every session. `client.use` hands over the app's own instead, which are never
+disconnected here. Only the signed-in user's built clients are kept: `clearUser` and `setUser`
+with another user take the last user's out at once and disconnect them in the background
+(`followUser`), since they would go on receiving that person's messages and calls. A client
+built next waits for that, so two of a kind are never connected at once, which Stream Video warns
+against, but no longer than `timeoutMs`: a token fetch or a connect can hang, and must not stall
+every user after it. One asked for as a user who signed out while it waited is refused rather
+than connected. A session remembers its channel and call, so `peers.letGo` counts each let-go and
+a session opened before it moved opens them again. The same user with a new token keeps them,
+and `disconnect` waits for a sign-out's disconnect before closing the rest.
+`GetStream/Agents#2736` does the same for Swift, without the bound or the refusal.
 
 ## nil means omit
 

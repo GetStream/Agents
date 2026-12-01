@@ -92,8 +92,17 @@ public struct Conversation: Sendable, Hashable {
     public var state: State = .idle
 
     /// What the agent reported going wrong, or nil. Errors arrive as events rather than being
-    /// thrown, because nobody is awaiting the socket.
+    /// thrown, because nobody is awaiting the socket. The next question, or the next reply,
+    /// clears it.
     public var failure: String?
+
+    /// The questions typed here that the router has not said it heard yet, by turn id. A
+    /// `heard` with the same words is that question coming back, not somebody saying it again.
+    private var unheard: Set<String> = []
+
+    /// The skills the agent handed work to and has not heard back from, oldest first. Kept apart
+    /// from `state`, which a reply or somebody talking changes while they run.
+    private var delegated: [Delegation] = []
 
     /// What each agent turn's UI block wrote so far, by turn id: the deltas, or a patch before
     /// it is merged. Kept apart from `Turn.ui`, which is what shows and is left unchanged by a
@@ -115,14 +124,35 @@ public struct Conversation: Sendable, Hashable {
         case responding
         /// Skills are thinking, named here so a view can say what about.
         case working([String])
-        /// The conversation is over.
+        /// The conversation is over, or no longer followed here: the agent left, the session
+        /// was closed or detached, or its socket stopped.
         case ended
+    }
+
+    /// A skill the agent handed work to, by the task the router named.
+    private struct Delegation: Sendable, Hashable {
+        let task: String
+        let skill: String
     }
 
     /// Whatever the caller typed, shown before the router has confirmed hearing it.
     public mutating func said(_ text: String, at now: Date = Date()) {
-        turns.append(
-            Turn(id: UUID().uuidString, speaker: .participant(nil), text: text, at: now))
+        _ = asked(text, at: now)
+    }
+
+    /// Shows what the caller asked, and names the turn it is shown as, so it can be taken back.
+    mutating func asked(_ text: String, at now: Date = Date()) -> String {
+        let id = UUID().uuidString
+        turns.append(Turn(id: id, speaker: .participant(nil), text: text, at: now))
+        unheard.insert(id)
+        failure = nil
+        return id
+    }
+
+    /// Takes back the question shown as turn `id`, which started no turn.
+    mutating func takeBack(_ id: String) {
+        turns.removeAll { $0.id == id }
+        unheard.remove(id)
     }
 
     /// Folds one event into the conversation.
@@ -133,20 +163,25 @@ public struct Conversation: Sendable, Hashable {
         switch event.kind {
         case .heard:
             // A text session echoes nothing back, so what the caller typed is already here.
-            // A call transcribes what was spoken, which is the first anyone hears of it.
-            if !matchesLastParticipantTurn(event.text) {
+            // A call transcribes what was spoken, which is the first anyone hears of it, even
+            // when it is what they said last.
+            if let typed = typedAndUnheard(event.text) {
+                unheard.remove(typed)
+            } else {
                 turns.append(
                     Turn(
                         id: UUID().uuidString, speaker: .participant(event.participant),
                         text: event.text, at: now))
             }
-            state = .idle
+            state = resting
 
         case .hearing:
             state = .listening
 
         case .responding:
             state = .responding
+            // A reply under way says the last thing that went wrong is past.
+            failure = nil
             turns.append(Turn(id: event.turnID, speaker: .agent, text: "", at: now))
             resumedAt[event.turnID] = now
 
@@ -220,14 +255,23 @@ public struct Conversation: Sendable, Hashable {
                 $0.settle(at: now)
                 if isDone { $0.isDone = true }
             }
-            state = .idle
+            state = resting
 
         case .delegated:
-            state = .working(working + [event.string("skill")])
+            delegated.append(Delegation(task: event.string("task_id"), skill: event.string("skill")))
+            state = .working(delegated.map(\.skill))
 
         case .taskSettled, .taskCancelled:
-            let left = working.filter { $0 != event.string("skill") }
-            state = left.isEmpty ? .responding : .working(left)
+            // By its task, so one of two runs of a skill settles alone. One with no task is a
+            // request refused before it was handed over, which settles nothing handed over with
+            // a task.
+            let task = event.string("task_id")
+            let skill = event.string("skill")
+            if let index = delegated.firstIndex(where: { $0.task == task && (!task.isEmpty || $0.skill == skill) }) {
+                delegated.remove(at: index)
+            }
+            // The last one settled: the agent answers with what they found.
+            state = delegated.isEmpty ? .responding : .working(delegated.map(\.skill))
 
         case .interrupted:
             resumedAt[event.turnID] = nil
@@ -235,7 +279,7 @@ public struct Conversation: Sendable, Hashable {
                 $0.settle(at: now)
                 $0.isDone = true
             }
-            state = .idle
+            state = resting
 
         case .error:
             if event.string("code") == "prompt_injection" {
@@ -244,6 +288,7 @@ public struct Conversation: Sendable, Hashable {
             failure = event.errorText
 
         case .left:
+            delegated = []
             state = .ended
 
         default:
@@ -251,14 +296,17 @@ public struct Conversation: Sendable, Hashable {
         }
     }
 
-    private var working: [String] {
-        if case .working(let skills) = state { return skills }
-        return []
+    /// What the agent is doing between replies: working on what it handed to skills, or waiting
+    /// to be spoken to.
+    private var resting: State {
+        delegated.isEmpty ? .idle : .working(delegated.map(\.skill))
     }
 
-    private func matchesLastParticipantTurn(_ text: String) -> Bool {
-        guard case .participant = turns.last?.speaker else { return false }
-        return turns.last?.text == text
+    /// The last turn, when it is a question typed here, not heard back yet, of these words.
+    private func typedAndUnheard(_ text: String) -> String? {
+        guard let last = turns.last, case .participant = last.speaker, unheard.contains(last.id), last.text == text
+        else { return nil }
+        return last.id
     }
 
     /// The prompt injection screen refused the reply being written. What it streamed before the

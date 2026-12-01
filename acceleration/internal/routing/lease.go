@@ -18,12 +18,15 @@ const (
 	LeaseRenew = 30 * time.Second
 )
 
-// Lease sets aside what a minute of a stream may cost while it runs, so the other routers
-// count a stream in progress before its units are recorded: one hold under the stream's own
-// usage id, renewed every LeaseRenew and let go when the stream ends. Each unit the stream
-// records settles a hold of its own. A renewal that is refused keeps the hold there was until it
-// expires on its own, and stops nothing by itself: Err says the last renewal was refused, and
-// Refusals how many in a row were, for a stream that ends on it. A nil Lease holds nothing.
+// Lease reserves what a minute of a stream may cost while it runs, so the other routers count the
+// stream before its units are recorded. It holds one reservation under the stream's usage id,
+// renews it every LeaseRenew and releases it when the stream ends. A stream that calls Used is
+// also renewed as soon as it has used a minute, once for each minute it used. The lease's minute
+// is not what pays for the units: each row the stream records is held at its own cost, under the
+// row's usage id, until the ledgers count it, so what the stream spent already counts on top of
+// the minute the lease holds. A refused renewal leaves the old hold in place until it expires and
+// stops nothing by itself: Err returns why the last renewal was refused and Refusals counts the
+// refusals in a row, so the stream can end on them. A nil Lease holds nothing.
 type Lease struct {
 	recorder *Recorder
 	// holding is held while a minute is reserved or let go of, so a frame that reads why the
@@ -44,6 +47,11 @@ type Lease struct {
 
 	mu      sync.Mutex
 	refused error
+	// used is how much of each meter the stream reported that no renewal has counted yet. When one
+	// reaches the minute the lease holds, Used puts a wake-up in early, so keep starts the renewal
+	// before the next tick.
+	used  map[pricing.Meter]float64
+	early chan struct{}
 	// refusal, refusals and refusedSince are the last refusal of the run of them since a renewal
 	// was last granted, how many there are and when the first was. One that could not be checked
 	// is neither.
@@ -91,6 +99,7 @@ func startLease(recorder *Recorder, config ProviderConfig, owner Owner, kind, id
 	l := &Lease{
 		recorder: recorder, config: config, owner: owner, id: UsageID("lease", kind, id), minute: minute,
 		attributes: maps.Clone(attributes), every: every, ttl: ttl, settle: settle, stop: make(chan struct{}), done: make(chan struct{}),
+		used: map[pricing.Meter]float64{}, early: make(chan struct{}, 1),
 	}
 	l.renew()
 	go l.keep()
@@ -104,15 +113,70 @@ func (l *Lease) keep() {
 	for {
 		select {
 		case <-ticker.C:
-			// Before holding is taken: settle may wait on the stream's own lock, which is held
-			// while Move takes holding.
-			if l.settle != nil && l.bills() {
-				l.settle()
-			}
-			l.renew()
+		case <-l.early:
+			ticker.Reset(l.every)
 		case <-l.stop:
 			return
 		}
+		l.mu.Lock()
+		l.carryOver()
+		l.mu.Unlock()
+		// Before holding is taken: settle may wait on the stream's own lock, which is held
+		// while Move takes holding.
+		if l.settle != nil && l.bills() {
+			l.settle()
+		}
+		l.renew()
+	}
+}
+
+// carryOver takes the minute this renewal holds off what the stream used, and keeps the rest for
+// the next renewal. A frame can hold several minutes of audio, so while a minute or more is left
+// the next renewal starts at once too. l.mu is held.
+func (l *Lease) carryOver() {
+	// A wake-up still in early is for audio this renewal counts now. If it stayed, it would start
+	// a second renewal right after this one with nothing new to count.
+	select {
+	case <-l.early:
+	default:
+	}
+	for meter, used := range l.used {
+		left := used - float64(l.minute[meter])
+		if l.minute[meter] <= 0 || left <= 0 {
+			delete(l.used, meter)
+			continue
+		}
+		l.used[meter] = left
+		if left >= float64(l.minute[meter]) {
+			l.wake()
+		}
+	}
+}
+
+// Used adds what the stream used of a meter. Once what no renewal has counted yet reaches the
+// minute the lease holds, the next renewal starts at once instead of at the next tick. A stream
+// sent faster than real time is then refused soon after its credit runs out, not after two
+// renewals of wall time. Used does not wait for the renewal.
+func (l *Lease) Used(meter pricing.Meter, amount float64) {
+	if l == nil {
+		return
+	}
+	// The wake-up is sent with l.mu held, so it never lands after a renewal that already counted
+	// this audio.
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.used[meter] += amount
+	if l.minute[meter] > 0 && l.used[meter] >= float64(l.minute[meter]) {
+		l.wake()
+	}
+}
+
+// wake has keep start the next renewal at once. When early already holds a wake-up, that renewal
+// is waiting to start and this one adds nothing. l.mu is held.
+func (l *Lease) wake() {
+	select {
+	case l.early <- struct{}{}:
+	default:
 	}
 }
 

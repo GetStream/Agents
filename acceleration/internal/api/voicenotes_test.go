@@ -466,8 +466,8 @@ func (s *VoiceNotesSuite) TestTextAloneOnRespondIsAnsweredAsBefore() {
 	s.heard(since, 0)
 }
 
-// Empty text without a voice note is refused as createResponse refuses it, a 400
-// invalid_request: it was a validation_failed while the text had a minimum length.
+// Empty text without a voice note is refused by RespondRequest.Resolve as a 400
+// validation_failed naming the text field, just as createResponse refuses it.
 func (s *VoiceNotesSuite) TestEmptyTextWithoutAVoiceNoteOnRespondIsAnInvalidRequest() {
 	opened := s.noting()
 
@@ -476,8 +476,9 @@ func (s *VoiceNotesSuite) TestEmptyTextWithoutAVoiceNoteOnRespondIsAnInvalidRequ
 	var refused ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &refused), string(payload))
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("invalid_request", refused.Error.Code)
-	s.Equal("there is nothing to answer", refused.Error.Message)
+	s.Equal(codeValidationFailed, refused.Error.Code)
+	s.Contains(refused.Error.Message, "there is nothing to answer")
+	s.Contains(refused.Error.Message, "body.text")
 }
 
 // Text with no voice note keeps the 1 MiB limit a request had before voice notes, on respond

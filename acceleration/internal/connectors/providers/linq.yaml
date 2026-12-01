@@ -96,6 +96,13 @@ channel:
     # [send]: POST https://api.linqapp.com/api/partner/v3/chats/{chatId}/messages. Linq
     # answers 200 with the message sent, and 400, 401, 404 or 429 when it is not ([send]).
     url: https://api.linqapp.com/api/partner/v3/chats/{thread.chat_id}/messages
+    # Linq has no flag that turns a link preview off: [send] lists parts, reply_to, effect and
+    # idempotency_key. The reply is a text part and never a link part. Linq's pages disagree on
+    # whether a text part gets a preview (AI-4360), both opened November 29, 2026:
+    #   [previews] https://docs.linqapp.com/channel/imessage/guides/messaging/rich-link-previews/index.md
+    #              says «iMessage auto-previews the URL inline».
+    #   [openapi]  https://cdn.linqapp.com/openapi/linq-api-v3.yaml says to send a URL without a
+    #              preview card in a text part.
     body:
       message:
         parts:

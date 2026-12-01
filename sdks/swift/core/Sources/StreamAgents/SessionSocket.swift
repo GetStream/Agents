@@ -13,7 +13,7 @@ import StreamCore
 /// arguments a model wrote, so a megabyte is generous.
 private let maximumFrameSize = 1 << 20
 
-public actor SessionSocket {
+actor SessionSocket {
     private let url: URL
     private let headers: [String: String]
     private let urlSession: URLSession
@@ -22,7 +22,7 @@ public actor SessionSocket {
     /// Whether the router took the last `open`'s upgrade, so the conversation's frames reach it.
     private(set) var isOpen = false
 
-    public init(url: URL, headers: [String: String], urlSession: URLSession = .shared) {
+    init(url: URL, headers: [String: String], urlSession: URLSession = .shared) {
         self.url = url
         self.headers = headers
         self.urlSession = urlSession
@@ -34,8 +34,11 @@ public actor SessionSocket {
     /// to twice, and so there is no window between opening and attaching in which an event
     /// could be dropped: reading does not begin until the stream exists. `headers` are added
     /// to the ones this socket was made with, for credentials only known once it opens. A
-    /// refused upgrade ends the stream with what the router answered.
-    public func open(headers extra: [String: String] = [:]) async -> AsyncThrowingStream<AgentEvent, any Error> {
+    /// refused upgrade ends the stream with what the router answered. Opening it again, such as
+    /// after a refused upgrade, closes what the last `open` opened first.
+    func open(headers extra: [String: String] = [:]) async -> AsyncThrowingStream<AgentEvent, any Error> {
+        // Otherwise it runs on, replaced as `task`, with nothing left to close it.
+        close()
         var request = URLRequest(url: url)
         for (name, value) in headers.merging(extra, uniquingKeysWith: { _, new in new }) {
             request.setValue(value, forHTTPHeaderField: name)
@@ -69,7 +72,7 @@ public actor SessionSocket {
     }
 
     /// Sends one command. Fails if the socket is not open.
-    public func send(_ command: Command) async throws {
+    func send(_ command: Command) async throws {
         guard let task else {
             throw AgentsError.socketClosed(code: 0, reason: "the socket is not open")
         }
@@ -82,7 +85,7 @@ public actor SessionSocket {
     }
 
     /// Closes the socket. Safe to call more than once.
-    public func close() {
+    func close() {
         reader?.cancel()
         reader = nil
         task?.cancel(with: .normalClosure, reason: nil)
@@ -112,11 +115,19 @@ public actor SessionSocket {
                                 status: refused.statusCode,
                                 requestID: refused.value(forHTTPHeaderField: "X-Request-Id") ?? "",
                                 body: Data())))
+                } else if task.closeCode == .normalClosure || task.closeCode == .noStatusReceived {
+                    // How the router closes a socket once its session ended: the conversation
+                    // is over, and nothing went wrong. A close that names no code is read the
+                    // same way, as the JavaScript SDK reads it.
+                    continuation.finish()
                 } else {
+                    // What the router said, where it said anything, rather than what URLSession
+                    // made of the connection going.
+                    let said = task.closeReason.map { String(decoding: $0, as: UTF8.self) } ?? ""
                     continuation.finish(
                         throwing: AgentsError.socketClosed(
                             code: task.closeCode.rawValue,
-                            reason: (error as NSError).localizedDescription))
+                            reason: said.isEmpty ? (error as NSError).localizedDescription : said))
                 }
                 return
             }

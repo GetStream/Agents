@@ -9,6 +9,7 @@ type repos struct {
 	ActivityDigests                *ActivityDigests
 	AgentConfigs                   *AgentConfigs
 	AgentLogs                      *AgentLogs
+	AppDataKeys                    *AppDataKeys
 	AppOrganizations               *AppOrganizations
 	Apps                           *Apps
 	AuditEntries                   *AuditEntries
@@ -64,6 +65,7 @@ type repos struct {
 	OrganizationTiers              *OrganizationTiers
 	Organizations                  *Organizations
 	PhoneNumberOrders              *PhoneNumberOrders
+	GuestMemoryMoves               *GuestMemoryMoves
 	PhoneNumbers                   *PhoneNumbers
 	Policies                       *Policies
 	PriceChanges                   *PriceChanges
@@ -117,6 +119,7 @@ func (s *Store) wire() {
 		ActivityDigests:                &ActivityDigests{store: s},
 		AgentConfigs:                   &AgentConfigs{store: s},
 		AgentLogs:                      &AgentLogs{store: s},
+		AppDataKeys:                    &AppDataKeys{store: s},
 		AppOrganizations:               &AppOrganizations{store: s},
 		Apps:                           &Apps{store: s, guests: newSeen(seenCapacity)},
 		AuditEntries:                   &AuditEntries{store: s},
@@ -172,6 +175,7 @@ func (s *Store) wire() {
 		OrganizationTiers:              &OrganizationTiers{store: s},
 		Organizations:                  &Organizations{store: s},
 		PhoneNumberOrders:              &PhoneNumberOrders{store: s},
+		GuestMemoryMoves:               &GuestMemoryMoves{store: s},
 		PhoneNumbers:                   &PhoneNumbers{store: s},
 		Policies:                       &Policies{store: s},
 		PriceChanges:                   &PriceChanges{store: s},

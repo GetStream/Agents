@@ -77,6 +77,44 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.turns.count == 1)
     }
 
+    /// On a call a person can say the same thing twice, such as "yes" to two questions, and both
+    /// are what was said.
+    @Test func aLineSaidTwiceOnACallIsShownTwice() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"heard","participant":{},"text":"yes"}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(try event(#"{"type":"responded","turn_id":"t1","text":""}"#))
+        conversation.apply(try event(#"{"type":"heard","participant":{},"text":"yes"}"#))
+        conversation.apply(try event(#"{"type":"heard","participant":{},"text":"yes"}"#))
+
+        #expect(conversation.turns.filter { !$0.speaker.isAgent }.map(\.text) == ["yes", "yes", "yes"])
+    }
+
+    /// Only the echo of a typed question is the same question: saying it again afterwards is not.
+    @Test func aTypedQuestionIsHeardBackOnceAndSayingItAgainIsShown() throws {
+        var conversation = Conversation()
+
+        conversation.said("what are your hours")
+        conversation.apply(try event(#"{"type":"heard","participant":{},"text":"what are your hours"}"#))
+        conversation.apply(try event(#"{"type":"heard","participant":{},"text":"what are your hours"}"#))
+
+        #expect(conversation.turns.map(\.text) == ["what are your hours", "what are your hours"])
+    }
+
+    @Test func aFailureIsClearedByTheNextQuestionOrReply() throws {
+        var conversation = Conversation()
+        let failed = try event(#"{"type":"error","context":"llm","error":"the model failed"}"#)
+
+        conversation.apply(failed)
+        conversation.said("try again")
+        #expect(conversation.failure == nil, "a new question")
+
+        conversation.apply(failed)
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2"}"#))
+        #expect(conversation.failure == nil, "a reply under way")
+    }
+
     @Test func aDelegatedSkillIsNamedWhileItRuns() throws {
         var conversation = Conversation()
 
@@ -100,12 +138,57 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.state == .working(["recall"]))
     }
 
+    /// The reply that hands work to skills ends before they do, and they show until each settles,
+    /// two runs of one skill as well, whatever is said meanwhile.
+    @Test func skillsStillRunningShowOnceTheReplyAboutThemEnds() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(
+            try event(#"{"type":"delegated","task_id":"k1","skill":"lookup_order","turn_id":"t1"}"#))
+        conversation.apply(
+            try event(#"{"type":"delegated","task_id":"k2","skill":"lookup_order","turn_id":"t1"}"#))
+        conversation.apply(try event(#"{"type":"response_delta","turn_id":"t1","text":"Looking both up."}"#))
+        #expect(conversation.state == .responding)
+        conversation.apply(
+            try event(#"{"type":"responded","turn_id":"t1","text":"Looking both up.","pending_work":true}"#))
+        #expect(conversation.state == .working(["lookup_order", "lookup_order"]))
+
+        conversation.apply(
+            try event(#"{"type":"task_settled","task_id":"k1","skill":"lookup_order","text":"shipped"}"#))
+        #expect(conversation.state == .working(["lookup_order"]))
+        // A third request, refused before it was handed over, settles with no task.
+        conversation.apply(
+            try event(#"{"type":"task_settled","task_id":"","skill":"lookup_order","error":"no such order"}"#))
+        #expect(conversation.state == .working(["lookup_order"]))
+
+        conversation.apply(try event(#"{"type":"hearing","text":"any"}"#))
+        #expect(conversation.state == .listening)
+        conversation.apply(try event(#"{"type":"heard","participant":{},"text":"any news?"}"#))
+        #expect(conversation.state == .working(["lookup_order"]))
+
+        conversation.apply(try event(#"{"type":"task_cancelled","task_id":"k2","skill":"lookup_order"}"#))
+        #expect(conversation.state == .responding)
+    }
+
     @Test func theConversationEndsWhenTheAgentLeaves() throws {
         var conversation = Conversation()
 
         conversation.apply(try event(#"{"type":"left","at":"2026-09-02T17:05:00Z"}"#))
 
         #expect(conversation.state == .ended)
+    }
+
+    /// What `responses.create` shows goes through `asked`, and the router echoing it is not
+    /// shown again either.
+    @Test func aQuestionAskedIsNotShownTwiceWhenTheRouterEchoesIt() throws {
+        var conversation = Conversation()
+
+        _ = conversation.asked("what are your hours")
+        conversation.apply(
+            try event(#"{"type":"heard","participant":{},"text":"what are your hours"}"#))
+
+        #expect(conversation.turns.count == 1)
     }
 
     @Test func aReportedFailureIsKeptRatherThanThrown() throws {

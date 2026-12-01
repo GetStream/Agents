@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -337,10 +338,6 @@ func (s *Server) createChatToken(ctx context.Context, request *createChatTokenRe
 	if s.stream == nil {
 		return nil, errNoStreamKeys
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
 	agentID := strings.TrimSpace(request.Body.AgentId)
 	if agentID == "" {
 		return nil, invalidRequest("an agent id is required, since it names the channel")
@@ -1146,7 +1143,7 @@ func (s *Server) candidateNames(ctx context.Context, modality routing.Modality, 
 
 // registerCalls declares the operations served in calls.go.
 func (s *Server) registerCalls(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listCalls",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls",
@@ -1165,7 +1162,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listCalls)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCall",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls/{id}",
@@ -1175,7 +1172,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCall)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCallTokens",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls/{id}/tokens",
@@ -1189,7 +1186,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallTokens)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCallTranscript",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls/{id}/transcript",
@@ -1201,7 +1198,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallTranscript)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCallTimeline",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls/{id}/timeline",
@@ -1214,7 +1211,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallTimeline)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCallEvents",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls/{id}/events",
@@ -1235,7 +1232,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallEvents)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createCallToken",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/calls/{id}/token",
@@ -1248,7 +1245,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.createCallToken)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createChatToken",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/chat-token",
@@ -1332,7 +1329,7 @@ type createCallTokenResponse struct {
 }
 
 type createChatTokenRequest struct {
-	Body *ChatTokenRequest `required:"true"`
+	Body ChatTokenRequest
 }
 
 type createChatTokenResponse struct {
@@ -1377,19 +1374,7 @@ type CallTokenRequest struct {
 	UserName *string `json:"user_name,omitempty" doc:"The name the other participants see. Defaults to the user id."`
 }
 
-// CallUsage What the call spent, summed over every request it made. Counted once the call is over, so it is absent while one is still running. Requests that failed are included: a model that read the prompt and then fell over is still billed for it.
-type CallUsage struct {
-	CachedInputTokens int64 `json:"cached_input_tokens" doc:"The part of those prompts a provider served from its own cache."`
-	CostMicros        int64 `json:"cost_micros" doc:"Millionths of a dollar, priced from the providers' configured rates."`
-	InputTokens       int64 `json:"input_tokens" doc:"Every prompt the models read, the cached part included."`
-	OutputTokens      int64 `json:"output_tokens" doc:"Everything the models generated, reasoning included."`
-	Requests          int64 `json:"requests" doc:"How many calls to a model it took, transcription and speech included."`
-}
-
-func (*CallUsage) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "What the call spent, summed over every request it made. Counted once the call is over, so it is absent while one is still running. Requests that failed are included: a model that read the prompt and then fell over is still billed for it."
-	return schema
-}
+type CallUsage = schema.CallUsage
 
 // CallTokens What a call's models read and wrote, summed over every request, with what their prompts were made of.
 type CallTokens struct {

@@ -29,13 +29,13 @@ public class ScheduledTasks internal constructor(private val backend: Backend) {
      * the page's [Page.nextCursor] as [ScheduledTaskQuery.cursor] for the next one.
      */
     public suspend fun list(query: ScheduledTaskQuery = ScheduledTaskQuery()): Page<ScheduledTask> {
-        val page = backend.get(path(), ScheduledTaskPage.serializer(), query.parameters())
-        return Page(page.items.map(ScheduledTask::of), page.hasMore, page.nextCursor?.ifEmpty { null })
+        val page = backend.get(path(), ScheduledTaskPage.serializer().kept, query.parameters())
+        return Page(page.items(page.schema.items).map(ScheduledTask::of), page.schema.hasMore, page.schema.nextCursor?.ifEmpty { null })
     }
 
     /** One task. Somebody else's is reported as not found. */
     public suspend fun get(id: String): ScheduledTask =
-        ScheduledTask.of(backend.get(path(id), TaskSchema.serializer()))
+        ScheduledTask.of(backend.get(path(id), TaskSchema.serializer().kept))
 
     /**
      * Changes a task and returns it as it now is. Null leaves a field as it is.
@@ -68,7 +68,7 @@ public class ScheduledTasks internal constructor(private val backend: Backend) {
         val updated = backend.send(
             HttpMethod.Patch,
             path(id),
-            TaskSchema.serializer(),
+            TaskSchema.serializer().kept,
             body = wire.encodeToString(UpdateScheduledTaskRequest.serializer(), request),
         )!!
         return ScheduledTask.of(updated)
@@ -83,7 +83,7 @@ public class ScheduledTasks internal constructor(private val backend: Backend) {
      * 409.
      */
     public suspend fun pause(id: String): ScheduledTask =
-        ScheduledTask.of(backend.send(HttpMethod.Post, path(id, "pause"), TaskSchema.serializer())!!)
+        ScheduledTask.of(backend.send(HttpMethod.Post, path(id, "pause"), TaskSchema.serializer().kept)!!)
 
     /**
      * Starts a paused or failed task again, counting its next occurrence from now. A one-shot
@@ -95,7 +95,7 @@ public class ScheduledTasks internal constructor(private val backend: Backend) {
      * completed task, or `too_many_tasks` at the active limit.
      */
     public suspend fun resume(id: String): ScheduledTask =
-        ScheduledTask.of(backend.send(HttpMethod.Post, path(id, "resume"), TaskSchema.serializer())!!)
+        ScheduledTask.of(backend.send(HttpMethod.Post, path(id, "resume"), TaskSchema.serializer().kept)!!)
 
     /** Cancels a task: it and its runs are gone. */
     public suspend fun delete(id: String) {
@@ -109,10 +109,10 @@ public class ScheduledTasks internal constructor(private val backend: Backend) {
     public suspend fun runs(id: String, limit: Int? = null, cursor: String? = null): Page<ScheduledTaskRun> {
         val page = backend.get(
             path(id, "runs"),
-            ScheduledTaskRunPage.serializer(),
+            ScheduledTaskRunPage.serializer().kept,
             queryOf("limit" to limit, "cursor" to cursor),
         )
-        return Page(page.items.map(ScheduledTaskRun::of), page.hasMore, page.nextCursor?.ifEmpty { null })
+        return Page(page.items(page.schema.items).map(ScheduledTaskRun::of), page.schema.hasMore, page.schema.nextCursor?.ifEmpty { null })
     }
 
     private fun path(vararg rest: String) = listOf("v1", "agents", "scheduled-tasks") + rest
@@ -134,10 +134,7 @@ public data class ScheduledTaskQuery(
     internal fun parameters(): List<Pair<String, String>> = queryOf(
         "limit" to limit,
         "cursor" to cursor,
-        "state" to when (state) {
-            ScheduledTask.State.Unknown -> throw AgentsException.Configuration("an unknown state cannot be asked for")
-            else -> state?.name?.lowercase()
-        },
+        "state" to state?.wire,
         "config_id" to configId,
         "session_id" to sessionId,
     )
@@ -176,26 +173,38 @@ public data class ScheduledTask(
     val createdAt: Instant,
     val updatedAt: Instant,
 ) {
-    /** Whether a task will come due. */
-    public enum class State {
-        Active,
-        Paused,
-        /** A one-shot that ran, or a repeat past its end. */
-        Completed,
-        /** A one-shot whose occurrence failed, or a repeat paused after five failed occurrences in a row, a run that failed with already_called not counting. [ScheduledTasks.resume] clears it. */
-        Failed,
-        /** A state this SDK has never heard of. */
-        Unknown,
+    /**
+     * Whether a task will come due. A state the router added after this SDK shipped keeps its
+     * name in [wire] and is none of the constants here, and can be listed by as well.
+     */
+    @JvmInline
+    public value class State(public val wire: String) {
+        public companion object {
+            public val Active: State = State("active")
+
+            public val Paused: State = State("paused")
+
+            /** A one-shot that ran, or a repeat past its end. */
+            public val Completed: State = State("completed")
+
+            /** A one-shot whose occurrence failed, or a repeat paused after five failed occurrences in a row, a run that failed with already_called not counting. [ScheduledTasks.resume] clears it. */
+            public val Failed: State = State("failed")
+        }
     }
 
-    /** Who made a task. */
-    public enum class CreatedBy {
-        /** The model, in a conversation. */
-        Agent,
-        /** The app's backend. */
-        Api,
-        /** A maker this SDK has never heard of. */
-        Unknown,
+    /**
+     * Who made a task. A maker the router added after this SDK shipped keeps its name in [wire]
+     * and is none of the constants here.
+     */
+    @JvmInline
+    public value class CreatedBy(public val wire: String) {
+        public companion object {
+            /** The model, in a conversation. */
+            public val Agent: CreatedBy = CreatedBy("agent")
+
+            /** The app's backend. */
+            public val Api: CreatedBy = CreatedBy("api")
+        }
     }
 
     /** When a task comes due. On a change, exactly one of [at] and [after] is given. */
@@ -253,29 +262,21 @@ public data class ScheduledTask(
     }
 
     internal companion object {
-        fun of(schema: TaskSchema): ScheduledTask = ScheduledTask(
+        fun of(read: Read<TaskSchema>): ScheduledTask = of(read.schema, read)
+
+        private fun of(schema: TaskSchema, read: Read<TaskSchema>): ScheduledTask = ScheduledTask(
             id = schema.id,
             title = schema.title,
             instructions = schema.instructions,
             schedule = Schedule.of(schema.schedule),
             deliverTo = schema.deliverTo,
             quietHours = schema.quietHours?.let { QuietHours(it.start, it.end) },
-            state = when (schema.state) {
-                TaskSchema.State.active -> State.Active
-                TaskSchema.State.paused -> State.Paused
-                TaskSchema.State.completed -> State.Completed
-                TaskSchema.State.failed -> State.Failed
-                else -> State.Unknown
-            },
+            state = State(read.wire("state")),
             nextRunAt = instantOrNull(schema.nextRunAt),
             upcoming = schema.upcoming.map(::instant),
             lastRunAt = instantOrNull(schema.lastRunAt),
             consecutiveFailures = schema.consecutiveFailures.toInt(),
-            createdBy = when (schema.createdBy) {
-                TaskSchema.CreatedBy.ScheduledTaskCreatedByAgent -> CreatedBy.Agent
-                TaskSchema.CreatedBy.ScheduledTaskCreatedByApi -> CreatedBy.Api
-                else -> CreatedBy.Unknown
-            },
+            createdBy = CreatedBy(read.wire("created_by")),
             sessionId = schema.sessionId,
             configId = schema.configId,
             custom = JsonObject(schema.custom.orEmpty()),
@@ -314,45 +315,49 @@ public data class ScheduledTaskRun(
      */
     val error: String,
 ) {
-    /** What set a run going. */
-    public enum class Trigger {
-        /** It came due. */
-        Schedule,
-        /** It was run by hand. */
-        Manual,
-        /** A trigger this SDK has never heard of. */
-        Unknown,
+    /**
+     * What set a run going. A trigger the router added after this SDK shipped keeps its name in
+     * [wire] and is none of the constants here.
+     */
+    @JvmInline
+    public value class Trigger(public val wire: String) {
+        public companion object {
+            /** It came due. */
+            public val Schedule: Trigger = Trigger("schedule")
+
+            /** It was run by hand. */
+            public val Manual: Trigger = Trigger("manual")
+        }
     }
 
-    /** How a run went. */
-    public enum class State {
-        /** Retries included. */
-        Running,
-        Delivered,
-        Failed,
-        /** Too late to be worth delivering, or due while the task was paused. */
-        Missed,
-        /** A state this SDK has never heard of. */
-        Unknown,
+    /**
+     * How a run went. A state the router added after this SDK shipped keeps its name in [wire]
+     * and is none of the constants here.
+     */
+    @JvmInline
+    public value class State(public val wire: String) {
+        public companion object {
+            /** Retries included. */
+            public val Running: State = State("running")
+
+            public val Delivered: State = State("delivered")
+
+            public val Failed: State = State("failed")
+
+            /** Too late to be worth delivering, or due while the task was paused. */
+            public val Missed: State = State("missed")
+        }
     }
 
     internal companion object {
-        fun of(schema: RunSchema): ScheduledTaskRun = ScheduledTaskRun(
+        fun of(read: Read<RunSchema>): ScheduledTaskRun = of(read.schema, read)
+
+        private fun of(schema: RunSchema, read: Read<RunSchema>): ScheduledTaskRun = ScheduledTaskRun(
             id = schema.id,
             taskId = schema.taskId,
             scheduledFor = instant(schema.scheduledFor),
-            trigger = when (schema.trigger) {
-                RunSchema.Trigger.schedule -> Trigger.Schedule
-                RunSchema.Trigger.manual -> Trigger.Manual
-                else -> Trigger.Unknown
-            },
-            state = when (schema.state) {
-                RunSchema.State.running -> State.Running
-                RunSchema.State.delivered -> State.Delivered
-                RunSchema.State.failed -> State.Failed
-                RunSchema.State.missed -> State.Missed
-                else -> State.Unknown
-            },
+            trigger = Trigger(read.wire("trigger")),
+            state = State(read.wire("state")),
             deliveredTo = schema.deliveredTo,
             sessionId = schema.sessionId,
             attempts = schema.attempts.toInt(),
