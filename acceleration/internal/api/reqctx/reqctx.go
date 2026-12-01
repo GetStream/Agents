@@ -22,6 +22,7 @@ type serverSideKey struct{}
 // name when one person's sessions are kept from another's.
 type kindKey struct{}
 
+// requestIDKey holds the request's id.
 type requestIDKey struct{}
 
 // Identity is who made a request: the app, the end user and the sort of caller.

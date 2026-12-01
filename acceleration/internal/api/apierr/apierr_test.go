@@ -2,7 +2,13 @@ package apierr
 
 import (
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -25,6 +31,54 @@ func (s *APIErrSuite) TestEveryErrorTypeIsAnsweredWithItsOwnStatus() {
 		statuses[failure.Status()] = known.errorType
 	}
 	s.Require().Equal(http.StatusInternalServerError, APIError{Type: "made_up"}.Status())
+}
+
+// A type left out of errorTypes would reach a client as a 500 with an empty code.
+func (s *APIErrSuite) TestEveryDeclaredErrorTypeIsRegistered() {
+	registered := map[ErrorType]bool{}
+	for _, known := range errorTypes {
+		s.NotEmpty(known.code, known.errorType)
+		registered[known.errorType] = true
+	}
+
+	for name, declared := range s.declaredErrorTypes() {
+		s.True(registered[declared], "%s is not in errorTypes", name)
+	}
+}
+
+// declaredErrorTypes reads the ErrorType constants from the package's source, since Go keeps no list of them at run time.
+func (s *APIErrSuite) declaredErrorTypes() map[string]ErrorType {
+	files, err := filepath.Glob("*.go")
+	s.Require().NoError(err)
+
+	declared := map[string]ErrorType{}
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
+		s.Require().NoError(err)
+		ast.Inspect(parsed, func(node ast.Node) bool {
+			spec, ok := node.(*ast.ValueSpec)
+			if !ok {
+				return true
+			}
+			if typed, ok := spec.Type.(*ast.Ident); !ok || typed.Name != "ErrorType" {
+				return true
+			}
+			for i, name := range spec.Names {
+				s.Require().Greater(len(spec.Values), i, "%s has no value of its own", name.Name)
+				literal, ok := spec.Values[i].(*ast.BasicLit)
+				s.Require().True(ok, "%s is not a string literal", name.Name)
+				value, err := strconv.Unquote(literal.Value)
+				s.Require().NoError(err)
+				declared[name.Name] = ErrorType(value)
+			}
+			return true
+		})
+	}
+	s.Require().NotEmpty(declared, "no ErrorType constants were found")
+	return declared
 }
 
 // A type that is answered with another type's code would send a client down the wrong branch.
