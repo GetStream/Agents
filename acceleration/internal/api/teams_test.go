@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"runtime/pprof"
@@ -120,6 +121,17 @@ func (s *AgentTeamsSuite) TestARouterGivenNoResolverReadsTeamsFromItsOwnStoreAnd
 	s.T().Cleanup(func() { s.teamsChat.Heal(http.MethodGet, "/users") })
 	_, err = router.userTeamsGate(s.T().Context(), s.customerID(), routing.Caller{UserID: s.utils.uuid(), Verified: true})
 	s.Equal(errTeamsUnreadable, err, "a read that failed is answered and logged")
+}
+
+// A suite node made with a resolver of its own must keep it: replacing it with the suite's would
+// hide what a test set that resolver up to do.
+func (s *AgentTeamsSuite) TestANodeMadeWithItsOwnResolverKeepsIt() {
+	own := userteams.NewResolver(s.store, s.stream, slog.Default())
+
+	node := s.newNode(s.shard, slog.Default(), Options{Routers: s.modalities, Store: s.store, Stream: s.stream, UserTeams: own})
+
+	s.Same(own, node.userTeams)
+	s.NotContains(s.teamClocks, node)
 }
 
 // The teams a router holds are one user's in one app: the same user id in another app is asked
