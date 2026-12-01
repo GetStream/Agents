@@ -90,6 +90,7 @@ func (s *RefusalSuite) TestARefusalAboutMoneyReadsAsThePolicyWroteIt() {
 		{fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", policy.Refusal("insufficient_credits", false))), "no credit left"},
 		{fmt.Errorf("%w: %w", session.ErrInvalid, policy.Refusal("insufficient_credits", false)), "no credit left"},
 		{errors.Join(errors.New("first"), policy.ErrNoCredits), "no credit left"},
+		{errors.Join(fmt.Errorf("first: %w", policy.ErrNoCredits), fmt.Errorf("second: %w", policy.ErrNoCredits)), "first: policy: no credit left"},
 		{fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", policy.ErrNoCredits)), "inner: policy: no credit left"},
 		{errors.Join(errors.New("first"), fmt.Errorf("outer: %w", policy.ErrNoCredits)), "outer: policy: no credit left"},
 	} {
@@ -205,6 +206,11 @@ func (s *RefusalSuite) TestTheFirstOfTwoRefusalsIsAnswered() {
 		code, message string
 	}{
 		{policy.ErrSuspended, policy.ErrNoCredits, "account_suspended", "this organization is suspended; contact support"},
+		{policy.ErrNoCredits, policy.ErrTopUpRequired, "insufficient_credits", "no credit left"},
+		{policy.ErrTopUpRequired, policy.ErrSystemLimit, "top_up_required", "a top-up is required first"},
+		{policy.ErrSystemLimit, policy.ErrBudgetSpent, "system_limit_reached", "the organization's spend hard limit is reached"},
+		{policy.ErrBudgetSpent, policy.ErrUserLimit, "spend_limit_reached", "the spend limit is reached"},
+		{policy.ErrUserLimit, policy.ErrSpendCheckUnavailable, "user_limit_reached", "the user's spend limit is reached"},
 		{policy.ErrNoCredits, session.ErrNoStreamKeys, "insufficient_credits", "no credit left"},
 		{session.ErrNoStreamKeys, routing.ErrCustomerKeyUnavailable, "not_configured", unkeptText},
 		{routing.ErrCustomerKeyUnavailable, store.ErrCallUnchecked, "unavailable", apierr.ErrProviderKeyUnavailable.Message},
