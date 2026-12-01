@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net"
 	"os"
+	"runtime/pprof"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -229,16 +231,18 @@ func (s *AsynqStopSuite) SetupTest() {
 // Defect: the pools are stopped one after another, so a router that was told to stop keeps
 // taking requests and other nodes' calls for the sum of their sleeps.
 func (s *AsynqStopSuite) TestStopClaimingWaitsForOnePollNotForOneAfterAnother() {
+	s.waitUntilEveryPoolSleeps()
 	started := time.Now()
 	s.backend.StopClaiming()
-	s.Less(time.Since(started), idleSleep*3/2)
+	s.Less(time.Since(started), idleSleep*5/4)
 }
 
 // Defect: the same wait adds up in a router that ends before it stopped claiming.
 func (s *AsynqStopSuite) TestStopWorkersWaitsForOnePollNotForOneAfterAnother() {
+	s.waitUntilEveryPoolSleeps()
 	started := time.Now()
 	s.Require().NoError(s.backend.StopWorkers())
-	s.Less(time.Since(started), idleSleep*3/2)
+	s.Less(time.Since(started), idleSleep*5/4)
 }
 
 // Defect: StopClaiming waits for the running tasks, so the drain starts late. Or StopWorkers
@@ -273,6 +277,30 @@ func (s *AsynqStopSuite) stopsOnlyAfterBothTasksEnd(releaseFirst, releaseLast fu
 	releaseLast()
 	s.Eventually(func() bool { return isClosed(stopped) }, idleSleep, 10*time.Millisecond)
 	s.Zero(s.backend.Running())
+}
+
+// waitUntilEveryPoolSleeps waits until each pool polled its empty queue. A pool that has not
+// polled yet stops at once, so there is nothing to wait for.
+func (s *AsynqStopSuite) waitUntilEveryPoolSleeps() {
+	pools := 0
+	for q := range async.QueueCatalog {
+		for _, scope := range []async.Scope{async.ScopeShard, async.ScopeGlobal} {
+			if async.QueueSupportsScope(q, scope) {
+				pools++
+			}
+		}
+	}
+	s.Require().Eventually(func() bool {
+		var stacks strings.Builder
+		s.NoError(pprof.Lookup("goroutine").WriteTo(&stacks, 2))
+		sleeping := 0
+		for stack := range strings.SplitSeq(stacks.String(), "\n\n") {
+			if strings.Contains(stack, "time.Sleep(") && strings.Contains(stack, "asynq.(*processor).exec(") {
+				sleeping++
+			}
+		}
+		return sleeping == pools
+	}, idleSleep, 5*time.Millisecond)
 }
 
 func isClosed(done <-chan struct{}) bool {
