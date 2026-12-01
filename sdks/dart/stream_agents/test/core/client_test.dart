@@ -1415,7 +1415,16 @@ void main() {
 
       final read = agents.sessions.responses('s1').items(responseId: '');
 
-      await expectLater(read, throwsA(isA<ArgumentError>()));
+      await expectLater(
+        read,
+        throwsA(
+          isA<ArgumentError>().having(
+            (error) => '${error.message}',
+            'message',
+            startsWith('the turn has no id'),
+          ),
+        ),
+      );
       expect(router.arrived, isEmpty);
     });
 
@@ -1433,7 +1442,16 @@ void main() {
 
       final read = agents.sessions.responses('s1').unwind(responseId: '').toList();
 
-      await expectLater(read, throwsA(isA<ArgumentError>()));
+      await expectLater(
+        read,
+        throwsA(
+          isA<ArgumentError>().having(
+            (error) => '${error.message}',
+            'message',
+            startsWith('the turn has no id'),
+          ),
+        ),
+      );
       expect(router.arrived, isEmpty);
     });
 

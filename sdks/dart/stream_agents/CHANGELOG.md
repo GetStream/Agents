@@ -49,14 +49,14 @@
   ones it holds, in order, and then gets a `FellBehindException` (`events` says how many) where
   its stream used to end as though the conversation had. The session goes on, and `events()`
   again reads what comes next.
-
-🔄 Changed
-
 - `responses.items(responseId: '')` and `unwind(responseId: '')` throw an `ArgumentError`
   before anything is sent. An empty id is a turn the router named none for (an incognito or
   speech-to-speech session, or the retry of a request id already taken), and it used to read
   every turn in the session as that one's. Read `items()` with no id for the whole session, or
   follow `session.events()`.
+
+🔄 Changed
+
 - `session.on(kind, handler)` calls its handler for every event, however far a paused
   subscription fell behind, where it used to stop after 256.
 

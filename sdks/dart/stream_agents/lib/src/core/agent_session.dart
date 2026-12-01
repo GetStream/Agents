@@ -243,11 +243,12 @@ final class AgentSession {
   /// [FellBehindException] and is done, rather than being buffered without bound or ended as
   /// though the conversation had. The session goes on, and [events] again reads what comes
   /// next.
-  Stream<AgentEvent> events() => _events(bounded: true);
+  Stream<AgentEvent> events() => _events();
 
-  Stream<AgentEvent> _events({required bool bounded}) {
+  /// A stream of its own for one caller, held to [_bufferedEvents] unless it is for [kind].
+  Stream<AgentEvent> _events({AgentEventKind? kind}) {
     _watched();
-    final subscriber = _Subscriber(bounded: bounded);
+    final subscriber = _Subscriber(kind: kind);
     if (_connection.value is Disconnected) {
       subscriber.controller.close();
       return subscriber.controller.stream;
@@ -266,7 +267,7 @@ final class AgentSession {
   /// The handler is called as each event arrives, so it never falls behind as a listener of
   /// [events] can; a paused subscription holds what arrives until it resumes.
   StreamSubscription<AgentEvent> on(AgentEventKind kind, void Function(AgentEvent event) handler) =>
-      _events(bounded: false).where((event) => event.kind == kind).listen(handler);
+      _events(kind: kind).listen(handler);
 
   /// Speaks this without going through the model.
   ///
@@ -679,7 +680,10 @@ final class AgentSession {
         break;
     }
     for (final subscriber in [..._subscribers]) {
-      if (subscriber.bounded && subscriber.pending >= _bufferedEvents) {
+      if (subscriber.kind case final kind? when kind != event.kind) {
+        continue;
+      }
+      if (subscriber.kind == null && subscriber.pending >= _bufferedEvents) {
         _subscribers.remove(subscriber);
         subscriber.controller
           ..addError(const FellBehindException(_bufferedEvents))
@@ -932,10 +936,11 @@ final class ToolApprovalRequest {
 }
 
 final class _Subscriber {
-  _Subscriber({required this.bounded});
+  _Subscriber({this.kind});
 
-  /// Whether falling [_bufferedEvents] behind ends it.
-  final bool bounded;
+  /// The only kind of event a handler given to `on` is sent, or null for a listener of
+  /// `events`, which falling [_bufferedEvents] behind ends.
+  final AgentEventKind? kind;
   final controller = StreamController<AgentEvent>();
   int pending = 0;
 }

@@ -1,4 +1,4 @@
-/// What went wrong talking to the router.
+/// What went wrong talking to the router, or reading what it sent.
 ///
 /// Sealed so a caller can switch over every case. Five kinds, kept apart on purpose: a request
 /// that never got an answer, an answer that said no, an answer this SDK cannot read, a socket
@@ -166,7 +166,7 @@ final class SocketClosedException extends AgentsException {
 final class FellBehindException extends AgentsException {
   const FellBehindException(this.events);
 
-  /// How many events the listener held when its stream ended.
+  /// How many events it was behind when its stream ended.
   final int events;
 
   @override
