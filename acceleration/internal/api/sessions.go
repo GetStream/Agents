@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
@@ -27,52 +28,9 @@ import (
 
 var errNoSessions = apierr.ErrNoSessions
 
-// configFor resolves whichever way the caller addressed the agent.
-//
-// A name is the one a person actually knows the agent by, so it is worth supporting even
-// though it costs a lookup. Both at once is refused rather than picking one: there is no
-// sensible answer when they disagree, and quietly preferring the id would leave a caller
-// wondering why the name they wrote had no effect.
+// configFor finds the config a caller named (agentconfig.Resolve), under customerID.
 func (s *Server) configFor(ctx context.Context, customerID string, configID, name *string) (*store.AgentConfig, error) {
-	id, named := value(configID), value(name)
-	switch {
-	case id == "" && named == "":
-		return nil, nil
-	case id != "" && named != "":
-		return nil, invalidRequest("name an agent by config_id or by agent, not both")
-	case s.store == nil:
-		return nil, errNoConfigs
-	}
-
-	teams, err := s.teamsGateFor(ctx, customerID)
-	if err != nil {
-		return nil, err
-	}
-	if id != "" {
-		found, err := s.store.AgentConfigs.Get(ctx, customerID, id)
-		if err != nil {
-			return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
-		}
-		if teams.Refuses(ctx, found) {
-			return nil, errUnknownConfig
-		}
-		return &found, nil
-	}
-
-	found, err := s.store.AgentConfigs.GetByName(ctx, customerID, named)
-	if errors.Is(err, store.ErrNoAgentConfig) {
-		// Refused rather than started unconfigured. A typo in a name would otherwise get a
-		// working session with default instructions, which is far harder to notice than an
-		// error: the agent answers, just not as the agent that was asked for.
-		return nil, notFound("there is no agent called " + named)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if teams.Refuses(ctx, found) {
-		return nil, notFound("there is no agent called " + named)
-	}
-	return &found, nil
+	return agentconfig.Resolve(ctx, s.store, s.teamsGateFor, customerID, configID, name)
 }
 
 // resumeSession carries a conversation on with what the caller says about its tools.
@@ -1613,20 +1571,13 @@ func (s *Server) forkedDocuments(ctx context.Context, parent session.Found, unti
 
 // value reads an optional field, which the generated types carry as pointers.
 func value[T any](pointer *T) T {
-	if pointer == nil {
-		var zero T
-		return zero
-	}
-	return *pointer
+	return schema.Value(pointer)
 }
 
 // override prefers what the request said over what the config did. An omitted field is
 // the config's to decide, which is the whole point of naming one.
 func override[T any](base T, requested *T) T {
-	if requested == nil {
-		return base
-	}
-	return *requested
+	return schema.Override(base, requested)
 }
 
 // Persistent personal sessions use the same caller binding as their Chat channel.

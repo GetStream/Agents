@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -1627,13 +1628,7 @@ func storedConfig(request AgentConfigRequest, customerID string) store.AgentConf
 
 // greetingOf is the text and mode a greeting is stored as. Left out, there is none.
 func greetingOf(greeting *Greeting) (string, string) {
-	if greeting == nil {
-		return "", store.GreetingExact
-	}
-	if greeting.Mode == nil || *greeting.Mode == "" {
-		return greeting.Text, store.GreetingExact
-	}
-	return greeting.Text, string(*greeting.Mode)
+	return agentconfig.GreetingOf(greeting)
 }
 
 // greetingFrom renders a stored greeting for the wire, nil when the agent has none.
@@ -1800,10 +1795,7 @@ func skillOf(skill store.Skill) Skill {
 // optional carries a string only when there is one, which is how an unset field stays
 // unset on the way back out.
 func optional(text string) *string {
-	if text == "" {
-		return nil
-	}
-	return &text
+	return schema.Optional(text)
 }
 
 // registerConfigs declares the operations served in configs.go.
@@ -2257,15 +2249,7 @@ func setEpisodeCards(config *store.AgentConfig, mode EpisodeCardsMode) {
 // resumeHistoryOr writes the fields a caller sent over stored: a field left out keeps
 // what is stored.
 func resumeHistoryOr(stored store.ResumeHistory, sent *ResumeHistory) store.ResumeHistory {
-	if sent == nil {
-		return stored
-	}
-	if sent.IncludeTools != nil {
-		stored.IncludeTools = sent.IncludeTools
-	}
-	stored.MaxMessages = override(stored.MaxMessages, sent.MaxMessages)
-	stored.MaxCharacters = override(stored.MaxCharacters, sent.MaxCharacters)
-	return stored
+	return agentconfig.ResumeHistoryOr(stored, sent)
 }
 
 // renderedResumeHistory renders stored settings for the wire, and nothing for the default.
