@@ -22,7 +22,7 @@ type Scope struct {
 	again func(context.Context) ([]string, bool)
 }
 
-// newScope is the Scope of an end user in teams, who is checked. again is nil when teams were
+// newScope returns the Scope for an end user who is in teams. again is nil when teams were
 // read for this request.
 func newScope(teams []string, again func(context.Context) ([]string, bool)) Scope {
 	return Scope{checked: true, teams: teams, again: again}
