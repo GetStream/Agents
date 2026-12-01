@@ -7,7 +7,6 @@ import {
   Client,
   RouterError,
   Session,
-  signToken,
   type AgentHandle,
   type WebSocketConstructor,
 } from "../../src/index.js";
@@ -19,6 +18,7 @@ import {
   uniqueId,
   unreachable,
 } from "./target.js";
+import { signToken } from "../../src/backend.js";
 
 /**
  * A WebSocket that carries credentials in headers, which the standard one cannot.

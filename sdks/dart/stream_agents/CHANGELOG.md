@@ -1,6 +1,6 @@
 ## Upcoming
 
-🔄 Changed
+💥 Breaking
 
 - The user is set on the client rather than built into it. `StreamAgents(...)` and `Backend(...)`
   take no `userId` or `token`: build the client once, then `setUser(StreamUser(id:, name:,
@@ -14,14 +14,6 @@
   when the SDK made it.
 - `GuestUser` is now `Guest`, and `guestUser` takes its name, custom and `fresh` as a
   `GuestOptions` value: `guestUser(options: GuestOptions(name: 'Ada'), store: store)`.
-- `StreamCredentials` and `Guest` never print their token: `toString()` shows who they are and
-  `[redacted]`.
-- `Guest` equality also compares `name`, `custom` and `expiresAt`, not only `id` and `token`.
-- `StreamCredentials` are equal when the key, the user and the token are, so a renewed token is
-  a new credential. They were equal only to themselves.
-- `useChat` and `useVideo` keep the app's client whoever `setUser` names next. A client connected
-  as somebody other than the user set is refused by `session.chat()` and `VoiceSession.join()`
-  rather than when it is handed over.
 - `AgentSession.rewind` is removed: call `session.responses.rewind`.
 - `AgentSession.interim` is removed, with nothing in its place: no session asks for
   `hearing` events while somebody is part way through saying something.
@@ -45,6 +37,18 @@
   `AgentSession` once the socket is open, and answers the device's tools. It returned a `Session`
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with
   `startVoice` false and true.
+
+🔄 Changed
+
+- `forgetGuest` also clears the user, so signing a guest out is one call.
+- `StreamCredentials` and `Guest` never print their token: `toString()` shows who they are and
+  `[redacted]`.
+- `Guest` equality also compares `name`, `custom` and `expiresAt`, not only `id` and `token`.
+- `StreamCredentials` are equal when the key, the user and the token are, so a renewed token is
+  a new credential. They were equal only to themselves.
+- `useChat` and `useVideo` keep the app's client whoever `setUser` names next. A client connected
+  as somebody other than the user set is refused by `session.chat()` and `VoiceSession.join()`
+  rather than when it is handed over.
 
 ✅ Added
 

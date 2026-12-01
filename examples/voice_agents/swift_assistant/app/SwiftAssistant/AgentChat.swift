@@ -359,7 +359,7 @@ final class AgentChat: AIConversationTransport {
     /// Tells the conversation what the agent is doing, which keeps it waiting for a reply that
     /// takes long, such as one that runs a skill.
     private func sessionChanged(_ conversation: Conversation) {
-        sessionFailure = conversation.failure
+        sessionFailure = conversation.failure?.localizedDescription
         if isIncognito {
             unkept = conversation
             publish()

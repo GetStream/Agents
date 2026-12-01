@@ -579,13 +579,13 @@ public final class AgentSession: ObservableObject {
     /// `attempt` never got a socket, so nothing was followed and `start()` can try again.
     private func failed(_ attempt: UUID, _ error: (any Error)?) {
         guard isCurrent(attempt) else { return }
-        lifecycle = .waiting(Self.reason(error))
+        lifecycle = .waiting(AgentsError(reporting: error))
     }
 
     /// The socket of `attempt` stopped: the conversation is no longer followed here.
     private func stopped(_ attempt: UUID, _ error: (any Error)?) {
         guard isCurrent(attempt) else { return }
-        lifecycle = .dropped(Self.reason(error))
+        lifecycle = .dropped(AgentsError(reporting: error))
         // Nothing could send what they return, so they are stopped, as detaching stops them.
         for call in running.values {
             call.cancel()
@@ -612,14 +612,6 @@ public final class AgentSession: ObservableObject {
         }
     }
 
-    /// What to report a socket stopping with: nothing for one we stopped.
-    private static func reason(_ error: (any Error)?) -> AgentsError? {
-        switch error {
-        case nil, is CancellationError: nil
-        case let error as AgentsError: error
-        case let error?: .transport(error)
-        }
-    }
 
     private func finishSubscribers() {
         subscribers?.values.forEach { $0.finish() }
