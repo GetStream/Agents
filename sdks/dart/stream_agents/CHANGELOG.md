@@ -15,8 +15,8 @@
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with
   `startVoice` false and true.
 - `responses.create` takes the question back out of `conversation` only when the router refused
-  it (a `RouterException` with a 4xx) or it never left the device: the token provider threw, or
-  no connection could be opened. After a 5xx, or a connection lost once the question was on its
+  it (a `RouterException` with a 4xx) or it never left the device: the token provider threw
+  before the request was sent, or no connection could be opened. After a 5xx, or a connection lost once the question was on its
   way, the question stays, since the turn may have started and its answer may still arrive. In
   a browser, or with an `httpClient` that reads the question before connecting or sends a copy
   of it, every network failure keeps it. It was taken back on any failure before.
