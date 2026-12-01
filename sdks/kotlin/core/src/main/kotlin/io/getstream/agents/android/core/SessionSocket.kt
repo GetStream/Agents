@@ -32,10 +32,9 @@ import okio.ByteString
  * Hand-written because OpenAPI stops at the upgrade. OkHttp answers the router's pings itself,
  * so there is no keepalive here, and no JSON `"ping"` either.
  *
- * **No automatic reconnection, on purpose.** `respond` and `tool_result` are not idempotent,
- * and the protocol has no sequence number to resume from, so replaying after a reconnect would
- * duplicate turns and tool results. A socket that drops ends the flow with
- * [AgentsException.SocketClosed] and the caller decides.
+ * A socket that drops ends the flow with [AgentsException.SocketClosed], and can then be opened
+ * again. Nothing sent is sent again: what reopening it carries on from is the router's to say,
+ * through the `cursor` it is opened with, and [AgentSession] says it.
  */
 internal class SessionSocket(
     private val backend: Backend,
@@ -44,7 +43,7 @@ internal class SessionSocket(
 ) {
     /**
      * Where the socket is in its life. It opens once, unless opening it failed before it
-     * connected, and once closed it stays closed.
+     * connected or it dropped after, and once closed it stays closed.
      */
     private val phase = AtomicReference(Phase.Idle)
     @Volatile private var connection: DefaultClientWebSocketSession? = null
@@ -59,21 +58,23 @@ internal class SessionSocket(
      *
      * The flow completes when the session ends or [close] is called, closing it while it
      * connects included, and throws [AgentsException.SocketClosed] when the socket goes away for
-     * any other reason. A socket that failed to connect can be opened again.
+     * any other reason. A socket that failed to connect, or that went away so, can be opened
+     * again, with [resuming] added to its query for what only that opening asks, such as where
+     * to carry on from.
      */
-    suspend fun open(): Flow<AgentEvent> {
+    suspend fun open(resuming: List<Pair<String, String>> = emptyList()): Flow<AgentEvent> {
         if (!phase.compareAndSet(Phase.Idle, Phase.Connecting)) {
             throw AgentsException.Configuration("a session socket is opened once")
         }
         val ws = try {
             try {
-                connect()
+                connect(resuming)
             } catch (e: AgentsException.Http) {
                 // Refused for its token, the likeliest reason being that it expired: dialled once
                 // more with a fresh one, as a request is. A second refusal is not the token's age,
                 // and a socket closed meanwhile is not dialled again.
                 if (e.status != 401 || phase.get() == Phase.Closed || !backend.expireToken()) throw e
-                connect()
+                connect(resuming)
             }
         } catch (e: Throwable) {
             // Nothing was opened, so it can be opened again, unless it was closed meanwhile.
@@ -100,20 +101,23 @@ internal class SessionSocket(
                 }
             } catch (e: IOException) {
                 if (phase.get() == Phase.Closed) return@flow
+                // Gone without the session ending, so it can be opened again.
+                phase.compareAndSet(Phase.Connected, Phase.Idle)
                 // 1006 is what RFC 6455 reserves for a connection that ended with no close frame.
                 throw AgentsException.SocketClosed(1006, e.message.orEmpty())
             }
             val reason = ws.closeReason.await()
             if (phase.get() != Phase.Closed && reason != null && reason.code !in normalCloses) {
+                phase.compareAndSet(Phase.Connected, Phase.Idle)
                 throw AgentsException.SocketClosed(reason.code.toInt(), reason.message)
             }
         }
     }
 
     /** Dials the socket with the headers held now, and what the router said if it refuses. */
-    private suspend fun connect(): DefaultClientWebSocketSession {
+    private suspend fun connect(resuming: List<Pair<String, String>>): DefaultClientWebSocketSession {
         val headers = backend.headers()
-        val url = backend.socketUrl("v1", "agents", "sessions", sessionId, "events", query = query)
+        val url = backend.socketUrl("v1", "agents", "sessions", sessionId, "events", query = query + resuming)
         return try {
             backend.http.webSocketSession(url) {
                 headers.forEach { (name, value) -> header(name, value) }

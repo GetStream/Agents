@@ -41,6 +41,32 @@ class ConversationTest {
     }
 
     @Test
+    fun `a socket that missed frames finishes the reply in flight unless the question is still being answered`() {
+        val streaming = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"response_delta","turn_id":"t1","text":"Let me"}""",
+        )
+        // Whether the reply is finished, by what the socket carrying on says.
+        val cases = mapOf(
+            """{"type":"resumed","cursor":"c9","complete":false}""" to true,
+            """{"type":"resumed","cursor":"c9","complete":false,"command":{"request_id":"q1","state":"completed"}}""" to true,
+            """{"type":"resumed","cursor":"c9","complete":false,"command":{"request_id":"q1","state":"failed"}}""" to true,
+            """{"type":"resumed","cursor":"c9","complete":false,"command":{"request_id":"q1","state":"cancelled"}}""" to true,
+            """{"type":"resumed","cursor":"c9","complete":false,"command":{"request_id":"q1","state":"interrupted"}}""" to true,
+            """{"type":"resumed","cursor":"c9","complete":false,"command":{"request_id":"q1","state":"running"}}""" to false,
+            """{"type":"resumed","cursor":"c9","complete":true}""" to false,
+            """{"type":"resumed","cursor":"c9","complete":true,"command":{"request_id":"q1","state":"completed"}}""" to false,
+        )
+
+        for ((frame, finished) in cases) {
+            val resumed = streaming.after(frame)
+            assertEquals(finished, resumed.turns.last().isDone, frame)
+            assertEquals(if (finished) Conversation.State.Idle else Conversation.State.Responding, resumed.state, frame)
+            assertEquals("Let me", resumed.turns.last().text, frame)
+        }
+    }
+
+    @Test
     fun `a delta for a turn nobody saw begin still lands`() {
         val conversation = Conversation().after("""{"type":"response_delta","turn_id":"t9","text":"mid"}""")
 

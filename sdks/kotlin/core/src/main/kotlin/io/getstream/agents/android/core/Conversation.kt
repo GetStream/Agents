@@ -5,8 +5,10 @@ import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Instant
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 
 /** One line of a conversation. */
 public data class Turn(
@@ -415,6 +417,21 @@ public class Conversation private constructor(
 
             AgentEvent.Kind.Left -> copy(state = State.Ended)
 
+            // A socket carrying on after it dropped, which missed some of what was said meanwhile:
+            // the end of the reply in flight may have been in it. The receipt of the question
+            // waited on says whether that is over, and without one there is nothing to wait for.
+            // One the router is still answering carries on in the frames that follow.
+            AgentEvent.Kind.Resumed -> {
+                val asked = ((event["command"] as? JsonObject)?.get("state") as? JsonPrimitive)?.contentOrNull
+                if (!event.missedSome || asked != null && asked !in settledCommands) {
+                    this
+                } else {
+                    turns.filter { it.isAgent && !it.isDone }
+                        .fold(this) { conversation, turn -> conversation.ended(turn.id, at) }
+                        .copy(state = State.Idle)
+                }
+            }
+
             else -> this
         }
 
@@ -447,6 +464,9 @@ public class Conversation private constructor(
 
         /** The `code` of an error for a reply the prompt injection screen refused. */
         const val PROMPT_INJECTION = "prompt_injection"
+
+        /** The states of a command's receipt that say its question will be answered no further. */
+        val settledCommands = setOf("completed", "failed", "cancelled", "interrupted")
 
         /** The events that show the agent works again, so whatever it last reported is over. */
         val recovered = setOf(AgentEvent.Kind.Heard, AgentEvent.Kind.Responding, AgentEvent.Kind.Spoke)
@@ -723,3 +743,10 @@ public data class TurnUI(
 /** Whether a field is JSON `true`, which is all a flag the router may leave out can be. */
 private val JsonElement.isTrue: Boolean
     get() = (this as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
+
+/**
+ * Whether a `resumed` says the socket missed frames it can no longer be sent (`complete` false):
+ * the router restarted, the conversation was reopened, or too many went by.
+ */
+internal val AgentEvent.missedSome: Boolean
+    get() = (this["complete"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == false
