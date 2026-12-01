@@ -16,7 +16,11 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	channelstasks "github.com/GetStream/Vision-Agents/acceleration/internal/channels/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -45,12 +49,22 @@ const (
 	maxLineLinkFailures = 20
 )
 
+// releaseTimeout bounds giving a counted code back: it runs detached from the message's context,
+// so a router shutting down after the code was counted does not leave it counted to the end of the
+// window, and a database that does not answer cannot hold the turn. The 2 s is that of the
+// store's credentialDetachedTimeout for a single write, unmeasured here.
+const releaseTimeout = 2 * time.Second
+
 // Options configures a Service. Store, Sessions and Secrets are required.
 type Options struct {
 	Store    *store.Store
 	Sessions *session.Manager
 	// Secrets opens the credentials a connected line was stored with.
 	Secrets *auth.Sealer
+	// DataKeys opens the credentials sealed under an app's data key, and with sealing on moves
+	// the ones that opened under the router's key to the app's data key. Nil when no KMS key
+	// wraps data keys.
+	DataKeys *appkeys.Keys
 	// Transport reaches the providers. Nil is http.DefaultClient.
 	Transport *http.Client
 	// Gate keeps the agent from writing to somebody who opted out, or past the sandbox.
@@ -58,18 +72,23 @@ type Options struct {
 	// Recorder files every message that arrives and every one sent as a row, priced by its
 	// channel, direction and country. Nil records none.
 	Recorder *routing.Recorder
-	Logger   *slog.Logger
+	// Dispatcher enqueues inbound channel messages onto the shared async runtime so
+	// answering survives restarts instead of running on fire-and-forget goroutines.
+	Dispatcher async.Dispatcher
+	Logger     *slog.Logger
 }
 
 // Service answers what arrives on an app's channels.
 type Service struct {
-	store     *store.Store
-	sessions  *session.Manager
-	secrets   *auth.Sealer
-	transport *http.Client
-	gate      *dlc.Gate
-	recorder  *routing.Recorder
-	logger    *slog.Logger
+	store      *store.Store
+	sessions   *session.Manager
+	secrets    *auth.Sealer
+	dataKeys   *appkeys.Keys
+	transport  *http.Client
+	gate       *dlc.Gate
+	recorder   *routing.Recorder
+	dispatcher async.Dispatcher
+	logger     *slog.Logger
 
 	// mu guards answering, keyed by who is writing: two messages from one person are
 	// answered one after the other, since both carry on the same conversation.
@@ -106,16 +125,18 @@ func New(options Options) (*Service, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Service{
-		store:     options.Store,
-		sessions:  options.Sessions,
-		secrets:   options.Secrets,
-		transport: options.Transport,
-		gate:      options.Gate,
-		recorder:  options.Recorder,
-		logger:    options.Logger,
-		turns:     map[string]*holder{},
-		ctx:       ctx,
-		cancel:    cancel,
+		store:      options.Store,
+		sessions:   options.Sessions,
+		secrets:    options.Secrets,
+		dataKeys:   options.DataKeys,
+		transport:  options.Transport,
+		gate:       options.Gate,
+		recorder:   options.Recorder,
+		dispatcher: options.Dispatcher,
+		logger:     options.Logger,
+		turns:      map[string]*holder{},
+		ctx:        ctx,
+		cancel:     cancel,
 	}, nil
 }
 
@@ -130,16 +151,25 @@ func (s *Service) Close() {
 
 // Challenge answers the GET a provider checks a webhook with before it delivers to it.
 // WhatsApp is the one that does this: it asks for the verify token back along with a
-// challenge to echo, so an URL cannot be pointed at somebody else's router.
+// challenge to echo, so an URL cannot be pointed at somebody else's router. Any other line
+// agrees to none.
 func (s *Service) Challenge(ctx context.Context, token string, query url.Values) Answer {
 	line, _, err := s.line(ctx, token)
 	if err != nil {
 		return s.unread(err)
 	}
-	if query.Get("hub.mode") != "subscribe" || query.Get("hub.verify_token") != line.Challenge {
-		return Answer{Status: http.StatusForbidden, Body: failure("that is not this line's verify token")}
+	return webhookCheck(line, query)
+}
+
+// webhookCheck answers a line's webhook check as the whatsapp connector's events URL answers
+// one, with the line's verify token.
+func webhookCheck(line Account, query url.Values) Answer {
+	rule := core.ChannelRule{Handshake: core.HandshakeHubChallenge}
+	challenge, agreed := rule.AnswerHandshake(query, line.Challenge)
+	if line.Kind != WhatsApp || !agreed {
+		return Answer{Status: http.StatusForbidden, Body: failure("this line does not agree to that webhook check")}
 	}
-	return Answer{Status: http.StatusOK, Text: query.Get("hub.challenge")}
+	return Answer{Status: http.StatusOK, Text: challenge}
 }
 
 // Receive answers one delivery: every message in it that has not been seen before earns a
@@ -166,7 +196,7 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 	for _, message := range delivered {
 		fresh, err := s.claim(ctx, account, message)
 		if err != nil {
-			s.logger.Error("could not claim a channel delivery", "customer", account.CustomerID, "error", err)
+			s.logger.Error("could not claim a channel delivery", "app_id", account.CustomerID, "error", err)
 			return Answer{Status: http.StatusInternalServerError, Body: failure(somethingWentWrong)}
 		}
 		// A provider that did not hear back in time sends the same message again. Answering
@@ -178,13 +208,73 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 		if message.Text == "" {
 			continue
 		}
+		if s.dispatcher != nil {
+			task := channelstasks.AnswerMessage{
+				AccountID: account.ID,
+				Kind:      string(message.Kind),
+				MessageID: message.ID,
+				From:      message.From,
+				To:        message.To,
+				Thread:    message.Thread,
+				Group:     message.Group,
+				Name:      message.Name,
+				Text:      message.Text,
+				Media:     message.Media,
+			}
+			if _, err := async.Enqueue(ctx, s.dispatcher, task,
+				async.WithTaskID("channel-msg:"+account.ID+":"+message.ID)); err != nil && !errors.Is(err, async.ErrTaskIDConflict) {
+				// Release the delivery claim so the provider's retry after 503 is not
+				// dropped as already taken.
+				if forgetErr := s.store.ChannelDeliveries.Forget(context.WithoutCancel(ctx), account.ID, message.ID); forgetErr != nil {
+					s.logger.Error("could not release channel delivery claim after enqueue failure",
+						"app_id", account.CustomerID, "message", message.ID, "error", forgetErr)
+				}
+				s.logger.Error("could not enqueue inbound channel message", "app_id", account.CustomerID, "message", message.ID, "error", err)
+				return Answer{Status: http.StatusServiceUnavailable, Body: failure(somethingWentWrong)}
+			}
+			continue
+		}
 		s.working.Add(1)
 		go func(message Message) {
 			defer s.working.Done()
-			s.answer(account, line, provider, message)
+			s.answer(s.ctx, account, line, provider, message)
 		}(message)
 	}
 	return Answer{Status: http.StatusAccepted, Body: map[string]string{}}
+}
+
+// AnswerAsyncMessage handles a channels:answer_message async task by reloading the line
+// credentials by account ID (keeping webhook tokens and provider credentials out of task
+// payloads) and answering on the task's context.
+func (s *Service) AnswerAsyncMessage(ctx context.Context, task channelstasks.AnswerMessage) error {
+	line, account, err := s.lineByID(ctx, task.AccountID)
+	if err != nil {
+		if errors.Is(err, errNoLine) || errors.Is(err, errUnopened) {
+			return async.SkipRetry(fmt.Errorf("channels: resolve line for async message: %w", err))
+		}
+		return fmt.Errorf("channels: resolve line for async message: %w", err)
+	}
+	provider, ok := For(line.Kind, s.transport)
+	if !ok {
+		return async.SkipRetry(fmt.Errorf("channels: unknown channel kind %q", line.Kind))
+	}
+	msg := Message{
+		Kind:   Kind(task.Kind),
+		ID:     task.MessageID,
+		From:   task.From,
+		To:     task.To,
+		Thread: task.Thread,
+		Group:  task.Group,
+		Name:   task.Name,
+		Text:   task.Text,
+		Media:  task.Media,
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(s.ctx, cancel)
+	defer stop()
+	defer cancel()
+	s.answer(runCtx, account, line, provider, msg)
+	return nil
 }
 
 // Link mints a code somebody signed in may text from their phone to claim it. It is how an
@@ -301,7 +391,7 @@ func (s *Service) reach(ctx context.Context, notice Notice) (Account, string, st
 	if err != nil {
 		return Account{}, "", "", nil, stack.Wrap(err)
 	}
-	line, err := Open(s.secrets, account)
+	line, err := s.open(ctx, account)
 	if err != nil {
 		return Account{}, "", "", nil, stack.Wrap(err)
 	}
@@ -339,30 +429,138 @@ func (s *Service) reach(ctx context.Context, notice Notice) (Account, string, st
 	return line, thread, identity.Address, provider, nil
 }
 
-// Open reads back the credentials a line was stored with. The customer is bound into the
-// sealing, so ciphertext moved to another app's row does not open.
-func Open(secrets *auth.Sealer, stored store.ChannelAccount) (Account, error) {
+// SecretsRecord is the record label of a line's credentials in the appkeys counters.
+const SecretsRecord = "channel_account"
+
+// init serves the channel_account series of the appkeys counters at 0 from the router's start,
+// so dashboards and alerts find them before the first line is sealed or opened under the
+// router's key.
+func init() { appkeys.StartCounting(SecretsRecord) }
+
+// Seal encrypts a line's credentials and stores the blob and the version of the key that sealed it in
+// account. With data key sealing on, it uses the app's data key and binds the blob to the line. With
+// sealing off, or while KMS is unavailable, it uses the router's key and binds the blob to the customer
+// only, so a rollback to the old build can still open it.
+func Seal(ctx context.Context, sealer *auth.Sealer, keys *appkeys.Keys, account *store.ChannelAccount, secrets Secrets) error {
+	raw, err := json.Marshal(secrets)
+	if err != nil {
+		return stack.Wrap(err)
+	}
+	sealed, err := keys.SealRecord(ctx, secretsRecord(*account), raw, lineAAD(*account),
+		func() ([]byte, int, error) {
+			blob, err := sealer.SealWithAAD(string(raw), []byte(account.CustomerID))
+			return blob, sealer.CurrentVersion(), err
+		})
+	if err != nil {
+		return err
+	}
+	account.SecretsSealed, account.SecretsKEKVersion, account.SecretsDataKeyVersion =
+		sealed.Blob, sealed.KEKVersion, sealed.DataKeyVersion
+	return nil
+}
+
+// Open returns the credentials a line was stored with. Under the app's data key every line is bound to
+// itself, so a blob moved to another row does not open. Under the router's key, Open tries the line's own
+// binding (secretsAAD) first, then the customer-only binding, and counts each line that needed the second.
+func Open(ctx context.Context, secrets *auth.Sealer, keys *appkeys.Keys, stored store.ChannelAccount) (Account, error) {
+	account, _, err := open(ctx, secrets, keys, stored)
+	return account, err
+}
+
+// open does what Open does and also returns the credentials as raw JSON, so the caller can seal them again under the app's data key.
+func open(ctx context.Context, secrets *auth.Sealer, keys *appkeys.Keys, stored store.ChannelAccount) (Account, []byte, error) {
 	account := Account{
 		Kind:      Kind(stored.Kind),
 		E164:      stored.E164,
 		AccountID: stored.AccountID,
 	}
 	if secrets == nil || len(stored.SecretsSealed) == 0 {
-		return account, stack.Wrap(errors.New("channels: this line has no stored credentials"))
+		return account, nil, stack.Wrap(errors.New("channels: this line has no stored credentials"))
 	}
-	raw, err := secrets.OpenWithAADVersion(stored.SecretsSealed,
-		[]byte(stored.CustomerID), stored.SecretsKEKVersion)
+	dataKeyVersion := secretsDataKeyVersion(stored)
+	raw, err := keys.OpenRecord(ctx, secretsRecord(stored), dataKeyVersion, stored.SecretsSealed, lineAAD(stored),
+		func() ([]byte, error) {
+			raw, err := secrets.OpenWithLegacyAAD(stored.SecretsSealed, lineAAD(stored), []byte(stored.CustomerID),
+				stored.SecretsKEKVersion, SecretsRecord)
+			return []byte(raw), err
+		})
+	if err != nil && dataKeyVersion != nil {
+		// The cause can name the KMS key or a setting, and a scheduled delivery stores this
+		// error's text, so the cause goes only to the log.
+		slog.ErrorContext(ctx, "could not open a channel line's credentials under the app's data key",
+			"app_id", stored.CustomerID, "account_id", stored.ID, "error", err)
+		if errors.Is(err, appkeys.ErrDoesNotOpen) {
+			return account, nil, stack.Wrap(errUnopened)
+		}
+		return account, nil, stack.Wrap(errKeysUnavailable)
+	}
 	if err != nil {
-		return account, err
+		return account, nil, err
 	}
 	var opened Secrets
-	if err := json.Unmarshal([]byte(raw), &opened); err != nil {
-		return account, stack.Wrap(err)
+	if err := json.Unmarshal(raw, &opened); err != nil {
+		return account, nil, stack.Wrap(err)
 	}
 	account.Token = opened.Token
 	account.Signing = opened.Signing
 	account.Challenge = opened.Challenge
+	return account, raw, nil
+}
+
+// open opens a line's credentials, and with sealing on moves the ones that opened under the
+// router's key to the app's data key. A failed move is logged and leaves the row as it was, since
+// the credentials opened and the line can still be used.
+func (s *Service) open(ctx context.Context, stored store.ChannelAccount) (Account, error) {
+	account, raw, err := open(ctx, s.secrets, s.dataKeys, stored)
+	if err != nil || secretsDataKeyVersion(stored) != nil {
+		return account, err
+	}
+	sealed, err := s.dataKeys.ResealRecord(ctx, secretsRecord(stored), raw, lineAAD(stored))
+	// ResealRecord returns no version when sealing is off or the router has no data keys, so there is nothing to write.
+	if err == nil && sealed.DataKeyVersion != nil {
+		_, err = s.store.ChannelAccounts.Reseal(ctx, stored, sealed.Blob, *sealed.DataKeyVersion)
+	}
+	if err != nil {
+		s.logger.WarnContext(ctx, "left a channel line's credentials under the router's key, since they could not "+
+			"be sealed again under the app's data key", "app_id", stored.CustomerID, "account_id", stored.ID, "error", err)
+	}
 	return account, nil
+}
+
+// secretsDataKeyVersion returns the version of the app's data key that sealed the line's credentials,
+// or nil when the router's key sealed them. A row with a SecretsKEKVersion counts as sealed under the
+// router's key even if it still has a data key version. An older build wrote new credentials over the
+// row and left that version as it was.
+func secretsDataKeyVersion(stored store.ChannelAccount) *int {
+	if stored.SecretsKEKVersion != 0 {
+		return nil
+	}
+	return stored.SecretsDataKeyVersion
+}
+
+// secretsRecord is a line's credentials as the appkeys counters and log lines name them. A line
+// being connected has no id yet, so its log lines name the channel and the number instead.
+func secretsRecord(account store.ChannelAccount) appkeys.Record {
+	attrs := []slog.Attr{slog.String("account_id", account.ID)}
+	if account.ID == "" {
+		attrs = []slog.Attr{slog.String("channel", account.Kind), slog.String("number", account.E164)}
+	}
+	return appkeys.Record{Kind: SecretsRecord, CustomerID: account.CustomerID, Attrs: attrs}
+}
+
+// lineAAD is secretsAAD of the account's line.
+func lineAAD(account store.ChannelAccount) []byte {
+	return secretsAAD(account.CustomerID, account.Kind, account.E164)
+}
+
+// secretsAAD binds a line's sealed credentials to the line: its customer, channel and number. We use
+// these and not the row id, since no two live lines share them (channel_accounts_line_idx) and a
+// reconnect keeps them, while the row id is not known until Upsert returns. Each part is length-prefixed,
+// as in pgsealed's credentialsAAD, so two lines never give the same bytes. Change v1 when the layout
+// changes. Under the app's data key this is the row's part of the record's AAD.
+func secretsAAD(customerID, kind, e164 string) []byte {
+	return fmt.Appendf(nil, "accelerate:channel-secrets:v1:%d:%s:%d:%s:%d:%s",
+		len(customerID), customerID, len(kind), kind, len(e164), e164)
 }
 
 // line opens the credentials of the account a delivery is addressed to.
@@ -374,9 +572,30 @@ func (s *Service) line(ctx context.Context, token string) (Account, store.Channe
 	if err != nil {
 		return Account{}, store.ChannelAccount{}, err
 	}
-	line, err := Open(s.secrets, account)
+	return s.openAccount(ctx, account)
+}
+
+// lineByID opens the credentials of the account with id (used by async task workers so
+// webhook secret tokens are never stored in Redis task payloads).
+func (s *Service) lineByID(ctx context.Context, id string) (Account, store.ChannelAccount, error) {
+	account, err := s.store.ChannelAccounts.GetByID(ctx, id)
+	if errors.Is(err, store.ErrUnknownChannelAccount) {
+		return Account{}, store.ChannelAccount{}, errNoLine
+	}
 	if err != nil {
-		s.logger.Error("could not open a channel line's credentials", "customer", account.CustomerID,
+		return Account{}, store.ChannelAccount{}, err
+	}
+	return s.openAccount(ctx, account)
+}
+
+func (s *Service) openAccount(ctx context.Context, account store.ChannelAccount) (Account, store.ChannelAccount, error) {
+	line, err := s.open(ctx, account)
+	// open already logged the cause of these two errors.
+	if errors.Is(err, errKeysUnavailable) || errors.Is(err, errUnopened) {
+		return Account{}, account, err
+	}
+	if err != nil {
+		s.logger.Error("could not open a channel line's credentials", "app_id", account.CustomerID,
 			"channel", account.Kind, "error", err)
 		return Account{}, account, errUnopened
 	}
@@ -389,25 +608,40 @@ const somethingWentWrong = "something went wrong"
 var (
 	errNoLine   = errors.New("no line is connected at this address")
 	errUnopened = errors.New("this line's credentials cannot be opened: connect it again")
+	// errKeysUnavailable is a line under the app's data key that could not be opened because KMS
+	// failed or this router has no data keys. The credentials are fine, so the line is not gone.
+	errKeysUnavailable = errors.New("channels: this line's credentials cannot be opened right now")
 )
 
 // unread answers a delivery whose line could not be read. A line that is gone is a 410, which
-// stops the provider delivering; a database failure is a 500 it tries again.
+// stops the provider delivering; a database or key failure is a 500 it tries again.
 func (s *Service) unread(err error) Answer {
 	if errors.Is(err, errNoLine) || errors.Is(err, errUnopened) {
 		return Answer{Status: http.StatusGone, Body: failure(err.Error())}
+	}
+	// open already logged the cause, so we only answer the provider here.
+	if errors.Is(err, errKeysUnavailable) {
+		return Answer{Status: http.StatusInternalServerError, Body: failure(somethingWentWrong)}
 	}
 	s.logger.Error("could not read the line a delivery is for", "error", err)
 	return Answer{Status: http.StatusInternalServerError, Body: failure(somethingWentWrong)}
 }
 
 // answer has the agent on a line take one message and writes back what it says.
-func (s *Service) answer(account store.ChannelAccount, line Account, provider Provider, message Message) {
-	ctx, cancel := context.WithTimeout(s.ctx, runTimeout)
+func (s *Service) answer(parent context.Context, account store.ChannelAccount, line Account, provider Provider, message Message) {
+	ctx, cancel := context.WithTimeout(parent, runTimeout)
 	defer cancel()
-	logger := s.logger.With("customer", account.CustomerID)
+	logger := s.logger.With("app_id", account.CustomerID)
 
 	if s.keyword(ctx, account, line, provider, message) {
+		return
+	}
+	// The agent answers in the sender's own conversation, with their history and connectors,
+	// and a reply to a group reaches everyone in it. So a group's message is not answered, and
+	// the group does not become the chat the sender's later messages go to (identify). A
+	// keyword above is still confirmed there, as the channel bridge does.
+	if message.Group {
+		logger.Debug("not answering a message in a group chat", "channel", account.Kind, "number", account.E164)
 		return
 	}
 	config, found, err := s.store.ConfigOnChannel(ctx, account.CustomerID, account.Kind, account.E164)
@@ -554,23 +788,28 @@ func (s *Service) identify(ctx context.Context, config store.AgentConfig, accoun
 	}
 	if config.Channels.Lines.Identity == store.ChannelIdentityLink {
 		window := time.Now().UTC().Truncate(LinkValidFor)
-		onLine, fromSender, err := s.store.ChannelLinkFailures.Count(ctx, account.ID, message.From, window)
+		reserved, err := s.store.ChannelLinkFailures.Reserve(ctx, account.ID, message.From, window,
+			window.Add(-LinkValidFor), maxLinkFailures, maxLineLinkFailures)
 		if err != nil {
 			s.logger.Error("could not count the codes texted to a line", "channel", account.Kind, "error", err)
 			return store.ContactMapEntry{}, false
 		}
-		if fromSender >= maxLinkFailures || onLine >= maxLineLinkFailures {
+		if !reserved {
 			s.say(ctx, line, provider, message, Reply{Text: "Too many codes did not match. Try again in a few minutes."},
 				answering(account.CustomerID, ""))
 			return store.ContactMapEntry{}, false
 		}
 		link, err := s.store.ChannelLinks.Claim(ctx, account.CustomerID, config.ID, strings.TrimSpace(message.Text))
-		if err != nil {
-			if errors.Is(err, store.ErrUnknownChannelLink) {
-				if err := s.store.ChannelLinkFailures.Record(ctx, account.ID, message.From, window, window.Add(-LinkValidFor)); err != nil {
-					s.logger.Error("could not count a code texted to a line", "channel", account.Kind, "error", err)
-				}
+		// The code was counted before it was tried, so that codes texted at once are counted one
+		// after the other; only one that matched nothing stays counted.
+		if !errors.Is(err, store.ErrUnknownChannelLink) {
+			release, stop := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+			if err := s.store.ChannelLinkFailures.Release(release, account.ID, message.From, window); err != nil {
+				s.logger.Error("could not give back a code counted on a line", "channel", account.Kind, "error", err)
 			}
+			stop()
+		}
+		if err != nil {
 			s.say(ctx, line, provider, message, Reply{Text: "Send me the code from your account to " +
 				"get started. It ties this number to you, so I can answer about what is yours."},
 				answering(account.CustomerID, ""))
@@ -661,7 +900,7 @@ func filesOf(attached []sandbox.Attachment) []File {
 // number in its text (dlc.Gate), so it is logged by its code only.
 func (s *Service) logGateRefusal(message, customerID, channel string, err error) {
 	if errors.Is(err, dlc.ErrUnpaid) {
-		s.logger.Warn(message, "channel", channel, "customer", customerID, "reason", err)
+		s.logger.Warn(message, "channel", channel, "app_id", customerID, "reason", err)
 		return
 	}
 	s.logger.Info(message, "channel", channel, "reason", dlc.RefusalCode(err))

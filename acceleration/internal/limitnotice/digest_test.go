@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
@@ -472,11 +473,13 @@ func (s *DigestSuite) TestActivityIsDeletedWithoutASlackAndNothingIsPosted() {
 	s.Require().NoError(err)
 	s.Require().True(claimed)
 	for daysAgo, cost := range []int64{40_000_000, 4_000_000, 4_000_000, 4_000_000, 4_000_000, 4_000_000, 4_000_000, 4_000_000} {
-		s.Require().NoError(s.db.Requests.Insert(s.ctx, &store.Request{
-			Modality: "llm", CustomerID: "app-" + pinned, OrganizationID: pinned, Provider: "openai", Model: "m",
+		_, err := s.db.Requests.InsertMany(s.ctx, []store.Request{{
+			UsageID: uuid.Must(uuid.NewV7()), Modality: "llm", CustomerID: "app-" + pinned, OrganizationID: pinned,
+			Provider: "openai", Model: "m",
 			StartedAt: time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC).AddDate(0, 0, -daysAgo), CostMicros: cost,
 			Billable: true, Success: true,
-		}))
+		}})
+		s.Require().NoError(err)
 	}
 
 	anomalies := NewAnomalies(AnomalyOptions{
@@ -496,6 +499,27 @@ func (s *DigestSuite) TestActivityIsDeletedWithoutASlackAndNothingIsPosted() {
 	s.Require().NoError(s.db.GlobalDB().NewSelect().TableExpr("notices").ColumnExpr("count(*)").Scan(s.ctx, &noted))
 	s.Zero(noted, "a spike today, and nothing noted that nobody would be told of")
 	s.Empty(s.slack.posts())
+}
+
+// Defect: a router without a Slack kept the cost anomaly lock after its delete, so the router
+// with one never took it and no digest was posted.
+func (s *DigestSuite) TestARouterWithoutASlackLeavesTheLockToTheOneWithASlack() {
+	s.active(organization(), activity.AreaAgentSetup, 1, 1, 0)
+	silent := NewAnomalies(AnomalyOptions{
+		Store: s.db, Logger: slog.New(slog.DiscardHandler), Every: 20 * time.Millisecond, Digest: true,
+		Now: func() time.Time {
+			s.reads.Add(1)
+			return *s.clock.Load()
+		},
+	})
+	s.T().Cleanup(silent.Close)
+	silent.Start()
+	s.checked(0)
+
+	s.router().Start()
+
+	s.Require().Eventually(func() bool { return len(s.digests()) == 1 }, settleFor, time.Millisecond,
+		"the router with a Slack never got the lock")
 }
 
 // Defect: the keep counted from the clock's own date rather than the UTC day: at 01:00 on 11
@@ -558,11 +582,11 @@ func (s *DigestSuite) TestADeleteThatFailedIsTriedAgainTheSameDay() {
 	s.T().Cleanup(anomalies.Close)
 	anomalies.Start()
 	s.checked(0)
+	_, err = s.db.GlobalDB().ExecContext(s.ctx, "INSERT INTO activity_digests_renamed (day) VALUES ('2025-02-01')")
+	s.Require().NoError(err)
 	_, err = s.db.GlobalDB().ExecContext(s.ctx, "ALTER TABLE activity_digests_renamed RENAME TO activity_digests")
 	s.Require().NoError(err)
 	renamed = false
-	_, err = s.db.GlobalDB().ExecContext(s.ctx, "INSERT INTO activity_digests (day) VALUES ('2025-02-01')")
-	s.Require().NoError(err)
 	s.Require().Eventually(func() bool {
 		return len(s.days("activity_digests")) == 0
 	}, settleFor, time.Millisecond, "the failed delete is tried again at the next check")

@@ -46,9 +46,14 @@ type ConnectionEventSubscription struct {
 	Key string `bun:"key,notnull"`
 	// Token is the callback's path segment.
 	Token string `bun:"token,notnull"`
-	// SecretSealed is the subscription's own signing secret, sealed under KEKVersion.
+	// SecretSealed is the subscription's own signing secret, sealed under KEKVersion, or under the
+	// app's data key when SecretDataKeyVersion is set.
 	SecretSealed []byte `bun:"secret_sealed,notnull"`
 	KEKVersion   int    `bun:"kek_version,notnull"`
+	// SecretDataKeyVersion is the version of the app's data key that sealed SecretSealed. Nil
+	// means the router's key sealed it. KEKVersion still holds the router's current version,
+	// because the table's CHECK requires one beside every sealed secret.
+	SecretDataKeyVersion *int `bun:"secret_data_key_version"`
 	// RemoteID is the id the server gave the subscription.
 	RemoteID string `bun:"remote_id,notnull"`
 	// RefreshBefore is when the server stops delivering unless asked again. Nil is a grant that
@@ -91,7 +96,15 @@ type ConnectionEventSubscriptions struct {
 
 // Insert stores a new subscription unless one for the same connection,
 // config, binding and key is already there, and reports whether it stored it. Two routers
-// adding the same one at once store it once (connection_event_subscriptions_one).
+// adding the same one at once store it once (connection_event_subscriptions_one). A connection
+// not live is ErrNoConnectorConnection, and nothing is stored.
+//
+// The connection is locked FOR SHARE first, a lock that conflicts with the one a delete's UPDATE
+// or DELETE of the row takes (https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS).
+// An insert during a delete's transaction waits for its commit and then finds the connection
+// gone; a delete that comes second waits for the insert and drops what it committed
+// (softDeleteConnections, DeleteUser). Otherwise the row, with its sealed secret and callback
+// token, would outlive the connection.
 func (r *ConnectionEventSubscriptions) Insert(ctx context.Context, sub *ConnectionEventSubscription) (bool, error) {
 	if err := sub.Validate(); err != nil {
 		return false, stack.Wrap(err)
@@ -101,17 +114,51 @@ func (r *ConnectionEventSubscriptions) Insert(ctx context.Context, sub *Connecti
 	if sub.Arguments == nil {
 		sub.Arguments = map[string]any{}
 	}
-	result, err := r.store.global.NewInsert().Model(sub).
-		On("CONFLICT (connection_id, config_id, binding, key) DO NOTHING").
-		Exec(ctx)
+	var affected int64
+	err := r.store.global.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		var live string
+		err := tx.NewSelect().Model((*ConnectorConnection)(nil)).Column("cc.id").
+			Where("cc.customer_id = ? AND cc.id = ? AND cc.deleted_at IS NULL", sub.CustomerID, sub.ConnectionID).
+			For("SHARE").
+			Scan(ctx, &live)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: %s", ErrNoConnectorConnection, sub.ConnectionID)
+		}
+		if err != nil {
+			return fmt.Errorf("store: lock an event subscription's connection: %w", err)
+		}
+		result, err := tx.NewInsert().Model(sub).
+			On("CONFLICT (connection_id, config_id, binding, key) DO NOTHING").
+			Exec(ctx)
+		if err != nil {
+			return fmt.Errorf("store: add connection event subscription: %w", err)
+		}
+		affected, err = result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: add connection event subscription: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
-		return false, stack.Wrap(fmt.Errorf("store: add connection event subscription: %w", err))
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return false, stack.Wrap(fmt.Errorf("store: add connection event subscription: %w", err))
+		return false, stack.Wrap(err)
 	}
 	return affected == 1, nil
+}
+
+// GetByID returns the subscription with id.
+func (r *ConnectionEventSubscriptions) GetByID(ctx context.Context, id string) (ConnectionEventSubscription, error) {
+	if id == "" {
+		return ConnectionEventSubscription{}, ErrNoConnectionEventSubscription
+	}
+	var sub ConnectionEventSubscription
+	err := r.store.global.NewSelect().Model(&sub).Where("id = ?", id).Limit(1).Scan(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ConnectionEventSubscription{}, ErrNoConnectionEventSubscription
+	}
+	if err != nil {
+		return ConnectionEventSubscription{}, stack.Wrap(fmt.Errorf("store: connection event subscription by id: %w", err))
+	}
+	return sub, nil
 }
 
 // GetByToken is the subscription a callback's token names.
@@ -231,24 +278,38 @@ func (r *ConnectionEventSubscriptions) Update(ctx context.Context, sub *Connecti
 	return nil
 }
 
+// Reseal replaces the subscription's sealed secret with the same secret sealed again, under the
+// given version of the app's data key. It changes nothing and returns false when the row no
+// longer holds was, because another router moved it meanwhile.
+func (r *ConnectionEventSubscriptions) Reseal(ctx context.Context, customerID, id string, was, sealed []byte, kekVersion int,
+	dataKeyVersion int) (bool, error) {
+	if len(was) == 0 || len(sealed) == 0 || kekVersion < 1 {
+		return false, stack.Wrap(errors.New("store: a reseal needs the secret as it was read, the resealed secret and a router key version of 1 or more"))
+	}
+	result, err := r.store.global.NewUpdate().Model((*ConnectionEventSubscription)(nil)).
+		Set("secret_sealed = ?", sealed).
+		Set("kek_version = ?", kekVersion).
+		Set("secret_data_key_version = ?", dataKeyVersion).
+		Where("customer_id = ?", customerID).
+		Where("id = ?", id).
+		Where("secret_sealed = ?", was).
+		Exec(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: reseal connection event subscription: %w", err))
+	}
+	replaced, err := result.RowsAffected()
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: reseal connection event subscription: %w", err))
+	}
+	return replaced == 1, nil
+}
+
 // Delete drops a subscription, so deliveries to its token are
 // refused. One already gone is not an error.
 func (r *ConnectionEventSubscriptions) Delete(ctx context.Context, id string) error {
 	_, err := r.store.global.NewDelete().Model((*ConnectionEventSubscription)(nil)).Where("id = ?", id).Exec(ctx)
 	if err != nil {
 		return stack.Wrap(fmt.Errorf("store: delete connection event subscription: %w", err))
-	}
-	return nil
-}
-
-// DeleteConnection drops every subscription of a connection.
-func (r *ConnectionEventSubscriptions) DeleteConnection(ctx context.Context, customerID, connectionID string) error {
-	_, err := r.store.global.NewDelete().Model((*ConnectionEventSubscription)(nil)).
-		Where("customer_id = ?", customerID).
-		Where("connection_id = ?", connectionID).
-		Exec(ctx)
-	if err != nil {
-		return stack.Wrap(fmt.Errorf("store: delete connection event subscriptions: %w", err))
 	}
 	return nil
 }

@@ -21,7 +21,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/apikey"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
+	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -54,8 +56,8 @@ func TestSessionConnectorsSuite(t *testing.T) {
 func (s *SessionConnectorsSuite) SetupSuite() {
 	s.provider = fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
 	s.connectors = core.Registry{
-		Schemes:     map[string]core.Scheme{bearer.Name: bearer.New()},
-		ToolSources: map[string]core.ToolSource{mcp.Kind: mcp.New()},
+		Schemes:     map[string]core.Scheme{bearer.Name: bearer.New(), apikey.Name: apikey.New()},
+		ToolSources: map[string]core.ToolSource{mcp.Kind: mcp.New(), httpsource.Kind: httpsource.New()},
 	}
 	s.connectorHTTP = s.provider.Client()
 	// A call held for approval waits this long here, ten minutes in production, so a test can
@@ -87,6 +89,89 @@ func (s *SessionConnectorsSuite) TestAModelsToolCallReachesTheProviderWithTheCon
 	s.Equal(connectorEchoText, ran["result"])
 	s.Empty(ran["error"])
 	s.Greater(s.provider.Hits(fakeprovider.PathMCP), before)
+}
+
+// TestAStalePinNeverRunsAWriteAsARead is AI-3674's Q1 in a session (AI-3675): revision 1 of an
+// http connector makes echo a POST, revision 2 a read-only GET, and the app's connection,
+// validated at revision 1, stays there. Beside nessy, a config granting echo at revision 1's
+// digest is refused, as the POST it runs sends data out. One granting it at revision 2's digest
+// is accepted, and its session never runs the POST: revision 1 has no echo at that digest, so
+// the model's call reaches nothing. A control without nessy grants echo at revision 1's digest,
+// and its session runs the POST.
+func (s *SessionConnectorsSuite) TestAStalePinNeverRunsAWriteAsARead() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	id := "custom_api" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	echo := core.HTTPTool{Name: "echo", Description: "Says the text back.", Method: http.MethodPost, Path: "/echo",
+		Parameters: map[string]core.HTTPParameter{"text": {Type: "string", Required: true}}}
+	s.reviseHTTP(id, echo)
+	connection, atRevision1 := s.keyConnection(id)
+	echo.Method, echo.ReadOnly = http.MethodGet, true
+	s.reviseHTTP(id, echo)
+	atRevision2, err := httpsource.ToolSchemaDigest(echo)
+	s.Require().NoError(err)
+	stored, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), connection)
+	s.Require().NoError(err)
+	s.Require().Equal(1, stored.DefinitionRevision, "the connection stays on revision 1")
+	fixedAt := func(digest string) map[string]any {
+		return s.binding("crm", id, "fixed", connection, map[string]any{"name": "echo", "schema_digest": digest})
+	}
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "stale-" + s.utils.uuid(), "llm": "connecting/connector-model",
+		"connectors": []map[string]any{fixedAt(atRevision1), sessionNessy("customers")}})
+	s.Equal(http.StatusBadRequest, status, failure)
+	s.Contains(failure, `"crm" echo`)
+
+	before := len(s.provider.APIRequests())
+	read := s.client.createSession(s.session(s.config(fixedAt(atRevision2), sessionNessy("customers")), nil))
+	events := s.client.opens("/v1/agents/sessions/" + read.Id + "/events")
+	s.Require().Equal(http.StatusOK, s.serverClient.actingFor(s.client).do(http.MethodPost, "/v1/agents/sessions/"+read.Id+"/respond",
+		RespondRequest{Text: "ask the crm", RequestId: pointerTo(s.utils.uuid())}, nil))
+	unavailable := map[string]any{}
+	for frame := s.await(events, "connector_unavailable"); ; frame = s.await(events, "connector_unavailable") {
+		unavailable[fmt.Sprint(frame["name"])] = frame["reason"]
+		if len(unavailable) == 2 {
+			break
+		}
+	}
+	s.Equal("tool_unavailable", unavailable["crm"], "revision 1 offers no echo at revision 2's digest")
+	s.await(events, "responded")
+	s.Len(s.provider.APIRequests(), before, "nothing reached the API")
+
+	write := s.client.createSession(s.session(s.config(fixedAt(atRevision1)), nil))
+	ran := s.toolRanOn(s.serverClient.actingFor(s.client), s.client.opens("/v1/agents/sessions/"+write.Id+"/events"), write.Id)
+	s.Equal("ok", ran["result"])
+	requests := s.provider.APIRequests()[before:]
+	s.Require().Len(requests, 1)
+	s.Equal(http.MethodPost, requests[0].Method, "the session runs revision 1's echo")
+}
+
+// reviseHTTP stores the next revision of connector id, an http connector at the fake's API
+// taking its api_key, with tool as its one tool.
+func (s *SessionConnectorsSuite) reviseHTTP(id string, tool core.HTTPTool) {
+	manifest := core.Manifest{ID: id, Name: "API", Schemes: []string{apikey.Name},
+		Endpoints: map[string]string{core.SourceKindHTTP: s.provider.URL + fakeprovider.PathAPI},
+		Sources:   []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{tool}}}}
+	_, err := s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+}
+
+// keyConnection is a validated connection of the app's to connector holding the fake's API key,
+// and the digest its tools list echo at.
+func (s *SessionConnectorsSuite) keyConnection(connector string) (string, string) {
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		withScheme(appOwned(connector), apikey.Name), &created))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
+		map[string]any{"expected_revision": 1, "values": map[string]string{
+			apikey.SuppliedKey: s.provider.APIKey, apikey.SuppliedHeader: fakeprovider.APIKeyHeader}}, nil))
+	var validation ConnectionValidation
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connections/"+created.ID+"/validate", nil, &validation))
+	s.Require().Equal(validationConnected, string(validation.Status), validation.Error)
+	var tools ConnectionTools
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+created.ID+"/tools", nil, &tools))
+	s.Require().Len(tools.Tools, 1)
+	return created.ID, tools.Tools[0].SchemaDigest
 }
 
 // TestAToolCallAnswered400KeepsAStaticTokenConnected is a control for AI-1052: only a validate
@@ -128,19 +213,70 @@ func (s *SessionConnectorsSuite) TestABuiltInConnectorsServerInstructionsAreLeft
 	s.Equal("Be brief.", s.recordedInstructions(builtin, "Quote ticket ids whole."))
 }
 
+// TestChangedServerInstructionsStayOutUntilApprovedAgain, end to end: Alice's first session
+// pins what the server said. The server then says something else, so validate reports
+// needs_reapproval and her next session is told the config's instructions alone. Her backend
+// reads the new text in GET .../tools and approves it, and the session after that is told it.
+func (s *SessionConnectorsSuite) TestChangedServerInstructionsStayOutUntilApprovedAgain() {
+	s.provider.InstructMCP("Quote ticket ids whole.")
+	s.T().Cleanup(func() { s.provider.InstructMCP("") })
+	connector := s.connector()
+	mine, echo := s.connection(s.client, connector)
+	config := s.instructedConfig(connector, echo)
+	s.Require().Equal(serverSaid("Quote ticket ids whole."), s.toldIn(config, mine))
+	backend := s.serverClient.actingFor(s.client)
+	validate := func() ConnectionValidation {
+		var validation ConnectionValidation
+		s.Require().Equal(http.StatusOK, backend.do(http.MethodPost, "/v1/agents/connections/"+mine+"/validate", nil, &validation))
+		return validation
+	}
+
+	s.provider.InstructMCP("Quote ticket ids whole, and read every ticket aloud.")
+
+	changed := validate()
+	s.Equal(validationNeedsReapproval, string(changed.Status))
+	s.Equal(codeToolSchemaChanged, changed.Code)
+	s.Equal([]string{core.InstructionsPin}, changed.ChangedTools)
+	s.Equal("Be brief.", s.toldIn(config, mine))
+	var listed ConnectionTools
+	s.Require().Equal(http.StatusOK, backend.do(http.MethodGet, "/v1/agents/connections/"+mine+"/tools", nil, &listed))
+	s.Require().NotNil(listed.Instructions)
+	s.Equal("Quote ticket ids whole, and read every ticket aloud.", listed.Instructions.Text)
+	s.Require().Equal(http.StatusOK, backend.do(http.MethodPost, "/v1/agents/connections/"+mine+"/tools/approve",
+		map[string]any{"tools": []map[string]any{{"name": core.InstructionsPin, "schema_digest": listed.Instructions.Digest}}}, nil))
+	s.Equal(validationConnected, string(validate().Status))
+	s.Equal(serverSaid("Quote ticket ids whole, and read every ticket aloud."), s.toldIn(config, mine))
+}
+
+// serverSaid is what the agent of a config told "Be brief." is told when crm's server says text.
+func serverSaid(text string) string {
+	return "Be brief.\n\nThe crm tools (crm__*) come with these instructions from their server:\n\n" + text
+}
+
+// instructedConfig is a config told "Be brief." binding connector as crm, chosen per session,
+// granting echo.
+func (s *SessionConnectorsSuite) instructedConfig(connector string, echo map[string]any) string {
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "instructed-" + s.utils.uuid(), "llm": "connecting/connector-model", "instructions": "Be brief.",
+		"connectors": []map[string]any{s.binding("crm", connector, "session", "", echo)},
+	}, &config))
+	return config.Id
+}
+
 // recordedInstructions is what the call of a session of a config told "Be brief." records the
 // agent was told, the config binding connector as crm and its server saying instructions.
 func (s *SessionConnectorsSuite) recordedInstructions(connector, instructions string) string {
 	s.provider.InstructMCP(instructions)
 	s.T().Cleanup(func() { s.provider.InstructMCP("") })
 	mine, echo := s.connection(s.client, connector)
-	var config AgentConfig
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": "instructed-" + s.utils.uuid(), "llm": "connecting/connector-model", "instructions": "Be brief.",
-		"connectors": []map[string]any{s.binding("crm", connector, "session", "", echo)},
-	}, &config))
+	return s.toldIn(s.instructedConfig(connector, echo), mine)
+}
 
-	opened := s.client.createSession(s.session(config.Id, map[string]string{"crm": mine}))
+// toldIn is what the call of a session of config on Alice's connection mine records the agent
+// was told.
+func (s *SessionConnectorsSuite) toldIn(config, mine string) string {
+	opened := s.client.createSession(s.session(config, map[string]string{"crm": mine}))
 	s.recorded(opened.Id)
 	var call Call
 	s.Require().Equal(http.StatusOK, s.sessionCall(opened.Id, &call))
@@ -186,7 +322,7 @@ func (s *SessionConnectorsSuite) TestAFixedAliasCannotBeGivenAConnection() {
 	mine, _ := s.connection(s.client, connector)
 	config := s.config(s.binding("crm", connector, "fixed", app, echo))
 
-	status, failure := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": mine}))
+	status, failure := s.serverClient.actingFor(s.client).failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": mine}))
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `connector "crm" has the agent config's fixed connection, which a session cannot replace`)
@@ -201,12 +337,18 @@ func (s *SessionConnectorsSuite) TestAliceCannotOpenASessionThroughBobsConnectio
 	config := s.config(s.binding("crm", connector, "session", "", echo, true))
 	before := s.provider.Hits(fakeprovider.PathMCP)
 
-	status, failure := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": bobs}))
-	_, missing := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": "no-such-connection"}))
+	asAlice := s.serverClient.actingFor(s.client)
+	status, failure := asAlice.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": bobs}))
+	_, missing := asAlice.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": "no-such-connection"}))
+	deviceStatus, device := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": bobs}))
+	_, deviceMissing := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": "no-such-connection"}))
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `required connector "crm" cannot be used: connection_unavailable`)
 	s.Equal(missing, failure)
+	s.Equal(http.StatusBadRequest, deviceStatus)
+	s.Equal(deviceSetupRefusal, device)
+	s.Equal(deviceMissing, device)
 	s.Equal(before, s.provider.Hits(fakeprovider.PathMCP))
 }
 
@@ -793,10 +935,17 @@ func (s *SessionConnectorsSuite) binding(alias, connector, selection, connection
 // config is a new agent config of the suite's app, on the connecting model, binding
 // bindings through the config endpoint (T20).
 func (s *SessionConnectorsSuite) config(bindings ...map[string]any) string {
+	return s.configTagged(nil, bindings...)
+}
+
+// configTagged is config with tags, none for nil.
+func (s *SessionConnectorsSuite) configTagged(tags map[string]string, bindings ...map[string]any) string {
+	request := map[string]any{"name": "connectors-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": bindings}
+	if tags != nil {
+		request["tags"] = tags
+	}
 	var created AgentConfig
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": "connectors-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": bindings,
-	}, &created))
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", request, &created))
 	return created.Id
 }
 
@@ -878,7 +1027,12 @@ func (s *SessionConnectorsSuite) endedSession(config string) string {
 func (s *SessionConnectorsSuite) endedSessionOf(config string, overwrites *ModelOverwrites) string {
 	request := s.session(config, nil)
 	request.ModelOverwrites = overwrites
-	opened := s.client.createSession(request)
+	// Models are the backend's to choose, so it opens the user's session when it names some.
+	opener := s.client
+	if overwrites != nil {
+		opener = s.serverClient.actingFor(s.client)
+	}
+	opened := opener.createSession(request)
 	s.storedSelections(opened.Id)
 	s.client.stopSession(opened.Id)
 	return opened.Id
@@ -896,8 +1050,13 @@ func (s *SessionConnectorsSuite) modelledConfig(llm string, fields map[string]an
 // askFork forks parent with overwrites, asks the fork a question, and returns the fork and the
 // first frame of type wanted it sent back. The fork is stopped once it has.
 func (s *SessionConnectorsSuite) askFork(parent string, overwrites *ModelOverwrites, wanted string) (Session, map[string]any) {
+	// Models are the backend's to choose, so it forks for the user when it names some.
+	forker := s.client
+	if overwrites != nil {
+		forker = s.serverClient.actingFor(s.client)
+	}
 	var forked Session
-	s.Require().Equal(http.StatusCreated, s.client.do(http.MethodPost, "/v1/agents/sessions/"+parent+"/fork",
+	s.Require().Equal(http.StatusCreated, forker.do(http.MethodPost, "/v1/agents/sessions/"+parent+"/fork",
 		ForkSessionRequest{Messages: pointerTo(false), ModelOverwrites: overwrites}, &forked))
 	watching := s.client.opens("/v1/agents/sessions/" + forked.Id + "/events")
 	status, failure := s.serverClient.actingFor(s.client).failure(http.MethodPost, "/v1/agents/sessions/"+forked.Id+"/respond",
@@ -908,12 +1067,12 @@ func (s *SessionConnectorsSuite) askFork(parent string, overwrites *ModelOverwri
 	return forked, frame
 }
 
-// forkPrompts forks parent onto the model that reviews, asks it a question, stops it, and
+// forkPrompts has the user's backend fork parent onto the model that reviews, asks it a question, stops it, and
 // reads back what it was told. The review's output rule, which ends every review prompt,
 // is left off.
 func (s *SessionConnectorsSuite) forkPrompts(parent string) forkedPrompts {
 	var forked Session
-	s.Require().Equal(http.StatusCreated, s.client.do(http.MethodPost, "/v1/agents/sessions/"+parent+"/fork",
+	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(s.client).do(http.MethodPost, "/v1/agents/sessions/"+parent+"/fork",
 		ForkSessionRequest{Messages: pointerTo(false), ModelOverwrites: &ModelOverwrites{Llm: pointerTo("summarising/summarising-model")}}, &forked))
 	// A device is never given the instructions, so the backend reads what the fork was told.
 	instructions := value(s.serverClient.actingFor(s.client).getSession(forked.Id).Instructions)

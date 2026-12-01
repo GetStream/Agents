@@ -42,11 +42,7 @@ func (s *Server) connectChannel(ctx context.Context, request *connectChannelRequ
 	if s.secrets == nil {
 		return nil, errNoChannels
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
-	body := *request.Body
+	body := request.Body
 	kind := channels.Kind(body.Kind)
 	number := strings.TrimSpace(body.Number)
 	if !kind.Valid() {
@@ -74,16 +70,15 @@ func (s *Server) connectChannel(ctx context.Context, request *connectChannelRequ
 		AccountID:  strings.TrimSpace(value(body.AccountId)),
 		Token:      token,
 	}
-	sealed, err := s.sealChannelSecrets(customerID, channels.Secrets{
+	secrets := channels.Secrets{
 		Token:     strings.TrimSpace(value(body.Token)),
 		Signing:   strings.TrimSpace(value(body.Signing)),
 		Challenge: strings.TrimSpace(value(body.Challenge)),
-	})
+	}
+	err = channels.Seal(ctx, s.secrets, s.dataKeys, &account, secrets)
 	if err != nil {
 		return nil, err
 	}
-	account.SecretsSealed = sealed
-	account.SecretsKEKVersion = s.secrets.CurrentVersion()
 	if err := s.store.ChannelAccounts.Upsert(ctx, &account); err != nil {
 		return nil, err
 	}
@@ -93,9 +88,10 @@ func (s *Server) connectChannel(ctx context.Context, request *connectChannelRequ
 	// dashboard, so it is, and the reply says the line is ready. WhatsApp and iMessage have
 	// no such call: their webhook is set where the app lives, which is why the URL is shown.
 	if telnyx, ok := channels.Telnyx(nil); ok && kind == channels.SMS {
-		line, err := channels.Open(s.secrets, account)
-		if err != nil {
-			return nil, err
+		// The credentials are already in hand, so nothing is opened again.
+		line := channels.Account{
+			Kind: kind, E164: number, AccountID: account.AccountID,
+			Token: secrets.Token, Signing: secrets.Signing, Challenge: secrets.Challenge,
 		}
 		if err := telnyx.ConfigureMessaging(ctx, line, rendered.WebhookUrl); err != nil {
 			// A request that never reached Telnyx names this router's network, not the app's account.
@@ -142,9 +138,7 @@ func (s *Server) receiveChannelMessage(w http.ResponseWriter, r *http.Request) {
 func writeChannelAnswer(w http.ResponseWriter, answer channels.Answer) {
 	noteAnswered(w, answer.Status)
 	if answer.Text != "" {
-		w.Header().Set("Content-Type", "text/plain")
-		w.WriteHeader(answer.Status)
-		_, _ = w.Write([]byte(answer.Text))
+		writeChallenge(w, answer.Text)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -162,10 +156,6 @@ func (s *Server) linkChannelNumber(ctx context.Context, request *linkChannelRequ
 	if s.channels == nil {
 		return nil, errNoChannels
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
 	config, err := s.store.AgentConfigs.Get(ctx, customerID, request.Body.ConfigId)
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
@@ -175,6 +165,9 @@ func (s *Server) linkChannelNumber(ctx context.Context, request *linkChannelRequ
 			"so there is nothing to link: set channels.identity to link to need a code")
 	}
 
+	if failure, refused := refuseReservedUserID("user_id", request.Body.UserId); refused {
+		return nil, failure
+	}
 	link, err := s.channels.Link(ctx, customerID, config.ID, request.Body.UserId)
 	if err != nil {
 		return nil, err
@@ -280,16 +273,6 @@ func channelCredentialsComplaint(kind channels.Kind, body ConnectChannelRequest)
 		}
 	}
 	return "", true
-}
-
-// sealChannelSecrets wraps a line's credentials under this deployment's key, bound to the
-// customer so ciphertext moved to another app's row does not open.
-func (s *Server) sealChannelSecrets(customerID string, secrets channels.Secrets) ([]byte, error) {
-	raw, err := json.Marshal(secrets)
-	if err != nil {
-		return nil, stack.Wrap(err)
-	}
-	return s.secrets.SealWithAAD(string(raw), []byte(customerID))
 }
 
 // channelAccountOf renders a line for the wire, with the URL its provider delivers to. That
@@ -492,7 +475,7 @@ func (*ConnectChannelRequest) TransformSchema(_ huma.Registry, schema *huma.Sche
 }
 
 type connectChannelRequest struct {
-	Body *ConnectChannelRequest
+	Body ConnectChannelRequest
 }
 
 type channelAccountResponse struct {
@@ -510,7 +493,7 @@ type disconnectChannelRequest struct {
 // registerChannels declares the channel account operations. They are server-side only: they
 // carry a provider's credentials, which an end user's device has no business holding.
 func (s *Server) registerChannels(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "connectChannel",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/channels",
@@ -524,7 +507,7 @@ func (s *Server) registerChannels(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The line, with where to deliver"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.connectChannel)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listChannelAccounts",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/channels",
@@ -534,7 +517,7 @@ func (s *Server) registerChannels(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The lines"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listChannelAccounts)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "disconnectChannel",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/channels/{id}",
@@ -544,7 +527,7 @@ func (s *Server) registerChannels(api huma.API) {
 		Responses:     map[string]*huma.Response{"204": {Description: "Disconnected"}},
 		Errors:        []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.disconnectChannel)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "linkChannelNumber",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/channels/links",
@@ -570,7 +553,7 @@ func (*ChannelLink) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.
 }
 
 type linkChannelRequest struct {
-	Body *LinkChannelRequest
+	Body LinkChannelRequest
 }
 
 // LinkChannelRequest asks for a code on behalf of somebody signed in.

@@ -15,6 +15,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/apikey"
@@ -46,6 +47,9 @@ type ConnectionToolsSuite struct {
 	token string
 	// builtinID is the built-in connector the test's builtin made last.
 	builtinID string
+	// kms wraps the apps' data keys, so a test can seal a connection's credentials under one
+	// or make KMS refuse to unwrap it.
+	kms *appkeystest.KMS
 	// afterList, when set, runs after the mcp source listed a connection's tools, before the
 	// validate goes on: where a consent can finish while a validate is listing.
 	afterList func()
@@ -65,6 +69,16 @@ func (a *afterListSource) Discover(ctx context.Context, b core.ResolvedBinding) 
 	return specs, err
 }
 
+// DiscoverInstructions is Discover's, for a validate of a custom connector, which also reads
+// what the server says about its tools.
+func (a *afterListSource) DiscoverInstructions(ctx context.Context, b core.ResolvedBinding) ([]core.ToolSpec, string, error) {
+	specs, text, err := a.ToolSource.(core.InstructedSource).DiscoverInstructions(ctx, b)
+	if hook := a.suite.afterList; hook != nil {
+		hook()
+	}
+	return specs, text, err
+}
+
 func TestConnectionToolsSuite(t *testing.T) {
 	runSuite(t, new(ConnectionToolsSuite))
 }
@@ -79,7 +93,7 @@ func (s *ConnectionToolsSuite) SetupSuite() {
 	code, err := oauth2code.New(oauth2code.Config{
 		HTTP: s.provider.Client(),
 		Clients: func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
-			return ConnectorClients(s.store, s.sealer, func(name string) string { return environment[name] })(ctx, ref, m, registration)
+			return ConnectorClients(s.store, s.sealer, nil, func(name string) string { return environment[name] })(ctx, ref, m, registration)
 		},
 		PublicEndpoint: loopbackOrPublic,
 	})
@@ -95,6 +109,8 @@ func (s *ConnectionToolsSuite) SetupSuite() {
 	s.token = s.issue()
 	s.logged = &lockedLog{}
 	s.logs = s.logged
+	s.kms = appkeystest.NewKMS()
+	s.dataKeys = s.kms
 	s.RouterSuite.SetupSuite()
 }
 
@@ -201,6 +217,33 @@ func (s *ConnectionToolsSuite) TestAClientCredentialsConnectionIsSetUpWithItsCli
 	s.Equal(validationConnected, string(s.validate(id).Status))
 }
 
+func (s *ConnectionToolsSuite) TestCredentialsWhoseEndpointIsRefusedAreToldTheSameAndTheLogSaysWhy() {
+	for endpoint, cause := range map[string]string{
+		"https://tokens.invalid/token": "egress: endpoint host could not be resolved",
+		"https://localhost/token":      "egress: endpoint host resolved to a non-public address",
+		"https://10.0.0.1/token":       "egress: endpoint host is not publicly routable",
+	} {
+		id := "custom_tools" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+		manifest, err := core.ParseManifest([]byte(s.manifest(id, 1, oauth2cc.Name, "")))
+		s.Require().NoError(err)
+		manifest.Endpoints["token"] = endpoint
+		_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+		s.Require().NoError(err)
+
+		status, body := s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+s.connectionTo(id)+"/credentials",
+			map[string]any{"expected_revision": 1, "values": map[string]string{
+				oauth2cc.SuppliedClientID: s.provider.ClientID, oauth2cc.SuppliedClientSecret: s.provider.ClientSecret,
+			}})
+
+		s.Equal(http.StatusBadRequest, status)
+		var failure struct{ Error APIError }
+		s.Require().NoError(json.Unmarshal(body, &failure))
+		s.Equal("the credentials were refused: transient: oauth2cc: token: oauth2code: the request was not sent: "+
+			`oauth2code: endpoint "`+endpoint+`" is not an https URL of a public host that resolves`, failure.Error.Message)
+		s.Contains(s.logged.String(), "is not an https URL of a public host that resolves: "+cause)
+	}
+}
+
 // TestAnImportedGrantConnectsWithTheConnectorsEndpoints: the grant names no endpoint and no
 // client; the scheme takes both from the manifest and the operator's environment.
 func (s *ConnectionToolsSuite) TestAnImportedGrantConnectsWithTheConnectorsEndpoints() {
@@ -283,6 +326,70 @@ func (s *ConnectionToolsSuite) TestValidateListsTheToolsAndToolsReadsThemBack() 
 		s.Len(tool.SchemaDigest, 64, tool.Name)
 	}
 	s.Equal([]string{"echo", "fail"}, names, "both of the fake's tools/list pages")
+}
+
+// TestValidateShowsWhatACustomServerSaysBesideItsTools: the text is trimmed as a session
+// trims it, so an unchanged text compares equal to the pin. It is no tool, so the tools and
+// their digest are what they are when the server says nothing.
+func (s *ConnectionToolsSuite) TestValidateShowsWhatACustomServerSaysBesideItsTools() {
+	id := s.connected(bearer.Name)
+	silent := s.validate(id).ToolsDigest
+	s.provider.InstructMCP("\n  Quote ticket ids whole. \t\n")
+	s.T().Cleanup(func() { s.provider.InstructMCP("") })
+
+	validation := s.validate(id)
+	var tools ConnectionTools
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id+"/tools", nil, &tools))
+
+	s.Equal(validationConnected, string(validation.Status), "nothing is pinned yet")
+	s.Require().NotNil(tools.Instructions)
+	s.Equal("Quote ticket ids whole.", tools.Instructions.Text)
+	s.Len(tools.Instructions.Digest, 64)
+	var names []string
+	for _, tool := range tools.Tools {
+		names = append(names, tool.Name)
+	}
+	s.Equal([]string{"echo", "fail"}, names)
+	s.Equal(silent, validation.ToolsDigest)
+	s.Equal(validation.ToolsDigest, tools.Digest)
+}
+
+// TestInstructionsPinnedAsTheServerSaysThemNowAreNoChange: a pin equal to what the server
+// says now is not reported, and one that differs is.
+func (s *ConnectionToolsSuite) TestInstructionsPinnedAsTheServerSaysThemNowAreNoChange() {
+	id := s.connected(bearer.Name)
+	s.provider.InstructMCP("Quote ticket ids whole.")
+	s.T().Cleanup(func() { s.provider.InstructMCP("") })
+	s.validate(id)
+	var tools ConnectionTools
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id+"/tools", nil, &tools))
+	s.Require().NotNil(tools.Instructions)
+	s.pin(id, map[string]string{core.InstructionsPin: tools.Instructions.Digest})
+
+	s.Equal(validationConnected, string(s.validate(id).Status))
+	s.provider.InstructMCP("Dates are UTC.")
+	changed := s.validate(id)
+	s.Equal(validationNeedsReapproval, string(changed.Status))
+	s.Equal([]string{core.InstructionsPin}, changed.ChangedTools)
+}
+
+// TestABuiltInConnectionShowsNoInstructions is a control: a built-in's server instructions
+// never reach a session, so a validate does not read them (on base GET .../tools had no
+// instructions field at all).
+func (s *ConnectionToolsSuite) TestABuiltInConnectionShowsNoInstructions() {
+	id := s.connectionTo(s.builtin(bearer.Name, 1, ""))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+	s.provider.InstructMCP("Quote ticket ids whole.")
+	s.T().Cleanup(func() { s.provider.InstructMCP("") })
+	s.pin(id, map[string]string{core.InstructionsPin: "pinned-before-it-changed"})
+
+	validation := s.validate(id)
+	var tools ConnectionTools
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id+"/tools", nil, &tools))
+
+	s.Equal(validationConnected, string(validation.Status))
+	s.Nil(tools.Instructions)
+	s.Len(tools.Tools, 2)
 }
 
 func (s *ConnectionToolsSuite) TestToolsIsEmptyUntilAValidate() {

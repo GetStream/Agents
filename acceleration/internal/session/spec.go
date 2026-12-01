@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strconv"
 	"strings"
@@ -35,6 +36,11 @@ import (
 //
 // Messages is the history itself, for a fork read out of what its parent recorded rather
 // than out of a channel. When it is set the channel is not read.
+//
+// A fork carried on is handed its parent's recorded turns up to its cut (Messages). Its parent's
+// channel is read again only as a fallback, by a fork that ended here with no cut or whose
+// parent could not be re-read, and a channel that can no longer be read then leaves it without
+// its parent's turns instead of refusing it (Spec.Reopened).
 type Recall struct {
 	AgentID        string
 	ConversationID string
@@ -49,13 +55,20 @@ type Recall struct {
 type Spec struct {
 	// ID is the id the session is held by. Empty is generated as a UUIDv7; one the caller
 	// chose has to be a UUID.
-	ID                  string
+	ID string
+	// MintedID is an ID the router made, or Stream for a caller of a number, which names no
+	// other customer's call.
+	MintedID            bool
 	PersistConversation bool
 	ConversationID      string
 	// Thread holds ConversationID on a thread channel (internal/channelbridge), which only
 	// the Router sets once it found the channel's channel_threads row (api.threadSession,
 	// api.threadConversation). No request sets it.
 	Thread bool
+	// MembersShared holds ConversationID on a conversation that is open to every member of its
+	// channel (persistent.Shared). Manager.Create finds this out while it reads the
+	// conversation. No request sets it.
+	MembersShared bool
 	// Dispatched holds ConversationID on the channel a message the router handed to a worker
 	// was written in, which the worker's session answers (Manager.handedOut). The person writes
 	// there themselves, so the session writes only its replies. No request sets it.
@@ -143,6 +156,10 @@ type Spec struct {
 	AgentName string
 	// AgentID keys transcripts and statistics. Empty means the call id.
 	AgentID string
+	// AgentIDName is the name the Chat user AgentID is made with when the router makes it for a
+	// new conversation: the user_name of the agent config identity that named AgentID. Empty
+	// makes it with none.
+	AgentIDName string
 	// Region is where everything the session does is done: every model it routes to, its
 	// knowledge and its sandbox. It is its config's, and a session that spelled itself out
 	// names none, which is pricing.DefaultRegion.
@@ -180,9 +197,13 @@ type Spec struct {
 	// it rather than part of it.
 	Title       string
 	Description string
-	// Project is what the conversation belongs to. Also merged into Tags, so spend breaks
-	// down by project without the caller labelling it twice.
+	// Project is what the conversation belongs to, which any caller names (NameProject).
 	Project string
+	// ProjectTag is the project a server-side caller named last, also merged into Tags, so spend
+	// breaks down by project without the app labelling it twice. A device names no cost label.
+	ProjectTag string
+	// tagged is whether Tags holds ProjectTag because it was merged in, not spelled out.
+	tagged bool
 	// Custom is whatever the caller wants to remember about the session, handed back
 	// untouched and never read here. A field this package interpreted would be a field it
 	// could break.
@@ -193,6 +214,9 @@ type Spec struct {
 	ModelOverwrites store.ModelOverwrites
 	// ForkedFrom is the session this one continued from, empty for one opened fresh.
 	ForkedFrom string
+	// ForkPoint is how much of its parent's history a fork carried, kept on its row so a fork
+	// carried on from there reads the same history again (Recall). Nil for one opened fresh.
+	ForkPoint *store.ForkPoint
 	// Reopened is when a persistent text session that ended first opened, set to carry it
 	// on under the same id rather than refuse an id already used. A chat is never over for
 	// the person writing in it, so its session ending is not the conversation ending.
@@ -334,6 +358,9 @@ type Spec struct {
 	// KnowledgeNamespace is what the agent may look things up in. Empty means it knows
 	// only what it was told.
 	KnowledgeNamespace string
+	// PromptCacheTTL is how long the model's cached prefix stays warm, as the config names
+	// it (options.PromptCacheTTLs). Empty leaves the provider's default.
+	PromptCacheTTL string
 	// Sandbox names where the subagent may run code it writes, "daytona" being the one
 	// provider there is. Empty means it runs none, and works everything out in its head.
 	Sandbox string
@@ -448,6 +475,7 @@ func FromConfig(config store.AgentConfig) Spec {
 		Keyterms:           config.Keyterms,
 		VisibleTools:       config.VisibleTools,
 		KnowledgeNamespace: config.KnowledgeNamespace,
+		PromptCacheTTL:     config.PromptCacheTTL,
 		Sandbox:            config.Sandbox.Provider,
 		SandboxOptions:     config.Sandbox.Options,
 		Harness:            config.Harness,
@@ -521,16 +549,14 @@ func (s *Spec) Normalize() error {
 		s.NoReview = true
 	}
 
-	// A project is a cost label as much as it is a grouping, so it is merged into the tags
-	// rather than the caller having to say it twice. An explicit tag wins: somebody who
-	// spelled out project in tags meant that.
-	if s.Project != "" {
-		if s.Tags == nil {
-			s.Tags = routing.Tags{}
-		}
-		if _, named := s.Tags[projectTag]; !named {
-			s.Tags[projectTag] = s.Project
-		}
+	// A project the app named is a cost label as much as it is a grouping, so it is merged into
+	// the tags rather than the caller having to say it twice. An explicit tag wins: somebody who
+	// spelled out project in tags meant that. The tags are copied: a fork's are its running
+	// parent's map.
+	if _, named := s.Tags[projectTag]; s.ProjectTag != "" && !named {
+		tags := routing.Tags{projectTag: s.ProjectTag}
+		maps.Copy(tags, s.Tags)
+		s.Tags, s.tagged = tags, true
 	}
 
 	s.CallID = joinedCallID(s.CallID)
@@ -618,6 +644,13 @@ func (s *Spec) Normalize() error {
 
 	if err := s.Tags.Validate(); err != nil {
 		return routing.Refused(err)
+	}
+	// A project that is not the tag is as short as one: the session's row is indexed by it. One
+	// carried on already has its row.
+	if s.Reopened.IsZero() {
+		if err := (routing.Tags{projectTag: s.Project}).Validate(); err != nil {
+			return routing.Refused(err)
+		}
 	}
 	if err := (harness.Tools{Tools: s.Tools}).Validate(); err != nil {
 		return routing.Refused(err)
@@ -716,6 +749,28 @@ func (s Spec) Voiced() Spec {
 		}
 	}
 	return s
+}
+
+// NameProject sets the project a caller of kind asked for. Nil asks for none.
+func (s *Spec) NameProject(project *string, kind auth.Kind) {
+	if project == nil {
+		return
+	}
+	s.Project = *project
+	if kind != auth.KindServer {
+		return
+	}
+	s.ProjectTag = *project
+	if s.tagged {
+		// A fork's, merged into the tags of its running parent.
+		s.Tags = maps.Clone(s.Tags)
+		delete(s.Tags, projectTag)
+	}
+}
+
+// KeepProject sets the project as a session's row keeps it.
+func (s *Spec) KeepProject(row store.AgentSession) {
+	s.Project, s.ProjectTag = row.Project, row.TaggedProject()
 }
 
 // Written is the spec once voice is stopped: on no call, and on one model, as Normalize
@@ -856,7 +911,8 @@ func (s *Spec) applyOverwrites() {
 // Separate from the routing half because they travel differently: a target is chosen once
 // when the session opens, while these ride along on every request the session makes. The
 // field names are the provider's own, which is why thinking arrives here as the reasoning
-// effort the providers that support one already speak.
+// effort the providers that support one already speak. The config's cache lifetime rides
+// along with them, since it too is sent on every request.
 func (s Spec) LLMOverwrites() options.LLM {
 	over := s.ModelOverwrites
 	return options.LLM{
@@ -864,6 +920,7 @@ func (s Spec) LLMOverwrites() options.LLM {
 		Temperature:     over.Temperature,
 		MaxOutputTokens: over.MaxOutputTokens,
 		Verbosity:       over.Verbosity,
+		PromptCacheTTL:  s.PromptCacheTTL,
 	}
 }
 

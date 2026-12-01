@@ -16,7 +16,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -162,9 +161,23 @@ type Options struct {
 	// Telephony is what the agent may do to the call itself. Without it the agent can
 	// only talk, which is what a call that is not on a phone network can do.
 	Telephony Telephony
+	// CallersTool reports whether the tool called name is one an end user's device declared
+	// and runs itself. Its result is the caller's own word, so it gives no number to transfer
+	// to. Nil means no tool is.
+	CallersTool func(name string) bool
 	// Destinations, when set, are the only places a transfer may go, asked for by name:
 	// a number the model supplies is never dialled.
 	Destinations []Destination
+	// ReadsOutsideText is set when the agent can read text its operator did not write: a
+	// knowledge base filled from web pages, a connector's tool results, or a sandbox whose
+	// code can reach the internet. With no Destinations, such an agent transfers only to a
+	// number written in OperatorInstructions, because anyone can put a phone number on a web
+	// page or in a connector's result. A web search counts the same way once it has answered
+	// in this call, and the agent keeps track of that itself.
+	ReadsOutsideText bool
+	// OperatorInstructions are the instructions the operator wrote for the agent. Unlike
+	// Instructions they leave out what a connector's server adds to the prompt.
+	OperatorInstructions string
 	// Ender hangs up the call. Nil means end_call is never offered.
 	Ender Ender
 	// EndCallWhen is the condition end_call's description gives; empty takes
@@ -264,6 +277,9 @@ type Options struct {
 	// KnowledgeLimit caps how many passages one lookup returns. Zero leaves the store's
 	// own default.
 	KnowledgeLimit int
+	// ScreenKnowledge judges each passage a lookup found before the model reads it. A passage
+	// it refuses is left out of the lookup's answer. Nil screens nothing.
+	ScreenKnowledge func(ctx context.Context, owner routing.Owner, passage string) error
 	// Search is what the agent may find out that neither it nor the handbook knows,
 	// because it depends on today. Without it, or without a target, the search tool is not
 	// offered, for the same reason the lookup is not: an agent that promises to check and
@@ -300,6 +316,9 @@ type Agent struct {
 	// switching holds the floor while a swap changes the pipeline: no turn starts and no
 	// audio is taken in.
 	switching atomic.Bool
+	// parked are the turns generate was asked for while switching held the floor, started
+	// once it is let go of (endSwitching). Guarded by mu.
+	parked []parkedTurn
 	// swapping serialises swaps.
 	swapping sync.Mutex
 	// toolsMu guards options.Tools, which SetTools replaces while turns read it, and
@@ -333,14 +352,18 @@ type Agent struct {
 	drawnCount int
 	// toolUpdates is what whoever runs a call last said about it, waiting for the line.
 	toolUpdates map[string]toolUpdate
-	// approvals are the calls waiting for a voice caller's yes, by call id (approval.go).
+	// approvals are the calls waiting for a voice caller's yes, running after one, or
+	// recently finished, by call id (approval.go).
 	approvals map[string]*approval
-	// lapsedApprovals names the tool of each call silence declined, by call id, so a late
-	// yes is told to ask again.
-	lapsedApprovals map[string]string
-	// approvalQuestions are what a cascade owes the caller as written, in place of a reply
-	// to the calls that asked them.
-	approvalQuestions []string
+	// terminalApprovals keeps finished approvals in finish order so old terminal entries
+	// are evicted once their count exceeds maxTerminalApprovals.
+	terminalApprovals []*approval
+	// approvalQuestions are what a cascade owes the caller as written, each paired with the
+	// approval entry that asked it.
+	approvalQuestions []approvalQuestion
+	// callerTurns counts the turns a caller spoke (approval.go), so a yes runs a call only once
+	// one came after its question played.
+	callerTurns int
 	// approvedRuns is the confirmation each approved call runs under, by the call's own id.
 	approvedRuns map[string]approvedRun
 	// toolsRunning names each tool still running, by call, so a caller left waiting can
@@ -399,6 +422,8 @@ type Agent struct {
 	// searcher answers what is true now, when the deployment has a search provider. It is
 	// nil until Start has routed one.
 	searcher *searchrouter.Session
+	// searched is set once a search answered in this call, the agent's own or its subagent's.
+	searched atomic.Bool
 	// recalled is what the agent already knew on joining, rendered as notes that follow
 	// the operator's instructions on every turn.
 	recalled string
@@ -440,6 +465,11 @@ type Agent struct {
 	// listeners holds one transcription session per participant, because a speech-to-text
 	// stream is bound to a single speaker.
 	listeners map[string]*sttrouter.Session
+	// transcribers are the last transcription session opened for each participant, kept once
+	// it is out of use.
+	transcribers map[string]*sttrouter.Session
+	// unheardCallers are the participants on the call whose transcriber is refused for money.
+	unheardCallers map[string]unheardCaller
 	// departed are the participants who have left and not come back. Their audio and
 	// their departure arrive on separate channels, so a frame can come after the leave,
 	// and a session opened for it would stay open until the agent closes. Each holds when
@@ -489,8 +519,10 @@ type Agent struct {
 	// has still to be sent. Nil while no voice is replaced or it has been sent all of it.
 	held *heldReply
 	// releasing lets a reply held for a caller's lone greeting go out once they no longer
-	// hold the floor. A drop or the call's end stops it.
-	releasing *time.Timer
+	// hold the floor. A drop or the call's end stops it. releaseSeq identifies the active
+	// timer so a superseded callback cannot release a reply whose deadline moved out.
+	releasing  *time.Timer
+	releaseSeq uint64
 	// saying is the reply as the caller has heard it so far, so a controller ruling on
 	// words that overlap it can tell a correction from the line echoing back. It is the
 	// spoken text as it streams, or the whole phrase for a greeting or a murmur.
@@ -533,6 +565,10 @@ type Agent struct {
 	gaveWay string
 	// generating is true while the voice model is still writing the current reply.
 	generating bool
+	// reporting is true from the moment the model finishes a reply until the agent has told
+	// the session about it with a Responded event. Finish waits for it. A session that closes
+	// the agent in that gap never gets the reply, so it records the answered turn as cancelled.
+	reporting bool
 	// composing is true from asking for a line the agent chose to say (compose) until it
 	// is said or dropped.
 	composing bool
@@ -615,10 +651,9 @@ type Agent struct {
 	// nativeResponses are the native model's replies open as receiveSTS saw them, each true
 	// unless it opened while the tools were changing, when it may have been offered either
 	// set. toolsChanging is that change, from the turn boundary it waited for (quiesce) to its
-	// end (SetTools), and refusedCalls are the native calls refused for it, with why.
+	// end (SetTools).
 	nativeResponses map[string]bool
 	toolsChanging   bool
-	refusedCalls    map[string]error
 	// goodbye is the reply a native model owes after being told end_call ran.
 	goodbye *goodbye
 	// nativeRetries counts replacements across the call; swapping protects it.
@@ -765,7 +800,7 @@ func New(options Options) (*Agent, error) {
 		}
 	}
 
-	logger := options.Logger.With("customer", options.CustomerID, "session", options.SessionID, "call", options.CallID)
+	logger := options.Logger.With("app_id", options.CustomerID, "session", options.SessionID, "call", options.CallID)
 	owner := routing.Owner{
 		CustomerID:  options.CustomerID,
 		Attribution: options.Attribution,
@@ -787,6 +822,8 @@ func New(options Options) (*Agent, error) {
 		prompt:           options.Instructions,
 		zone:             zone,
 		listeners:        map[string]*sttrouter.Session{},
+		transcribers:     map[string]*sttrouter.Session{},
+		unheardCallers:   map[string]unheardCaller{},
 		departed:         map[string]time.Time{},
 		now:              time.Now,
 		hearings:         map[string]*hearing{},
@@ -840,10 +877,15 @@ func New(options Options) (*Agent, error) {
 	// A knowledge store without a namespace reads nothing, so the agent is treated as
 	// having none rather than being offered a search that would always fail.
 	if options.Knowledge != nil && options.KnowledgeNamespace != "" {
+		var screen func(context.Context, string) error
+		if options.ScreenKnowledge != nil {
+			screen = func(ctx context.Context, passage string) error { return options.ScreenKnowledge(ctx, owner, passage) }
+		}
 		agent.knowledge = newKnowledgeReader(
 			options.Knowledge.For(owner),
 			options.KnowledgeNamespace,
 			options.KnowledgeLimit,
+			screen,
 		)
 	}
 
@@ -964,7 +1006,7 @@ func (a *Agent) Join(ctx context.Context) error {
 	if reporter, ok := a.options.Edge.(SFUReporter); ok {
 		sfu = reporter.SFU()
 	}
-	a.emitter.Send(Joined{At: time.Now(), SFU: sfu})
+	a.emitter.Send(Joined{At: time.Now(), SFU: sfu, Text: a.options.Text})
 	return nil
 }
 
@@ -1477,6 +1519,14 @@ func (a *Agent) Interrupt() {
 	a.interrupt(participant, interruption{cause: causeAPI})
 }
 
+// ForgetTurns deletes what turns turnIDs of the session taught the memory store, off the
+// caller's path: the person took them back, and nothing said in them is to be recalled.
+func (a *Agent) ForgetTurns(turnIDs []string) {
+	if a.memory != nil {
+		a.memory.Forget(turnIDs)
+	}
+}
+
 // Events carries what happened in the conversation. It is closed by Close.
 func (a *Agent) Events() <-chan Event { return a.emitter.Events() }
 
@@ -1551,7 +1601,7 @@ func (a *Agent) Finish(ctx context.Context) error {
 	defer ticker.Stop()
 
 	for {
-		if !a.Busy() && !a.speechPending() {
+		if !a.Busy() && !a.speechPending() && !a.reportingReply() {
 			return nil
 		}
 
@@ -1561,6 +1611,13 @@ func (a *Agent) Finish(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
+}
+
+// reportingReply reports whether a reply the model finished has not been sent as Responded yet.
+func (a *Agent) reportingReply() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.reporting
 }
 
 // Close leaves the call and releases every session. It is safe to call more than once.
@@ -1574,9 +1631,7 @@ func (a *Agent) close() error {
 	a.mu.Lock()
 	a.closed = true
 	cancel := a.cancel
-	if a.releasing != nil {
-		a.releasing.Stop()
-	}
+	a.stopReleasingLocked()
 	a.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -1611,6 +1666,9 @@ func (a *Agent) close() error {
 	}
 	a.running.Wait()
 	a.mu.Lock()
+	if a.held != nil {
+		a.letGoLocked()
+	}
 	a.forgetUtterancesLocked()
 	a.mu.Unlock()
 	a.logHeardFromEveryone("end")
@@ -1639,7 +1697,11 @@ func (a *Agent) consumeEdge() {
 
 	// Kept here as well as on the agent so a frame does not wait on the agent's lock.
 	tallies := map[string]*hearing{}
+	unpaid := false
 	for inbound := range a.options.Edge.Audio() {
+		if unpaid {
+			continue
+		}
 		tally, ok := tallies[inbound.Participant.ID]
 		if !ok {
 			tally = a.heardFrom(inbound.Participant.ID)
@@ -1657,18 +1719,91 @@ func (a *Agent) consumeEdge() {
 			continue
 		}
 		listener, err := a.listen(inbound.Participant)
-		if errors.Is(err, errDeparted) {
+		if errors.Is(err, errDeparted) || errors.Is(err, errUnheard) {
 			continue
 		}
-		if err != nil {
-			a.fail(err, "stt")
+		opened := err == nil
+		if opened {
+			err = listener.ProcessAudio(inbound.Audio, inbound.Participant)
+		}
+		if err == nil {
 			continue
 		}
-		if err := listener.ProcessAudio(inbound.Audio, inbound.Participant); err != nil {
+		report, over := true, true
+		if !opened && refusedMoney(err) {
+			report, over = a.refusedToHear(inbound.Participant.ID, err)
+		}
+		if report {
 			a.fail(err, "stt")
+		}
+		// With no money to hear anyone, the call ends, as it does when a speech-to-speech model is
+		// refused it. Closing waits for this loop.
+		if unpaid = over && refusedMoney(err) && !a.hearsAnyone(); unpaid {
+			goroutine.Go(a.ctx, func() {
+				if err := a.Close(); err != nil {
+					a.logger.Error("could not leave after the transcriber was refused", "error", err)
+				}
+			})
 		}
 	}
 }
+
+// listenRetry is how often a transcriber refused for money is asked for again.
+const listenRetry = time.Second
+
+// unheardCaller is a participant whose transcriber is refused for money: the first of the
+// refusals in a row and the last, its own lease's included when it ended refused. Refused for
+// routing.LeaseRenew, the participant is not heard, as when two renewals of a lease in a row are
+// refused. One not asked for in two renewals is no longer the same run.
+type unheardCaller struct {
+	since, last time.Time
+	// reported is set once a refusal to open one was reported.
+	reported bool
+}
+
+// refusedToHear counts a participant's transcriber refused for money as it opens. report is
+// whether it is the first time in the run one was, and over whether the run has lasted too long.
+func (a *Agent) refusedToHear(participantID string, err error) (report, over bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, gone := a.departed[participantID]; gone {
+		return false, false
+	}
+	now := a.now()
+	caller, refused := a.unheardCallers[participantID]
+	if !refused || now.Sub(caller.last) > 2*routing.LeaseRenew {
+		caller = unheardCaller{since: now}
+	}
+	report = !caller.reported
+	caller.last, caller.reported = now, true
+	a.unheardCallers[participantID] = caller
+	return report, errors.Is(err, policy.ErrSuspended) || now.Sub(caller.since) >= routing.LeaseRenew
+}
+
+// keepRefusals has a transcriber a participant is opened next go on from the refusals of the one
+// that ended, unless it is granted or the participant left.
+func (a *Agent) keepRefusals(participantID string, session *sttrouter.Session) {
+	since := session.RefusedSince()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, gone := a.departed[participantID]
+	if !since.IsZero() && !gone && a.listeners[participantID] == session {
+		a.unheardCallers[participantID] = unheardCaller{since: since, last: a.now()}
+	}
+}
+
+// hearsAnyone reports whether anyone on the call has a transcriber still running: one refused
+// once still hears them.
+func (a *Agent) hearsAnyone() bool {
+	a.mu.Lock()
+	listeners := slices.Collect(maps.Values(a.listeners))
+	a.mu.Unlock()
+	return slices.ContainsFunc(listeners, func(listener *sttrouter.Session) bool { return !listener.Unpaid() })
+}
+
+// refusedMoney reports whether err refuses work because money ran out or the organization is
+// suspended, rather than because it could not be checked.
+func refusedMoney(err error) bool { return policy.Code(err) != "" && !policy.Transient(err) }
 
 // consumeRoster turns who comes and goes into events a watcher can wait on.
 func (a *Agent) consumeRoster(roster Roster) {
@@ -1699,6 +1834,7 @@ func (a *Agent) attend(attendance Attendance) {
 	a.mu.Lock()
 	a.departed[attendance.Participant.ID] = time.Time{}
 	listener := a.listeners[attendance.Participant.ID]
+	delete(a.unheardCallers, attendance.Participant.ID)
 	a.mu.Unlock()
 	if listener != nil {
 		// A provider that fills silence never cuts an idle session, so a departed
@@ -1718,8 +1854,12 @@ func (a *Agent) attend(attendance Attendance) {
 	})
 }
 
-// errDeparted is listen refusing a participant who has left the call.
-var errDeparted = errors.New("agent: participant left")
+// errDeparted is listen refusing a participant who has left the call, and errUnheard one whose
+// transcriber was refused for money less than listenRetry ago.
+var (
+	errDeparted = errors.New("agent: participant left")
+	errUnheard  = errors.New("agent: the participant's transcriber was just refused")
+)
 
 // departedGrace is how long audio from a participant who left is dropped, counted from the
 // first frame dropped rather than from the leave, so a consumer held up opening someone
@@ -1771,6 +1911,10 @@ func (a *Agent) listen(participant stt.Participant) (*sttrouter.Session, error) 
 		a.mu.Unlock()
 		return existing, nil
 	}
+	if caller, refused := a.unheardCallers[participant.ID]; refused && caller.reported && a.now().Sub(caller.last) < listenRetry {
+		a.mu.Unlock()
+		return nil, errUnheard
+	}
 	target := a.options.STTTarget
 	ctx := a.ctxLocked()
 	a.mu.Unlock()
@@ -1779,9 +1923,13 @@ func (a *Agent) listen(participant stt.Participant) (*sttrouter.Session, error) 
 	if err != nil {
 		return nil, fmt.Errorf("agent: start stt: %w", err)
 	}
-	// A new transcriber numbers the participant's utterances from one again: a stop ruled
-	// in one of the last one's is spent, and is forgotten before this one can rule another.
-	a.converse.forgetStop(participant.ID)
+	// A new transcriber numbers the participant's utterances from one again, so the old
+	// transcriber's utterance numbers are marked as its own before any transcript of the new one
+	// is read.
+	a.mu.Lock()
+	a.transcribers[participant.ID] = session
+	a.mu.Unlock()
+	a.converse.renumbered(participant.ID)
 	// Acting on chorus-asr, it times the caller's pauses from the audio and asks about each,
 	// and about the caller talking over the agent, whatever transcriber writes the words. As
 	// chorus-asr's transcriber, it writes the words of each pause in the same pass. With
@@ -1820,6 +1968,7 @@ func (a *Agent) listen(participant stt.Participant) (*sttrouter.Session, error) 
 		return nil, errDeparted
 	}
 	a.listeners[participant.ID] = session
+	delete(a.unheardCallers, participant.ID)
 	a.mu.Unlock()
 
 	a.running.Add(1)
@@ -1868,10 +2017,11 @@ func (a *Agent) closeListener(session *sttrouter.Session) {
 func (a *Agent) consumeSTT(participantID string, session *sttrouter.Session, floor *audiofloor.Transcriber) {
 	defer a.running.Done()
 	defer a.dropListener(participantID, session)
+	defer a.keepRefusals(participantID, session)
 	if floor != nil {
 		defer a.audioFloor.drop(participantID, floor)
 		a.running.Add(1)
-		goroutine.Go(a.ctx, func() { a.consumeFloor(participantID, floor) })
+		goroutine.Go(a.ctx, func() { a.consumeFloor(participantID, session, floor) })
 	}
 
 	tally := a.heardFrom(participantID)
@@ -1900,6 +2050,7 @@ func (a *Agent) consumeSTT(participantID string, session *sttrouter.Session, flo
 				a.mu.Unlock()
 				continue
 			}
+			typed.Utterance = a.numberOf(participantID, session, typed.Utterance)
 			a.transcribed(typed, count)
 
 		case stt.Connected:
@@ -1912,7 +2063,7 @@ func (a *Agent) consumeSTT(participantID string, session *sttrouter.Session, flo
 			if floor != nil {
 				floor.FailedOver()
 			} else {
-				a.converse.forgetStop(participantID)
+				a.converse.renumbered(participantID)
 			}
 			a.logger.Warn("the transcriber refused the session, the next model took it over",
 				"from", typed.From, "provider", typed.Provider, "model", typed.Model, "error", typed.Err)
@@ -1940,6 +2091,17 @@ func (a *Agent) consumeSTT(participantID string, session *sttrouter.Session, flo
 			}
 		}
 	}
+}
+
+// numberOf is the utterance number of a transcript of session's. A session closes after its final
+// transcript, which can come once the participant's next one is open.
+func (a *Agent) numberOf(participantID string, session *sttrouter.Session, utterance int64) int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.transcribers[participantID] == session {
+		return utterance
+	}
+	return replacedNumber(utterance)
 }
 
 // transcribed hands the conversation a transcript of a participant's words, without the
@@ -1980,7 +2142,7 @@ func (a *Agent) transcribed(typed stt.Transcript, count func(stt.Transcript)) {
 // ended it. A floor that steps aside, its server down, leaves the turns to the transcriber
 // that writes the words, and the contract with them (actsOnChorusASR), until it says it rules
 // again (stt.Connected after it stepped aside).
-func (a *Agent) consumeFloor(participantID string, floor *audiofloor.Transcriber) {
+func (a *Agent) consumeFloor(participantID string, session *sttrouter.Session, floor *audiofloor.Transcriber) {
 	defer a.running.Done()
 	var asideSince time.Time
 	for event := range floor.Events() {
@@ -1989,6 +2151,7 @@ func (a *Agent) consumeFloor(participantID string, floor *audiofloor.Transcriber
 			if strings.TrimSpace(typed.Text) == "" {
 				continue
 			}
+			typed.Utterance = a.numberOf(participantID, session, typed.Utterance)
 			a.transcribed(typed, nil)
 		case stt.Disconnected:
 			if typed.Clean {
@@ -2056,13 +2219,76 @@ func (a *Agent) consumePresence(p *pipeline) {
 	}
 }
 
+// turnPhase is what the agent is doing with the floor right now: idle, speaking, holding
+// a reply, composing and so on. floor(), Busy(), quiesce(), quietLocked(), and
+// sayNativeToolUpdate() read it so they agree. Agent.mu guards it.
+type turnPhase uint8
+
+const (
+	turnIdle turnPhase = iota
+	turnInterrupting
+	turnRecoveringVoice
+	turnGenerating
+	turnSpeaking
+	turnHeld
+	turnNativeAwaiting
+	turnPendingTools
+	turnToolReply
+	turnComposing
+)
+
+// talking reports whether the agent is interrupting, recovering its voice, generating,
+// speaking, holding a reply, or awaiting a native reply.
+func (p turnPhase) talking() bool {
+	switch p {
+	case turnInterrupting, turnRecoveringVoice, turnGenerating, turnSpeaking, turnHeld, turnNativeAwaiting:
+		return true
+	default:
+		return false
+	}
+}
+
+// floorQuiet reports whether the caller can speak without talking over the agent. It is
+// false while the agent talks or while tool calls are still running. Owed tool replies
+// and compositions are reported separately on floor (Owed, Composing).
+func (p turnPhase) floorQuiet() bool {
+	return !p.talking() && p != turnPendingTools
+}
+
+// turnPhaseLocked returns the current turn/floor phase. Agent.mu must be held.
+func (a *Agent) turnPhaseLocked() turnPhase {
+	switch {
+	case a.interrupting:
+		return turnInterrupting
+	case a.recoveringVoice != nil:
+		return turnRecoveringVoice
+	case a.generating:
+		return turnGenerating
+	case a.utterances > 0:
+		return turnSpeaking
+	case a.held != nil || a.releasing != nil:
+		return turnHeld
+	case a.nativeAwaiting:
+		return turnNativeAwaiting
+	case a.pendingTools > 0:
+		return turnPendingTools
+	case a.toolReply:
+		return turnToolReply
+	case a.composing:
+		return turnComposing
+	default:
+		return turnIdle
+	}
+}
+
 // floor is what the agent is doing right now, which is what the judgements that depend on
 // whether it is mid-sentence are made against.
 func (a *Agent) floor() floor {
 	a.mu.Lock()
+	phase := a.turnPhaseLocked()
 	state := floor{
-		Quiet:           !a.interrupting && a.recoveringVoice == nil && a.utterances == 0 && !a.generating && a.pendingTools == 0,
-		Talking:         a.interrupting || a.recoveringVoice != nil || a.utterances > 0 || a.generating,
+		Quiet:           phase.floorQuiet(),
+		Talking:         phase.talking(),
 		Recovering:      a.recoveringVoice != nil,
 		Owed:            a.toolReply,
 		Composing:       a.composing,
@@ -2125,7 +2351,13 @@ func (a *Agent) perform(action Action) {
 
 	case ActSupersede:
 		a.dropSpeculation(action.TurnID)
-		if err := a.harness.CancelDecision(action.TurnID); err != nil {
+		a.mu.Lock()
+		current := a.harness
+		a.mu.Unlock()
+		if current == nil {
+			return
+		}
+		if err := current.CancelDecision(action.TurnID); err != nil {
 			a.fail(err, "flow")
 		}
 
@@ -2359,24 +2591,13 @@ var requests = []string{
 	"could you", "can you", "may i have", "go ahead with your",
 }
 
-// lastStamp is the last turn stamp handed out.
-var lastStamp atomic.Int64
-
-// turnStamp names a turn: the time in nanoseconds, moved past the last stamp handed out.
-// Why: the clock alone can name two turns alike. A clock that ticks in microseconds (macOS)
-// or not at all until every goroutine waits (a test's fake clock) starts the follow-up to an
-// answer in the same instant as the reply before it. Each sentence's synthesis is named
-// after its turn, so the follow-up's would then be the earlier reply's, already finished:
-// never recorded as being said, a voice lost under it took nothing the caller was owed.
+// turnStamp names a turn with llm.Stamp, which never repeats.
+// Why: two turns can start in the same clock reading (a coarse clock on macOS, or a test's
+// fake clock), and each sentence's synthesis is named after its turn. A follow-up with the
+// same name as the earlier reply would look already finished: it would never be recorded
+// as said, and if the voice dropped during it, the replacement voice would not say it again.
 func turnStamp() string {
-	now := time.Now().UnixNano()
-	for {
-		last := lastStamp.Load()
-		next := max(now, last+1)
-		if lastStamp.CompareAndSwap(last, next) {
-			return strconv.FormatInt(next, 10)
-		}
-	}
+	return llm.Stamp()
 }
 
 // respond asks the harness to reply to a turn.
@@ -2442,8 +2663,8 @@ func (a *Agent) respondAfterTool(turnID string) error {
 		a.mu.Unlock()
 		return nil
 	}
-	if question := a.takeApprovalQuestionsLocked(); question != "" {
-		return a.askLocked(turnID, question)
+	if question, entries := a.takeApprovalQuestionsLocked(); question != "" {
+		return a.askLocked(turnID, question, entries)
 	}
 	history := a.turnReplayLocked()
 	participant := a.lastParticipant
@@ -2492,10 +2713,16 @@ func (a *Agent) respondTurn(
 	scheduled bool,
 	speculated string,
 ) error {
+	drained := !a.waitingForPlayout()
 	a.mu.Lock()
 	if a.harness == nil {
 		a.mu.Unlock()
 		return stack.Wrap(errNotJoined)
+	}
+	// A spoken turn, or one the caller typed, is counted before its reply starts, so that reply
+	// is not taken for a question still playing.
+	if !listened.typed || callerTyped(sender, scheduled) {
+		a.heardLocked(drained)
 	}
 	said := participant
 	switch {
@@ -2802,7 +3029,7 @@ func (a *Agent) backchannel(participant stt.Participant, phrase string) {
 	turnID := backchannelPrefix + turnStamp()
 
 	a.mu.Lock()
-	if a.tts == nil {
+	if a.closed || a.switching.Load() || a.tts == nil {
 		a.mu.Unlock()
 		return
 	}
@@ -2835,7 +3062,7 @@ func (a *Agent) checkIn(participant stt.Participant, purpose string) {
 		a.logHeard("checkin", participant.ID, "kind", kind)
 	}
 	a.mu.Lock()
-	if a.composing || a.tts == nil {
+	if a.closed || a.switching.Load() || a.composing || a.tts == nil {
 		a.mu.Unlock()
 		return
 	}
@@ -2893,7 +3120,7 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 	}
 	turnID := prefix + turnStamp()
 	a.mu.Lock()
-	if a.tts == nil {
+	if a.closed || a.switching.Load() || a.tts == nil {
 		a.mu.Unlock()
 		return
 	}
@@ -3038,14 +3265,24 @@ func (a *Agent) tellLocked(turnID string, people int) string {
 // started it would charge for a judgement already made.
 func (a *Agent) generate(turn harness.Turn, screen string) error {
 	a.mu.Lock()
-	if a.closed || a.harness == nil || a.replies == nil {
+	// Asked before the harness is: a swap that rebuilds the pipeline has none until it is done,
+	// and the turn waits for the one it builds.
+	if !a.closed && a.switching.Load() {
+		a.parked = append(a.parked, parkedTurn{turn: turn, screen: screen})
 		a.mu.Unlock()
-		return stack.Wrap(errors.New("agent: not joined"))
-	}
-	if a.switching.Load() {
-		a.mu.Unlock()
-		a.logger.Debug("a turn arrived while the models were changing, so it was dropped", "turn", turn.ID)
+		a.logger.Debug("a turn arrived while the models were changing, so it waits for them", "turn", turn.ID)
 		return nil
+	}
+	if a.closed || a.harness == nil || a.replies == nil {
+		// The caller was already told it is being answered (Responding), so it is ended as cut
+		// off rather than left coming.
+		if a.speakingTurn == turn.ID {
+			a.speakingTurn = ""
+			a.generating = false
+		}
+		a.mu.Unlock()
+		a.emitter.Send(Interrupted{TurnID: turn.ID})
+		return stack.Wrap(errors.New("agent: not joined"))
 	}
 	current, model := a.harness, a.llm
 	turn.Documents = a.pinnedLocked()
@@ -3157,7 +3394,12 @@ func (a *Agent) startReply(
 		}
 	}
 
-	a.pump(turn.ID, stream)
+	a.pump(turn.ID, stream, func() (*llm.Stream, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return current.Respond(ctx, turn)
+	})
 }
 
 // screening is a guardrail check running beside the model.
@@ -3359,18 +3601,48 @@ func (a *Agent) finishGenerate(turnID string) {
 }
 
 // pump drains one reply into the channel the speaking goroutine reads.
-func (a *Agent) pump(turnID string, stream *llm.Stream) {
-	defer stream.Close()
-
-	if a.options.UnifiedReplies {
-		_, from, to := harness.ParseUnified(stream.Lead(harness.UnifiedLead))
-		stream.Cut(from, to)
-	}
+//
+// again, when set, asks for the same reply once more. It is used once, for a provider failure
+// that may pass (llm.Transient) and that ended the reply before any of its text, thinking or
+// calls was sent on: the caller has seen nothing of it, so asking again cannot repeat
+// anything. A reply that failed part way through is reported as it failed.
+func (a *Agent) pump(turnID string, stream *llm.Stream, again func() (*llm.Stream, error)) {
 	a.mu.Lock()
 	replies := a.replies
 	a.mu.Unlock()
-	for stream.Next() {
-		replies <- stream.Current()
+	for {
+		held := a.forward(stream, replies, again != nil)
+		if len(held) == 0 {
+			break
+		}
+		failed := held[0].(llm.ResponseFailed)
+		settled, _ := held[len(held)-1].(llm.ResponseCompleted)
+		a.mu.Lock()
+		closed := a.closed
+		a.mu.Unlock()
+		if settled.Response.Status != llm.StatusFailed || closed || a.abandonedTurn(turnID) {
+			sendAll(replies, held)
+			break
+		}
+		a.logger.Info("asking again after the provider failed before the reply began",
+			"turn", turnID, "provider", failed.Provider, "model", failed.Model, "error", failed.Err)
+		next, err := again()
+		again = nil
+		if err != nil {
+			failed.Err = errors.Join(failed.Err, err)
+			held[0] = failed
+			sendAll(replies, held)
+			break
+		}
+		a.mu.Lock()
+		a.streams[turnID] = next
+		_, abandoned := a.abandoned[turnID]
+		closed = a.closed
+		a.mu.Unlock()
+		if abandoned || closed {
+			next.Close()
+		}
+		stream = next
 	}
 
 	a.mu.Lock()
@@ -3378,11 +3650,49 @@ func (a *Agent) pump(turnID string, stream *llm.Stream) {
 	a.mu.Unlock()
 }
 
+// forward drains stream into replies. With hold set, a failure that may pass arriving before
+// anything but the response's opening was sent on is not forwarded: it and the rest of the
+// stream are returned instead, the failure first.
+func (a *Agent) forward(stream *llm.Stream, replies chan<- llm.Event, hold bool) []llm.Event {
+	defer stream.Close()
+
+	if a.options.UnifiedReplies {
+		_, from, to := harness.ParseUnified(stream.Lead(harness.UnifiedLead))
+		stream.Cut(from, to)
+	}
+	var held []llm.Event
+	for stream.Next() {
+		event := stream.Current()
+		if failed, ok := event.(llm.ResponseFailed); ok && hold && llm.Transient(failed.Err) &&
+			!errors.Is(failed.Err, policy.ErrPromptInjection) {
+			held = append(held, event)
+			continue
+		}
+		if len(held) > 0 {
+			held = append(held, event)
+			continue
+		}
+		if _, opening := event.(llm.ResponseCreated); !opening {
+			hold = false
+		}
+		replies <- event
+	}
+	return held
+}
+
+// sendAll puts events into replies in order.
+func sendAll(replies chan<- llm.Event, events []llm.Event) {
+	for _, event := range events {
+		replies <- event
+	}
+}
+
 // consumeLLM turns the model's deltas into sentences and sends them to be spoken.
 //
 // It is the only goroutine that speaks.
 func (a *Agent) consumeLLM(p *pipeline, replies <-chan llm.Event) {
 	defer p.running.Done()
+	defer p.replying.Done()
 
 	for event := range replies {
 		a.handle(event)
@@ -3424,7 +3734,11 @@ func (a *Agent) handle(event llm.Event) {
 			a.refusedReply = typed.ResponseID
 			// A refusal is an outcome of the input, one any caller can bring about at will,
 			// not a failure of the agent: it is reported as one, and logged below error.
-			a.logger.Info("a reply was refused as a prompt injection", "turn", typed.ResponseID, "error", typed.Err)
+			reason := "a reply was refused as a prompt injection"
+			if errors.Is(typed.Err, policy.ErrScreenUnchecked) {
+				reason = "a reply was refused because its input could not be screened for prompt injection"
+			}
+			a.logger.Info(reason, "turn", typed.ResponseID, "error", typed.Err)
 			a.emitter.Send(Error{Err: typed.Err, Context: "llm", TurnID: typed.ResponseID})
 			return
 		}
@@ -3489,15 +3803,16 @@ func (a *Agent) say(turnID, delta string) {
 	if a.options.Text {
 		return
 	}
-	if !a.performs {
+	performs := a.performing()
+	if !performs {
 		speech = plain
 	}
 	if speech == "" {
 		return
 	}
 
-	for _, sentence := range a.sentencesOf(speech) {
-		if err := a.speakSentence(turnID, sentence.text, a.inMessage(sentence)); err != nil {
+	for _, sentence := range a.sentencesOf(performs, speech) {
+		if err := a.speakSentence(turnID, sentence.text, a.inMessage(performs, sentence)); err != nil {
 			a.fail(err, "tts")
 		}
 	}
@@ -3531,7 +3846,8 @@ func (a *Agent) finish(response llm.Response) {
 		a.emitter.Send(ev)
 	}
 	a.spoken.WriteString(plain)
-	if !a.performs {
+	performs := a.performing()
+	if !performs {
 		tail = plain
 	}
 	// Taken before resetTurn forgets them: a skill tag that named a tool is a call this
@@ -3555,14 +3871,14 @@ func (a *Agent) finish(response llm.Response) {
 			a.emitter.Send(ResponseDelta{TurnID: response.ID, Text: plain})
 		}
 	} else {
-		for _, sentence := range a.sentencesOf(tail) {
-			if err := a.speakSentence(response.ID, sentence.text, a.inMessage(sentence)); err != nil {
+		for _, sentence := range a.sentencesOf(performs, tail) {
+			if err := a.speakSentence(response.ID, sentence.text, a.inMessage(performs, sentence)); err != nil {
 				a.fail(err, "tts")
 			}
 		}
 		// Whatever did not end in punctuation is still worth saying.
 		if remainder := a.chunk.Flush(); remainder.text != "" {
-			if err := a.speakSentence(response.ID, remainder.text, a.inMessage(remainder)); err != nil {
+			if err := a.speakSentence(response.ID, remainder.text, a.inMessage(performs, remainder)); err != nil {
 				a.fail(err, "tts")
 			}
 		}
@@ -3618,21 +3934,25 @@ func (a *Agent) finish(response llm.Response) {
 	}
 	a.resetTurn()
 
-	// The reply's calls are checked against the tools it was offered, taken while it is still
-	// generating, when no change of tools can be under way (SetTools waits for a quiet turn),
-	// and counted pending under the lock that ends it, so a change waits for them to settle.
+	// A call for a tool the reply was not offered gets an error as its result. A call nobody
+	// answers keeps the follow-up request from going out, so the turn would never end.
+	//
+	// The offered tools are read while the reply is still generating, since SetTools waits for
+	// a quiet turn. The calls are counted pending under the lock that ends the reply, so a tool
+	// change waits for them.
 	offered := a.availableTools()
-	pending := 0
+	var unknown []llm.ToolCall
 	for _, call := range calls {
-		if _, known := offered.Lookup(call.Name); known {
-			pending++
+		if _, known := offered.Lookup(call.Name); !known {
+			unknown = append(unknown, call)
 		}
 	}
 	a.mu.Lock()
 	a.generating = false
+	a.reporting = true
 	currentHarness := a.harness
 	if currentHarness != nil {
-		a.pendingTools += pending
+		a.pendingTools += len(calls)
 	}
 	// What the reply was sent after the conversation, the notes it delivered and anything it
 	// was told, is what the model read before writing it, so it joins the conversation ahead
@@ -3681,7 +4001,7 @@ func (a *Agent) finish(response llm.Response) {
 	// Remembering happens off the turn path: extraction takes longer than a turn and the
 	// next thing the participant says must not wait for it.
 	if a.memory != nil {
-		a.memory.Remember(exchange)
+		a.memory.Remember(response.ID, exchange)
 	}
 	if err := a.converse.Compact(currentHarness, history, response.Usage.InputTokens, response.Usage.InputTokensDetails.CachedTokens); err != nil {
 		a.fail(err, "compaction")
@@ -3699,10 +4019,16 @@ func (a *Agent) finish(response llm.Response) {
 		Text:               said,
 		TimeToFirstTokenMs: response.TimeToFirstTokenMs,
 	})
+	a.mu.Lock()
+	a.reporting = false
+	a.mu.Unlock()
 	// Tools are handed over rather than run here, because this is the goroutine that
 	// speaks and a transfer is several seconds of network the caller would hear as silence.
 	if currentHarness != nil && len(calls) > 0 {
 		currentHarness.Requested(response.ID, calls, offered)
+		for _, call := range unknown {
+			a.startTool(harness.ToolRequested{TurnID: response.ID, Call: call}, notOffered(call.Name))
+		}
 	}
 	if hold {
 		a.mu.Lock()
@@ -4020,18 +4346,7 @@ func (a *Agent) consumeHarness(current *harness.Harness, drained chan struct{}) 
 		case harness.ToolRequested:
 			// Flow decisions arrive on this same event stream. A tool waiting for
 			// an external result must not prevent the caller from interrupting it.
-			a.mu.Lock()
-			if a.closed {
-				a.mu.Unlock()
-				continue
-			}
-			a.running.Add(1)
-			a.mu.Unlock()
-			ctx, cancel := a.prepareTool(typed)
-			goroutine.Go(a.ctx, func() {
-				defer a.running.Done()
-				a.executeTool(ctx, cancel, typed)
-			})
+			a.startTool(typed, nil)
 
 		case harness.ToolDropped:
 			a.dropTool(typed.Name)
@@ -4221,6 +4536,23 @@ func (a *Agent) followUp() {
 	}
 }
 
+// startTool runs a call on a goroutine of its own, unless the agent has closed. A refusal that
+// is not nil answers the call instead of running it (executeTool).
+func (a *Agent) startTool(requested harness.ToolRequested, refusal error) {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	a.running.Add(1)
+	a.mu.Unlock()
+	ctx, cancel := a.prepareTool(requested)
+	goroutine.Go(a.ctx, func() {
+		defer a.running.Done()
+		a.executeTool(ctx, cancel, requested, refusal)
+	})
+}
+
 // Busy reports whether the agent still has something to finish: a reply it is writing,
 // speech it has not finished saying, a tool still running, work handed to the subagent,
 // or an answer that has come back and still owes the caller a turn.
@@ -4230,9 +4562,10 @@ func (a *Agent) followUp() {
 // earned -- so a caller who waited only for the first would talk over the rest.
 func (a *Agent) Busy() bool {
 	a.mu.Lock()
+	phase := a.turnPhaseLocked()
 	// A transfer or end_call finishes the call from inside itself, so counting it would have
 	// it wait on its own end.
-	working := a.interrupting || a.recoveringVoice != nil || a.generating || a.utterances > 0 ||
+	working := phase.talking() || a.composing ||
 		slices.ContainsFunc(slices.Collect(maps.Values(a.toolsRunning)), func(name string) bool {
 			return !telephonyTool(name) && name != toolEndCall
 		})
@@ -4477,13 +4810,25 @@ func (a *Agent) dropUnheard(participant stt.Participant, turnID string, why inte
 		"gap_ms", time.Since(stale.decidedAt).Milliseconds(), "sent_to_voice", sent)
 }
 
+// stopReleasingLocked cancels any armed greeting-release timer. If the timer was stopped
+// before firing, it releases the a.running slot that arming reserved; otherwise the
+// callback itself releases it on exit. Agent.mu must be held.
+func (a *Agent) stopReleasingLocked() {
+	if a.releasing == nil {
+		return
+	}
+	timer := a.releasing
+	a.releasing = nil
+	if timer.Stop() {
+		a.running.Done()
+	}
+}
+
 // letGoLocked lets go of the reply held, none of which will be sent. Agent.mu must be held.
 func (a *Agent) letGoLocked() {
 	a.unsentLocked(a.held)
 	a.held = nil
-	if a.releasing != nil {
-		a.releasing.Stop()
-	}
+	a.stopReleasingLocked()
 }
 
 // holdUnheard keeps an unheard reply from the voice while the caller's lone greeting may
@@ -4492,6 +4837,9 @@ func (a *Agent) letGoLocked() {
 func (a *Agent) holdUnheard(turnID string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.closed || a.switching.Load() {
+		return false
+	}
 	if a.held != nil && a.held.greeting && a.held.turnID == turnID {
 		return true
 	}
@@ -4507,24 +4855,41 @@ func (a *Agent) holdUnheard(turnID string) bool {
 func (a *Agent) releaseUnheard(turnID string, at time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.releaseUnheardLocked(turnID, at)
+}
+
+func (a *Agent) releaseUnheardLocked(turnID string, at time.Time) {
 	held := a.held
-	if a.closed || held == nil || !held.greeting || held.turnID != turnID {
+	if a.closed || a.switching.Load() || held == nil || !held.greeting || held.turnID != turnID {
 		return
 	}
 	if at.Before(held.releaseAt) {
 		at = held.releaseAt
 	}
 	held.releaseAt = at
-	if a.releasing != nil {
-		a.releasing.Stop()
-	}
+	a.stopReleasingLocked()
+	a.releaseSeq++
+	seq := a.releaseSeq
+	// Reserve the a.running slot under a.mu while the agent is not closed. Close then waits
+	// for a callback that has fired, and Add never races with a.running.Wait().
+	a.running.Add(1)
+	ctx := a.ctx
 	a.releasing = time.AfterFunc(time.Until(at), func() {
-		a.mu.Lock()
-		voice, gone := a.tts, a.held != held
-		a.mu.Unlock()
-		if !gone {
+		goroutine.Go(ctx, func() {
+			defer a.running.Done()
+			a.mu.Lock()
+			releasing := a.releasing
+			if a.releaseSeq == seq {
+				a.releasing = nil
+			}
+			if a.closed || releasing == nil || a.releaseSeq != seq || a.held != held || a.tts == nil {
+				a.mu.Unlock()
+				return
+			}
+			voice := a.tts
+			a.mu.Unlock()
 			a.sayAgain(voice, held)
-		}
+		})
 	})
 }
 
@@ -4828,6 +5193,13 @@ func (a *Agent) voice() *ttsrouter.Session {
 	return a.tts
 }
 
+// performing reports whether the voice acts directions, as the voice that has it now does.
+func (a *Agent) performing() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.performs
+}
+
 // begin counts an utterance as in flight, so Finish waits for it.
 func (a *Agent) begin() {
 	a.mu.Lock()
@@ -4935,6 +5307,7 @@ func (a *Agent) Continue(previous *Agent) {
 	a.opened = opened
 	a.knows = knows
 	a.documents, a.pinned = slices.Clone(documents), pinned
+	a.searched.Store(previous.searched.Load())
 }
 
 // RestoreHistory seeds a new text session with previously completed conversation turns.

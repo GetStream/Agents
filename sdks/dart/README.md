@@ -49,7 +49,7 @@ await voice.join();
 await agents.disconnect();
 ```
 
-`StreamAgents(apiKey: ...)` reaches Stream's hosted router in us-east4; pass `url:` for another router. For another
+`StreamAgents(apiKey: ...)` reaches Stream's hosted router in the nearest healthy region; pass `url:` for another router. To pin one
 region, pass `url: Backend.regionUrl('europe-west4')`. A router
 running locally with nothing in front of it is reached by customer id instead:
 `StreamAgents(url: Uri.parse('http://localhost:8080'), customerId: 'acme')`. Pass `apiKey`,
@@ -80,8 +80,8 @@ draws its first frame before the stream's first event, with no data.
 A conversation kept in Stream Chat is shown with Stream Chat's AI components:
 `AIConversationView` over the channel's messages, `AIMessagePart.parseAll` for each reply's steps,
 `LiveReasoning` for the whole of its thinking and an `AIToolApprover` that answers with
-`session.decide`. A call is shown with `AIVoiceGlowView` or `AIVoiceWaveView`, and `AgentVideoView`
-and `VoiceCallView` render its video.
+`session.decide`. A call is shown with `AIVoiceGlowView` or `AIVoiceWaveView`, and its video with
+`stream_video_flutter`.
 
 ### A tool that runs on the device
 
@@ -172,13 +172,13 @@ final session = await agents.agent('support').sessions.create(
 
 ### Going back, and branching off
 
-`rewind` takes back every turn after the one kept, so the next message carries on from there.
-`fork` branches a new session off one instead, leaving the original as it was. A turn's id is
-the `id` of an `AgentResponse`, not the `turnId` a socket event carries:
+`responses.rewind` takes back every turn after the one kept, so the next message carries on
+from there. `fork` branches a new session off one instead, leaving the original as it was. A
+turn's id is the `id` of an `AgentResponse`, not the `turnId` a socket event carries:
 
 ```dart
 final turns = (await session.responses.list()).items;
-await session.rewind(turns.first.id);
+await session.responses.rewind(turns.first.id);
 final branch = await session.fork(ForkOptions(responseId: turns.first.id));
 await branch.start();
 ```

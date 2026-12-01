@@ -276,7 +276,6 @@ final class ResponseItem {
     required this.responseId,
     required this.ordinal,
     required this.at,
-    this.sessionId = '',
     this.kind = ItemKind.unknown,
     this.type = '',
     this.text = '',
@@ -289,7 +288,6 @@ final class ResponseItem {
 
   /// The position within the response.
   final int ordinal;
-  final String sessionId;
   final ItemKind kind;
 
   /// The router's own name for the kind, which is all there is for an unknown one.
@@ -336,42 +334,6 @@ final class GuestUser {
   String toString() => 'GuestUser($id)';
 }
 
-/// How hard to reason before answering.
-enum Thinking { none, minimal, low, medium, high }
-
-/// How much detail to give.
-enum Verbosity { low, medium, high }
-
-/// What to change about the models for one conversation, over whatever its config decided.
-///
-/// Only the safe knobs are here. Instructions and tools are not, because a caller able to
-/// rewrite those could make a session impersonate a different agent.
-final class ModelOverwrites {
-  const ModelOverwrites({
-    this.llm,
-    this.stt,
-    this.tts,
-    this.sts,
-    this.search,
-    this.thinking,
-    this.temperature,
-    this.maxOutputTokens,
-    this.verbosity,
-  });
-
-  final String? llm;
-  final String? stt;
-  final String? tts;
-  final String? sts;
-  final String? search;
-  final Thinking? thinking;
-
-  /// Omitted leaves the provider's own default, which is not the same as zero.
-  final double? temperature;
-  final int? maxOutputTokens;
-  final Verbosity? verbosity;
-}
-
 /// An image handed to the model alongside a question.
 final class AgentImage {
   const AgentImage(this.url, {this.detail});
@@ -379,9 +341,14 @@ final class AgentImage {
   /// An absolute HTTP(S) URL or a base64 data URI.
   final String url;
 
-  /// `auto`, `low` or `high`.
-  final String? detail;
+  /// How closely the model looks.
+  ///
+  /// Null lets the model decide.
+  final ImageDetail? detail;
 }
+
+/// How closely the model looks at an [AgentImage].
+enum ImageDetail { auto, low, high }
 
 /// What a session should be, for the cases the shorthands do not cover.
 ///
@@ -394,23 +361,17 @@ final class SessionOptions {
     this.agent,
     this.configId,
     this.startVoice = false,
-    this.greeting,
-    this.llm,
-    this.stt,
-    this.tts,
-    this.voice,
     this.title,
     this.description,
     this.projectId,
     this.custom,
     this.incognito,
-    this.modelOverwrites,
     this.tools = const [],
-    this.tags = const {},
     this.returnUrl,
     this.memory,
     this.timezone,
     this.watch = true,
+    this.ui,
   });
 
   /// An id to hold the session by, for a caller that wants to know it before the session
@@ -428,21 +389,12 @@ final class SessionOptions {
   /// False holds the conversation in writing until [AgentSession.startVoice] starts it.
   final bool startVoice;
 
-  /// What the agent opens the call with.
-  final Greeting? greeting;
-  final String? llm;
-  final String? stt;
-  final String? tts;
-
-  /// The voice the agent speaks in: a provider's own voice id, or one of your voices by id or by
-  /// the name you gave it. Prefix it with `custom:` to mean only yours.
-  final String? voice;
-
   /// What to call the conversation, for a list a person reads. Never shown to the model.
   final String? title;
   final String? description;
 
-  /// What the conversation belongs to, which is also its "project" cost tag.
+  /// What the conversation belongs to, to list and filter sessions by. Sent from a device it
+  /// tags no usage: only your backend's is the conversation's "project" cost tag.
   final String? projectId;
 
   /// Anything of the caller's own. Sessions can be queried by it.
@@ -451,13 +403,9 @@ final class SessionOptions {
   /// Hold the conversation and record nothing about it. It cannot be found, rewound or
   /// forked afterwards, which is the point.
   final bool? incognito;
-  final ModelOverwrites? modelOverwrites;
 
   /// Functions of yours the agent may call, answered on this device.
   final List<AgentTool> tools;
-
-  /// Cost labels, carried onto every request the session makes.
-  final Map<String, String> tags;
 
   /// Where a sign-in the conversation asks for goes back to. Name the app's own scheme in
   /// reverse domain form, such as `com.example.app:/connected`, and the router hands the
@@ -483,8 +431,17 @@ final class SessionOptions {
   ///
   /// False opens it without a socket: [tools] are not declared, nothing here answers a call,
   /// and `say`, `interrupt`, `decide`, `events` and `addTools` throw a [StateError]. Turns go
-  /// in through `responses.create` and are read back from `responses.items`.
+  /// in through `responses.create` and are read back from `responses.items`. A session opened
+  /// with `voice()` is followed whatever this says, since the call's transcript and tools are
+  /// what it is for.
   final bool watch;
+
+  /// Whether the model is told its config's UI instructions in this session.
+  ///
+  /// False is for an app that shows no UI: they are left out and prose is the expected answer,
+  /// but it does not prevent the model from writing UI, and a block it writes still reaches the
+  /// reply. Null leaves them in. Reopening or forking the session keeps it.
+  final bool? ui;
 }
 
 /// What a session remembers about the user [Backend.userId] names. It is always theirs: a
@@ -497,25 +454,6 @@ final class SessionMemory {
 
   /// Separates two of your apps sharing one memory account.
   final String? appId;
-}
-
-/// What the agent says as it joins a call, before anyone speaks.
-final class Greeting {
-  const Greeting(this.text, {this.mode});
-
-  /// Empty means the agent waits to be spoken to.
-  final String text;
-
-  /// Null says it word for word, as [GreetingMode.exact] does.
-  final GreetingMode? mode;
-}
-
-enum GreetingMode {
-  /// Word for word.
-  exact,
-
-  /// The model rewords it on every call, so callers do not hear the same opening.
-  variation,
 }
 
 /// What to change about a conversation while continuing it as a new one.
@@ -532,7 +470,6 @@ final class ForkOptions {
     this.custom,
     this.incognito,
     this.withoutHistory = false,
-    this.modelOverwrites,
   }) : assert(
          !(withoutHistory && responseId != null),
          'a fork at a response carries the history up to it',
@@ -555,7 +492,6 @@ final class ForkOptions {
   /// Start the fork with none of the parent's history. Cannot be combined with [responseId],
   /// which is a point in that history.
   final bool withoutHistory;
-  final ModelOverwrites? modelOverwrites;
 }
 
 /// One key to order conversations by.

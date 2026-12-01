@@ -20,6 +20,7 @@ def _get_kwargs(
     resumable: bool | Unset = False,
     cursor: str | Unset = UNSET,
     request_id: str | Unset = UNSET,
+    healthcheck: bool | Unset = False,
 ) -> dict[str, Any]:
 
     params: dict[str, Any] = {}
@@ -37,6 +38,8 @@ def _get_kwargs(
     params["cursor"] = cursor
 
     params["request_id"] = request_id
+
+    params["healthcheck"] = healthcheck
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -101,33 +104,36 @@ def sync_detailed(
     resumable: bool | Unset = False,
     cursor: str | Unset = UNSET,
     request_id: str | Unset = UNSET,
+    healthcheck: bool | Unset = False,
 ) -> Response[Any | ErrorResponse]:
     """Watch the conversation and answer the model's tool calls
 
      A WebSocket, which OpenAPI cannot describe past the upgrade. Frames are JSON objects carrying a
     `type` and the fields of that event.
-    The server sends what the conversation did: `joined`, `heard`, `responding`, `response_delta`,
-    `reasoning_delta` (turn_id and text: the next piece of the model's thinking on a written reply,
-    never spoken), `responded` (pending_work remains true while tools or delegated work are
-    outstanding), `said` (a line the agent says as written rather than asking the model, such as its
-    greeting, with the purpose it has), `speaking` (an utterance started being heard: turn_id,
-    synthesis_id, the text the voice had been sent for it by then, at, when the call's track took its
-    first audible frame, and delay_ms, for an utterance reported before the track got to it, how long
-    after at it is expected to be heard, from the speech queued ahead of it, and message_start and
-    message_end, where that text is in the reply's Chat message, whose text is not the voice's:
-    directions a voice acts, digits it is told the count of and sentences held back are in one and not
-    the other; a streaming voice's grows as it is sent more), `spoke` (an utterance finished being
-    synthesised: turn_id, synthesis_id, characters (Unicode code points, as every character count on
-    this socket is), audio_duration_ms, time_to_first_byte_ms, and message_start and message_end for all
-    of it; it follows the utterance's `speaking`), `turn`, `decision`, `delegated`, `task_settled`
-    (files lists what the work's code handed back, each a name, mime_type, url and size, uploaded to a
-    persistent conversation's channel and attached to the reply), `task_cancelled`, `tool_call`,
-    `tool_held`, `tool_approval_ignored`, `tool_result_ignored`, `tool_started`, `tool_updated`,
-    `tool_ran`, `tool_call.started`, `tool_call.progress`, `tool_call.finished`, `transferred`,
-    `pressed`, `looked_up`, `backchannel`, `interrupted` (turn_id; with synthesis_id, heard_ms,
-    message_start and message_end, the utterance being heard when it was cut, how many milliseconds of
-    it had been, and where all it had been sent is in the reply's message, when any of it had),
-    `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and `left`.
+    The server sends what the conversation did: `joined` (on_call: whether the agent is on the session's
+    call, false for one holding the conversation in writing; sent again each time voice starts or stops,
+    and the only frame that says it did), `heard`, `responding`, `response_delta`, `reasoning_delta`
+    (turn_id and text: the next piece of the model's thinking on a written reply, never spoken),
+    `responded` (pending_work remains true while tools or delegated work are outstanding), `said` (a
+    line the agent says as written rather than asking the model, such as its greeting, with the purpose
+    it has), `speaking` (an utterance started being heard: turn_id, synthesis_id, the text the voice had
+    been sent for it by then, at, when the call's track took its first audible frame, and delay_ms, for
+    an utterance reported before the track got to it, how long after at it is expected to be heard, from
+    the speech queued ahead of it, and message_start and message_end, where that text is in the reply's
+    Chat message, whose text is not the voice's: directions a voice acts, digits it is told the count of
+    and sentences held back are in one and not the other; a streaming voice's grows as it is sent more),
+    `spoke` (an utterance finished being synthesised: turn_id, synthesis_id, characters (Unicode code
+    points, as every character count on this socket is), audio_duration_ms, time_to_first_byte_ms, and
+    message_start and message_end for all of it; it follows the utterance's `speaking`), `turn`,
+    `decision`, `delegated`, `task_settled` (files lists what the work's code handed back, each a name,
+    mime_type, url and size, uploaded to a persistent conversation's channel and attached to the reply),
+    `task_cancelled`, `tool_call`, `tool_held`, `tool_approval_ignored`, `tool_result_ignored`,
+    `tool_started`, `tool_updated`, `tool_ran`, `tool_call.started`, `tool_call.progress`,
+    `tool_call.finished`, `transferred`, `pressed`, `looked_up`, `backchannel`, `interrupted` (turn_id;
+    with synthesis_id, heard_ms, message_start and message_end, the utterance being heard when it was
+    cut, how many milliseconds of it had been, and where all it had been sent is in the reply's message,
+    when any of it had), `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and
+    `left`.
     An `error` frame for a turn the prompt injection screen refused carries `code` `prompt_injection`,
     and the turn's `responded` has empty text: what streamed before the verdict is not the answer.
     message_start and message_end are offsets in Unicode code points into the text of the Chat message
@@ -278,18 +284,32 @@ def sync_detailed(
     to conversational turns.
     A watcher that may lose its connection, such as to the router restarting, asks for a resumable
     socket with `resumable=true`. Its first frame is `resumed`, and every frame after it except
-    `hearing` carries a `cursor`. To reconnect, open the socket again with the same credentials and
-    `cursor` set to the last one received: the frames sent after it are sent again, then the live ones.
-    A session keeps its last 256 frames for this, for as long as it is held: a persistent text session
-    until 5 minutes after its last watcher left, a call until it ends. `resumed` carries `cursor`, where
-    the stream now carries on from, and `complete`, false when some frames after the cursor asked from
-    are gone, because the router restarted, the conversation was reopened, or the watcher missed more
-    than 256: read what was missed back from the conversation then. `request_id` names a command the
-    watcher was waiting on, and `resumed.command` is its receipt. A command whose reply the router
-    stopped on its way down is `interrupted`: it is never run again, so a client that still wants the
-    answer asks once more under a new request id. A session the router stopped on its way down closes a
-    resumable socket with 1012 (service restart) rather than 1000, which is the cue to reconnect. A
-    socket that does not ask to resume is sent the frames and the close it always was.
+    `hearing` and `healthcheck` carries a `cursor`. To reconnect, open the socket again with the same
+    credentials and `cursor` set to the last one received: the frames sent after it are sent again, then
+    the live ones. A session keeps its last 256 frames for this, for as long as it is held: a persistent
+    text session until 5 minutes after its last watcher left, a call until it ends. `resumed` carries
+    `cursor`, where the stream now carries on from, and `complete`, false when some frames after the
+    cursor asked from are gone, because the router restarted, the conversation was reopened, or the
+    watcher missed more than 256: read what was missed back from the conversation then. `request_id`
+    names a command the watcher was waiting on, and `resumed.command` is its receipt. A command whose
+    reply the router stopped on its way down is `interrupted`: it is never run again, so a client that
+    still wants the answer asks once more under a new request id. A session the router stopped on its
+    way down closes a resumable socket with 1012 (service restart) rather than 1000, which is the cue to
+    reconnect. A socket relayed from another node closes with 1011 (the relay to the session ended) when
+    the watcher the node running the session held for it is given back while the session goes on, or
+    when that node has not been heard from for 90 seconds (it is asked every 30, so the socket closes
+    within 2 minutes of the node going away): a resumable socket can reconnect to go on watching. A
+    socket that does not ask to resume is sent no `resumed` and no `cursor`, and a session stopped on
+    the router's way down closes it with 1000; a relayed one is still closed with 1011 as above, which
+    ends it.
+    A browser answers the router's WebSocket pings without telling the page, so a page whose network
+    went away without a close cannot tell its socket is dead until TCP gives up, minutes later. A
+    watcher that asks with `healthcheck=true` is sent `{"type": "healthcheck", "interval_ms": 10000}`
+    every `interval_ms` from when it opens, whatever else it is sent. A healthcheck carries no `cursor`
+    and is never sent again to a socket that resumes. A router from before healthchecks ignores
+    `healthcheck=true`, so a client starts watching only once its first healthcheck arrives. From then
+    on, a client that has read no frame for two or three intervals treats the socket as gone: it closes
+    it and opens it again, with `cursor` when it asked to resume.
 
     Args:
         id (str):
@@ -300,6 +320,7 @@ def sync_detailed(
         resumable (bool | Unset):  Default: False.
         cursor (str | Unset):
         request_id (str | Unset):
+        healthcheck (bool | Unset):  Default: False.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -318,6 +339,7 @@ def sync_detailed(
         resumable=resumable,
         cursor=cursor,
         request_id=request_id,
+        healthcheck=healthcheck,
     )
 
     response = client.get_httpx_client().request(
@@ -338,33 +360,36 @@ def sync(
     resumable: bool | Unset = False,
     cursor: str | Unset = UNSET,
     request_id: str | Unset = UNSET,
+    healthcheck: bool | Unset = False,
 ) -> Any | ErrorResponse | None:
     """Watch the conversation and answer the model's tool calls
 
      A WebSocket, which OpenAPI cannot describe past the upgrade. Frames are JSON objects carrying a
     `type` and the fields of that event.
-    The server sends what the conversation did: `joined`, `heard`, `responding`, `response_delta`,
-    `reasoning_delta` (turn_id and text: the next piece of the model's thinking on a written reply,
-    never spoken), `responded` (pending_work remains true while tools or delegated work are
-    outstanding), `said` (a line the agent says as written rather than asking the model, such as its
-    greeting, with the purpose it has), `speaking` (an utterance started being heard: turn_id,
-    synthesis_id, the text the voice had been sent for it by then, at, when the call's track took its
-    first audible frame, and delay_ms, for an utterance reported before the track got to it, how long
-    after at it is expected to be heard, from the speech queued ahead of it, and message_start and
-    message_end, where that text is in the reply's Chat message, whose text is not the voice's:
-    directions a voice acts, digits it is told the count of and sentences held back are in one and not
-    the other; a streaming voice's grows as it is sent more), `spoke` (an utterance finished being
-    synthesised: turn_id, synthesis_id, characters (Unicode code points, as every character count on
-    this socket is), audio_duration_ms, time_to_first_byte_ms, and message_start and message_end for all
-    of it; it follows the utterance's `speaking`), `turn`, `decision`, `delegated`, `task_settled`
-    (files lists what the work's code handed back, each a name, mime_type, url and size, uploaded to a
-    persistent conversation's channel and attached to the reply), `task_cancelled`, `tool_call`,
-    `tool_held`, `tool_approval_ignored`, `tool_result_ignored`, `tool_started`, `tool_updated`,
-    `tool_ran`, `tool_call.started`, `tool_call.progress`, `tool_call.finished`, `transferred`,
-    `pressed`, `looked_up`, `backchannel`, `interrupted` (turn_id; with synthesis_id, heard_ms,
-    message_start and message_end, the utterance being heard when it was cut, how many milliseconds of
-    it had been, and where all it had been sent is in the reply's message, when any of it had),
-    `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and `left`.
+    The server sends what the conversation did: `joined` (on_call: whether the agent is on the session's
+    call, false for one holding the conversation in writing; sent again each time voice starts or stops,
+    and the only frame that says it did), `heard`, `responding`, `response_delta`, `reasoning_delta`
+    (turn_id and text: the next piece of the model's thinking on a written reply, never spoken),
+    `responded` (pending_work remains true while tools or delegated work are outstanding), `said` (a
+    line the agent says as written rather than asking the model, such as its greeting, with the purpose
+    it has), `speaking` (an utterance started being heard: turn_id, synthesis_id, the text the voice had
+    been sent for it by then, at, when the call's track took its first audible frame, and delay_ms, for
+    an utterance reported before the track got to it, how long after at it is expected to be heard, from
+    the speech queued ahead of it, and message_start and message_end, where that text is in the reply's
+    Chat message, whose text is not the voice's: directions a voice acts, digits it is told the count of
+    and sentences held back are in one and not the other; a streaming voice's grows as it is sent more),
+    `spoke` (an utterance finished being synthesised: turn_id, synthesis_id, characters (Unicode code
+    points, as every character count on this socket is), audio_duration_ms, time_to_first_byte_ms, and
+    message_start and message_end for all of it; it follows the utterance's `speaking`), `turn`,
+    `decision`, `delegated`, `task_settled` (files lists what the work's code handed back, each a name,
+    mime_type, url and size, uploaded to a persistent conversation's channel and attached to the reply),
+    `task_cancelled`, `tool_call`, `tool_held`, `tool_approval_ignored`, `tool_result_ignored`,
+    `tool_started`, `tool_updated`, `tool_ran`, `tool_call.started`, `tool_call.progress`,
+    `tool_call.finished`, `transferred`, `pressed`, `looked_up`, `backchannel`, `interrupted` (turn_id;
+    with synthesis_id, heard_ms, message_start and message_end, the utterance being heard when it was
+    cut, how many milliseconds of it had been, and where all it had been sent is in the reply's message,
+    when any of it had), `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and
+    `left`.
     An `error` frame for a turn the prompt injection screen refused carries `code` `prompt_injection`,
     and the turn's `responded` has empty text: what streamed before the verdict is not the answer.
     message_start and message_end are offsets in Unicode code points into the text of the Chat message
@@ -515,18 +540,32 @@ def sync(
     to conversational turns.
     A watcher that may lose its connection, such as to the router restarting, asks for a resumable
     socket with `resumable=true`. Its first frame is `resumed`, and every frame after it except
-    `hearing` carries a `cursor`. To reconnect, open the socket again with the same credentials and
-    `cursor` set to the last one received: the frames sent after it are sent again, then the live ones.
-    A session keeps its last 256 frames for this, for as long as it is held: a persistent text session
-    until 5 minutes after its last watcher left, a call until it ends. `resumed` carries `cursor`, where
-    the stream now carries on from, and `complete`, false when some frames after the cursor asked from
-    are gone, because the router restarted, the conversation was reopened, or the watcher missed more
-    than 256: read what was missed back from the conversation then. `request_id` names a command the
-    watcher was waiting on, and `resumed.command` is its receipt. A command whose reply the router
-    stopped on its way down is `interrupted`: it is never run again, so a client that still wants the
-    answer asks once more under a new request id. A session the router stopped on its way down closes a
-    resumable socket with 1012 (service restart) rather than 1000, which is the cue to reconnect. A
-    socket that does not ask to resume is sent the frames and the close it always was.
+    `hearing` and `healthcheck` carries a `cursor`. To reconnect, open the socket again with the same
+    credentials and `cursor` set to the last one received: the frames sent after it are sent again, then
+    the live ones. A session keeps its last 256 frames for this, for as long as it is held: a persistent
+    text session until 5 minutes after its last watcher left, a call until it ends. `resumed` carries
+    `cursor`, where the stream now carries on from, and `complete`, false when some frames after the
+    cursor asked from are gone, because the router restarted, the conversation was reopened, or the
+    watcher missed more than 256: read what was missed back from the conversation then. `request_id`
+    names a command the watcher was waiting on, and `resumed.command` is its receipt. A command whose
+    reply the router stopped on its way down is `interrupted`: it is never run again, so a client that
+    still wants the answer asks once more under a new request id. A session the router stopped on its
+    way down closes a resumable socket with 1012 (service restart) rather than 1000, which is the cue to
+    reconnect. A socket relayed from another node closes with 1011 (the relay to the session ended) when
+    the watcher the node running the session held for it is given back while the session goes on, or
+    when that node has not been heard from for 90 seconds (it is asked every 30, so the socket closes
+    within 2 minutes of the node going away): a resumable socket can reconnect to go on watching. A
+    socket that does not ask to resume is sent no `resumed` and no `cursor`, and a session stopped on
+    the router's way down closes it with 1000; a relayed one is still closed with 1011 as above, which
+    ends it.
+    A browser answers the router's WebSocket pings without telling the page, so a page whose network
+    went away without a close cannot tell its socket is dead until TCP gives up, minutes later. A
+    watcher that asks with `healthcheck=true` is sent `{"type": "healthcheck", "interval_ms": 10000}`
+    every `interval_ms` from when it opens, whatever else it is sent. A healthcheck carries no `cursor`
+    and is never sent again to a socket that resumes. A router from before healthchecks ignores
+    `healthcheck=true`, so a client starts watching only once its first healthcheck arrives. From then
+    on, a client that has read no frame for two or three intervals treats the socket as gone: it closes
+    it and opens it again, with `cursor` when it asked to resume.
 
     Args:
         id (str):
@@ -537,6 +576,7 @@ def sync(
         resumable (bool | Unset):  Default: False.
         cursor (str | Unset):
         request_id (str | Unset):
+        healthcheck (bool | Unset):  Default: False.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -556,6 +596,7 @@ def sync(
         resumable=resumable,
         cursor=cursor,
         request_id=request_id,
+        healthcheck=healthcheck,
     ).parsed
 
 
@@ -570,33 +611,36 @@ async def asyncio_detailed(
     resumable: bool | Unset = False,
     cursor: str | Unset = UNSET,
     request_id: str | Unset = UNSET,
+    healthcheck: bool | Unset = False,
 ) -> Response[Any | ErrorResponse]:
     """Watch the conversation and answer the model's tool calls
 
      A WebSocket, which OpenAPI cannot describe past the upgrade. Frames are JSON objects carrying a
     `type` and the fields of that event.
-    The server sends what the conversation did: `joined`, `heard`, `responding`, `response_delta`,
-    `reasoning_delta` (turn_id and text: the next piece of the model's thinking on a written reply,
-    never spoken), `responded` (pending_work remains true while tools or delegated work are
-    outstanding), `said` (a line the agent says as written rather than asking the model, such as its
-    greeting, with the purpose it has), `speaking` (an utterance started being heard: turn_id,
-    synthesis_id, the text the voice had been sent for it by then, at, when the call's track took its
-    first audible frame, and delay_ms, for an utterance reported before the track got to it, how long
-    after at it is expected to be heard, from the speech queued ahead of it, and message_start and
-    message_end, where that text is in the reply's Chat message, whose text is not the voice's:
-    directions a voice acts, digits it is told the count of and sentences held back are in one and not
-    the other; a streaming voice's grows as it is sent more), `spoke` (an utterance finished being
-    synthesised: turn_id, synthesis_id, characters (Unicode code points, as every character count on
-    this socket is), audio_duration_ms, time_to_first_byte_ms, and message_start and message_end for all
-    of it; it follows the utterance's `speaking`), `turn`, `decision`, `delegated`, `task_settled`
-    (files lists what the work's code handed back, each a name, mime_type, url and size, uploaded to a
-    persistent conversation's channel and attached to the reply), `task_cancelled`, `tool_call`,
-    `tool_held`, `tool_approval_ignored`, `tool_result_ignored`, `tool_started`, `tool_updated`,
-    `tool_ran`, `tool_call.started`, `tool_call.progress`, `tool_call.finished`, `transferred`,
-    `pressed`, `looked_up`, `backchannel`, `interrupted` (turn_id; with synthesis_id, heard_ms,
-    message_start and message_end, the utterance being heard when it was cut, how many milliseconds of
-    it had been, and where all it had been sent is in the reply's message, when any of it had),
-    `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and `left`.
+    The server sends what the conversation did: `joined` (on_call: whether the agent is on the session's
+    call, false for one holding the conversation in writing; sent again each time voice starts or stops,
+    and the only frame that says it did), `heard`, `responding`, `response_delta`, `reasoning_delta`
+    (turn_id and text: the next piece of the model's thinking on a written reply, never spoken),
+    `responded` (pending_work remains true while tools or delegated work are outstanding), `said` (a
+    line the agent says as written rather than asking the model, such as its greeting, with the purpose
+    it has), `speaking` (an utterance started being heard: turn_id, synthesis_id, the text the voice had
+    been sent for it by then, at, when the call's track took its first audible frame, and delay_ms, for
+    an utterance reported before the track got to it, how long after at it is expected to be heard, from
+    the speech queued ahead of it, and message_start and message_end, where that text is in the reply's
+    Chat message, whose text is not the voice's: directions a voice acts, digits it is told the count of
+    and sentences held back are in one and not the other; a streaming voice's grows as it is sent more),
+    `spoke` (an utterance finished being synthesised: turn_id, synthesis_id, characters (Unicode code
+    points, as every character count on this socket is), audio_duration_ms, time_to_first_byte_ms, and
+    message_start and message_end for all of it; it follows the utterance's `speaking`), `turn`,
+    `decision`, `delegated`, `task_settled` (files lists what the work's code handed back, each a name,
+    mime_type, url and size, uploaded to a persistent conversation's channel and attached to the reply),
+    `task_cancelled`, `tool_call`, `tool_held`, `tool_approval_ignored`, `tool_result_ignored`,
+    `tool_started`, `tool_updated`, `tool_ran`, `tool_call.started`, `tool_call.progress`,
+    `tool_call.finished`, `transferred`, `pressed`, `looked_up`, `backchannel`, `interrupted` (turn_id;
+    with synthesis_id, heard_ms, message_start and message_end, the utterance being heard when it was
+    cut, how many milliseconds of it had been, and where all it had been sent is in the reply's message,
+    when any of it had), `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and
+    `left`.
     An `error` frame for a turn the prompt injection screen refused carries `code` `prompt_injection`,
     and the turn's `responded` has empty text: what streamed before the verdict is not the answer.
     message_start and message_end are offsets in Unicode code points into the text of the Chat message
@@ -747,18 +791,32 @@ async def asyncio_detailed(
     to conversational turns.
     A watcher that may lose its connection, such as to the router restarting, asks for a resumable
     socket with `resumable=true`. Its first frame is `resumed`, and every frame after it except
-    `hearing` carries a `cursor`. To reconnect, open the socket again with the same credentials and
-    `cursor` set to the last one received: the frames sent after it are sent again, then the live ones.
-    A session keeps its last 256 frames for this, for as long as it is held: a persistent text session
-    until 5 minutes after its last watcher left, a call until it ends. `resumed` carries `cursor`, where
-    the stream now carries on from, and `complete`, false when some frames after the cursor asked from
-    are gone, because the router restarted, the conversation was reopened, or the watcher missed more
-    than 256: read what was missed back from the conversation then. `request_id` names a command the
-    watcher was waiting on, and `resumed.command` is its receipt. A command whose reply the router
-    stopped on its way down is `interrupted`: it is never run again, so a client that still wants the
-    answer asks once more under a new request id. A session the router stopped on its way down closes a
-    resumable socket with 1012 (service restart) rather than 1000, which is the cue to reconnect. A
-    socket that does not ask to resume is sent the frames and the close it always was.
+    `hearing` and `healthcheck` carries a `cursor`. To reconnect, open the socket again with the same
+    credentials and `cursor` set to the last one received: the frames sent after it are sent again, then
+    the live ones. A session keeps its last 256 frames for this, for as long as it is held: a persistent
+    text session until 5 minutes after its last watcher left, a call until it ends. `resumed` carries
+    `cursor`, where the stream now carries on from, and `complete`, false when some frames after the
+    cursor asked from are gone, because the router restarted, the conversation was reopened, or the
+    watcher missed more than 256: read what was missed back from the conversation then. `request_id`
+    names a command the watcher was waiting on, and `resumed.command` is its receipt. A command whose
+    reply the router stopped on its way down is `interrupted`: it is never run again, so a client that
+    still wants the answer asks once more under a new request id. A session the router stopped on its
+    way down closes a resumable socket with 1012 (service restart) rather than 1000, which is the cue to
+    reconnect. A socket relayed from another node closes with 1011 (the relay to the session ended) when
+    the watcher the node running the session held for it is given back while the session goes on, or
+    when that node has not been heard from for 90 seconds (it is asked every 30, so the socket closes
+    within 2 minutes of the node going away): a resumable socket can reconnect to go on watching. A
+    socket that does not ask to resume is sent no `resumed` and no `cursor`, and a session stopped on
+    the router's way down closes it with 1000; a relayed one is still closed with 1011 as above, which
+    ends it.
+    A browser answers the router's WebSocket pings without telling the page, so a page whose network
+    went away without a close cannot tell its socket is dead until TCP gives up, minutes later. A
+    watcher that asks with `healthcheck=true` is sent `{"type": "healthcheck", "interval_ms": 10000}`
+    every `interval_ms` from when it opens, whatever else it is sent. A healthcheck carries no `cursor`
+    and is never sent again to a socket that resumes. A router from before healthchecks ignores
+    `healthcheck=true`, so a client starts watching only once its first healthcheck arrives. From then
+    on, a client that has read no frame for two or three intervals treats the socket as gone: it closes
+    it and opens it again, with `cursor` when it asked to resume.
 
     Args:
         id (str):
@@ -769,6 +827,7 @@ async def asyncio_detailed(
         resumable (bool | Unset):  Default: False.
         cursor (str | Unset):
         request_id (str | Unset):
+        healthcheck (bool | Unset):  Default: False.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -787,6 +846,7 @@ async def asyncio_detailed(
         resumable=resumable,
         cursor=cursor,
         request_id=request_id,
+        healthcheck=healthcheck,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -805,33 +865,36 @@ async def asyncio(
     resumable: bool | Unset = False,
     cursor: str | Unset = UNSET,
     request_id: str | Unset = UNSET,
+    healthcheck: bool | Unset = False,
 ) -> Any | ErrorResponse | None:
     """Watch the conversation and answer the model's tool calls
 
      A WebSocket, which OpenAPI cannot describe past the upgrade. Frames are JSON objects carrying a
     `type` and the fields of that event.
-    The server sends what the conversation did: `joined`, `heard`, `responding`, `response_delta`,
-    `reasoning_delta` (turn_id and text: the next piece of the model's thinking on a written reply,
-    never spoken), `responded` (pending_work remains true while tools or delegated work are
-    outstanding), `said` (a line the agent says as written rather than asking the model, such as its
-    greeting, with the purpose it has), `speaking` (an utterance started being heard: turn_id,
-    synthesis_id, the text the voice had been sent for it by then, at, when the call's track took its
-    first audible frame, and delay_ms, for an utterance reported before the track got to it, how long
-    after at it is expected to be heard, from the speech queued ahead of it, and message_start and
-    message_end, where that text is in the reply's Chat message, whose text is not the voice's:
-    directions a voice acts, digits it is told the count of and sentences held back are in one and not
-    the other; a streaming voice's grows as it is sent more), `spoke` (an utterance finished being
-    synthesised: turn_id, synthesis_id, characters (Unicode code points, as every character count on
-    this socket is), audio_duration_ms, time_to_first_byte_ms, and message_start and message_end for all
-    of it; it follows the utterance's `speaking`), `turn`, `decision`, `delegated`, `task_settled`
-    (files lists what the work's code handed back, each a name, mime_type, url and size, uploaded to a
-    persistent conversation's channel and attached to the reply), `task_cancelled`, `tool_call`,
-    `tool_held`, `tool_approval_ignored`, `tool_result_ignored`, `tool_started`, `tool_updated`,
-    `tool_ran`, `tool_call.started`, `tool_call.progress`, `tool_call.finished`, `transferred`,
-    `pressed`, `looked_up`, `backchannel`, `interrupted` (turn_id; with synthesis_id, heard_ms,
-    message_start and message_end, the utterance being heard when it was cut, how many milliseconds of
-    it had been, and where all it had been sent is in the reply's message, when any of it had),
-    `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and `left`.
+    The server sends what the conversation did: `joined` (on_call: whether the agent is on the session's
+    call, false for one holding the conversation in writing; sent again each time voice starts or stops,
+    and the only frame that says it did), `heard`, `responding`, `response_delta`, `reasoning_delta`
+    (turn_id and text: the next piece of the model's thinking on a written reply, never spoken),
+    `responded` (pending_work remains true while tools or delegated work are outstanding), `said` (a
+    line the agent says as written rather than asking the model, such as its greeting, with the purpose
+    it has), `speaking` (an utterance started being heard: turn_id, synthesis_id, the text the voice had
+    been sent for it by then, at, when the call's track took its first audible frame, and delay_ms, for
+    an utterance reported before the track got to it, how long after at it is expected to be heard, from
+    the speech queued ahead of it, and message_start and message_end, where that text is in the reply's
+    Chat message, whose text is not the voice's: directions a voice acts, digits it is told the count of
+    and sentences held back are in one and not the other; a streaming voice's grows as it is sent more),
+    `spoke` (an utterance finished being synthesised: turn_id, synthesis_id, characters (Unicode code
+    points, as every character count on this socket is), audio_duration_ms, time_to_first_byte_ms, and
+    message_start and message_end for all of it; it follows the utterance's `speaking`), `turn`,
+    `decision`, `delegated`, `task_settled` (files lists what the work's code handed back, each a name,
+    mime_type, url and size, uploaded to a persistent conversation's channel and attached to the reply),
+    `task_cancelled`, `tool_call`, `tool_held`, `tool_approval_ignored`, `tool_result_ignored`,
+    `tool_started`, `tool_updated`, `tool_ran`, `tool_call.started`, `tool_call.progress`,
+    `tool_call.finished`, `transferred`, `pressed`, `looked_up`, `backchannel`, `interrupted` (turn_id;
+    with synthesis_id, heard_ms, message_start and message_end, the utterance being heard when it was
+    cut, how many milliseconds of it had been, and where all it had been sent is in the reply's message,
+    when any of it had), `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and
+    `left`.
     An `error` frame for a turn the prompt injection screen refused carries `code` `prompt_injection`,
     and the turn's `responded` has empty text: what streamed before the verdict is not the answer.
     message_start and message_end are offsets in Unicode code points into the text of the Chat message
@@ -982,18 +1045,32 @@ async def asyncio(
     to conversational turns.
     A watcher that may lose its connection, such as to the router restarting, asks for a resumable
     socket with `resumable=true`. Its first frame is `resumed`, and every frame after it except
-    `hearing` carries a `cursor`. To reconnect, open the socket again with the same credentials and
-    `cursor` set to the last one received: the frames sent after it are sent again, then the live ones.
-    A session keeps its last 256 frames for this, for as long as it is held: a persistent text session
-    until 5 minutes after its last watcher left, a call until it ends. `resumed` carries `cursor`, where
-    the stream now carries on from, and `complete`, false when some frames after the cursor asked from
-    are gone, because the router restarted, the conversation was reopened, or the watcher missed more
-    than 256: read what was missed back from the conversation then. `request_id` names a command the
-    watcher was waiting on, and `resumed.command` is its receipt. A command whose reply the router
-    stopped on its way down is `interrupted`: it is never run again, so a client that still wants the
-    answer asks once more under a new request id. A session the router stopped on its way down closes a
-    resumable socket with 1012 (service restart) rather than 1000, which is the cue to reconnect. A
-    socket that does not ask to resume is sent the frames and the close it always was.
+    `hearing` and `healthcheck` carries a `cursor`. To reconnect, open the socket again with the same
+    credentials and `cursor` set to the last one received: the frames sent after it are sent again, then
+    the live ones. A session keeps its last 256 frames for this, for as long as it is held: a persistent
+    text session until 5 minutes after its last watcher left, a call until it ends. `resumed` carries
+    `cursor`, where the stream now carries on from, and `complete`, false when some frames after the
+    cursor asked from are gone, because the router restarted, the conversation was reopened, or the
+    watcher missed more than 256: read what was missed back from the conversation then. `request_id`
+    names a command the watcher was waiting on, and `resumed.command` is its receipt. A command whose
+    reply the router stopped on its way down is `interrupted`: it is never run again, so a client that
+    still wants the answer asks once more under a new request id. A session the router stopped on its
+    way down closes a resumable socket with 1012 (service restart) rather than 1000, which is the cue to
+    reconnect. A socket relayed from another node closes with 1011 (the relay to the session ended) when
+    the watcher the node running the session held for it is given back while the session goes on, or
+    when that node has not been heard from for 90 seconds (it is asked every 30, so the socket closes
+    within 2 minutes of the node going away): a resumable socket can reconnect to go on watching. A
+    socket that does not ask to resume is sent no `resumed` and no `cursor`, and a session stopped on
+    the router's way down closes it with 1000; a relayed one is still closed with 1011 as above, which
+    ends it.
+    A browser answers the router's WebSocket pings without telling the page, so a page whose network
+    went away without a close cannot tell its socket is dead until TCP gives up, minutes later. A
+    watcher that asks with `healthcheck=true` is sent `{"type": "healthcheck", "interval_ms": 10000}`
+    every `interval_ms` from when it opens, whatever else it is sent. A healthcheck carries no `cursor`
+    and is never sent again to a socket that resumes. A router from before healthchecks ignores
+    `healthcheck=true`, so a client starts watching only once its first healthcheck arrives. From then
+    on, a client that has read no frame for two or three intervals treats the socket as gone: it closes
+    it and opens it again, with `cursor` when it asked to resume.
 
     Args:
         id (str):
@@ -1004,6 +1081,7 @@ async def asyncio(
         resumable (bool | Unset):  Default: False.
         cursor (str | Unset):
         request_id (str | Unset):
+        healthcheck (bool | Unset):  Default: False.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -1024,5 +1102,6 @@ async def asyncio(
             resumable=resumable,
             cursor=cursor,
             request_id=request_id,
+            healthcheck=healthcheck,
         )
     ).parsed

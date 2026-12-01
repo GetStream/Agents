@@ -165,7 +165,7 @@ type agentChangesResponse struct {
 // Both are server-side only. The log says who in the customer's organization changed what,
 // which is the app's business and never an end user's.
 func (s *Server) registerAudit(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "queryAudit",
 		Method:      http.MethodPost,
 		Path:        "/v1/audit/query",
@@ -183,7 +183,7 @@ func (s *Server) registerAudit(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of changes"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.queryAudit)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getAgentChanges",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/configs/{id}/changes",
@@ -403,7 +403,7 @@ func (s *Server) auditAs(ctx context.Context, customerID string, record auditRec
 	defer cancel()
 	if err := s.store.AuditEntries.Insert(ctx, &entry); err != nil {
 		s.logger.Error("could not record a configuration change",
-			"customer", customerID, "resource", record.ResourceType, "id", record.ResourceID,
+			"app_id", customerID, "resource", record.ResourceType, "id", record.ResourceID,
 			"error", err)
 	}
 }
@@ -416,7 +416,7 @@ var auditBookkeeping = []string{"id", "created_at", "updated_at", "sync_hash"}
 // auditDiff is the fields that moved between two renderings of a resource.
 //
 // It compares the API's own shape of the thing rather than the stored row, so what a change
-// names is what a client reads the resource by: `tools`, not `progressive_tools`. A field
+// names is what a client reads the resource by: `tools`, not `tool_groups`. A field
 // absent from one side and present on the other has moved, which is what makes a create
 // every field at once and a delete every field back to nothing.
 func auditDiff(before, after any) []store.AuditChange {

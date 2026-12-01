@@ -79,6 +79,12 @@ customer id.
 - Dart has no overloading, hence `useChat` and `useVideo` rather than Kotlin's `use`. A
   client for another user, or a missing key, user or token, is an `ArgumentError`.
 
+`shared`, `give`, `headers`, `requestUri`, `disconnectStream` and `anonymous` are `@internal`, as
+are the constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`: an app
+reaches them through `StreamAgents`, `useChat` and `useVideo`. The token provider is private
+(`_tokenProvider`): it is passed in as `token:` and never read back. `socketUri` stays public
+beside the exported `SessionSocket`, for a caller following a session itself.
+
 ## State
 
 `LiveValue<T>`: a `value` and a `stream` that emits the current value first, then each change.
@@ -99,15 +105,22 @@ stream property. Answering a tool call does not depend on anybody listening: it 
 
 `package:web_socket`, one read loop per connection.
 
-- A close with 1000 (the router's "the session ended") or one we asked for finishes the stream;
-  anything else throws `SocketClosedException` with the code.
+- A close with 1000 (the router's "the session ended"), one naming no code (1005) or one we
+  asked for finishes the stream; anything else throws `SocketClosedException` with the code.
 - A frame that cannot be decoded is skipped, not fatal.
 - Closing is idempotent and sends 1000.
+- A handshake carries none of the SDK's headers, neither `X-Stream-Client` nor `User-Agent`
+  (off the web, dart:io sends its own `Dart/<version>`): `package:web_socket` takes no headers,
+  so a socket's credentials, and `X-Stream-Client`, are all in its query.
 - **No automatic reconnection.** `respond` and `tool_result` are not idempotent and the protocol
   has nothing to resume from. `AgentSession.connection` reports `Disconnected(failure)` and the
   caller decides.
 - A tool result echoes `request_id` and `turn_id` only when the call carried a `request_id`; a
   bare `turn_id` routes to a path that fails for a persisted session.
+- `StreamAgents.attach` returns once the socket is open, and throws if it cannot;
+  `attach(id, start: false)` returns before, since watching an ended conversation waits seconds
+  while the router carries it on, and a screen shows the conversation's channel meanwhile
+  (`flutter_assistant`'s `AgentChat`). `start()` then opens it, and throws why it could not.
 
 Frames in tests are quoted verbatim from `frameOf` in
 [`sessionws.go`](../../../acceleration/internal/api/sessionws.go).
@@ -132,17 +145,18 @@ it is wrapped and the SDK's semver is not the schema's.
 ## Errors
 
 `sealed class AgentsException implements Exception`: `RouterException` (status, message, the
-operation; `isServerSideOnly` on 403), `TransportException` (no answer at all),
+operation; `isServerSideOnly` on a 403 `server_side_only`), `TransportException` (no answer at all),
 `UnreadableException` (an answer that is not what the spec says), `SocketClosedException`.
 Callers `switch` over it exhaustively. Never classify by parsing a message. Argument mistakes
 are `ArgumentError`, thrown before any I/O.
 
 `RouterException` also carries the envelope `{"error": {"message", "type", "code", "doc_url"}}`
 as `type` (a `RouterErrorType`, `unknown` for one newer than the SDK), `code` (an open string
-to branch on), `docUrl` and `requestId` (the `X-Request-Id` header, what a 500 is quoted by).
+to branch on), `docUrl` and `requestId` (the `X-Request-Id` header, what a 500 is quoted by),
+and `retryAfterSeconds`, the `Retry-After` header as whole seconds (null for a date).
 `_refusalOf` in `wire.dart` reads it by hand, since the generator only reaches request and
 success schemas; any other body keeps its trimmed text (at most 1000 characters) or the
-status phrase as the message, with the request id and nothing else. A refused socket
+status phrase as the message, with the request id and the wait and nothing else. A refused socket
 handshake stays a `TransportException`: `package:web_socket` gives a message only, no status,
 headers or body.
 
@@ -154,7 +168,7 @@ final session = await agents.agent('support').sessions.create();
 ```
 
 The constructor does no I/O. Advanced forms take an options value (`SessionOptions`,
-`ForkOptions`, `SessionQuery`, `SearchOptions`), not thirty named parameters.
+`ForkOptions`, `ScheduledTaskQuery`), not thirty named parameters.
 
 Names chosen to not collide with what a Flutter app imports: `SearchRouter` (not `Router`),
 `AgentImage` (not `ImageSource`), commands suffixed `Command`. Stream Chat also exports a
@@ -168,8 +182,9 @@ stored; one lost or spent gets a new guest. The store is the host's (shared pref
 
 ## Views
 
-`rtc` has the only widgets, `AgentVideoView` and `VoiceCallView`: no theme object, no route push
-and no `Scaffold`. A conversation is shown with Stream Chat's AI components, and
+The SDK ships no widgets, as Swift and Kotlin ship no views: the call's controls and its video
+are the app's, drawn over `voice.state` and `VoiceState.call`. A conversation is shown with
+Stream Chat's AI components, and
 [`flutter_demo`](../../../examples/voice_agents/flutter_demo) is where that composition lives and
 is kept working. What the router writes is what it renders:
 
@@ -179,8 +194,17 @@ is kept working. What the router writes is what it renders:
 - A reasoning step stores only its opening. The whole of it comes a window at a time on the
   `message.updated` events; `LiveReasoning` in `chat` puts it back together, and the demo's
   `AIMessage.reasoningText` reads it.
-- A tool that asks first is answered by an `AIToolApprover` whose `decide` calls
-  `session.decide`; on a call, by an `AIToolApprovalCard` over `session.approvals`.
+- A tool that asks first is answered by an `AIToolApprover` whose `decide` finds the reply
+  showing the call `awaiting_approval` and calls `session.decideShown` with its step and the
+  reply's `support_runtime` (`command_id`, `turn_id`), or `session.decide` for a call only the
+  session holds; on a call, by an `AIToolApprovalCard` over `session.approvals`. A call the
+  router holds itself (a connector's under `require_approval`, the agent's scheduling tools for a repeating task, #2533) never
+  reaches `approvals`, so only `decideShown` answers it.
+- An incognito session has no channel, and `chat()` throws. `Conversation` folds
+  `reasoning_delta`, `tool_started`, `tool_updated` and `tool_ran` into `Turn.steps` and
+  `Turn.isDone`, as Kotlin's does; `session.turnMessages` gives the channel's message shape, and
+  a waiting call asks `backend.userId`, not `Session.userId` (the agent's name on the call).
+  `flutter_demo`'s `AgentChat.unkept` shows it.
 - `AIConversationView` lays the channel out in turns, `ChatComposer` asks and stops, and
   `AIVoiceGlowView` / `AIVoiceWaveView` show the agent on a call.
 
@@ -191,7 +215,7 @@ userToken:, tokenLoader:)`, `makeCall(callType:, id:)`, `call.join(connectOption
 CallConnectOptions(microphone:, camera:, cameraFacingMode: FacingMode.environment,
 speakerDefaultOn: true))` (which creates the call too), `setMicrophoneEnabled`,
 `setCameraEnabled(constraints: CameraConstraints(...))`, `call.leave()`, `dispose()`,
-`call.state.valueStream`, `StreamVideoRenderer`, `call.getTrack(...).captureScreenshot()`.
+`call.state.value`, `call.getTrack(...).captureScreenshot()`.
 Results are `Result<T>`; a `Failure` becomes `VoiceState.failure`.
 
 - A token provider, not a token: `tokenLoader` asks the agents' token function again when the
@@ -275,8 +299,9 @@ docker run --rm -v "$PWD":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cach
 with every other SDK (see the `release-sdks` skill); by hand it is `flutter pub publish` from
 `sdks/dart/stream_agents`, after the CI dry run passes. A release
 sets `sdkVersion` in `lib/src/core/backend.dart` with the `version` in `pubspec.yaml`, since a
-package cannot read its own pubspec when it runs: it is the release `X-Stream-Client` names, and
-a test fails until the two match. The first
+package cannot read its own pubspec when it runs: it is the release `X-Stream-Client` and
+`User-Agent` name, and a test fails until the two match. A browser sends no `User-Agent` of
+the SDK's (`userAgent` is null there), since neither CORS list allows it. The first
 release of `stream_agents` also discontinues `stream_agents_core`, `stream_agents_chat` and
 `stream_agents_rtc` on pub.dev, each with `stream_agents` as its replacement (the package's
 admin page, "Mark as discontinued"), so an app on 0.1.0 is pointed at the one package.
@@ -293,6 +318,5 @@ Reject it if it:
 - reconnects the socket, or replays `respond`/`tool_result`;
 - treats an unknown frame as fatal;
 - uses the `StreamVideo` singleton factory;
-- adds conversation views to the SDK rather than to Stream Chat's AI components;
-- adds a theme object, a route push or a `Scaffold` to `rtc`;
+- adds a widget to the SDK, rather than leaving it to the app or Stream Chat's AI components;
 - mocks, or asserts that a method was called.

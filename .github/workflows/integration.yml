@@ -42,7 +42,7 @@ jobs:
   integration:
     if: github.event.pull_request.draft != true
     name: integration (${{ matrix.group }})
-    runs-on: { group: github-public-amd64 }
+    runs-on: ubuntu-latest
     # MEM0_API_KEY lives in this environment, which a pull request's code never enters.
     environment: ${{ github.event_name == 'push' && matrix.mem0 && 'integration' || '' }}
     timeout-minutes: 40
@@ -54,16 +54,15 @@ jobs:
         # It applies to every package in the group.
         include:
           - group: agent
-            packages: ./internal/agent
+            packages: ./internal/agent ./internal/async
           - group: store
             packages: >-
               ./internal/store ./internal/concurrency ./internal/connectors/core ./internal/usage
               ./internal/live ./internal/streamapp ./internal/redisscript
-          # AI-2003, and claiming a guest does not move its memories yet. Both levels of a
-          # skip are alternations, so it also names pairs that do not exist.
+          # AI-2003.
           - group: api
             packages: ./internal/api ./internal/memory/mem0 ./internal/phone/siptrunk ./internal/omnichannel
-            skip: '^(TestConnectionProxyOffSuite|TestMemorySuite)$/^(TestTheConnectionEndpointsAnswerAsOnBase|TestAClaimedGuestsMemoriesMoveToTheUserWhoClaimedThem)$'
+            skip: '^TestConnectionProxyOffSuite$/^TestTheConnectionEndpointsAnswerAsOnBase$'
             mem0: true
             ffmpeg: true
           - group: router
@@ -110,7 +109,15 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      # Anonymous, to run on a free standard runner: see ci-go.yml.
+      - name: Check out the commit anonymously
+        run: |
+          git init -q .
+          git fetch -q --depth=1 --no-tags "https://github.com/$REPOSITORY" "$SHA"
+          git checkout -q FETCH_HEAD
+        env:
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
 
       - uses: actions/setup-go@v5
         with:

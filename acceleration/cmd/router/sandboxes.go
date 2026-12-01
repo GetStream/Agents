@@ -17,9 +17,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/alerts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/providerkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -79,12 +81,18 @@ func sandboxRouter(settings config.Config) string {
 
 // newSandboxes makes the sessions' sandboxes, labelled with the deployment and shard, each on
 // the Daytona target of the region its session's work is done in, in the owner's own
-// organization when keys holds their Daytona key for that region, and billed through the
-// process's writer.
+// organization when keys holds their Daytona key for that region, admitted by policies, and
+// billed through the process's writer.
 func newSandboxes(settings config.Config, writer *routing.Writer, prices pricing.Pricer,
-	keys routing.CustomerKeys, logger *slog.Logger) *metered.Sandboxes {
+	keys routing.CustomerKeys, policies *policy.Enforcer, logger *slog.Logger) *metered.Sandboxes {
+	// A nil *policy.Enforcer in the interface would not be a nil interface.
+	var gate routing.Gate
+	if policies != nil {
+		gate = policies
+	}
 	return metered.NewSandboxes(metered.SandboxesOptions{
 		Recorder:    routing.NewRecorderOn(routing.Sandbox, writer, prices, logger),
+		Gate:        gate,
 		Deployment:  settings.CodeSandbox.Deployment,
 		Environment: sandboxEnvironment(),
 		Router:      sandboxRouter(settings),
@@ -95,23 +103,25 @@ func newSandboxes(settings config.Config, writer *routing.Writer, prices pricing
 	})
 }
 
-// customerDaytonaKeys reads the keys customers keep for their own Daytona organizations, each once
-// however many apps and regions keep it, for the jobs that look after every organization a
-// sandbox may be in. A key that does not open is its error, and the others are read. Nil without
-// a database or a keyring, without which no key could have been kept.
-func customerDaytonaKeys(pgStore *store.Store, secrets *auth.Sealer) func(context.Context) ([]string, error) {
+// customerDaytonaKeys returns the Daytona keys customers keep for their own organizations, for
+// the jobs that look after every organization a sandbox may be in. Each key is returned once,
+// even when several apps or regions keep the same one. A key that does not open is returned as
+// an error, and the other keys are still read. It is nil without a database or a keyring,
+// because no key can be kept then. dataKeys opens keys sealed under an app's data key, and is
+// nil when no KMS key wraps data keys.
+func customerDaytonaKeys(pgStore *store.Store, secrets *auth.Sealer, dataKeys *appkeys.Keys) func(context.Context) ([]string, error) {
 	if pgStore == nil || secrets == nil {
 		return nil
 	}
 	return func(ctx context.Context) ([]string, error) {
-		rows, err := pgStore.ProviderKeys.SelectByProvider(ctx, providerkeys.Daytona)
+		rows, err := pgStore.ProviderKeys.SelectDaytona(ctx)
 		if err != nil {
 			return nil, err
 		}
 		var keys []string
 		var failed []error
 		for _, row := range rows {
-			key, err := providerkeys.Open(secrets, row)
+			key, err := providerkeys.Open(ctx, secrets, dataKeys, row)
 			if err != nil {
 				failed = append(failed, err)
 				continue
@@ -174,7 +184,12 @@ func runUsageSandboxes(ctx context.Context, args []string, settings config.Confi
 	if err != nil {
 		return errors.Join(append(failed, fmt.Errorf("usage sandboxes: %w", err))...)
 	}
-	if keys := customerDaytonaKeys(pgStore, secrets); keys != nil {
+	dataKeys, closeDataKeys, err := newAppKeys(ctx, settings, pgStore)
+	if err != nil {
+		return errors.Join(append(failed, fmt.Errorf("usage sandboxes: %w", err))...)
+	}
+	defer closeDataKeys()
+	if keys := customerDaytonaKeys(pgStore, secrets, dataKeys); keys != nil {
 		opened, err := keys(ctx)
 		if err != nil {
 			failed = append(failed, fmt.Errorf("usage sandboxes: %w", err))

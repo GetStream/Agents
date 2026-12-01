@@ -4,6 +4,8 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -76,6 +78,21 @@ func (s *StreamsSuite) TestAudioSentUpComesBackTranscribed() {
 	s.Equal("a call costs a penny", transcript["text"])
 	s.Equal(true, transcript["final"])
 	s.Equal("en", transcript["language"])
+}
+
+func (s *StreamsSuite) TestASocketWhoseAudioCouldNotBeWrittenStaysOpen() {
+	listening := s.start("/v1/stt/stream", frame{"target": "en-low-latency"})
+	s.Equal("started", s.nextFrame(listening)["type"])
+	s.ears().fails.Store(true)
+	s.Require().NoError(listening.WriteMessage(websocket.BinaryMessage, make([]byte, 320)))
+	s.Equal("error", s.nextFrame(listening)["type"])
+
+	s.ears().fails.Store(false)
+	s.ears().emitter.Send(stt.Transcript{Text: "still here", Mode: stt.ModeFinal, Provider: "stub", Model: "stub-stt"})
+	s.Equal("still here", s.nextFrame(listening)["text"])
+	s.Require().NoError(listening.WriteMessage(websocket.BinaryMessage, make([]byte, 320)))
+	s.ears().emitter.Send(stt.Transcript{Text: "and here", Mode: stt.ModeFinal, Provider: "stub", Model: "stub-stt"})
+	s.Equal("and here", s.nextFrame(listening)["text"])
 }
 
 func (s *StreamsSuite) TestAVendorThatRefusesTheAccountSaysSoOnce() {
@@ -483,12 +500,12 @@ func (s *StreamsSuite) TestAModelTheDeploymentHasNoKeyForIsListedUnavailable() {
 	s.Equal(true, available["echoing/echoing-model"], "a model the deployment can build stays available")
 }
 
-func (s *StreamsSuite) TestAStreamToAModelTheDeploymentHasNoKeyForIsRefusedNamingTheKey() {
+func (s *StreamsSuite) TestAStreamToAModelTheDeploymentHasNoKeyForNamesNoSetting() {
 	listening := s.start("/v1/stt/stream", frame{"target": "unconfigured/" + unconfiguredModel})
 
 	refused := s.nextFrame(listening)
 	s.Equal("error", refused["type"])
-	s.Contains(refused["error"], "unconfigured: api key is required (set UNCONFIGURED_API_KEY)")
+	s.Equal(somethingWentWrong, refused["error"])
 	s.EqualValues(1, s.unconfiguredBuilds.Load(),
 		"built once, to learn it cannot be, and never tried: a model nobody can reach is no stat against its health")
 }
@@ -521,7 +538,9 @@ func (s *StreamsSuite) TestAToolResultWithoutTheCallItAnswersIsRefused() {
 	s.Require().NoError(answering.WriteJSON(frame{"type": "respond", "id": "r1",
 		"messages": []frame{{"role": "tool", "content": "result"}}}))
 
-	s.Equal("error", s.nextFrame(answering)["type"])
+	refused := s.nextFrame(answering)
+	s.Equal("error", refused["type"])
+	s.Equal("a tool message requires tool_call_id", refused["error"])
 }
 
 func (s *StreamsSuite) TestAHistoryOfWhatTheModelCalledIsTakenBack() {
@@ -573,6 +592,41 @@ func (s *StreamsSuite) TestAnotherCustomersModelIsNotOneThisCustomerCanName() {
 	refused := s.nextFrame(answering)
 	s.Equal("error", refused["type"])
 	s.Contains(refused["error"], "not one of this customer's models")
+}
+
+// brokenKeyModel stores a custom model whose key was sealed for another row, so opening it fails.
+func (s *StreamsSuite) brokenKeyModel() string {
+	name := "broken-" + s.utils.uuid()
+	sealed, err := s.sealer.SealWithAAD("sk-own", []byte(s.utils.uuid()))
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.CustomModels.Insert(context.Background(), &store.CustomModel{
+		CustomerID: s.customerID(), Name: name, BaseURL: "https://8.8.8.8/v1", Model: "acme/tuned-27b",
+		APIKeySealed: sealed, KEKVersion: s.sealer.CurrentVersion(),
+	}))
+	return name
+}
+
+func (s *StreamsSuite) TestAPriorityListWhoseModelKeyFailsToOpenAnswersSomethingWentWrong() {
+	broken := s.brokenKeyModel()
+
+	answering := s.start("/v1/llm/stream", frame{"target": "custom/" + broken, "llm": frame{"providers": []string{
+		"custom/" + broken, "custom/not-there-" + s.utils.uuid()}}})
+
+	failed := s.nextFrame(answering)
+	s.Equal("error", failed["type"])
+	s.Equal(somethingWentWrong, failed["error"], "the key's failure is the router's, and a refused entry beside it does not make it the caller's")
+}
+
+func (s *StreamsSuite) TestAPriorityListOfModelsTheCustomerDoesNotHoldIsRefusedWithTheirNames() {
+	first, second := "not-there-"+s.utils.uuid(), "gone-"+s.utils.uuid()
+
+	answering := s.start("/v1/llm/stream", frame{"target": "custom/" + first,
+		"llm": frame{"providers": []string{"custom/" + first, "custom/" + second}}})
+
+	refused := s.nextFrame(answering)
+	s.Equal("error", refused["type"])
+	s.Contains(refused["error"], "custom/"+first+`" is not one of this customer's models`)
+	s.Contains(refused["error"], "custom/"+second+`" is not one of this customer's models`)
 }
 
 func (s *StreamsSuite) TestAPictureAModelCannotSeeIsRefusedRatherThanSentAnyway() {
@@ -846,6 +900,61 @@ func (s *StreamsSuite) TestAPictureAConversationCannotSeeIsRefusedRatherThanDrop
 	s.Contains(refused["error"], "does not accept images")
 }
 
+func (s *StreamsSuite) TestAFrameOfAnUnknownTypeIsRefusedInItsOwnWords() {
+	conversation, _ := s.converse(frame{"target": "stub/stub-sts"})
+
+	s.Require().NoError(conversation.WriteJSON(frame{"type": "nope"}))
+
+	refused := s.nextConversationFrame(conversation)
+	s.Equal("error", refused["type"])
+	s.Equal(`unknown frame "nope"`, refused["error"])
+}
+
+func (s *StreamsSuite) TestAPictureThatCannotBeReadIsRefusedInItsOwnWords() {
+	conversation, _ := s.converse(frame{"target": "stub/stub-sts"})
+
+	s.Require().NoError(conversation.WriteJSON(frame{"type": "frame", "image_url": "data:image/png,abc"}))
+
+	refused := s.nextConversationFrame(conversation)
+	s.Equal("error", refused["type"])
+	s.Equal("llm: image_url must be a base64 data URI", refused["error"])
+}
+
+func (s *StreamsSuite) TestAFrameThatIsNotAnImageIsRefusedAsAnInvalidImage() {
+	conversation, _ := s.converse(frame{"target": "stub/stub-sts"})
+	page := base64.StdEncoding.EncodeToString([]byte("<!doctype html><html><body>Not found</body></html>"))
+
+	s.Require().NoError(conversation.WriteJSON(frame{"type": "frame", "image_url": "data:image/png;base64," + page}))
+
+	refused := s.nextConversationFrame(conversation)
+	s.Equal("error", refused["type"])
+	s.Equal(codeInvalidImage, refused["code"])
+}
+
+func (s *StreamsSuite) TestAToolResultImageThatIsNotAnImageIsRefusedAsAnInvalidImage() {
+	conversation, model := s.converse(frame{"target": "stub/stub-sts"})
+	s.calling(conversation, model, "c1")
+	page := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString([]byte("<!doctype html><html><body>Not found</body></html>"))
+
+	s.Require().NoError(conversation.WriteJSON(frame{"type": "tool_result", "tool_call_id": "c1",
+		"output": []map[string]any{{"type": "image_url", "image_url": map[string]any{"url": page}}}}))
+
+	refused := s.nextConversationFrame(conversation)
+	s.Equal("error", refused["type"])
+	s.Equal(codeInvalidImage, refused["code"])
+}
+
+func (s *StreamsSuite) TestAToolResultThatIsNotContentIsRefusedInItsOwnWords() {
+	conversation, model := s.converse(frame{"target": "stub/stub-sts"})
+	s.calling(conversation, model, "c1")
+
+	s.Require().NoError(conversation.WriteJSON(frame{"type": "tool_result", "tool_call_id": "c1", "output": 42}))
+
+	refused := s.nextConversationFrame(conversation)
+	s.Equal("error", refused["type"])
+	s.Contains(refused["error"], "parts: json: cannot unmarshal number")
+}
+
 func (s *StreamsSuite) TestHangingUpClosesTheModelsSession() {
 	conversation, model := s.converse(frame{"target": "stub/stub-sts"})
 
@@ -948,7 +1057,7 @@ func (s *StreamsSuite) TestAVendorThatRefusesTheAccountHandsTheSocketToTheNextMo
 	}
 	s.Require().Len(failovers, 1, "%v", failovers)
 	s.Contains(failovers[0], `level=INFO msg="the transcriber refused the session, the next model took it over" `+
-		`customer=`+s.customerID()+` call=`+callID+` from=refusing/`+handingOverModel+
+		`app_id=`+s.customerID()+` call=`+callID+` from=refusing/`+handingOverModel+
 		` provider=echoing model=echoing-model error="`+termsRefusal+`"`)
 }
 
@@ -983,17 +1092,24 @@ func (s *StreamsSuite) refused() *websocket.Conn {
 
 	refused := s.nextFrame(listening)
 	s.Require().Equal("error", refused["type"])
-	s.Equal(termsRefusal, refused["error"])
+	s.Equal(somethingWentWrong, refused["error"], "the vendor's words are the row's, not the caller's")
 	s.Equal(true, refused["fatal"])
 	return listening
 }
 
 // start opens a modality socket and sends its start frame.
 func (s *StreamsSuite) start(path string, opening frame) *websocket.Conn {
-	connection := s.serverClient.opens(path)
+	connection, _ := s.startNamed(path, opening)
+	return connection
+}
+
+// startNamed is start under a request id of its own, which names the socket's access line.
+func (s *StreamsSuite) startNamed(path string, opening frame) (*websocket.Conn, string) {
+	id := rand.Text()
+	connection := s.serverClient.withRequestID(id).opens(path)
 	opening["type"] = "start"
 	s.Require().NoError(connection.WriteJSON(opening))
-	return connection
+	return connection, id
 }
 
 // converse opens a speech-to-speech socket and returns the model it landed on, so a test

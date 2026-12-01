@@ -1,4 +1,5 @@
 import Foundation
+import StreamChat
 import StreamCore
 
 /// The one identity Stream's own SDKs connect with: the app's key, the user `setUser` named
@@ -10,11 +11,36 @@ public struct StreamCredentials: Sendable, Hashable {
     public let token: String
 }
 
-/// Hands over a token for the user, and a fresh one when asked again.
-///
-/// A provider rather than a string, because a token expires and an hour-long conversation
-/// should not end when it does. It is asked once, then again after a 401.
-public typealias TokenProvider = @Sendable () async throws -> String
+/// How the SDK itself asks for a token, whatever the app handed `setUser`: once, then again
+/// after a 401.
+typealias FetchToken = @Sendable () async throws -> String
+
+/// The one answer a completion-style token provider gives. Released unanswered, it fails the
+/// fetch, so a provider that returned without calling its completion, such as one whose `self`
+/// was gone, does not leave the token being fetched forever.
+private final class TokenAnswer: Sendable {
+    private let waiting: AllocatedUnfairLock<CheckedContinuation<String, any Error>?>
+
+    init(_ continuation: CheckedContinuation<String, any Error>) {
+        waiting = AllocatedUnfairLock(continuation)
+    }
+
+    func resume(with result: Result<String, any Error>) {
+        take()?.resume(with: result)
+    }
+
+    deinit {
+        take()?.resume(
+            throwing: AgentsError.configuration("the token provider let go of its completion without calling it"))
+    }
+
+    private func take() -> CheckedContinuation<String, any Error>? {
+        waiting.withLock { held in
+            defer { held = nil }
+            return held
+        }
+    }
+}
 
 /// Where the router is and who is asking.
 ///
@@ -23,8 +49,8 @@ public typealias TokenProvider = @Sendable () async throws -> String
 /// to `setUser`. A router running locally with nothing in front of it is reached by customer
 /// id instead.
 public struct Backend: Sendable {
-    /// Stream's hosted router.
-    public static let defaultURL = URL(string: "https://accelerate-us-east4.gcp.stream-io-api.com")!
+    /// Stream's hosted router in the nearest healthy region.
+    public static let defaultURL = URL(string: "https://accelerate.gcp.stream-io-api.com")!
 
     /// The release this is: the repository's `v` tag a Swift app depends on. A literal, set by
     /// each release, since SwiftPM gives a package no way to read its own version.
@@ -50,7 +76,8 @@ public struct Backend: Sendable {
         return url
     }
 
-    /// The router's base URL, with no path.
+    /// The router's base URL, with no path. One given with a trailing slash, such as
+    /// `http://localhost:8080/`, is kept without it.
     public let url: URL
 
     /// The app's public API key. Beside a customer id it is Stream's alone: the router is still
@@ -65,9 +92,10 @@ public struct Backend: Sendable {
     public let urlSession: URLSession
 
     let identity = Identity()
+    let guests = Guests()
 
     public init(apiKey: String, url: URL = Backend.defaultURL, urlSession: URLSession = .shared) {
-        self.url = url
+        self.url = Self.base(url)
         self.apiKey = apiKey
         customerID = ""
         self.urlSession = urlSession
@@ -75,10 +103,20 @@ public struct Backend: Sendable {
 
     /// A router running locally with nothing in front of it.
     public init(url: URL, customerID: String, apiKey: String = "", urlSession: URLSession = .shared) {
-        self.url = url
+        self.url = Self.base(url)
         self.apiKey = apiKey
         self.customerID = customerID
         self.urlSession = urlSession
+    }
+
+    /// `url` without the slashes it ends in. The generated client joins every path onto it as
+    /// text, and the router routes `//v1/...` nowhere.
+    private static func base(_ url: URL) -> URL {
+        var text = url.absoluteString
+        while text.hasSuffix("/") {
+            text.removeLast()
+        }
+        return URL(string: text) ?? url
     }
 
     /// Who this is acting for, or nil until `setUser`.
@@ -86,22 +124,46 @@ public struct Backend: Sendable {
 
     /// Says who this device is acting for, and how to prove it.
     ///
+    /// `token` is Stream Chat's `TokenProvider`, so the closure an app hands `ChatClient`'s
+    /// `connectUser` works here too, called on the main queue as Stream Chat calls it. It is
+    /// asked once, then again after a 401, because a token expires and an hour-long conversation
+    /// should not end when it does. An answer after the first is ignored; a completion let go of
+    /// without being called fails the request. One kept and never called holds every request
+    /// until the next `setUser`.
+    ///
     /// On a local router the token is not read, and the user id is what names the end user.
+    /// Another user than the one set disconnects the Stream Chat and Video clients built for the
+    /// last one; the same user with a new token keeps them.
     public func setUser(_ user: User, token: @escaping TokenProvider) {
-        identity.set(user, token: token)
+        identity.set(user, token: { try await Self.ask(token) })
     }
 
     /// Says who this device is acting for, with a token that will not be refreshed.
     public func setUser(_ user: User, token: String) {
-        setUser(user, token: { token })
+        identity.set(user, token: { token })
     }
 
-    /// Acts as a guest from here on.
+    /// Acts as a guest from here on. A guest from `guestUser(store:)` is renewed through that
+    /// store once the router refuses their token, which expires a day after it was minted; one
+    /// from anywhere else keeps the token it came with.
     public func setUser(_ guest: Guest) {
-        setUser(User(id: guest.id, name: guest.name.isEmpty ? nil : guest.name), token: guest.token)
+        identity.set(User(id: guest.id, name: guest.name.isEmpty ? nil : guest.name), token: token(for: guest))
     }
 
-    /// Forgets the user, which is what signing out is.
+    /// One token from a provider that answers through a completion, asked on the main queue as
+    /// Stream Chat asks it. The first answer is the one heard, and a completion the provider lets
+    /// go of without calling fails the request rather than holding every request after it.
+    static func ask(_ provider: @escaping TokenProvider) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            let answer = TokenAnswer(continuation)
+            DispatchQueue.main.async {
+                provider { answer.resume(with: $0.map(\.rawValue)) }
+            }
+        }
+    }
+
+    /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
+    /// clients built for them. The ones the app gave with `use` stay connected.
     public func clearUser() {
         identity.clear()
     }
@@ -147,7 +209,7 @@ public struct Backend: Sendable {
                     + "Stream key and a user: build StreamAgents with apiKey and call setUser")
         }
         return try await identity.built(
-            "\(kind):\(apiKey):\(user.id)",
+            "\(kind):\(apiKey):\(user.id)", user: user.id,
             open: { try await open(try await streamCredentials()) },
             disconnect: disconnect)
     }
@@ -183,14 +245,23 @@ public struct Backend: Sendable {
         return headers
     }
 
-    /// Whether this device holds the app's key and nobody to act for yet, which is how a guest
-    /// is asked for before there is one: `Stream-Auth-Type: anonymous` and no token.
-    var anonymous: Bool { customerID.isEmpty && !apiKey.isEmpty && identity.user == nil }
+    /// Whether this device holds the app's key and nobody to act for yet, or acts for a guest it
+    /// has a store for, which is how a guest is asked for: `Stream-Auth-Type: anonymous` and no
+    /// token. A guest's own token is not sent, since renewing it is what the request is for once
+    /// it has expired, and the refresh secret is the proof.
+    var anonymous: Bool {
+        guard customerID.isEmpty, !apiKey.isEmpty else { return false }
+        guard let user = identity.user else { return true }
+        return guests.store(of: user.id) != nil
+    }
 
-    /// Drops the token held, so the next request asks the provider again. Reports whether
-    /// there is a provider to ask, which is whether a retry could go any differently.
-    func expireToken() -> Bool {
-        customerID.isEmpty && identity.expire()
+    /// Drops the token a request carrying `refused` was refused for, so the next request asks
+    /// the provider again, unless a fresher one was fetched since or one is being fetched.
+    /// Reports whether there is a provider to ask, which is whether a retry could go any
+    /// differently.
+    func expireToken(_ refused: [String: String]) -> Bool {
+        guard customerID.isEmpty, let authorization = refused["Authorization"] else { return false }
+        return identity.expire(String(authorization.dropFirst("Bearer ".count)))
     }
 
     /// The query every request and socket carries: the API key, which is the public half of
@@ -201,7 +272,7 @@ public struct Backend: Sendable {
     }
 
     /// The socket URL for a path under the router.
-    public func socketURL(path: String, query: [String: String] = [:]) -> URL {
+    func socketURL(path: String, query: [String: String] = [:]) -> URL {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
         components.scheme = components.scheme == "https" ? "wss" : "ws"
         components.path = path
@@ -216,21 +287,27 @@ public struct Backend: Sendable {
 /// by every copy of that backend.
 ///
 /// A token is fetched once however many requests are waiting for it, and kept until a 401
-/// says it expired.
+/// says it expired. A 401 for a token fetched before it says nothing about it.
 final class Identity: Sendable {
     private struct State {
         var user: User?
-        var provider: TokenProvider?
+        var provider: FetchToken?
         var token: Task<String, any Error>?
-        /// Whether `token` has finished, which is what makes it one a refresh may drop.
-        var fetched = false
+        /// What `token` was fetched as, once it has finished: what a 401 is checked against,
+        /// and what makes it one a refresh may drop.
+        var fetched: String?
         /// The app's own clients by kind, kept whoever signs in.
         var given: [String: any Sendable] = [:]
         /// The clients built here, by kind, key and user.
         var built: [String: Built] = [:]
+        /// Disconnecting the clients built for whoever signed out or was replaced, which a client
+        /// built next waits for, so two of a kind are never connected at once.
+        var leaving: Task<Void, Never>?
     }
 
     private struct Built {
+        /// Who it is connected as.
+        let user: String
         let opening: Task<any Sendable, any Error>
         let disconnect: @Sendable (any Sendable) async -> Void
     }
@@ -239,19 +316,31 @@ final class Identity: Sendable {
 
     var user: User? { state.withLock { $0.user } }
 
-    func set(_ user: User, token: @escaping TokenProvider) {
+    /// Acts for `user` from here on. The clients built for anybody else are disconnected: they
+    /// would go on receiving what was theirs.
+    func set(_ user: User, token: @escaping FetchToken) {
         state.withLock {
-            $0 = State(user: user, provider: token, given: $0.given, built: $0.built)
+            let left = $0.built.values.filter { $0.user != user.id }
+            $0 = State(
+                user: user, provider: token, given: $0.given, built: $0.built.filter { $0.value.user == user.id },
+                leaving: Self.disconnecting(left, after: $0.leaving))
         }
     }
 
     func clear() {
-        state.withLock { $0 = State(given: $0.given, built: $0.built) }
+        state.withLock {
+            $0 = State(given: $0.given, leaving: Self.disconnecting(Array($0.built.values), after: $0.leaving))
+        }
     }
 
-    func expire() -> Bool {
+    /// Drops the token held if it is `refused`. One fetched since, or still being fetched, is
+    /// kept: it is what the refused request is tried again with.
+    func expire(_ refused: String) -> Bool {
         state.withLock {
-            $0.token = nil
+            if $0.fetched == refused {
+                $0.token = nil
+                $0.fetched = nil
+            }
             return $0.provider != nil
         }
     }
@@ -259,9 +348,9 @@ final class Identity: Sendable {
     /// Drops the token held, unless the one held is still being fetched.
     func refresh() {
         state.withLock {
-            if $0.fetched {
+            if $0.fetched != nil {
                 $0.token = nil
-                $0.fetched = false
+                $0.fetched = nil
             }
         }
     }
@@ -272,7 +361,7 @@ final class Identity: Sendable {
             guard let provider = $0.provider else { return nil }
             let token = Task { try await provider() }
             $0.token = token
-            $0.fetched = false
+            $0.fetched = nil
             return token
         }
         guard let pending else {
@@ -281,7 +370,7 @@ final class Identity: Sendable {
         }
         do {
             let token = try await pending.value
-            state.withLock { if $0.token == pending { $0.fetched = true } }
+            state.withLock { if $0.token == pending { $0.fetched = token } }
             return token
         } catch {
             // A token that could not be had is asked for again next time, not remembered.
@@ -299,14 +388,19 @@ final class Identity: Sendable {
     }
 
     func built<Client: Sendable>(
-        _ key: String,
+        _ key: String, user: String,
         open: @escaping @Sendable () async throws -> Client,
         disconnect: @escaping @Sendable (Client) async -> Void
     ) async throws -> Client {
         let opening = state.withLock {
             if let built = $0.built[key] { return built.opening }
-            let opening = Task<any Sendable, any Error> { try await open() }
+            let leaving = $0.leaving
+            let opening = Task<any Sendable, any Error> {
+                await leaving?.value
+                return try await open()
+            }
             $0.built[key] = Built(
+                user: user,
                 opening: opening,
                 disconnect: { client in
                     if let client = client as? Client { await disconnect(client) }
@@ -325,11 +419,25 @@ final class Identity: Sendable {
     }
 
     func disconnectBuilt() async {
-        let built = state.withLock {
+        let (built, leaving) = state.withLock {
             let built = Array($0.built.values)
             $0.built = [:]
-            return built
+            return (built, $0.leaving)
         }
+        await leaving?.value
+        await Self.disconnect(built)
+    }
+
+    /// Disconnects `built` once what was being disconnected before is, or hands back what was.
+    private static func disconnecting(_ built: [Built], after earlier: Task<Void, Never>?) -> Task<Void, Never>? {
+        guard !built.isEmpty else { return earlier }
+        return Task {
+            await earlier?.value
+            await disconnect(built)
+        }
+    }
+
+    private static func disconnect(_ built: [Built]) async {
         for entry in built {
             // One that never opened has nothing to disconnect, and its opener was told why.
             guard let client = try? await entry.opening.value else { continue }
@@ -355,8 +463,9 @@ struct CredentialMiddleware: DefaultAPIClientMiddleware {
             }
             return answer
         }
-        let answer = try await next(credentialed(request, try await backend.headers()))
-        guard (answer.1 as? HTTPURLResponse)?.statusCode == 401, backend.expireToken() else { return answer }
+        let headers = try await backend.headers()
+        let answer = try await next(credentialed(request, headers))
+        guard (answer.1 as? HTTPURLResponse)?.statusCode == 401, backend.expireToken(headers) else { return answer }
         return try await next(credentialed(request, try await backend.headers()))
     }
 
@@ -365,6 +474,28 @@ struct CredentialMiddleware: DefaultAPIClientMiddleware {
         request.headers.merge(headers) { _, new in new }
         request.queryParams += backend.credentialQuery
         return request
+    }
+}
+
+/// Refuses a request whose path has a segment that names nothing, before it goes out: an id or
+/// a name that was empty, `.` or `..`.
+///
+/// The generated client escapes a path parameter for a path, which leaves dots as they are, and
+/// URLSession sends them as written. A proxy that normalizes paths would then take `..` as going
+/// up, and `remove(toolNamed: "..")` would delete the session itself.
+struct SegmentMiddleware: DefaultAPIClientMiddleware {
+    func intercept(
+        _ request: Request,
+        next: (Request) async throws -> (Data, URLResponse)
+    ) async throws -> (Data, URLResponse) {
+        // Encoded, as sent: `URL.path` drops a trailing slash, which is where an empty last id is.
+        let path = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? ""
+        let segments = path.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
+        if segments.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) {
+            throw AgentsError.configuration(
+                "\(path) has a segment that names nothing: an id or a name cannot be empty, . or ..")
+        }
+        return try await next(request)
     }
 }
 
@@ -381,11 +512,7 @@ struct FailureMiddleware: DefaultAPIClientMiddleware {
     ) async throws -> (Data, URLResponse) {
         let (data, response) = try await next(request)
         if let response = response as? HTTPURLResponse, !(200..<300).contains(response.statusCode) {
-            throw AgentsError.http(
-                HTTPFailure(
-                    status: response.statusCode,
-                    requestID: response.value(forHTTPHeaderField: "X-Request-Id") ?? "",
-                    body: data.prefix(maximumFailureBody)))
+            throw AgentsError.http(HTTPFailure(response, body: data.prefix(maximumFailureBody)))
         }
         // The generated client decodes every success, an operation answering nothing included,
         // so a 204 with no body reads as the empty object.
@@ -463,7 +590,8 @@ extension Backend {
         DefaultAPI(
             basePath: url.absoluteString,
             transport: transport ?? RouterTransport(urlSession: urlSession),
-            // Outermost, so a 401 is a failure only once the credentials have had their retry.
-            middlewares: [FailureMiddleware(), CredentialMiddleware(backend: self)])
+            // Outermost, so nothing is asked for a path that names nothing, and a 401 is a failure
+            // only once the credentials have had their retry.
+            middlewares: [SegmentMiddleware(), FailureMiddleware(), CredentialMiddleware(backend: self)])
     }
 }

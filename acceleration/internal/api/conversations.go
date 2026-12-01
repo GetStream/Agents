@@ -26,7 +26,7 @@ func (s *Server) getConversationMessages(ctx context.Context, req *getConversati
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
-	page, err := service.HistoryForCaller(ctx, owner, req.AgentId, req.Cid, value(req.Before.ptr()), CallerFrom(ctx).UserID)
+	page, err := service.HistoryForCaller(conversation.WithCallerKind(ctx, KindFrom(ctx)), owner, req.AgentId, req.Cid, value(req.Before.ptr()), CallerFrom(ctx).UserID)
 	if refused, ok := errors.AsType[conversation.RefusedRead](err); ok {
 		return nil, invalidRequest(refused.Error())
 	}
@@ -57,7 +57,7 @@ func (s *Server) getConversationCommand(ctx context.Context, req *getConversatio
 	if err != nil {
 		return nil, errUnknownCommand
 	}
-	receipt, err := service.CommandForCaller(ctx, owner, req.AgentId, req.Cid, CallerFrom(ctx).UserID, req.RequestId)
+	receipt, err := service.CommandForCaller(conversation.WithCallerKind(ctx, KindFrom(ctx)), owner, req.AgentId, req.Cid, CallerFrom(ctx).UserID, req.RequestId)
 	if err != nil {
 		return nil, unknownOr(err, conversation.ErrCommandNotFound, errUnknownCommand)
 	}
@@ -109,6 +109,14 @@ func (s *Server) answerToolApproval(ctx context.Context, req *answerToolApproval
 		if !member {
 			return nil, errNoApprovalHeld
 		}
+		// A session of theirs, which a message of theirs is carried on in, is answered only while
+		// they are in its config's team, as carryOn asks: an answer lets its agent's connector call
+		// go. A channel's session the Router opened is answered as its messages are, by member.
+		if by.Reaches(session.OwnerOf(found.Spec())) {
+			if err := s.refuseOutsideTeam(ctx, customer, found.Spec().ConfigID); err != nil {
+				return nil, unknownOr(err, errUnknownConfig, errNoApprovalHeld)
+			}
+		}
 	}
 	answer := req.Body
 	err := found.AnswerConnectorApproval(answer.ToolCallId, answer.RequestId, answer.Allowed, answer.Summary, by)
@@ -123,7 +131,7 @@ func (s *Server) answerToolApproval(ctx context.Context, req *answerToolApproval
 
 // registerConversations declares the operations served in conversations.go.
 func (s *Server) registerConversations(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getConversationMessages",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/conversations/{cid}/messages",
@@ -133,7 +141,7 @@ func (s *Server) registerConversations(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getConversationMessages)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getConversationCommand",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/conversations/{cid}/commands/{request_id}",
@@ -148,7 +156,7 @@ func (s *Server) registerConversations(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 	}, s.getConversationCommand)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "answerConversationToolApproval",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/conversations/{cid}/tool_approvals",

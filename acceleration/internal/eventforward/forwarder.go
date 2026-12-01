@@ -27,9 +27,12 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
+	eftasks "github.com/GetStream/Vision-Agents/acceleration/internal/eventforward/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/webhook"
@@ -95,6 +98,20 @@ var defaultRetries = []time.Duration{5 * time.Second, 5 * time.Minute, 30 * time
 // spec names no period; a day is a choice, and covers the last retry of defaultRetries.
 const rotationOverlap = 24 * time.Hour
 
+// secretRecord is the record label of the destinations' signing secrets in the appkeys counters.
+// The current and the previous secret share it, because a rotation moves the current blob into
+// the previous column, and the blob only opens under the label it was sealed with.
+const secretRecord = "connector_event_destination_secrets"
+
+// The series start at 0 when the router starts, so a dashboard can read them before the first
+// secret opens under the router's key.
+func init() { appkeys.StartCounting(secretRecord) }
+
+// errKeyFault means a secret under the app's data key cannot be opened right now: KMS is
+// unavailable, the router has no data keys, or the key could not be read. The secret itself is
+// fine, so the forward goes back in the queue, the same as when this router lacks the key version.
+var errKeyFault = errors.New("eventforward: the app's data key is unavailable")
+
 // errNotPublic is a destination URL egress refuses: not https, or a host that is or resolves
 // to a private, loopback or otherwise not public address.
 var errNotPublic = errors.New("eventforward: the destination is not a public https URL")
@@ -117,6 +134,9 @@ type Options struct {
 	Store *store.Store
 	// Secrets seals and opens the destinations' signing secrets.
 	Secrets *auth.Sealer
+	// DataKeys seals new signing secrets under the app's data key when its sealing is on, and
+	// opens the ones sealed under it. Nil when no KMS key wraps data keys.
+	DataKeys *appkeys.Keys
 	// HTTP sends every forward. Nil is egress.NewClient, which dials public addresses alone.
 	// Tests pass a client that reaches their local destinations. Redirects are never followed,
 	// whatever client it is.
@@ -135,20 +155,25 @@ type Options struct {
 	// Activity counts each forward sent or given up under its app, as area webhooks_out. Nil
 	// counts none.
 	Activity *activity.Recorder
-	Logger   *slog.Logger
+	// Dispatcher enqueues webhook delivery work onto the shared async runtime (QueueWebhooks).
+	// When set, wake() dispatches DeliverDue tasks so dedicated async-worker pods deliver them.
+	Dispatcher async.Dispatcher
+	Logger     *slog.Logger
 }
 
 // Forwarder queues provider deliveries for the customer's event destinations and sends them.
 type Forwarder struct {
-	store     *store.Store
-	secrets   *auth.Sealer
-	http      *http.Client
-	publicURL func(ctx context.Context, raw string) error
-	retries   []time.Duration
-	poll      time.Duration
-	lease     time.Duration
-	activity  *activity.Recorder
-	logger    *slog.Logger
+	store      *store.Store
+	secrets    *auth.Sealer
+	dataKeys   *appkeys.Keys
+	http       *http.Client
+	publicURL  func(ctx context.Context, raw string) error
+	retries    []time.Duration
+	poll       time.Duration
+	lease      time.Duration
+	activity   *activity.Recorder
+	dispatcher async.Dispatcher
+	logger     *slog.Logger
 
 	// kick wakes the worker: a delivery was queued, or a slot freed.
 	kick chan struct{}
@@ -158,7 +183,7 @@ type Forwarder struct {
 	mu      sync.Mutex
 	sending map[string]int
 	// unopenedAt is when this router last logged that it cannot open a destination's signing
-	// secret, by destination id (unopened).
+	// secret, or its previous one, by line and destination id (unopened, openSecrets).
 	unopenedAt map[string]time.Time
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -190,6 +215,9 @@ type Secret struct {
 	Plain   string
 	Sealed  []byte
 	Version int
+	// DataKeyVersion is the version of the app's data key that sealed it, and nil when the
+	// router's key did.
+	DataKeyVersion *int
 }
 
 // New validates the options and returns a Forwarder. It sends nothing until Start.
@@ -229,12 +257,14 @@ func New(options Options) (*Forwarder, error) {
 	return &Forwarder{
 		store:      options.Store,
 		secrets:    options.Secrets,
+		dataKeys:   options.DataKeys,
 		http:       &unredirected,
 		publicURL:  publicURL,
 		retries:    retries,
 		poll:       poll,
 		lease:      leaseFor,
 		activity:   options.Activity,
+		dispatcher: options.Dispatcher,
 		logger:     logger,
 		kick:       make(chan struct{}, 1),
 		slots:      make(chan struct{}, inFlight),
@@ -330,18 +360,29 @@ func (f *Forwarder) CheckURL(ctx context.Context, raw string) error {
 
 // NewSecret is a fresh signing secret for one destination, sealed with the destination's
 // customer, connector and id as AAD, so a sealed secret copied onto another row does not open.
-func (f *Forwarder) NewSecret(customerID, connectorID, id string) (Secret, error) {
+// With sealing on it goes under the app's data key, and under the router's key when KMS is
+// unavailable, so a create or a rotation never fails because of KMS.
+func (f *Forwarder) NewSecret(ctx context.Context, customerID, connectorID, id string) (Secret, error) {
 	// 32 random bytes, inside the spec's «Between 24 bytes (192 bits) and 64 bytes (512 bits)»,
 	// base64 after whsec_, the form MCP Events subscriptions already use.
 	plain, err := webhook.NewSecret()
 	if err != nil {
 		return Secret{}, stack.Wrap(err)
 	}
-	sealed, err := f.secrets.SealWithAAD(plain, secretAAD(customerID, connectorID, id))
+	aad := secretAAD(customerID, connectorID, id)
+	sealed, err := f.dataKeys.SealRecord(ctx, signingSecret(customerID, connectorID, id), []byte(plain), aad,
+		func() ([]byte, int, error) {
+			blob, err := f.secrets.SealWithAAD(plain, aad)
+			return blob, f.secrets.CurrentVersion(), err
+		})
 	if err != nil {
 		return Secret{}, stack.Wrap(err)
 	}
-	return Secret{Plain: plain, Sealed: sealed, Version: f.secrets.CurrentVersion()}, nil
+	// The table's CHECK requires a key version beside every secret, so a secret under the data
+	// key also stores the router's current one. A build from before data keys cannot tell such a
+	// row from a router-key secret, so a rollback must stay on a build that opens data-key secrets.
+	return Secret{Plain: plain, Sealed: sealed.Blob, Version: f.secrets.CurrentVersion(),
+		DataKeyVersion: sealed.DataKeyVersion}, nil
 }
 
 // RotationOverlap is how long a secret a rotation replaced still signs, from now.
@@ -432,42 +473,73 @@ func (f *Forwarder) Wake() { f.wake() }
 
 // wake tells the worker there may be something to send, without waiting.
 func (f *Forwarder) wake() {
+	if f.dispatcher != nil {
+		_, _ = async.Enqueue(context.Background(), f.dispatcher, eftasks.DeliverDue{})
+	}
+	f.kickLocal()
+}
+
+func (f *Forwarder) kickLocal() {
 	select {
 	case f.kick <- struct{}{}:
 	default:
 	}
 }
 
-// sendDue takes as many due deliveries as there are free slots, at most perDestination of
+// DeliverDueOnce claims and delivers due webhooks until none are immediately due, then
+// schedules a delayed wake if a retry is due before the next periodic tick.
+func (f *Forwarder) DeliverDueOnce(ctx context.Context) error {
+	for {
+		if ctx.Err() != nil || f.ctx.Err() != nil {
+			return nil
+		}
+		claimed, wait, again := f.sendDuePass(ctx, false)
+		f.working.Wait()
+		if claimed > 0 {
+			continue
+		}
+		if again && wait > 0 && wait < time.Minute && f.dispatcher != nil && ctx.Err() == nil {
+			_, _ = async.Enqueue(ctx, f.dispatcher, eftasks.DeliverDue{}, async.WithProcessIn(wait))
+		}
+		return nil
+	}
+}
+
+func (f *Forwarder) sendDue() (wait time.Duration, again bool) {
+	_, wait, again = f.sendDuePass(f.ctx, true)
+	return wait, again
+}
+
+// sendDuePass takes as many due deliveries as there are free slots, at most perDestination of
 // one destination's counting the ones it is still sending, and sends each on its own
 // goroutine, until none is due or no slot is free.
 //
-// It returns how long to wait before looking again, with again false when only a finished send
-// needs to wake the worker: every slot is busy. While deliveries are queued it waits until the
-// first is due, its retry or another router's lease running out, and at least the poll, so
-// rows another router is claiming at that moment are not looked for in a busy loop. It waits
-// a lease at most, also when none is queued: a router that queued or leased one and then
-// stopped wakes nobody else (the review of #778).
-func (f *Forwarder) sendDue() (wait time.Duration, again bool) {
+// It returns how many deliveries were claimed and how long to wait before looking again, with
+// again false when only a finished send needs to wake the worker: every slot is busy. While
+// deliveries are queued it waits until the first is due, its retry or another router's lease
+// running out, and at least the poll, so rows another router is claiming at that moment are
+// not looked for in a busy loop. It waits a lease at most, also when none is queued: a router
+// that queued or leased one and then stopped wakes nobody else (the review of #778).
+func (f *Forwarder) sendDuePass(ctx context.Context, wakeOnFinish bool) (totalClaimed int, wait time.Duration, again bool) {
 	for {
-		if f.ctx.Err() != nil {
-			return 0, false
+		if ctx.Err() != nil || f.ctx.Err() != nil {
+			return totalClaimed, 0, false
 		}
 		free := cap(f.slots) - len(f.slots)
 		if free == 0 {
-			return 0, false
+			return totalClaimed, 0, false
 		}
-		now := time.Now()
 		f.mu.Lock()
 		sending := maps.Clone(f.sending)
 		f.mu.Unlock()
-		claimed, err := f.store.EventDeliveries.Claim(f.ctx, now, free, perDestination, sending, now.Add(f.lease))
+		claimed, err := f.store.EventDeliveries.Claim(ctx, free, perDestination, sending, f.lease)
 		if err != nil {
-			if f.ctx.Err() == nil {
+			if ctx.Err() == nil && f.ctx.Err() == nil {
 				f.logger.Error("could not take the event forwards due", "error", err)
 			}
-			return f.poll, true
+			return totalClaimed, f.poll, true
 		}
+		totalClaimed += len(claimed)
 		for _, delivery := range claimed {
 			f.slots <- struct{}{}
 			f.mu.Lock()
@@ -483,7 +555,9 @@ func (f *Forwarder) sendDue() (wait time.Duration, again bool) {
 					}
 					f.mu.Unlock()
 					<-f.slots
-					f.wake()
+					if wakeOnFinish {
+						f.kickLocal()
+					}
 				}()
 				f.attempt(delivery)
 			}()
@@ -492,17 +566,17 @@ func (f *Forwarder) sendDue() (wait time.Duration, again bool) {
 			break
 		}
 	}
-	next, queued, err := f.store.EventDeliveries.NextDue(f.ctx)
+	next, queued, err := f.store.EventDeliveries.NextDue(ctx)
 	switch {
 	case err != nil:
-		if f.ctx.Err() == nil {
+		if ctx.Err() == nil && f.ctx.Err() == nil {
 			f.logger.Error("could not find when the next event forward is due", "error", err)
 		}
-		return f.poll, true
+		return totalClaimed, f.poll, true
 	case !queued:
-		return f.lease, true
+		return totalClaimed, f.lease, true
 	}
-	return min(max(time.Until(next), f.poll), f.lease), true
+	return totalClaimed, min(max(time.Until(next), f.poll), f.lease), true
 }
 
 // attempt sends a delivery once and records what came of it: gone when the destination took
@@ -523,18 +597,21 @@ func (f *Forwarder) attempt(delivery store.ClaimedEventDelivery) {
 	}
 	writing, done := context.WithTimeout(context.WithoutCancel(f.ctx), attemptTimeout)
 	defer done()
-	log := f.logger.With("connector", delivery.ConnectorID, "customer", delivery.CustomerID,
+	log := f.logger.With("connector", delivery.ConnectorID, "app_id", delivery.CustomerID,
 		"destination", delivery.DestinationID, "webhook_id", delivery.ID)
 	var again retryable
 	// The claim counted this attempt.
 	attempts := delivery.Attempts
+	// A key fault is treated like a key version this router does not hold, since another router
+	// or a later attempt can still open the secret.
+	unsigned := errors.Is(err, auth.ErrKeyVersionUnavailable) || errors.Is(err, errKeyFault)
 	switch {
-	case errors.Is(err, auth.ErrKeyVersionUnavailable) && time.Since(delivery.CreatedAt) > f.unsignedWait():
+	case unsigned && time.Since(delivery.CreatedAt) > f.unsignedWait():
 		// No router opened it for longer than its retries would have run: none holds the key.
 		log.Warn("gave up an event forward no router could sign", "error", err)
 		f.count(delivery, codeNotSent)
 		err = f.store.EventDeliveries.Finish(writing, delivery.DestinationID, delivery.ID)
-	case errors.Is(err, auth.ErrKeyVersionUnavailable):
+	case unsigned:
 		// Another router may hold the key version the secret was sealed with: this one sent
 		// nothing, so the delivery goes back to the queue with no attempt counted. It is due
 		// again a lease later, as if its claim had run out, not at once: this router, woken by
@@ -570,17 +647,23 @@ func (f *Forwarder) unsignedWait() time.Duration {
 // unopened logs that this router cannot open a destination's signing secret, once a lease for
 // each destination: a destination's whole backlog fails alike, and one line says it.
 func (f *Forwarder) unopened(log *slog.Logger, destinationID string, err error) {
-	f.mu.Lock()
-	last, seen := f.unopenedAt[destinationID]
-	due := !seen || time.Since(last) >= f.lease
-	if due {
-		f.unopenedAt[destinationID] = time.Now()
-	}
-	f.mu.Unlock()
-	if !due {
+	if !f.dueOnce("unopened/" + destinationID) {
 		return
 	}
 	log.Error("this router cannot open an event destination's signing secret; its forwards are left to another", "error", err)
+}
+
+// dueOnce says whether a line is due, and marks it written when it is: at most once a lease
+// for each key. A key names the line and the destination, so one line does not hide another.
+func (f *Forwarder) dueOnce(key string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	last, seen := f.unopenedAt[key]
+	due := !seen || time.Since(last) >= f.lease
+	if due {
+		f.unopenedAt[key] = time.Now()
+	}
+	return due
 }
 
 // giveUpUnsent drops a delivery claimed more times than it may be tried: each claim before
@@ -589,7 +672,7 @@ func (f *Forwarder) unopened(log *slog.Logger, destinationID string, err error) 
 func (f *Forwarder) giveUpUnsent(delivery store.ClaimedEventDelivery) {
 	writing, done := context.WithTimeout(context.WithoutCancel(f.ctx), attemptTimeout)
 	defer done()
-	log := f.logger.With("connector", delivery.ConnectorID, "customer", delivery.CustomerID,
+	log := f.logger.With("connector", delivery.ConnectorID, "app_id", delivery.CustomerID,
 		"destination", delivery.DestinationID, "webhook_id", delivery.ID)
 	log.Warn("gave up an event forward its earlier claims never finished", "attempts", delivery.Attempts)
 	f.count(delivery, codeNotSent)
@@ -634,7 +717,7 @@ func givenUpCode(err error) string {
 // retry; a destination that answers 400 to a body it cannot read answers the same body the same
 // way every time, so this router does not send it again.
 func (f *Forwarder) send(ctx context.Context, delivery store.ClaimedEventDelivery) error {
-	secrets, err := f.openSecrets(delivery)
+	secrets, err := f.openSecrets(ctx, delivery)
 	if err != nil {
 		return err
 	}
@@ -677,23 +760,84 @@ func (f *Forwarder) send(ctx context.Context, delivery store.ClaimedEventDeliver
 	}
 }
 
-// openSecrets are the secrets a send is signed with: the destination's, and the one its last
-// rotation replaced while that still signs.
-func (f *Forwarder) openSecrets(delivery store.ClaimedEventDelivery) ([]string, error) {
-	aad := secretAAD(delivery.CustomerID, delivery.ConnectorID, delivery.DestinationID)
-	current, err := f.secrets.OpenWithAADVersion(delivery.SecretSealed, aad, delivery.KEKVersion)
+// openSecrets returns the secrets a send is signed with: the destination's, and the one its last
+// rotation replaced while that still signs. The current secret alone is a valid signature, so a
+// previous secret that does not open, or that signs nothing (webhook.Key), is left out with a
+// warning (once a lease for each destination) and the forward is sent with the current one. A
+// current secret that does not open is an error: nothing is sent, and attempt leaves the forward
+// to another router or gives it up. A secret that opens under the router's key moves to the app's
+// data key while sealing is on.
+func (f *Forwarder) openSecrets(ctx context.Context, delivery store.ClaimedEventDelivery) ([]string, error) {
+	current, err := f.openSecret(ctx, delivery, delivery.SecretSealed, delivery.KEKVersion, delivery.SecretDataKeyVersion)
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("eventforward: the signing secret of destination %s does not open: %w", delivery.DestinationID, err))
 	}
+	if delivery.SecretDataKeyVersion == nil {
+		f.reseal(ctx, delivery, current, delivery.SecretSealed, f.store.EventDestinations.ResealSecret)
+	}
 	secrets := []string{current}
 	if len(delivery.PreviousSecretSealed) > 0 && delivery.PreviousUntil != nil && time.Now().Before(*delivery.PreviousUntil) {
-		previous, err := f.secrets.OpenWithAADVersion(delivery.PreviousSecretSealed, aad, delivery.PreviousKEKVersion)
+		previous, err := f.openSecret(ctx, delivery, delivery.PreviousSecretSealed, delivery.PreviousKEKVersion,
+			delivery.PreviousSecretDataKeyVersion)
+		if err == nil {
+			_, err = webhook.Key(previous)
+		}
 		if err != nil {
-			return nil, stack.Wrap(fmt.Errorf("eventforward: the previous signing secret of destination %s does not open: %w", delivery.DestinationID, err))
+			if f.dueOnce("previous/" + delivery.DestinationID) {
+				f.logger.Warn("this router cannot sign with an event destination's previous signing secret; its forwards are signed with the current one alone",
+					"connector", delivery.ConnectorID, "app_id", delivery.CustomerID, "destination", delivery.DestinationID, "error", err)
+			}
+			return secrets, nil
+		}
+		if delivery.PreviousSecretDataKeyVersion == nil {
+			f.reseal(ctx, delivery, previous, delivery.PreviousSecretSealed, f.store.EventDestinations.ResealPreviousSecret)
 		}
 		secrets = append(secrets, previous)
 	}
 	return secrets, nil
+}
+
+// openSecret opens one of a destination's secrets: under the app's data key when dataKeyVersion
+// is set, and under the router's key at kekVersion otherwise. A secret under the data key never
+// falls back to the router's key. Any failure but a blob that does not open is errKeyFault.
+func (f *Forwarder) openSecret(ctx context.Context, delivery store.ClaimedEventDelivery, sealed []byte, kekVersion int,
+	dataKeyVersion *int) (string, error) {
+	aad := secretAAD(delivery.CustomerID, delivery.ConnectorID, delivery.DestinationID)
+	plain, err := f.dataKeys.OpenRecord(ctx, signingSecret(delivery.CustomerID, delivery.ConnectorID, delivery.DestinationID),
+		dataKeyVersion, sealed, aad, func() ([]byte, error) {
+			secret, err := f.secrets.OpenWithAADVersion(sealed, aad, kekVersion)
+			return []byte(secret), err
+		})
+	if err != nil && dataKeyVersion != nil && !errors.Is(err, appkeys.ErrDoesNotOpen) {
+		return "", fmt.Errorf("%w: %w", errKeyFault, err)
+	}
+	return string(plain), err
+}
+
+// reseal seals a secret that opened under the router's key again under the app's data key,
+// while sealing is on, and writes it with write. The secret still opens as it is, so a failure
+// is only logged, once a lease for each destination, and the next send tries again.
+func (f *Forwarder) reseal(ctx context.Context, delivery store.ClaimedEventDelivery, secret string, was []byte,
+	write func(ctx context.Context, id string, was, sealed []byte, version, dataKeyVersion int) (bool, error)) {
+	if f.dataKeys == nil || !f.dataKeys.Seals() {
+		return
+	}
+	resealed, err := f.dataKeys.ResealRecord(ctx, signingSecret(delivery.CustomerID, delivery.ConnectorID, delivery.DestinationID),
+		[]byte(secret), secretAAD(delivery.CustomerID, delivery.ConnectorID, delivery.DestinationID))
+	if err == nil {
+		_, err = write(ctx, delivery.DestinationID, was, resealed.Blob, f.secrets.CurrentVersion(), *resealed.DataKeyVersion)
+	}
+	if err != nil && f.dueOnce("reseal/"+delivery.DestinationID) {
+		f.logger.Warn("could not move an event destination's signing secret under the app's data key",
+			"connector", delivery.ConnectorID, "app_id", delivery.CustomerID, "destination", delivery.DestinationID,
+			"record", secretRecord, "error", err)
+	}
+}
+
+// signingSecret is a destination's signing secret as the appkeys counters and log lines name it.
+func signingSecret(customerID, connectorID, id string) appkeys.Record {
+	return appkeys.Record{Kind: secretRecord, CustomerID: customerID,
+		Attrs: []slog.Attr{slog.String("connector", connectorID), slog.String("destination", id)}}
 }
 
 // retryable is a send a later attempt can get past: no answer, a 5xx or a 429.

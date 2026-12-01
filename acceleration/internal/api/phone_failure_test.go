@@ -82,6 +82,30 @@ func TestAFailedCallIsNotAnsweredWithTryAgain(t *testing.T) {
 	require.NotContains(t, response.Body.String(), "Try again")
 }
 
+// A number another app holds is refused when it is added to a trunk and when it is called from,
+// the way the phone service makes each, with one answer that names nobody.
+func TestANumberAnotherAppHoldsIsOneConflictWhereverItIsRefused(t *testing.T) {
+	refusals := map[string]func() error{
+		"adding it to a trunk": func() error {
+			return sipTrunkFailure(stack.Wrap(store.ErrNumberHeldElsewhere))
+		},
+		"calling from it": func() error {
+			return callFailure(slog.New(slog.DiscardHandler), stack.Wrap(store.ErrNumberHeldElsewhere))
+		},
+	}
+	for name, refused := range refusals {
+		handler, _ := served(t, refused)
+
+		response := postSync(handler, `{"name":"jean"}`)
+
+		require.Equal(t, http.StatusConflict, response.Code, name)
+		got := answered(t, response.Body.Bytes())
+		require.Equal(t, "phone_number_held_elsewhere", got.Code, name)
+		require.Equal(t, "Another app holds this number, so it cannot be added to or called from your SIP trunk.", got.Message, name)
+		require.NotContains(t, response.Body.String(), "store:", name)
+	}
+}
+
 // clientPhoneErrors are failures the client can fix, each made the way the phone service
 // makes it.
 func clientPhoneErrors() map[string]error {
@@ -366,4 +390,22 @@ func TestAnUnverifiedOrganizationIsToldToVerify(t *testing.T) {
 	require.Equal(t, "verification_required", answer.Code)
 	require.Equal(t, "Verify your organization in the Stream dashboard to buy phone numbers. "+
 		"If you just did, try again in a minute.", answer.Message)
+}
+
+// A trunk password under the app's data key that KMS cannot open is answered with fixed text on
+// both phone answers. The cause can name the KMS key and a setting, so only the log keeps it.
+func TestATrunkPasswordThatKMSCannotOpenIsAnswered503WithoutSayingWhy(t *testing.T) {
+	cause := errors.New("rpc error: projects/p/keyRings/r/cryptoKeys/k: ROUTER_AUTH_APP_KEYS_KMS_KEY timed out")
+	failure := stack.Wrap(fmt.Errorf("phone: open the trunk password of +15550100: %w: %w", phone.ErrTrunkKeyUnavailable, cause))
+	for answer, failed := range map[string]func(*slog.Logger, error) error{"phone": phoneFailure, "call": callFailure} {
+		handler, _ := served(t, func() error { return failed(slog.New(slog.DiscardHandler), failure) })
+
+		response := postSync(handler, `{"name":"jean"}`)
+
+		require.Equal(t, http.StatusServiceUnavailable, response.Code, answer)
+		require.Equal(t, errTrunkKeyUnavailable.Message, answered(t, response.Body.Bytes()).Message, answer)
+		for _, hidden := range []string{"keyRings", "ROUTER_AUTH_APP_KEYS_KMS_KEY", "timed out"} {
+			require.NotContains(t, response.Body.String(), hidden, answer)
+		}
+	}
 }

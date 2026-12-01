@@ -70,12 +70,13 @@ func New(options Options) (*openaicompat.LLM, error) {
 	}
 
 	model := llm.Capabilities{
-		StreamsReasoning: options.Thinking,
-		InputModalities:  []string{llm.ModalityImage},
-		JSONSchema:       true,
+		ReasoningEfforts:    efforts,
+		ThinksOnlyWhenAsked: !options.Thinking,
+		StreamsReasoning:    options.Thinking,
+		InputModalities:     []string{llm.ModalityImage},
+		JSONSchema:          true,
 	}
 	if options.Thinking {
-		model.ReasoningEfforts = efforts
 		model.DefaultEffort = options.ReasoningEffort
 	}
 
@@ -83,6 +84,7 @@ func New(options Options) (*openaicompat.LLM, error) {
 		Provider:      ProviderName,
 		Model:         options.Model,
 		APIKey:        options.APIKey,
+		KeyVar:        apiKeyEnvVar,
 		BaseURL:       options.BaseURL,
 		Capabilities:  model,
 		RequestFields: requestFields(options.Thinking),
@@ -91,10 +93,10 @@ func New(options Options) (*openaicompat.LLM, error) {
 }
 
 // requestFields sends the thinking switch on every request, since leaving it out turns
-// thinking on.
-func requestFields(thinking bool) func(llm.ResponseParams, string) map[string]any {
+// thinking on. A request that names an effort turns it on for itself.
+func requestFields(configured bool) func(llm.ResponseParams, string) map[string]any {
 	return func(_ llm.ResponseParams, effort string) map[string]any {
-		fields := map[string]any{"enable_thinking": thinking}
+		fields := map[string]any{"enable_thinking": configured || effort != ""}
 		if effort != "" {
 			fields["reasoning_effort"] = effort
 		}

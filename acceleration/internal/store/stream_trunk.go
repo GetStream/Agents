@@ -33,6 +33,9 @@ type StreamTrunk struct {
 	// Empty for an own trunk made without a key to seal it under.
 	BridgePasswordSealed     []byte `bun:"bridge_password_sealed,notnull"`
 	BridgePasswordKEKVersion int    `bun:"bridge_password_kek_version,notnull"`
+	// BridgePasswordDataKeyVersion is the version of the app's data key that sealed the
+	// password. It is nil when the router's key sealed it, at BridgePasswordKEKVersion.
+	BridgePasswordDataKeyVersion *int `bun:"bridge_password_data_key_version"`
 	// Own is a trunk made for its one number, before trunks were shared or without a key to
 	// seal a shared one's password. Its password is sealed to the number, no other number
 	// joins it, and a line adopts it into the group as a shared one.
@@ -98,6 +101,46 @@ func (r *StreamTrunks) Get(ctx context.Context, customerID, id string) (StreamTr
 	return trunk, nil
 }
 
+// ResealPassword replaces a trunk password sealed under the router's key with one sealed under
+// the app's data key. It returns false and writes nothing when the row changed since it was
+// opened or another transaction holds it.
+func (r *StreamTrunks) ResealPassword(ctx context.Context, customerID, id string, opened, sealed []byte,
+	dataKeyVersion int) (bool, error) {
+	result, err := r.store.global.NewUpdate().Model((*StreamTrunk)(nil)).
+		Set("bridge_password_sealed = ?", sealed).
+		Set("bridge_password_kek_version = 0").
+		Set("bridge_password_data_key_version = ?", dataKeyVersion).
+		// NO KEY UPDATE is the lock this UPDATE takes anyway. FOR UPDATE would also skip a row that
+		// another transaction only references through a foreign key, such as a number being saved
+		// onto the trunk.
+		Where("st.id IN (SELECT id FROM stream_trunks WHERE customer_id = ? AND id = ? AND bridge_password_sealed = ? "+
+			"FOR NO KEY UPDATE SKIP LOCKED)", customerID, id, opened).
+		Exec(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: reseal trunk password: %w", err))
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: reseal trunk password: %w", err))
+	}
+	return affected == 1, nil
+}
+
+// OfSIPTrunks are the Stream trunks made in the app the pin names for numbers on customers' own
+// SIP trunks, without their numbers. The deployment's own app is its id or no pin.
+func (r *StreamTrunks) OfSIPTrunks(ctx context.Context, app int64) ([]StreamTrunk, error) {
+	var trunks []StreamTrunk
+	err := r.store.global.NewSelect().Model(&trunks).
+		Where("vendor = ?", sipTrunkVendor).
+		ApplyQueryBuilder(r.store.pinnedTo(app).where).
+		OrderExpr("id").
+		Scan(ctx)
+	if err != nil {
+		return nil, stack.Wrap(fmt.Errorf("store: stream trunks of sip trunks: %w", err))
+	}
+	return trunks, nil
+}
+
 // InGroup runs fn in a transaction that holds a lock on the group, so two numbers
 // joining at once do not both see room on a trunk and both open a new one.
 func (r *StreamTrunks) InGroup(ctx context.Context, group TrunkGroup, fn func(ctx context.Context, tx *TrunkGroupTx) error) error {
@@ -140,9 +183,7 @@ func (t *TrunkGroupTx) Trunks() ([]StreamTrunk, error) {
 // another group is refused rather than taken over.
 func (t *TrunkGroupTx) SaveTrunk(trunk StreamTrunk) error {
 	trunk.CustomerID, trunk.StreamAppPK, trunk.Vendor = t.group.CustomerID, t.group.StreamAppPK, t.group.Vendor
-	if trunk.BridgePasswordSealed == nil {
-		trunk.BridgePasswordSealed = []byte{}
-	}
+	trunk.BridgePasswordSealed = orEmpty(trunk.BridgePasswordSealed)
 	if err := trunk.Validate(); err != nil {
 		return stack.Wrap(err)
 	}
@@ -152,6 +193,7 @@ func (t *TrunkGroupTx) SaveTrunk(trunk StreamTrunk) error {
 		Set("bridge_username = EXCLUDED.bridge_username").
 		Set("bridge_password_sealed = EXCLUDED.bridge_password_sealed").
 		Set("bridge_password_kek_version = EXCLUDED.bridge_password_kek_version").
+		Set("bridge_password_data_key_version = EXCLUDED.bridge_password_data_key_version").
 		Set("own = EXCLUDED.own").
 		Where("st.customer_id = EXCLUDED.customer_id").
 		Where("st.vendor = EXCLUDED.vendor").

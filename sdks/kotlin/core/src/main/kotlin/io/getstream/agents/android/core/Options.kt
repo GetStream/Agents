@@ -2,13 +2,10 @@ package io.getstream.agents.android.core
 
 import io.getstream.agents.android.core.generated.Equals
 import io.getstream.agents.android.core.generated.EqualsOrIn
-import io.getstream.agents.android.core.generated.Greeting as GreetingSchema
-import io.getstream.agents.android.core.generated.GreetingMode
 import io.getstream.agents.android.core.generated.SessionFilter as FilterSchema
 import io.getstream.agents.android.core.generated.SessionMemory
 import io.getstream.agents.android.core.generated.SessionSort as SortSchema
 import io.getstream.agents.android.core.generated.SessionSortField as SortFieldSchema
-import io.getstream.agents.android.core.generated.TextMatch
 import java.util.TimeZone
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -46,18 +43,6 @@ public data class SessionOptions(
      * False holds the conversation in writing until [AgentSession.startVoice] starts it.
      */
     val startVoice: Boolean = false,
-    /** What to change about the models for this conversation alone. */
-    val modelOverwrites: ModelOverwrites? = null,
-    /** What the agent opens the call with. */
-    val greeting: Greeting? = null,
-    val llm: String? = null,
-    val stt: String? = null,
-    val tts: String? = null,
-    /**
-     * The voice the agent speaks in: a provider's own voice id, or one of your voices by id or by
-     * the name you gave it. Prefix it with `custom:` to mean only yours.
-     */
-    val voice: String? = null,
     /** Functions of yours the agent may call, answered on this device. */
     val tools: List<AgentTool> = emptyList(),
     /**
@@ -66,8 +51,6 @@ public data class SessionOptions(
      * its turns go through [AgentSession.responses].
      */
     val watch: Boolean = true,
-    /** Cost labels, carried onto every request the session makes. */
-    val tags: Map<String, String> = emptyMap(),
     /**
      * Where a sign-in the conversation asks for goes back to. Name the app's own scheme in
      * reverse domain form, such as `com.example.app:/connected`, and the router hands the
@@ -129,32 +112,6 @@ internal var deviceZoneId: () -> String? = { TimeZone.getDefault().id }
 internal fun deviceTimezone(): String? =
     deviceZoneId()?.takeIf { it.contains('/') || it == "UTC" || it == "GMT" }
 
-/** What the agent says as it joins a call, before anyone speaks. */
-public data class Greeting(
-    /** Empty means the agent waits to be spoken to. */
-    val text: String,
-    /** Null says it word for word, as [Mode.Exact] does. */
-    val mode: Mode? = null,
-) {
-    public enum class Mode {
-        /** Word for word. */
-        Exact,
-
-        /** The model rewords it on every call, so callers do not hear the same opening. */
-        Variation,
-    }
-
-    internal val schema: GreetingSchema
-        get() = GreetingSchema(
-            text,
-            when (mode) {
-                Mode.Exact -> GreetingMode.exact
-                Mode.Variation -> GreetingMode.variation
-                null -> null
-            },
-        )
-}
-
 /**
  * What to change about a conversation while continuing it as a new one.
  *
@@ -171,7 +128,6 @@ public data class ForkOptions(
     val description: String? = null,
     val projectId: String? = null,
     val custom: JsonObject? = null,
-    val modelOverwrites: ModelOverwrites? = null,
     /** Keep the fork off the record. */
     val incognito: Boolean? = null,
     /**
@@ -185,11 +141,13 @@ public data class ForkOptions(
  * Which conversations to list, in the shape the router takes.
  *
  * Only ever this caller's own, whatever is asked for: the router narrows a device to its own
- * sessions, so this cannot be widened to anybody else's. A device filters on the project, the
- * agent and a text search, combined with [And] and [Or]:
+ * sessions, so this cannot be widened to anybody else's. A device filters on the project and the
+ * agent, combined with [And] and [Or]:
  *
  *     SessionFilter.Or(SessionFilter.ProjectId("a"), SessionFilter.ProjectId("b"))
- *     SessionFilter.And(SessionFilter.ProjectIdIn(listOf("a", "b")), SessionFilter.Text("billing"))
+ *     SessionFilter.And(SessionFilter.ProjectIdIn(listOf("a", "b")), SessionFilter.Agent("support"))
+ *
+ * Words are searched for with [Sessions.search], which is why there is no text filter.
  *
  * [And] and [Or] each take 1 to 10 filters and nest up to 3 deep. [toJson] is what is sent.
  */
@@ -217,15 +175,6 @@ public sealed class SessionFilter {
         override fun schema(): FilterSchema = FilterSchema(agent = Equals(eq))
     }
 
-    /**
-     * Only those whose title, description, project or agent name match these words:
-     * `{"text": {"$q": q}}`. Once per filter, on its own or as a direct item of the outermost
-     * [And], and never inside an [Or]. [Sessions.search] sets it for you.
-     */
-    public data class Text(val q: String) : SessionFilter() {
-        override fun schema(): FilterSchema = FilterSchema(text = TextMatch(q))
-    }
-
     /** Every one of these holds: `{"$and": [...]}`. */
     public data class And(val filters: List<SessionFilter>) : SessionFilter() {
         public constructor(vararg filters: SessionFilter) : this(filters.toList())
@@ -248,9 +197,6 @@ public enum class SessionSortField {
 
     /** Pinned conversations first. Only descending, alone or followed by [LastMessageAt]. */
     Pinned,
-
-    /** Best match first, which only sorts a filter holding [SessionFilter.Text]. Only descending. */
-    Relevance,
 }
 
 /** One key to order by: [direction] is -1 for descending, the default, or 1 for ascending. */
@@ -259,7 +205,6 @@ public data class SessionSort(val field: SessionSortField, val direction: Int = 
         field = when (field) {
             SessionSortField.LastMessageAt -> SortFieldSchema.last_message_at
             SessionSortField.Pinned -> SortFieldSchema.pinned
-            SessionSortField.Relevance -> SortFieldSchema.relevance
         },
         direction = when (direction) {
             -1 -> SortSchema.Direction.Minus1

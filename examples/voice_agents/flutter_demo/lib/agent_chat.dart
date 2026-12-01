@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:stream_chat/stream_chat.dart' as stream;
@@ -11,14 +12,22 @@ import 'package:stream_agents/stream_agents.dart';
 /// question in the channel and answers it there: the reply's text, and its steps (each round
 /// of reasoning and each tool call) as attachments. The session's socket is what runs this
 /// phone's tools and carries the person's answers to the ones that ask first.
+///
+/// An incognito session keeps no channel: its messages are its socket's `turnMessages`.
 class AgentChat with AIConversationTransport<AgentMessage> {
-  AgentChat._(this.session, stream.Channel channel) : _channel = channel;
+  AgentChat._(this.session, stream.Channel? channel)
+    : _channel = channel,
+      _kept = channel != null;
 
-  /// Opens the session's channel and starts following it.
+  /// Opens the session's channel and starts following it, or follows its socket alone when it
+  /// keeps no channel.
   ///
   /// The session is closed if its channel cannot be opened, so it does not run on with
   /// nobody to show it.
   static Future<AgentChat> open(AgentSession session) async {
+    if (session.session.conversationId.isEmpty) {
+      return AgentChat.unkept(session);
+    }
     stream.Channel? channel;
     try {
       channel = await session.chat();
@@ -45,6 +54,10 @@ class AgentChat with AIConversationTransport<AgentMessage> {
     .._hasOlderMessages = hasOlderMessages
     .._follow(channel);
 
+  /// Follows [session], which keeps no channel, from its socket alone.
+  factory AgentChat.unkept(AgentSession session) =>
+      AgentChat._(session, null).._follow(null);
+
   static const _pageSize = 30;
 
   /// What a reply that failed says, in place of the provider's raw error.
@@ -52,6 +65,8 @@ class AgentChat with AIConversationTransport<AgentMessage> {
 
   final AgentSession session;
   stream.Channel? _channel;
+
+  final bool _kept;
 
   /// Why the session's socket stopped, or null: tools and approvals stop until a new
   /// conversation is opened.
@@ -71,8 +86,12 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   var _closed = false;
 
   /// The messages as Stream's AI components show them.
-  List<AgentMessage> get listMessages =>
-      listed(_channel?.state?.messages ?? const [], reasoning, shown: _shown);
+  List<AgentMessage> get listMessages => _kept
+      ? listed(_channel?.state?.messages ?? const [], reasoning, shown: _shown)
+      : [
+          for (final message in session.turnMessages)
+            if (!message.isUnwrittenReply) AgentMessage.unkept(message),
+        ];
 
   /// The [messages] as Stream's AI components show them, oldest first, without those deleted
   /// and without the replies that ended with nothing written, reusing those in [shown].
@@ -96,21 +115,27 @@ class AgentChat with AIConversationTransport<AgentMessage> {
     _tell(_unanswered ? _failedActivity : activityOf(session.state));
   }
 
-  void _follow(stream.Channel channel) {
+  void _follow(stream.Channel? channel) {
+    if (channel != null) {
+      _subscriptions
+        ..add(channel.state!.messagesStream.listen((_) => _publish()))
+        // The client's events rather than the channel's list: the list can fold several live
+        // updates into one, and each update carries its own window of the reply's thinking.
+        ..add(
+          channel.client.on(stream.EventType.messageUpdated).listen((event) {
+            final message = event.message;
+            if (event.cid == channel.cid &&
+                message != null &&
+                _readReasoning(message)) {
+              _publish();
+            }
+          }),
+        );
+    } else {
+      // A call waiting for the person asks on its step of the reply.
+      _subscriptions.add(session.approvals.stream.listen((_) => _publish()));
+    }
     _subscriptions
-      ..add(channel.state!.messagesStream.listen((_) => _publish()))
-      // The client's events rather than the channel's list: the list can fold several live
-      // updates into one, and each update carries its own window of the reply's thinking.
-      ..add(
-        channel.client.on(stream.EventType.messageUpdated).listen((event) {
-          final message = event.message;
-          if (event.cid == channel.cid &&
-              message != null &&
-              _readReasoning(message)) {
-            _publish();
-          }
-        }),
-      )
       ..add(session.conversation.stream.listen((_) => _sessionChanged()))
       ..add(session.connection.stream.listen((_) => _sessionChanged()))
       // A reply that fails ends with nothing written in the channel: only the socket says so.
@@ -130,7 +155,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
 
   void _publish() {
     final feed = _feed;
-    if (feed == null || _channel == null) return;
+    if (feed == null || _closed) return;
     feed
       ..updateMessages(listMessages)
       ..updateHasOlderMessages(_hasOlderMessages);
@@ -139,6 +164,8 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   void _sessionChanged() {
     _sessionFailure.value = session.failure?.toString();
     if (!_unanswered) _tell(activityOf(session.state));
+    // With no channel, the socket is where the conversation is.
+    if (!_kept) _publish();
   }
 
   void _report(AgentEvent event) {
@@ -198,6 +225,65 @@ class AgentChat with AIConversationTransport<AgentMessage> {
     } on SocketClosedException {
       // Nothing is answering: the reply in flight stopped with the socket.
     }
+  }
+
+  /// Answers a tool call's question from the card that shows it.
+  ///
+  /// A call the router holds for the person, such as a connector's under `require_approval`,
+  /// never reaches the session's socket, and nor does one the socket was not open for. So the
+  /// answer carries what the reply shows of the call, and the request and turn the reply was
+  /// written for. Only a call whose step still waits for the person is answered: one answered
+  /// elsewhere is not run here.
+  ///
+  /// Throws a [StateError] when no loaded reply shows the call waiting and the session holds
+  /// none by its id, which would leave the step saying it was sent while nothing runs.
+  void decide(AIToolCallPart call, {required bool allowed}) {
+    final shown = shownCall(_channel?.state?.messages ?? const [], call.id);
+    if (shown != null) {
+      session.decideShown(shown, allowed: allowed);
+      return;
+    }
+    if (!session.approvals.value.any((request) => request.id == call.id)) {
+      throw StateError('This question is no longer waiting for an answer.');
+    }
+    session.decide(call.id, allowed: allowed);
+  }
+
+  /// The call [id] as the latest of [messages] that shows it waiting for the person has it:
+  /// its `ai_tool_call` step, and the request and turn the router wrote the reply for
+  /// (`support_runtime`). Null when no message shows it waiting, such as once it was answered.
+  static ShownToolCall? shownCall(List<stream.Message> messages, String id) {
+    for (final message in messages.reversed) {
+      for (final attachment in message.attachments) {
+        // The step's own id, as [AgentReply.steps] reads it.
+        final step = {'id': attachment.id, ...attachment.extraData};
+        if (attachment.rawType != 'ai_tool_call' ||
+            step['id'] != id ||
+            step['status'] != 'awaiting_approval') {
+          continue;
+        }
+        final runtime = message.extraData['support_runtime'];
+        return ShownToolCall(
+          id: id,
+          name: step['name'] is String ? step['name'] as String : '',
+          // Kept as JSON on the step, and left off one too long to show.
+          arguments: switch (step['arguments']) {
+            null => null,
+            final String json => json,
+            final Object value => jsonEncode(value),
+          },
+          requestId: switch (runtime) {
+            {'command_id': final String id} => id,
+            _ => '',
+          },
+          turnId: switch (runtime) {
+            {'turn_id': final String id} => id,
+            _ => '',
+          },
+        );
+      }
+    }
+    return null;
   }
 
   @override
@@ -261,32 +347,60 @@ extension AgentReply on stream.Message {
   ]);
 }
 
-/// A message of the conversation as Stream's AI components show it.
-class AgentMessage with AIMessage {
-  AgentMessage(this.message, this._reasoning) : parts = message.steps;
+extension UnkeptReply on TurnMessage {
+  /// Whether this is a reply the agent ended without writing anything, as
+  /// [AgentReply.isUnwrittenReply] is for a kept one.
+  bool get isUnwrittenReply =>
+      isAgentReply && !isGenerating && text.isEmpty && steps.isEmpty;
+}
 
-  final stream.Message message;
-  final LiveReasoning _reasoning;
+/// A message of the conversation as Stream's AI components show it: the channel's, or an
+/// incognito session's.
+class AgentMessage with AIMessage {
+  AgentMessage(stream.Message this.message, LiveReasoning this._reasoning)
+    : _turn = null,
+      id = message.id,
+      role = message.isAgentReply
+          ? AIMessageRole.assistant
+          : AIMessageRole.user,
+      text = message.text ?? '',
+      isGenerating = message.isGenerating,
+      parts = message.steps;
+
+  /// An incognito session's message, from its socket.
+  AgentMessage.unkept(TurnMessage this._turn)
+    : message = null,
+      _reasoning = null,
+      id = _turn.id,
+      role = _turn.isAgentReply ? AIMessageRole.assistant : AIMessageRole.user,
+      text = _turn.text,
+      isGenerating = _turn.isGenerating,
+      parts = AIMessagePart.parseAll(_turn.steps);
+
+  /// The channel's message, or null for one built from the socket.
+  final stream.Message? message;
+  final TurnMessage? _turn;
+  final LiveReasoning? _reasoning;
+
+  @override
+  final String id;
+
+  @override
+  final AIMessageRole role;
+
+  @override
+  final String text;
+
+  @override
+  final bool isGenerating;
 
   @override
   final List<AIMessagePart> parts;
 
   @override
-  String get id => message.id;
-
-  @override
-  AIMessageRole get role =>
-      message.isAgentReply ? AIMessageRole.assistant : AIMessageRole.user;
-
-  @override
-  String get text => message.text ?? '';
-
-  @override
-  bool get isGenerating => message.isGenerating;
-
-  @override
   late final List<AIMessageAttachment> attachments = [
-    for (final attachment in message.attachments)
+    for (final attachment
+        in message?.attachments ?? const <stream.Attachment>[])
       if (attachment.type == 'image' && attachment.imageUrl != null)
         AIMessageAttachment.image(
           Uri.parse(attachment.imageUrl!),
@@ -302,8 +416,10 @@ class AgentMessage with AIMessage {
   ];
 
   /// A step keeps only the opening of its thinking; the whole of it came with the live
-  /// updates, while the reply was being written.
+  /// updates, while the reply was being written. An incognito one holds all of it.
   @override
-  String? reasoningText(AIReasoningPart step) =>
-      _reasoning[(message: message.id, step: step.id)];
+  String? reasoningText(AIReasoningPart step) => switch (_turn) {
+    final turn? => turn.reasoning[step.id],
+    null => _reasoning?[(message: id, step: step.id)],
+  };
 }

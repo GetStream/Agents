@@ -49,6 +49,30 @@ func (s *ChatLoginsSuite) TestAStepUpOfASessionWithAReturnURLIsLaunchedFromItsOr
 	s.Equal(s.backAtTheApp(mine), location)
 }
 
+// TestAStepUpOfASessionReturningToANativeAppIsHandedOffFromItsFragment: an app has no page to
+// post the token from, so it opens the step-up's launch_url#handoff_token=... in its web
+// authentication sheet, as it does a sign-in's, and the callback hands the sheet back to the
+// app's own scheme.
+func (s *ChatLoginsSuite) TestAStepUpOfASessionReturningToANativeAppIsHandedOffFromItsFragment() {
+	mine, events, opened := s.steppingUpReturningTo(pointerTo(nativeReturnURL))
+
+	s.ask(opened)
+	asked := s.stepUpOn(events)
+	b := newBrowser(&s.RouterSuite, s.provider)
+	page := launchPageIn(&s.RouterSuite, b.get(asked["launch_url"].(string)+"#handoff_token="+asked["handoff_token"].(string)))
+	finished := b.get(s.consent(b.handOff(s.started(asked))).String())
+	defer finished.Body.Close()
+
+	s.Contains(page, `new URLSearchParams(window.location.hash.slice(1)).get('handoff_token')`)
+	s.NotContains(page, "dashboardOrigin", "there is no opener to take it from")
+	s.NotContains(page, asked["handoff_token"].(string), "the fragment never reaches the router")
+	back, err := url.Parse(finished.Header.Get("Location"))
+	s.Require().NoError(err)
+	s.Equal("io.getstream.assistant", back.Scheme)
+	s.Equal(mine, back.Query().Get("connection_id"))
+	s.Equal(consentConnected, back.Query().Get("status"))
+}
+
 // TestAChatLoginOfASessionWithoutAReturnURLIsLaunchedAndEndsExactlyAsOnBase: the launch page,
 // Location and body base b7cea98f served for a chat login (probe-base-author.txt in the
 // AI-1384 ledger, 2026-10-16).
@@ -133,7 +157,8 @@ func (s *SessionCreateSuite) TestASessionWithAPlainHTTPReturnURLIsRefusedAndNotC
 	status, message := s.client.failure(http.MethodPost, "/v1/agents/sessions", request)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("return_url: "+checkReturnURL(badReturnURL).Error(), message)
+	s.Contains(message, checkReturnURL(badReturnURL).Error())
+	s.Contains(message, "body.return_url")
 	s.Equal(http.StatusNotFound, s.client.do(http.MethodGet, "/v1/agents/sessions/"+id, nil, nil))
 }
 
@@ -150,7 +175,7 @@ func (s *SocketSessionSuite) TestASocketSessionWithAPlainHTTPReturnURLIsRefused(
 	refused := s.readFrame(connection)
 
 	s.Equal("error", refused["type"])
-	s.Equal("return_url: "+checkReturnURL(badReturnURL).Error(), refused["error"])
+	s.Contains(refused["error"], checkReturnURL(badReturnURL).Error())
 	s.Equal(created.Error.Message, refused["error"])
 	s.Equal(created.Error.Code, refused["code"])
 	s.Equal(string(created.Error.Type), refused["error_type"])

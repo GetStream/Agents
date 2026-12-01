@@ -13,6 +13,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/slackapps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -26,6 +27,21 @@ import (
 // recommends rotating «before it expires, rather than waiting for it to expire»
 // (https://docs.slack.dev/app-manifests/configuring-apps-with-app-manifests#config-tokens).
 const configTokenMargin = time.Minute
+
+// configTokenRecord is the record label the appkeys counters use for configuration tokens.
+const configTokenRecord = "connector_config_tokens"
+
+// The series starts at 0 when the router starts, so a dashboard has a series to read before the
+// first token opens under the router's key.
+func init() {
+	appkeys.StartCounting(configTokenRecord)
+}
+
+// errConfigTokenKeyUnavailable is the answer when the kept configuration token could not be
+// opened because the app's data key is unavailable. The token is unchanged, and the request log
+// has the cause.
+var errConfigTokenKeyUnavailable = unavailable("The app configuration token kept for this connector could not be read " +
+	"because the key that protects it is unavailable. Nothing was changed. Try again in a few minutes.")
 
 // operatorAppIDSuffix follows client.env in the variable that holds the operator's provider
 // app id, beside <client.env>_MCP_CLIENT_ID, _SECRET and _MCP_SIGNING_SECRET, which belong to
@@ -139,7 +155,7 @@ func ConnectorOperatorApps(getenv func(string) string) OperatorAppLookup {
 // app the router creates and deletes in the customer's workspace (managed, server-side only),
 // and Stream's own app set for one customer by Stream staff (operator).
 func (s *Server) registerConnectorProviderApps(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "setConnectorProviderApp",
 		Method:      http.MethodPut,
 		Path:        "/v1/agents/connectors/{id}/provider-app",
@@ -166,7 +182,7 @@ func (s *Server) registerConnectorProviderApps(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
 	}, s.setConnectorProviderApp)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteConnectorProviderApp",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/connectors/{id}/provider-app",
@@ -182,7 +198,7 @@ func (s *Server) registerConnectorProviderApps(api huma.API) {
 			http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
 	}, s.deleteConnectorProviderApp)
 	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict}
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "setOperatorProviderApp",
 		Method:      http.MethodPut,
 		Path:        "/v1/ops/customers/{customer_id}/connectors/{id}/provider-app",
@@ -202,7 +218,7 @@ func (s *Server) registerConnectorProviderApps(api huma.API) {
 		},
 		Errors: staffErrors,
 	}, s.setOperatorProviderApp)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteOperatorProviderApp",
 		Method:        http.MethodDelete,
 		Path:          "/v1/ops/customers/{customer_id}/connectors/{id}/provider-app",
@@ -241,7 +257,7 @@ func (s *Server) setConnectorProviderApp(ctx context.Context, request *providerA
 	}
 	public := strings.TrimRight(s.publicURL, "/")
 	if !providerAppsURL(public) {
-		return nil, notConfigured("provider apps cannot be created: ROUTER_PUBLIC_URL is not an https URL, and Slack sends consents and events only to one")
+		return nil, notConfigured("this deployment is not set up to create provider apps")
 	}
 	manifest, err := s.managedConnector(ctx, customerID, request.ID)
 	if err != nil {
@@ -288,7 +304,9 @@ func (s *Server) setConnectorProviderApp(ctx context.Context, request *providerA
 		if err != nil {
 			return slackFailure(err)
 		}
-		record, err := s.managedRecord(customerID, manifest.ID, pin, created)
+		// Slack has already created the app. Sealing its secrets can now ask KMS, and a caller
+		// that goes away must not fail that, because the router would then delete the new app.
+		record, err := s.managedRecord(context.WithoutCancel(ctx), customerID, manifest.ID, pin, created)
 		if err != nil {
 			return s.deleteOrphan(ctx, token, created.AppID, err)
 		}
@@ -390,7 +408,7 @@ func (s *Server) setOperatorProviderApp(ctx context.Context, request *operatorPr
 			return nil, err
 		}
 	}
-	if err := s.sealProviderApp(record, app.ClientSecret, app.SigningSecret); err != nil {
+	if err := s.sealProviderApp(ctx, record, app.ClientSecret, app.SigningSecret); err != nil {
 		return nil, err
 	}
 	created, err := s.store.ConnectorOAuthClients.Upsert(ctx, record)
@@ -441,7 +459,7 @@ func whyNotManaged(manifest core.Manifest) error {
 	if !slackapps.Serves(manifest) {
 		return invalidRequest(fmt.Sprintf("%s does not authorize at Slack, so the router creates no app for it", manifest.ID))
 	}
-	// The store refuses such a record too (store.PutConnectorOAuthClient); checked here so no
+	// The store refuses such a record too (store.ConnectorOAuthClients.Upsert); checked here so no
 	// app is created at Slack that could never be recorded.
 	if !slices.Contains(manifest.Client.Registration, core.ClientManaged) {
 		return invalidRequest(fmt.Sprintf("%s takes no app the router creates: its client.registration is %v, which does not list managed",
@@ -459,7 +477,8 @@ func whyNotManaged(manifest core.Manifest) error {
 
 // managedRecord is the record of an app Slack just created for the customer, its secrets
 // sealed.
-func (s *Server) managedRecord(customerID, connectorID string, pin int64, created slackapps.Credentials) (*store.ConnectorOAuthClient, error) {
+func (s *Server) managedRecord(ctx context.Context, customerID, connectorID string, pin int64,
+	created slackapps.Credentials) (*store.ConnectorOAuthClient, error) {
 	record := &store.ConnectorOAuthClient{
 		CustomerID:    customerID,
 		ConnectorID:   connectorID,
@@ -468,24 +487,22 @@ func (s *Server) managedRecord(customerID, connectorID string, pin int64, create
 		ProviderAppID: created.AppID,
 		StreamAppPK:   pin,
 	}
-	return record, s.sealProviderApp(record, created.ClientSecret, created.SigningSecret)
+	return record, s.sealProviderApp(ctx, record, created.ClientSecret, created.SigningSecret)
 }
 
 // sealProviderApp seals a provider app's client secret and signing secret onto its record,
 // bound to the record as openOAuthClient and ProviderApp open them.
-func (s *Server) sealProviderApp(record *store.ConnectorOAuthClient, clientSecret, signingSecret string) error {
+func (s *Server) sealProviderApp(ctx context.Context, record *store.ConnectorOAuthClient, clientSecret, signingSecret string) error {
 	var err error
-	record.SecretSealed, err = s.connectorSecrets.SealWithAAD(clientSecret, oauthClientAAD(record.CustomerID, record.ConnectorID))
+	record.SecretSealed, record.KEKVersion, record.SecretDataKeyVersion, err = sealOAuthSecret(ctx, s.connectorSecrets,
+		s.connectorDataKeys, clientSecretOf(*record), clientSecret, oauthClientAAD(record.CustomerID, record.ConnectorID))
 	if err != nil {
 		return err
 	}
-	record.SigningSecretSealed, err = s.connectorSecrets.SealWithAAD(signingSecret,
+	record.SigningSecretSealed, record.SigningKEKVersion, record.SigningSecretDataKeyVersion, err = sealOAuthSecret(ctx,
+		s.connectorSecrets, s.connectorDataKeys, signingSecretOf(*record), signingSecret,
 		providerAppAAD(record.CustomerID, record.ConnectorID, record.ProviderAppID))
-	if err != nil {
-		return err
-	}
-	record.KEKVersion, record.SigningKEKVersion = s.connectorSecrets.CurrentVersion(), s.connectorSecrets.CurrentVersion()
-	return nil
+	return err
 }
 
 // applyProviderAppManifest sets the app's manifest with its events URL, which names the app
@@ -544,7 +561,13 @@ func (s *Server) configToken(ctx context.Context, customerID, connectorID, sent 
 		if err != nil {
 			return "", err
 		}
-		raw, err := s.connectorSecrets.OpenWithAADVersion(stored.TokensSealed, configTokenAAD(customerID, connectorID), stored.KEKVersion)
+		aad := configTokenAAD(customerID, connectorID)
+		raw, err := openOAuthSecret(ctx, s.connectorSecrets, s.connectorDataKeys, configTokenOf(customerID, connectorID),
+			stored.TokensSealed, stored.KEKVersion, stored.TokensDataKeyVersion, aad)
+		if errors.Is(err, core.ErrKeyUnavailable) {
+			recordFailure(ctx, err, stack.Trace(err))
+			return "", errConfigTokenKeyUnavailable
+		}
 		if err != nil {
 			return "", stack.Wrap(fmt.Errorf("api: the configuration token of %s does not open: %w", connectorID, err))
 		}
@@ -553,6 +576,9 @@ func (s *Server) configToken(ctx context.Context, customerID, connectorID, sent 
 			return "", stack.Wrap(fmt.Errorf("api: the configuration token of %s is not one this router sealed: %w", connectorID, err))
 		}
 		if time.Now().Add(configTokenMargin).Before(stored.ExpiresAt) {
+			if stored.TokensDataKeyVersion == nil {
+				s.resealConfigToken(ctx, stored, raw, aad)
+			}
 			return opened.Token, nil
 		}
 		refresh = opened.RefreshToken
@@ -572,19 +598,76 @@ func (s *Server) configToken(ctx context.Context, customerID, connectorID, sent 
 	if err != nil {
 		return "", stack.Wrap(err)
 	}
-	sealed, err := s.connectorSecrets.SealWithAAD(string(blob), configTokenAAD(customerID, connectorID))
+	sealed, kekVersion, dataKeyVersion, err := sealOAuthSecret(detached, s.connectorSecrets, s.connectorDataKeys,
+		configTokenOf(customerID, connectorID), string(blob), configTokenAAD(customerID, connectorID))
 	if err != nil {
 		return "", err
 	}
-	err = s.store.ConnectorConfigTokens.Upsert(detached, &store.ConnectorConfigToken{
+	attempts, err := s.saveConfigToken(detached, &store.ConnectorConfigToken{
 		CustomerID: customerID, ConnectorID: connectorID,
-		TokensSealed: sealed, KEKVersion: s.connectorSecrets.CurrentVersion(), ExpiresAt: rotated.ExpiresAt,
+		TokensSealed: sealed, KEKVersion: kekVersion, TokensDataKeyVersion: dataKeyVersion, ExpiresAt: rotated.ExpiresAt,
 	})
-
 	if err != nil {
+		s.logger.Error("could not save a rotated app configuration token; its customer must send a new config_refresh_token",
+			"app_id", customerID, "connector", connectorID, "attempts", attempts, "error", err)
 		return "", err
 	}
 	return rotated.Token, nil
+}
+
+// resealConfigToken moves a configuration token that opened under the router's key under the
+// app's data key, when sealing is on. A failure is only logged, because the old seal still
+// opens and the next use tries again.
+func (s *Server) resealConfigToken(ctx context.Context, stored store.ConnectorConfigToken, raw string, aad []byte) {
+	if s.connectorDataKeys == nil || !s.connectorDataKeys.Seals() {
+		return
+	}
+	resealed, err := s.connectorDataKeys.ResealRecord(ctx, configTokenOf(stored.CustomerID, stored.ConnectorID), []byte(raw), aad)
+	if err == nil {
+		_, err = s.store.ConnectorConfigTokens.Reseal(ctx, stored.CustomerID, stored.ConnectorID, stored.TokensSealed,
+			resealed.Blob, s.connectorSecrets.CurrentVersion(), *resealed.DataKeyVersion)
+	}
+	if err != nil {
+		s.logger.WarnContext(ctx, "connectors: could not move an app configuration token under the app's data key",
+			"app_id", stored.CustomerID, "connector", stored.ConnectorID, "record", configTokenRecord, "error", err)
+	}
+}
+
+// configTokenOf returns the appkeys.Record of a configuration token, as the counters and the
+// log lines name it.
+func configTokenOf(customerID, connectorID string) appkeys.Record {
+	return appkeys.Record{Kind: configTokenRecord, CustomerID: customerID,
+		Attrs: []slog.Attr{slog.String("connector", connectorID)}}
+}
+
+// configTokenSaveAttempts and configTokenSaveFirstPause bound how often a rotated configuration
+// token is saved: the first save and two more, 100 ms and then 200 ms after the one before, for
+// a dropped connection or a failover, the short failures a retry fixes. Slack has spent the
+// refresh token the router rotated, so the save is the only way the new pair is kept. Each save
+// is bounded by the store (Upsert's credentialDetachedTimeout, 2 s), so the whole is under
+// 6.3 s, inside the provider app lock the caller holds. A choice, not measured; a database
+// down for longer still loses the pair. The same numbers as the resolver's saveAttempts
+// (internal/connectors/resolver) and the 10DLC service's; theirs are unexported, and a shared
+// helper would need a package of its own, so only store.Unwritable is shared.
+const (
+	configTokenSaveAttempts   = 3
+	configTokenSaveFirstPause = 100 * time.Millisecond
+)
+
+// saveConfigToken saves a rotated configuration token and says how many saves it took. It
+// tries again while the failure is one a retry may fix: not a row the store or Postgres refused
+// (store.Unwritable). The save is an upsert, so one whose answer was lost and landed is safe to
+// repeat.
+func (s *Server) saveConfigToken(ctx context.Context, token *store.ConnectorConfigToken) (int, error) {
+	pause := configTokenSaveFirstPause
+	attempts, err := 1, s.store.ConnectorConfigTokens.Upsert(ctx, token)
+	for err != nil && !store.Unwritable(err) && attempts < configTokenSaveAttempts {
+		// ctx is detached from the caller, so nothing ends this wait early.
+		time.Sleep(pause)
+		pause *= 2
+		attempts, err = attempts+1, s.store.ConnectorConfigTokens.Upsert(ctx, token)
+	}
+	return attempts, err
 }
 
 // slackFailure is the answer to a Slack call that failed: its own code when Slack refused,

@@ -87,7 +87,9 @@ final class StreamAgents {
       openSession(sessions, options, voice: false);
 
   /// Puts an agent on the session's own call, `agent:<session id>`, and follows it.
-  /// [Sessions.create] with [SessionOptions.startVoice] true.
+  ///
+  /// [Sessions.create] with [SessionOptions.startVoice] and [SessionOptions.watch] true,
+  /// whatever [options] say.
   ///
   /// The agent joins as soon as this returns. Joining the same call from this device is what
   /// `VoiceSession.join` is for; this only starts the agent and gives you the state.
@@ -98,14 +100,27 @@ final class StreamAgents {
   /// another screen, or a fork. It is also how a conversation is carried on.
   ///
   /// A session opened by somebody else is not found, because reading one is reading a
-  /// conversation.
-  Future<AgentSession> attach(String sessionId, {List<AgentTool> tools = const []}) async {
+  /// conversation. If the socket cannot open, this throws and the session is left running.
+  ///
+  /// If [start] is false, this returns before the socket opens, which can take seconds for an
+  /// ended conversation, so a screen can show the conversation's channel meanwhile. Call
+  /// [AgentSession.start] to open it; that throws if the socket cannot open.
+  ///
+  /// [tools] answer the tools the session was opened with: the router hands this device the
+  /// calls of its side's tools, and offers the model nothing new. A tool the session never had
+  /// is given to it with [AgentSession.addTools].
+  Future<AgentSession> attach(
+    String sessionId, {
+    List<AgentTool> tools = const [],
+    bool start = true,
+  }) async {
     final session = AgentSession(
       await sessions.get(sessionId),
       backend: backend,
       sessions: sessions,
       tools: tools,
     );
+    if (!start) return session;
     await session.start();
     return session;
   }
@@ -128,7 +143,10 @@ final class StreamAgents {
   ///
   /// With an api key and no token yet it is asked for anonymously, which a router must admit;
   /// one that does not throws a [StateError], and the guest is minted by your backend instead.
-  /// Throws a [RouterException] with status 403 when the app does not admit guests.
+  /// Throws a [RouterException] with status 403 when the app does not admit guests, or with
+  /// code `account_suspended` when its organization is suspended. One address minting too many
+  /// new guests in an hour is a 429 `rate_limited`: wait [RouterException.retryAfterSeconds]
+  /// before asking again. A guest coming back with its refresh secret is not counted.
   Future<GuestUser> guestUser({
     String? name,
     Map<String, Object?>? custom,
@@ -177,8 +195,7 @@ const _leeway = Duration(minutes: 1);
 
 /// One agent: its conversations, and holding a new one.
 ///
-/// The JavaScript SDK's `client.agent("docs")`: every session opened or listed here is this
-/// agent's, unless the options name another config.
+/// Every session opened or listed here is this agent's, unless the options name another config.
 final class Agent {
   Agent._(StreamAgents agents, this.name)
     : sessions = Sessions(agents._operations, agents.backend, agent: name);
@@ -193,7 +210,8 @@ final class Agent {
   Future<AgentSession> chat([SessionOptions options = const SessionOptions()]) =>
       openSession(sessions, options, voice: false);
 
-  /// Puts this agent on the session's own call and follows it.
+  /// Puts this agent on the session's own call and follows it, whatever
+  /// [SessionOptions.watch] says.
   Future<AgentSession> voice([SessionOptions options = const SessionOptions()]) =>
       openSession(sessions, options, voice: true);
 }

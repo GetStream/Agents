@@ -194,16 +194,16 @@ func (s *Server) registerLimitGrants(api huma.API) {
 			"grants (409 too_many_grants), a used-up one not counted. The router that made it draws on it at once, the others within 5 s.",
 		http.StatusConflict)
 	create.DefaultStatus, create.Responses = http.StatusCreated, created
-	huma.Register(api, create, func(ctx context.Context, request *createGrantRequest) (*createdGrantResponse, error) {
+	register(api, create, func(ctx context.Context, request *createGrantRequest) (*createdGrantResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return s.createGrant(ctx, organization, request.Body, audit)
+		return s.createGrant(ctx, organization, s.billedOrganization(ctx), request.Body, audit)
 	})
 	manageCreate := manage(create)
 	manageCreate.Responses = created
-	huma.Register(api, manageCreate, func(ctx context.Context, request *manageCreateGrantRequest) (*createdGrantResponse, error) {
+	register(api, manageCreate, func(ctx context.Context, request *manageCreateGrantRequest) (*createdGrantResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -211,19 +211,19 @@ func (s *Server) registerLimitGrants(api huma.API) {
 		if organization == "" {
 			return nil, errManageOrganization
 		}
-		return s.createGrant(ctx, organization, request.Body.LimitGrantInput, s.manageAudit(ctx, organization))
+		return s.createGrant(ctx, organization, true, request.Body.LimitGrantInput, s.manageAudit(ctx, organization))
 	})
 
 	list := op("listLimitGrants", http.MethodGet, "/v1/spend/limits/grants", "List the organization's grants",
 		"Newest first, revoked, expired and used ones included, each with what it paid for and what it has left.")
-	huma.Register(api, list, func(ctx context.Context, request *ListGrantsParams) (*grantPageResponse, error) {
+	register(api, list, func(ctx context.Context, request *ListGrantsParams) (*grantPageResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.listGrants(ctx, organization, request)
 	})
-	huma.Register(api, manage(list), func(ctx context.Context, request *manageListGrantsRequest) (*grantPageResponse, error) {
+	register(api, manage(list), func(ctx context.Context, request *manageListGrantsRequest) (*grantPageResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -233,14 +233,14 @@ func (s *Server) registerLimitGrants(api huma.API) {
 	revoke := op("revokeLimitGrant", http.MethodPost, "/v1/spend/limits/grants/{grant_id}/revoke", "Revoke a grant",
 		"The next admission no longer draws on it; work already admitted finishes and still counts. The "+
 			"grant and what it paid for stay. Revoking it again changes nothing; unrevoke makes it live again.")
-	huma.Register(api, revoke, func(ctx context.Context, request *grantIDRequest) (*grantResponse, error) {
+	register(api, revoke, func(ctx context.Context, request *grantIDRequest) (*grantResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.revokeGrant(ctx, organization, request, audit)
 	})
-	huma.Register(api, manage(revoke), func(ctx context.Context, request *grantIDRequest) (*grantResponse, error) {
+	register(api, manage(revoke), func(ctx context.Context, request *grantIDRequest) (*grantResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -254,14 +254,14 @@ func (s *Server) registerLimitGrants(api huma.API) {
 			"invalid_expiry), and an organization has at most 20 live grants (409 too_many_grants), a used-up one "+
 			"not counted. The router that unrevoked it draws on it at once, the others within 5 s.",
 		http.StatusConflict)
-	huma.Register(api, unrevoke, func(ctx context.Context, request *grantUnrevokeRequest) (*grantResponse, error) {
+	register(api, unrevoke, func(ctx context.Context, request *grantUnrevokeRequest) (*grantResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.unrevokeGrant(ctx, organization, request, audit)
 	})
-	huma.Register(api, manage(unrevoke), func(ctx context.Context, request *grantUnrevokeRequest) (*grantResponse, error) {
+	register(api, manage(unrevoke), func(ctx context.Context, request *grantUnrevokeRequest) (*grantResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -292,7 +292,7 @@ func grantOf(grant store.LimitGrant, now time.Time) LimitGrant {
 	return answer
 }
 
-func (s *Server) createGrant(ctx context.Context, organization string, sent LimitGrantInput, audit store.LimitAudit) (*createdGrantResponse, error) {
+func (s *Server) createGrant(ctx context.Context, organization string, billed bool, sent LimitGrantInput, audit store.LimitAudit) (*createdGrantResponse, error) {
 	ref, err := usageTarget(sent.LimitTarget, organization, "api_key")
 	if err != nil {
 		return nil, err
@@ -301,6 +301,9 @@ func (s *Server) createGrant(ctx context.Context, organization string, sent Limi
 	if sent.ExpiresAt != nil && (!sent.ExpiresAt.After(now) || sent.ExpiresAt.Sub(now) > longestGrant) {
 		return nil, APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidExpiry,
 			Message: "expires_at is in the future and at most 366 days away"}
+	}
+	if err := s.checkLimitApps(ctx, organization, billed, ref); err != nil {
+		return nil, err
 	}
 	limits, err := s.store.Limits.SelectOf(ctx, []string{organization})
 	if err != nil {

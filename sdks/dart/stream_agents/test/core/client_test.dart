@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
-import 'package:stream_agents/src/core/backend.dart' show sdkVersion;
+import 'package:stream_agents/src/core/backend.dart'
+    show expireBackendToken, sdkVersion, streamClient;
 import 'package:stream_agents/src/core/core.dart';
 import 'package:yaml/yaml.dart';
 
@@ -68,6 +70,26 @@ void main() {
   });
 
   group('Backend', () {
+    test('refuses an id that is empty or a dot segment before any request', () async {
+      for (final id in ['', '.', '..']) {
+        await expectLater(agents.sessions.get(id), throwsArgumentError, reason: '"$id"');
+        await expectLater(agents.scheduledTasks.get(id), throwsArgumentError, reason: '"$id"');
+      }
+      expect(router.arrived, isEmpty);
+    });
+
+    test('refuses an id that is empty or a dot segment before opening a socket', () async {
+      for (final id in ['', '.', '..']) {
+        final session = AgentSession(
+          Session(id: id, createdAt: DateTime.utc(2026)),
+          backend: agents.backend,
+          sessions: agents.sessions,
+        );
+        await expectLater(session.start(), throwsArgumentError, reason: '"$id"');
+      }
+      expect(router.upgrades, isEmpty);
+    });
+
     test('answers a redirect as a refusal, so the token never reaches another origin', () async {
       final elsewhere = await TestRouter.start();
       addTearDown(elsewhere.close);
@@ -104,6 +126,7 @@ void main() {
       expect(request.header('Stream-Auth-Type'), 'jwt');
       expect(request.header('X-Stream-User-Id'), 'ada');
       expect(request.header('X-Stream-Client'), 'stream-agents-dart-v$sdkVersion');
+      expect(request.header('User-Agent'), 'stream-agents-dart/$sdkVersion');
       expect(request.header('Authorization'), isNull);
     });
 
@@ -141,6 +164,7 @@ void main() {
       expect(request.header('Authorization'), 'Bearer token-1');
       expect(request.header('Stream-Auth-Type'), 'jwt');
       expect(request.header('X-Stream-Client'), 'stream-agents-dart-v$sdkVersion');
+      expect(request.header('User-Agent'), 'stream-agents-dart/$sdkVersion');
       expect(request.header('X-Customer-Id'), isNull);
       expect(router.upgrades.single.query['token'], 'token-1');
     });
@@ -171,6 +195,59 @@ void main() {
         throwsA(isA<RouterException>().having((e) => e.status, 'status', 401)),
       );
       expect(asked, 3);
+    });
+
+    test('a late 401 for an older token keeps the one fetched since', () async {
+      var asked = 0;
+      final keyed = StreamAgents(
+        url: router.url,
+        apiKey: 'key',
+        token: () async => 'token-${++asked}',
+      );
+      addTearDown(keyed.close);
+      final late = Completer<void>();
+      final expired = Answer(401, errorJson('authentication', 'token_expired', 'expired'));
+      router
+        ..hold('GET /v1/agents/sessions/s1', late.future)
+        ..answerInTurn('GET /v1/agents/sessions/s1', [expired, Answer(200, sessionJson())])
+        ..answerInTurn('GET /v1/agents/sessions/s2', [expired, Answer(200, sessionJson(id: 's2'))]);
+
+      // Both go out with token-1; s2's refusal fetches token-2 while s1's is still on its way.
+      final first = keyed.sessions.get('s1');
+      await keyed.sessions.get('s2');
+      expect(router.last('GET /v1/agents/sessions/s2').header('Authorization'), 'Bearer token-2');
+      late.complete();
+      await first;
+
+      expect(asked, 2);
+      expect(router.last('GET /v1/agents/sessions/s1').header('Authorization'), 'Bearer token-2');
+    });
+
+    test('requests refused together fetch one new token between them', () async {
+      var asked = 0;
+      final fetching = Completer<void>();
+      final backend = Backend(
+        apiKey: 'key',
+        token: () async {
+          final count = ++asked;
+          if (count == 2) await fetching.future;
+          return 'token-$count';
+        },
+      );
+      final first = await backend.headers();
+
+      // The second refusal of token-1 arrives while the first one's new token is on its way.
+      expect(expireBackendToken(backend, first), isTrue);
+      final retried = backend.headers();
+      await until(() => asked == 2);
+      expect(expireBackendToken(backend, first), isTrue);
+      fetching.complete();
+      final retry = await retried;
+      final again = await backend.headers();
+
+      expect(retry['Authorization'], 'Bearer token-2');
+      expect(again['Authorization'], 'Bearer token-2');
+      expect(asked, 2);
     });
 
     test('a token provider that throws is asked again next time', () async {
@@ -221,7 +298,7 @@ void main() {
       final backend = Backend(apiKey: 'key', token: () async => 'token');
 
       expect(backend.url, Backend.defaultUrl);
-      expect(backend.url.toString(), 'https://accelerate-us-east4.gcp.stream-io-api.com');
+      expect(backend.url.toString(), 'https://accelerate.gcp.stream-io-api.com');
     });
 
     test('a region is the hosted router there', () {
@@ -274,6 +351,7 @@ void main() {
         'customer_id': 'acme',
         'user_id': 'ada',
         'stream-auth-type': 'jwt',
+        'X-Stream-Client': streamClient,
       });
     });
 
@@ -292,6 +370,7 @@ void main() {
           'token': 'token',
           'authorization': 'token',
           'stream-auth-type': 'jwt',
+          'X-Stream-Client': streamClient,
         });
       }
     });
@@ -305,22 +384,20 @@ void main() {
         const SessionOptions(
           id: 'order-1042',
           agent: 'docs',
-          greeting: Greeting('Hello.', mode: GreetingMode.variation),
           title: 'Billing',
           projectId: 'Health',
-          modelOverwrites: ModelOverwrites(thinking: Thinking.high),
           returnUrl: 'com.example.app:/connected',
+          ui: false,
         ),
       );
 
       expect(router.last('POST /v1/agents/sessions').json, {
         'id': 'order-1042',
         'agent': 'docs',
-        'greeting': {'text': 'Hello.', 'mode': 'variation'},
         'title': 'Billing',
         'project_id': 'Health',
-        'model_overwrites': {'thinking': 'high'},
         'return_url': 'com.example.app:/connected',
+        'ui': false,
       });
       expect(session.id, 's1');
       expect(session.session.isText, isTrue);
@@ -1067,6 +1144,22 @@ void main() {
       );
     });
 
+    test('a 403 for anything but a server-side path is not one', () async {
+      router.answer(
+        'GET /v1/agents/sessions/s1',
+        Answer(403, errorJson('permission', 'account_suspended', 'the account is suspended')),
+      );
+
+      await expectLater(
+        agents.sessions.get('s1'),
+        throwsA(
+          isA<RouterException>()
+              .having((e) => e.status, 'status', 403)
+              .having((e) => e.isServerSideOnly, 'isServerSideOnly', false),
+        ),
+      );
+    });
+
     test('a 403 is a server-side only path, and says so', () async {
       router.answer(
         'GET /v1/agents/sessions/s1',
@@ -1087,19 +1180,23 @@ void main() {
     test('keeps what a proxy said when the refusal is not the envelope', () async {
       router.answer(
         'GET /v1/agents/sessions/s1',
-        const Answer(502, '<html>bad gateway</html>', {'X-Request-Id': 'req-edge'}),
+        const Answer(503, '<html>try later</html>', {
+          'X-Request-Id': 'req-edge',
+          'Retry-After': '5',
+        }),
       );
 
       await expectLater(
         agents.sessions.get('s1'),
         throwsA(
           isA<RouterException>()
-              .having((e) => e.status, 'status', 502)
-              .having((e) => e.message, 'message', '<html>bad gateway</html>')
+              .having((e) => e.status, 'status', 503)
+              .having((e) => e.message, 'message', '<html>try later</html>')
               .having((e) => e.type, 'type', isNull)
               .having((e) => e.code, 'code', isNull)
               .having((e) => e.docUrl, 'docUrl', isNull)
-              .having((e) => e.requestId, 'requestId', 'req-edge'),
+              .having((e) => e.requestId, 'requestId', 'req-edge')
+              .having((e) => e.retryAfterSeconds, 'retryAfterSeconds', 5),
         ),
       );
     });
@@ -1114,7 +1211,8 @@ void main() {
               .having((e) => e.message, 'message', '{"error":"no such session"}')
               .having((e) => e.type, 'type', isNull)
               .having((e) => e.code, 'code', isNull)
-              .having((e) => e.requestId, 'requestId', isNull),
+              .having((e) => e.requestId, 'requestId', isNull)
+              .having((e) => e.retryAfterSeconds, 'retryAfterSeconds', isNull),
         ),
       );
     });
@@ -1160,7 +1258,7 @@ void main() {
           .responses('s1')
           .create(
             'What is my name?',
-            images: [const AgentImage('https://x/cat.png', detail: 'low')],
+            images: [const AgentImage('https://x/cat.png', detail: ImageDetail.low)],
           );
 
       expect(response.id, 'r1');
@@ -1335,6 +1433,36 @@ void main() {
     });
   });
 
+  group('StreamAgents.attach', () {
+    setUp(() => router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson())));
+
+    test('with start false returns before the socket opens, and start opens it', () async {
+      final session = await agents.attach('s1', start: false);
+
+      expect(session.id, 's1');
+      expect(session.connection.value, Connection.notStarted);
+      expect(router.upgrades, isEmpty);
+
+      await session.start();
+
+      expect(session.isConnected, isTrue);
+      expect(router.upgrades.single.path, '/v1/agents/sessions/s1/events');
+      await session.close();
+    });
+
+    test('waits for the socket by default, and throws when it is refused', () async {
+      router.refuseSockets = true;
+
+      await expectLater(agents.attach('s1'), throwsA(isA<AgentsException>()));
+      expect(router.upgrades.single.path, '/v1/agents/sessions/s1/events');
+      // Left running for whoever else follows it.
+      expect(
+        router.arrived.map((request) => request.path),
+        isNot(contains('/v1/agents/sessions/s1/stop')),
+      );
+    });
+  });
+
   group('StreamAgents.guestUser', () {
     Map<String, Object?> guest(String id, {String token = 't1', DateTime? expires}) => {
       'id': id,
@@ -1451,6 +1579,7 @@ void main() {
       final request = router.last('POST /v1/agents/guests');
       expect(request.header('Stream-Auth-Type'), 'anonymous');
       expect(request.header('X-Stream-Client'), 'stream-agents-dart-v$sdkVersion');
+      expect(request.header('User-Agent'), 'stream-agents-dart/$sdkVersion');
       expect(request.header('Authorization'), isNull);
       expect(request.query['api_key'], 'key');
     });
@@ -1471,6 +1600,40 @@ void main() {
         throwsA(isA<StateError>().having((e) => e.message, 'message', contains('withGuest'))),
       );
       keyed.close();
+    });
+
+    test('an address that minted too many guests is told how long to wait', () async {
+      router.answer(
+        'POST /v1/agents/guests',
+        Answer(429, errorJson('rate_limited', 'rate_limited', 'try again in 1800s'), {
+          'Retry-After': '1800',
+        }),
+      );
+
+      await expectLater(
+        agents.guestUser(store: MemoryGuestStore()),
+        throwsA(
+          isA<RouterException>()
+              .having((e) => e.code, 'code', 'rate_limited')
+              .having((e) => e.retryAfterSeconds, 'retryAfterSeconds', 1800),
+        ),
+      );
+    });
+
+    test('a wait given as a date is not read as seconds', () async {
+      router.answer(
+        'POST /v1/agents/guests',
+        Answer(429, errorJson('rate_limited', 'rate_limited', 'slow down'), {
+          'Retry-After': 'Wed, 21 Oct 2026 07:28:00 GMT',
+        }),
+      );
+
+      await expectLater(
+        agents.guestUser(store: MemoryGuestStore()),
+        throwsA(
+          isA<RouterException>().having((e) => e.retryAfterSeconds, 'retryAfterSeconds', isNull),
+        ),
+      );
     });
 
     test('asks as the guest afterwards', () async {
@@ -1499,20 +1662,17 @@ void main() {
         }),
       );
 
-      final found = await agents
-          .router(config: 'healthcare')
-          .search('antibiotic guidance', const SearchOptions(depth: SearchDepth.fast, results: 3));
+      final found = await agents.router(config: 'healthcare').search('antibiotic guidance');
 
       expect(found.answer, 'Cefazolin.');
       expect(found.results.single.score, 0.5);
       expect(router.last('POST /v1/search').json, {
         'config_id': 'healthcare',
         'query': 'antibiotic guidance',
-        'options': {'depth': 'fast', 'results': 3},
       });
     });
 
-    test('sends no options at all when none were asked for', () async {
+    test('sends only the query when no config or tags are named', () async {
       router.answer(
         'POST /v1/search',
         const Answer(200, {'provider': 'exa', 'model': 'm', 'results': []}),

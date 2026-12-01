@@ -14,13 +14,12 @@ import {
   DEFAULT_URL,
   Socket,
   VERSION,
-  regionUrl,
-  signToken,
   type BackendOptions,
   type WebSocketInit,
 } from "../src/index.js";
 import * as root from "../src/index.js";
 import { TestRouter, claimsOf } from "./router.js";
+import { regionUrl, signToken } from "../src/backend.js";
 
 /** The client a request from Node and one from a page name themselves as. */
 const NODE_CLIENT = `stream-agents-js-v${VERSION}-node`;
@@ -135,9 +134,10 @@ describe("Backend", () => {
     assert.equal(connection.headers["user-agent"], `stream-agents-js/${VERSION}`);
   });
 
-  it("opens a page's socket with the URL alone, as a browser takes protocols there", async () => {
+  it("opens a page's socket with the URL alone, naming the SDK in its query", async () => {
     // A browser's WebSocket reads a second argument as protocols and throws on an object, so
-    // every page socket would fail if it were given the headers.
+    // every page socket would fail if it were given the headers. It sends no headers either, so
+    // without the query the router counts every page's socket as the API's.
     const seen: unknown[][] = [];
     class Recording {
       constructor(...args: unknown[]) {
@@ -148,13 +148,19 @@ describe("Backend", () => {
     Object.defineProperty(globalThis, "WebSocket", { value: Recording, configurable: true, writable: true });
     try {
       await inABrowser(async () => {
-        new Backend({ url: router.url, apiKey: "vak_live_x" }).openSocket("ws://x/y");
+        new Backend({ url: router.url, apiKey: "vak_live_x" }).openSocket("ws://x/y?token=t");
       });
     } finally {
       if (original) Object.defineProperty(globalThis, "WebSocket", original);
     }
 
-    assert.deepEqual(seen, [["ws://x/y"]]);
+    assert.equal(seen.length, 1);
+    const [args = []] = seen;
+    assert.equal(args.length, 1, "no protocols");
+    const url = new URL(String(args[0]));
+    assert.equal(url.origin + url.pathname, "ws://x/y");
+    assert.equal(url.searchParams.get("token"), "t", "the credential stays");
+    assert.equal(url.searchParams.get("X-Stream-Client"), PAGE_CLIENT);
   });
 
   it("opens a socket the app passed in with the URL alone, as it is the app's to configure", () => {
@@ -202,7 +208,22 @@ describe("Backend", () => {
     const backend = new Backend({ apiKey: "vak_live_x", token: "token-for-jim" });
 
     assert.equal(backend.url, DEFAULT_URL);
+    assert.equal(backend.url, "https://accelerate.gcp.stream-io-api.com");
     assert.equal(backend.authenticate, true);
+  });
+
+  it("authenticates the nearest hosted router even when a customer id is set", () => {
+    for (const url of [undefined, `${DEFAULT_URL}/`]) {
+      const backend = new Backend({
+        ...(url ? { url } : {}),
+        customerId: "acme",
+        apiKey: "vak_live_x",
+        apiSecret: "secret",
+      });
+
+      assert.equal(backend.url, DEFAULT_URL);
+      assert.equal(backend.authenticate, true);
+    }
   });
 
   it("leaves the proxy off for a router it was pointed at", () => {
@@ -636,7 +657,7 @@ describe("Backend", () => {
     const headers = await backend.socketHeaders();
     assert.equal(headers?.["X-Api-Key"], "key");
     assert.equal(claimsOf((headers?.["Authorization"] ?? "").replace("Bearer ", ""))["server"], true);
-    assert.equal(headers?.["Stream-Auth-Type"], undefined, "a socket never says it is a backend");
+    assert.equal(headers?.["Stream-Auth-Type"], "server", "the router serves /v1/dispatch only to a backend");
   });
 
   it("sends a proxied backend's socket credential as the headers the proxy reads", async () => {

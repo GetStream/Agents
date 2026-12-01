@@ -1,20 +1,29 @@
 package io.getstream.agents.android.core
 
+import android.content.Context
+import android.os.Build
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.http.URLBuilder
 import io.ktor.http.URLProtocol
 import io.ktor.http.appendPathSegments
+import io.getstream.agents.android.core.generated.GuestUser as GuestSchema
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 
 /**
@@ -36,6 +45,7 @@ public data class User(
  * should not end when it does. It is asked once, then again after a 401.
  */
 public fun interface TokenProvider {
+    /** A token for the user, minted by the app's backend. A failure here fails the request that asked. */
     public suspend fun token(): String
 }
 
@@ -63,20 +73,23 @@ internal const val REDACTED: String = "[redacted]"
  *
  * The key, user and token are the one identity for the router, Stream Chat and Stream Video.
  * Nothing connects when the user is set; each Stream client is built the first time a session
- * asks for it, once per key and user, and [StreamAgents.disconnect] closes it.
+ * asks for it, once per key and user. Signing out, or setting another user, disconnects it, and
+ * so does [StreamAgents.disconnect].
  *
  * Constructing one does no I/O. Pass an [OkHttpClient] to share the app's connection pool,
  * proxy and certificate pinning; [close] releases the HTTP client built around it.
  */
 public class Backend(
     url: String = DEFAULT_URL,
+    /** The customer a router with nothing in front of it is reached by, or empty. */
     public val customerId: String = "",
+    /** The app's public Stream key, or empty. Never a secret: a device holds none. */
     public val apiKey: String = "",
     okHttpClient: OkHttpClient? = null,
 ) : AutoCloseable {
     public companion object {
-        /** Stream's hosted router, which is where a client goes when nothing says otherwise. */
-        public const val DEFAULT_URL: String = "https://accelerate-us-east4.gcp.stream-io-api.com"
+        /** Stream's hosted router in the nearest healthy region, which is where a client goes when nothing says otherwise. */
+        public const val DEFAULT_URL: String = "https://accelerate.gcp.stream-io-api.com"
 
         /**
          * The shape of a region name, such as us-east4 or europe-west4. Only the shape is
@@ -87,8 +100,31 @@ public class Backend(
 
         internal const val CLIENT_HEADER: String = "X-Stream-Client"
 
-        /** This SDK and its release, as the router reads it: any client named stream-agents- is an SDK. */
-        internal const val CLIENT: String = "stream-agents-kotlin-v" + BuildConfig.SDK_VERSION
+        /**
+         * This SDK and its release, then the device it runs on in the fields Stream's Android SDKs
+         * send: the router counts any client named stream-agents- as an SDK, and only logs the rest.
+         * The app's name and version are left out, since only a `Context` can read them.
+         */
+        internal val CLIENT: String = client(
+            os = "Android ${Build.VERSION.RELEASE.orEmpty()}",
+            apiLevel = Build.VERSION.SDK_INT,
+            deviceModel = "${Build.MANUFACTURER.orEmpty()} ${Build.MODEL.orEmpty()}",
+        )
+
+        /**
+         * `stream-agents-kotlin-v<release>|os=…|api_version=…|device_model=…`. A field keeps
+         * printable ASCII only, since OkHttp refuses any other character in a header, and no `|`,
+         * which separates the fields.
+         */
+        internal fun client(os: String, apiLevel: Int, deviceModel: String): String =
+            "stream-agents-kotlin-v" + BuildConfig.SDK_VERSION +
+                "|os=" + field(os) + "|api_version=" + apiLevel + "|device_model=" + field(deviceModel)
+
+        private fun field(raw: String): String =
+            raw.map { if (it in ' '..'~' && it != '|') it else '_' }.joinToString("").trim().ifEmpty { "unknown" }
+
+        /** This SDK and its release, for the router's request log, in place of OkHttp's own. */
+        internal const val USER_AGENT: String = "stream-agents-kotlin/" + BuildConfig.SDK_VERSION
 
         /**
          * Stream's hosted router held to one [region], such as us-east4: requests to it are
@@ -105,8 +141,25 @@ public class Backend(
     /** The router's base URL, with no trailing slash. */
     public val url: String = url.trimEnd('/')
 
-    internal val http: HttpClient = (okHttpClient ?: OkHttpClient()).let { client ->
-        HttpClient(OkHttp) {
+    /**
+     * The application's context, from [StreamAgents]: what a text session watches the device's
+     * network and the app's state with. Null when none was given, and then nothing is watched.
+     */
+    @Volatile internal var appContext: Context? = null
+
+    /**
+     * How long a client built next waits for the last user's to be disconnected: no longer than
+     * OkHttp waits to connect and read an answer, since a token fetch or a connect can hang. Zero
+     * when both of those wait for good, and so does this.
+     */
+    private val letGoLimit: Long
+
+    internal val http: HttpClient
+
+    init {
+        val client = okHttpClient ?: OkHttpClient()
+        letGoLimit = client.connectTimeoutMillis.toLong() + client.readTimeoutMillis
+        http = HttpClient(OkHttp) {
             expectSuccess = false
             install(WebSockets)
             engine {
@@ -121,6 +174,15 @@ public class Backend(
     @Volatile internal var onToolError: ((call: AgentEvent.ToolCall, error: Throwable) -> String)? = null
     @Volatile private var identity: Identity? = null
     @Volatile private var cached: String? = null
+    /** Held while [cached] is compared and dropped, so a token fetched meanwhile is not. */
+    private val tokenHeld = Any()
+    /** The store each guest handed out here came from, by guest id, so their token can be renewed through it. */
+    private val guestStores = ConcurrentHashMap<String, GuestStore>()
+    /**
+     * Each guest renewal by the refresh secret it spends. Kept once it succeeded: a caller that read
+     * the secret before the store was written gets what it was spent on rather than spending it again.
+     */
+    private val renewals = ConcurrentHashMap<String, Deferred<GuestSchema>>()
 
     /** Opens shared clients outside any one caller, so a session going away does not cancel another's. */
     private val opening = CoroutineScope(SupervisorJob())
@@ -128,6 +190,11 @@ public class Backend(
     private val given = ConcurrentHashMap<String, Any>()
     /** The clients built here, by kind, key and user. */
     private val built = mutableMapOf<String, Built>()
+    /**
+     * Disconnecting the clients built for whoever signed out or was replaced, which a client
+     * built next waits for, so two of a kind are never connected at once. Guarded by [built].
+     */
+    private var leaving: Job? = null
 
     /** Who this is acting for, or null until [setUser]. */
     public val user: User? get() = identity?.user
@@ -137,11 +204,18 @@ public class Backend(
      *
      * Against a router reached by customer id the token is not read, and the user id is what
      * names the end user; behind a verifying deployment the token is the whole of it.
+     *
+     * Another user than the one set disconnects the Stream Chat and Video clients built for the
+     * last one, which would go on receiving what was theirs; the same user with a new token
+     * keeps them.
      */
     public fun setUser(user: User, token: TokenProvider) {
         if (user.id.isEmpty()) throw AgentsException.Configuration("a user needs an id")
-        identity = Identity(user, token)
-        cached = null
+        synchronized(built) {
+            if (identity?.user?.id != user.id) letGo()
+            identity = Identity(user, token)
+            cached = null
+        }
     }
 
     /** Says who this device is acting for, with a token that will not be refreshed. */
@@ -149,15 +223,28 @@ public class Backend(
         setUser(user, TokenProvider { token })
     }
 
-    /** Acts as a guest from here on. */
+    /**
+     * Acts as a guest from here on. A guest from [StreamAgents.guestUser] with a store is renewed
+     * through that store once the router refuses their token, which expires a day after it was
+     * minted; one from anywhere else keeps the token it came with.
+     */
     public fun setUser(guest: Guest) {
-        setUser(User(guest.id, guest.name), guest.token)
+        setUser(User(guest.id, guest.name), tokenFor(guest))
     }
 
-    /** Forgets the user, which is what signing out is. */
+    /**
+     * Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
+     * clients built for them. The ones the app gave with `use` stay connected. A guest set again
+     * afterwards keeps the token they came with: they are renewed through a store only once
+     * [StreamAgents.guestUser] hands them out of it again.
+     */
     public fun clearUser() {
-        identity = null
-        cached = null
+        synchronized(built) {
+            letGo()
+            identity = null
+            cached = null
+            guestStores.clear()
+        }
     }
 
     /**
@@ -178,6 +265,30 @@ public class Backend(
         return StreamCredentials(apiKey, who.user, token)
     }
 
+    /**
+     * A fresh token for a Stream Chat or Video client whose token, [refused], expired, or the
+     * empty string when none can be had, such as offline or with the app's provider throwing.
+     * Both take a provider that never throws, and read an empty token as none: the request that
+     * needed it fails, rather than the exception reaching the thread that asked, which can be one
+     * of OkHttp's.
+     *
+     * The provider is asked only while [refused] is still the token held: one renewed since, for
+     * a router request refused for the same token, is handed over as it is, since asking again
+     * would renew a guest twice.
+     */
+    internal suspend fun refreshedStreamToken(refused: String): String = try {
+        val who = identity ?: throw AgentsException.Configuration("Stream Chat and Video need a user: call setUser")
+        if (apiKey.isEmpty()) throw AgentsException.Configuration("Stream Chat and Video need the app's Stream key")
+        token(who, stale = refused)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // Nothing reaches the app through Stream's own clients, so why is written where it shows,
+        // logcat: such as a guest renewed into somebody new, whom setUser has to be given.
+        warn("a token for Stream Chat or Video could not be had, so it is empty", e)
+        ""
+    }
+
     /** Records a Stream client the app owns, so it is used rather than another being built. */
     internal fun give(kind: String, client: Any) {
         given[kind] = client
@@ -187,7 +298,8 @@ public class Backend(
      * The client the app gave for [kind], or the one built for the current key and user.
      *
      * Built once however many sessions ask, keyed before any token is asked for, so a second
-     * session mints nothing. One that failed to open is not kept.
+     * session mints nothing. One that failed to open is not kept. None is opened while the last
+     * user's are still being disconnected.
      */
     @Suppress("UNCHECKED_CAST")
     internal suspend fun <T : Any> shared(
@@ -196,19 +308,27 @@ public class Backend(
         disconnect: suspend (T) -> Unit,
     ): T {
         given[kind]?.let { return it as T }
-        val who = identity
-        if (apiKey.isEmpty() || who == null) {
-            throw AgentsException.Configuration(
-                "$kind connects to Stream rather than to the router, so it needs the app's Stream " +
-                    "key and a user: build StreamAgents with apiKey and call setUser",
-            )
-        }
-        val key = "$kind:$apiKey:${who.user.id}"
-        val entry = synchronized(built) {
-            built.getOrPut(key) {
-                Built(opening.async { open(streamCredentials()) }) { disconnect(it as T) }
+        var held: Pair<String, Built>?
+        do {
+            val gone = synchronized(built) { leaving }
+            gone?.join()
+            held = synchronized(built) {
+                // Read with the user, so a sign-out in between is waited for rather than missed.
+                if (leaving !== gone) return@synchronized null
+                val who = identity
+                if (apiKey.isEmpty() || who == null) {
+                    throw AgentsException.Configuration(
+                        "$kind connects to Stream rather than to the router, so it needs the app's " +
+                            "Stream key and a user: build StreamAgents with apiKey and call setUser",
+                    )
+                }
+                val key = "$kind:$apiKey:${who.user.id}"
+                key to built.getOrPut(key) {
+                    Built(opening.async { open(streamCredentials()) }) { disconnect(it as T) }
+                }
             }
-        }
+        } while (held == null)
+        val (key, entry) = held
         try {
             return entry.opening.await() as T
         } catch (e: Exception) {
@@ -221,19 +341,58 @@ public class Backend(
         }
     }
 
-    /** Disconnects every Stream client built here. The ones the app gave are left alone. */
+    /**
+     * Disconnects every Stream client built here, once those being let go are. The ones the app
+     * gave are left alone.
+     */
     internal suspend fun disconnectStream() {
-        val opened = synchronized(built) { built.values.toList().also { built.clear() } }
-        for (entry in opened) {
-            val client = try {
-                entry.opening.await()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // One that never opened has nothing to disconnect, and its opener was told why.
-                continue
-            }
+        val (opened, gone) = synchronized(built) { built.values.toList().also { built.clear() } to leaving }
+        gone?.join()
+        for (entry in opened) goodbye(entry)
+    }
+
+    /**
+     * Disconnects one client built here once it has opened. One that never opened has nothing to
+     * disconnect, and its opener was told why. One that fails to disconnect, a cancellation of its
+     * own included, is written to logcat, and the clients after it are disconnected all the same:
+     * nobody else is waiting to hear of it.
+     */
+    private suspend fun goodbye(entry: Built) {
+        val client = try {
+            entry.opening.await()
+        } catch (_: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            return
+        } catch (_: Exception) {
+            return
+        }
+        try {
             entry.disconnect(client)
+        } catch (e: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            warn("a Stream client could not be disconnected", e)
+        } catch (e: Exception) {
+            warn("a Stream client could not be disconnected", e)
+        }
+    }
+
+    /**
+     * Takes every client built here out of [built] and disconnects them in the background. A
+     * client built next waits for that, after whatever was being let go before, but no longer
+     * than [letGoLimit]: one still opening may never finish, and is disconnected whenever it
+     * does. Called holding [built].
+     */
+    private fun letGo() {
+        if (built.isEmpty()) return
+        val gone = built.values.toList()
+        built.clear()
+        val goodbyes = opening.launch {
+            for (entry in gone) goodbye(entry)
+        }
+        val before = leaving
+        leaving = opening.launch {
+            before?.join()
+            if (letGoLimit > 0) withTimeoutOrNull(letGoLimit) { goodbyes.join() } else goodbyes.join()
         }
     }
 
@@ -247,10 +406,14 @@ public class Backend(
      * read it.
      *
      * `X-Stream-Client` names this SDK and its release, which the router counts its requests
-     * under.
+     * under, and `User-Agent` names them again for its request log.
      */
     internal suspend fun headers(): Map<String, String> {
-        val headers = linkedMapOf("Stream-Auth-Type" to "jwt", CLIENT_HEADER to CLIENT)
+        val headers = linkedMapOf(
+            "Stream-Auth-Type" to "jwt",
+            CLIENT_HEADER to CLIENT,
+            "User-Agent" to USER_AGENT,
+        )
         val who = identity
         if (customerId.isNotEmpty()) {
             headers["X-Customer-Id"] = customerId
@@ -270,31 +433,102 @@ public class Backend(
     }
 
     /**
-     * Whether this device holds the app's key and nobody to act for yet, which is how a guest is
-     * asked for before there is one: `Stream-Auth-Type: anonymous` and no token.
+     * Whether this device holds the app's key and nobody to act for yet, or acts for a guest it
+     * has a store for, which is how a guest is asked for: `Stream-Auth-Type: anonymous` and no
+     * token. A guest's own token is not sent, since renewing it is what the request is for once
+     * it has expired, and the refresh secret is the proof.
      */
     internal val anonymous: Boolean
-        get() = customerId.isEmpty() && apiKey.isNotEmpty() && identity == null
+        get() {
+            if (customerId.isNotEmpty() || apiKey.isEmpty()) return false
+            val who = identity ?: return true
+            return guestStores.containsKey(who.user.id)
+        }
+
+    /** Remembers which store a guest handed out here came from. */
+    internal fun rememberGuest(id: String, store: GuestStore) {
+        guestStores[id] = store
+    }
 
     /**
-     * Drops the token held, so the next request asks the provider again. Reports whether
-     * there was a provider to ask, which is whether a retry could go any differently.
+     * Spends a refresh [secret] with [renew], unless it already went to a renewal, which is
+     * answered instead: a secret works once, and spending it again would be answered with somebody
+     * new. One that failed is forgotten, so the secret can be tried again.
      */
-    internal fun expireToken(): Boolean {
-        cached = null
+    internal suspend fun renewing(secret: String, renew: suspend () -> GuestSchema): GuestSchema {
+        val renewal = renewals.computeIfAbsent(secret) { opening.async { renew() } }
+        try {
+            return renewal.await()
+        } catch (e: Exception) {
+            if (renewal.isCompleted) renewals.remove(secret, renewal)
+            throw e
+        }
+    }
+
+    /**
+     * What [setUser] acts as a guest with: the token they came with, and once the router refused
+     * it (the provider is asked again after a 401), the one their store is renewed to.
+     */
+    private fun tokenFor(guest: Guest): TokenProvider {
+        val store = guestStores[guest.id] ?: return TokenProvider { guest.token }
+        // The token handed out last, null until the first is: asked again, it is the one refused.
+        val handed = AtomicReference<String?>(null)
+        return TokenProvider {
+            val refused = handed.get()
+            if (refused == null) {
+                handed.set(guest.token)
+                return@TokenProvider guest.token
+            }
+            val renewed = guest(GuestOptions(), store, refused)
+            // Signed out while it was renewed: the store keeps the renewal, the request does not.
+            if (identity?.user?.id != guest.id) {
+                throw AgentsException.Configuration("guest ${guest.id} was signed out while their token was renewed")
+            }
+            if (renewed.id != guest.id) {
+                throw AgentsException.Configuration(
+                    "guest ${guest.id} could not be renewed, so the router made another, ${renewed.id}, " +
+                        "which the store now holds: pass it to setUser",
+                )
+            }
+            handed.set(renewed.token)
+            renewed.token
+        }
+    }
+
+    /**
+     * Drops the token held if it is [refused], the token a request was refused for, so the next
+     * request asks the provider again; one fetched since is kept, and the retry goes with it. Null
+     * drops whatever is held. Reports whether there was a provider to ask, which is whether a retry
+     * could go any differently.
+     */
+    internal fun expireToken(refused: String? = null): Boolean {
+        val held = refused?.removePrefix("Bearer ")
+        synchronized(tokenHeld) {
+            // A token fetched since the refused one went out is kept: it is what the refused
+            // request is tried again with, and asking again would renew a guest twice.
+            if (held == null || cached == held) cached = null
+        }
         return customerId.isEmpty() && apiKey.isNotEmpty() && identity != null
     }
 
     /**
      * The URL for a path under the router, with its segments encoded and the API key, the
      * public half of the credential, in the query.
+     *
+     * A segment that is empty, `.` or `..` is refused: encoding leaves it as it is, and the URL
+     * would then name another path of the router, with this caller's credentials. An empty one
+     * makes `sessions/` or `sessions//responses`, which a router cleans into another route.
      */
-    internal fun url(vararg segments: String, query: List<Pair<String, String>> = emptyList()): String =
-        URLBuilder(url).apply {
+    internal fun url(vararg segments: String, query: List<Pair<String, String>> = emptyList()): String {
+        segments.firstOrNull { it.isEmpty() || it == "." || it == ".." }?.let {
+            throw AgentsException.Configuration("\"$it\" is not an id: as a path segment it names another path")
+        }
+        return URLBuilder(url).apply {
             appendPathSegments(segments.toList(), encodeSlash = true)
             if (customerId.isEmpty() && apiKey.isNotEmpty()) parameters.append("api_key", apiKey)
             query.forEach { (name, value) -> parameters.append(name, value) }
         }.buildString()
+    }
 
     /**
      * The socket URL for a path under the router.
@@ -308,6 +542,11 @@ public class Backend(
             protocol = if (protocol == URLProtocol.HTTPS) URLProtocol.WSS else URLProtocol.WS
         }.buildString()
 
+    /** Runs [block] outside any caller, for what must be done whether or not anybody waits for it. */
+    internal fun background(block: suspend () -> Unit) {
+        opening.launch { block() }
+    }
+
     override fun close() {
         opening.cancel()
         http.close()
@@ -318,7 +557,9 @@ public class Backend(
         if (stale == null) cached?.let { return it }
         return lock.withLock {
             // Asked once however many requests were waiting for it.
-            cached?.takeIf { it != stale } ?: who.token.token().also { if (identity === who) cached = it }
+            cached?.takeIf { it != stale } ?: who.token.token().also {
+                synchronized(tokenHeld) { if (identity === who) cached = it }
+            }
         }
     }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 )
 
@@ -102,19 +103,22 @@ func (s *LLMSuite) drain(stream *Stream) []Event {
 	return events
 }
 
+// The fake clock does not move between the two streams, so the clock alone would name both alike.
 func (s *LLMSuite) TestStreamGeneratesAResponseIDWhenTheCallerHasNone() {
-	first := NewStream(StreamOptions{}, &scripted{})
-	second := NewStream(StreamOptions{}, &scripted{})
+	synctest.Test(s.T(), func(t *testing.T) {
+		first := NewStream(StreamOptions{}, &scripted{})
+		second := NewStream(StreamOptions{}, &scripted{})
 
-	s.Require().True(first.Next())
-	s.Require().True(second.Next())
+		require.True(t, first.Next())
+		require.True(t, second.Next())
 
-	firstCreated := first.Current().(ResponseCreated)
-	secondCreated := second.Current().(ResponseCreated)
+		firstCreated := first.Current().(ResponseCreated)
+		secondCreated := second.Current().(ResponseCreated)
 
-	s.NotEmpty(firstCreated.ResponseID)
-	s.NotEqual(firstCreated.ResponseID, secondCreated.ResponseID,
-		"two responses must not share an id")
+		require.NotEmpty(t, firstCreated.ResponseID)
+		require.NotEqual(t, firstCreated.ResponseID, secondCreated.ResponseID,
+			"two responses must not share an id")
+	})
 }
 
 func (s *LLMSuite) TestStreamOpensWithCreatedAndEndsWithCompleted() {
@@ -480,6 +484,29 @@ func (s *LLMSuite) TestAResponseIsPricedByItsFreshCachedAndWrittenTokens() {
 	}, response.Used())
 }
 
+func (s *LLMSuite) TestHourLongCacheWritesArePricedApartFromTheRest() {
+	response := Response{Usage: Usage{
+		InputTokens:        2_400,
+		InputTokensDetails: InputTokensDetails{CachedTokens: 11, CacheWriteTokens: 2_386, CacheWrite1hTokens: 2_000},
+		OutputTokens:       22,
+	}}
+
+	s.Equal(pricing.Quantities{
+		pricing.InputTokens:             3,
+		pricing.CachedInputTokens:       11,
+		pricing.CacheWriteInputTokens:   386,
+		pricing.CacheWrite1hInputTokens: 2_000,
+		pricing.OutputTokens:            22,
+	}, response.Used())
+}
+
+func (s *LLMSuite) TestAnHourLongCacheIsAskedForByName() {
+	s.Equal(time.Hour, ResponseParams{}.Overwrite(options.LLM{PromptCacheTTL: "1h"}).PromptCacheOptions.TTL)
+	s.Equal(5*time.Minute, ResponseParams{}.Overwrite(options.LLM{PromptCacheTTL: "5m"}).PromptCacheOptions.TTL)
+	s.Zero(ResponseParams{}.Overwrite(options.LLM{}).PromptCacheOptions.TTL)
+	s.Zero(ResponseParams{}.Overwrite(options.LLM{PromptCacheTTL: "24h"}).PromptCacheOptions.TTL)
+}
+
 func (s *LLMSuite) TestAnEstimateCountsThePromptAndEverythingThatCameBack() {
 	params := ResponseParams{
 		Instructions: "Be brief.",                                          // 3 tokens
@@ -739,7 +766,7 @@ func (s *LLMSuite) TestUnfenceReadsJSONAModelWrappedInACodeFence() {
 func (s *LLMSuite) TestCapabilitiesRefuseAnImageAModelCannotSee() {
 	image := ResponseParams{Input: []Message{{
 		Role:  User,
-		Parts: []ContentPart{{Image: &ImagePart{MIME: "image/jpeg", Data: []byte{1}}}},
+		Parts: []ContentPart{{Image: &ImagePart{MIME: "image/jpeg", Data: []byte(jpegHeader)}}},
 	}}}
 
 	err := Capabilities{}.Validate(image)

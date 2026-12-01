@@ -1,9 +1,10 @@
 import 'dart:math';
 
+import 'package:meta/meta.dart';
+
 import 'agent_session.dart';
 import 'backend.dart';
 import 'convert.dart';
-import 'errors.dart';
 import 'generated/api.dart' as api;
 import 'models.dart';
 import 'tools.dart';
@@ -17,7 +18,8 @@ const _itemPage = 200;
 /// because reading a conversation back is not holding one and most of these are over.
 /// `StreamAgents.attach` follows one that is still running.
 final class Sessions {
-  Sessions(this._operations, this._backend, {this.agent});
+  @internal
+  Sessions(this._operations, this._backend, {this._agent});
 
   final api.Operations _operations;
 
@@ -26,7 +28,7 @@ final class Sessions {
   final Backend _backend;
 
   /// The agent name every call here is about, or null for all of this caller's.
-  final String? agent;
+  final String? _agent;
 
   /// Opens a conversation and follows it, answering [SessionOptions.tools] on this device.
   ///
@@ -161,33 +163,36 @@ final class Sessions {
   /// A conversation's turns, whether or not this process is holding it.
   Responses responses(String id) => Responses._(_operations, id);
 
-  Future<AgentSession> _open(SessionOptions options, {required bool voice}) async {
+  Future<AgentSession> _open(SessionOptions options, {required bool voice, bool? watch}) async {
+    final watched = watch ?? options.watch;
     // Taken before the request, so what is declared is what is answered here.
-    final tools = options.watch ? List.of(options.tools) : const <AgentTool>[];
+    final tools = watched ? List.of(options.tools) : const <AgentTool>[];
     final request = createRequestOf(
       options,
       startVoice: voice,
-      agent: agent,
+      agent: _agent,
       userId: _backend.userId,
+      watch: watched,
     );
     final session = AgentSession(
       sessionOf(await _operations.createSession(body: request)),
       backend: _backend,
       sessions: this,
       tools: tools,
-      watch: options.watch,
+      watch: watched,
     );
-    if (!options.watch) {
+    if (!watched) {
       return session;
     }
     try {
       await session.start();
-    } on AgentsException {
+    } on Object {
       // The agent is in the conversation whether or not anybody here can follow it, so it is
-      // stopped rather than left holding a call nobody is listening to.
+      // stopped rather than left holding a call nobody is listening to, whatever kept the
+      // socket from opening: the router refusing it, or the app's token provider throwing.
       try {
         await stop(session.id);
-      } on AgentsException {
+      } on Object {
         // Reporting why the socket did not open matters more than this.
       }
       rethrow;
@@ -203,7 +208,7 @@ final class Sessions {
   }) async {
     // The agent goes on the top level beside the caller's keys rather than around them in a
     // new $and, since text is only accepted at the top or directly in the top-level $and.
-    final sent = {...?filter, 'agent': ?_named(agent)};
+    final sent = {...?filter, 'agent': ?_named(_agent)};
     final page = await _operations.querySessions(
       body: api.SessionQuery(
         filter: sent.isEmpty ? null : _filterOf(sent, 'filter'),
@@ -389,9 +394,10 @@ final class Responses {
 
   /// Goes back to a response and carries on from there, as though nothing after it was said.
   ///
-  /// The model forgets the later turns and they drop out of [list] and [items]. A
-  /// conversation kept in Stream Chat is rewound there too: the later turns are hidden in
-  /// the channel and kept as a branch that can be brought back.
+  /// The model forgets the later turns and they drop out of [list] and [items]. A transcript
+  /// an [AgentSession] is showing still has them, so read it back after this. A conversation
+  /// kept in Stream Chat is rewound there too: the later turns are hidden in the channel and
+  /// kept as a branch that can be brought back.
   Future<void> rewind(String responseId) {
     if (responseId.isEmpty) {
       throw ArgumentError.value(responseId, 'responseId', 'a response that was never recorded');
@@ -405,11 +411,14 @@ final class Responses {
 
 /// Opens a conversation on its call or in writing, whatever [options] say, as
 /// [Sessions.create] does.
+///
+/// One on its call is always followed, whatever [SessionOptions.watch] says: the transcript and
+/// the agent's requests for the camera come over its socket.
 Future<AgentSession> openSession(
   Sessions sessions,
   SessionOptions options, {
   required bool voice,
-}) => sessions._open(options, voice: voice);
+}) => sessions._open(options, voice: voice, watch: voice ? true : null);
 
 /// Gives a running session more of its caller's tools, declared as when it opened.
 Future<void> addSessionTools(Sessions sessions, String id, List<AgentTool> tools) =>

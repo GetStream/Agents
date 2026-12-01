@@ -20,8 +20,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -101,6 +103,8 @@ type Message struct {
 	// mentioned are the ids of the users a person's message mentions, from its
 	// mentioned_users (messageFromPerson).
 	mentioned []string
+	// refusal is the refusal for money a reply failed on (moneyRefusalField).
+	refusal error
 }
 type Page struct {
 	memoryScope memory.Scope
@@ -162,12 +166,21 @@ type commandRecord struct {
 	// Heard is what the voice note sent with the command said, for a retry to carry rather
 	// than hear it again (CheckBegin).
 	Heard string `json:",omitempty"`
+	// Failure is the error the agent.Error that failed the command's reply carried
+	// (FollowUpFailure). A conversation opened again reads back a refusal for money alone,
+	// which the reply's message keeps (moneyRefusalField), and none of a regenerated reply.
+	Failure error `json:"-"`
 }
 
 var ErrCommandNotFound = errors.New("command not found")
 
 // ErrAlreadyOpen is a conversation another session holds open.
 var ErrAlreadyOpen = errors.New("conversation is already open")
+
+// ErrNotYours is a conversation that belongs to another customer, agent or user. A caller who
+// gets it must be answered as if the conversation did not exist, since a different answer for
+// a conversation that is open would tell a stranger it is there.
+var ErrNotYours = errors.New("conversation is not the caller's")
 
 var ErrCommandConflict = errors.New("command ID was already used with different content")
 
@@ -182,6 +195,16 @@ var ErrInvalid = errors.New("conversation: invalid request")
 
 // invalid marks err as ErrInvalid without changing its message.
 func invalid(err error) error { return marked{err, ErrInvalid} }
+
+// notYours is refused, the refusal of a conversation that is somebody else's, for a caller of
+// kind. The app's own backend gets refused as it is, since whether a conversation exists is no
+// secret from it. Anybody else gets it marked ErrNotYours, to be answered as an unknown one.
+func notYours(kind auth.Kind, refused error) error {
+	if kind == auth.KindServer {
+		return refused
+	}
+	return marked{refused, ErrNotYours}
+}
 
 // marked is err that is also kind, with err's own message.
 type marked struct{ err, kind error }
@@ -198,6 +221,10 @@ const ReadBackPrefix = "st_"
 func readBack(id string) bool { return strings.HasPrefix(id, ReadBackPrefix) }
 
 var validAuthorID = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+
+// ValidAuthor reports whether id is a user a session's agent may join a call and write as: a
+// conversation opened with any other is refused (open).
+func ValidAuthor(id string) bool { return validAuthorID.MatchString(id) }
 
 // maxCommandText is the most text one command carries, in bytes.
 const maxCommandText = 1024 * 1024
@@ -217,7 +244,9 @@ type ledger struct {
 	Customer string
 	Agent    string
 	Owner    string
-	Current  *Message
+	// OwnerKind is what sort of caller Owner is (WithCallerKind).
+	OwnerKind auth.Kind
+	Current   *Message
 	// VisibleTools are the agent config's visible_tools, kept so a write retried after a
 	// restart shows end users what the agent shows them.
 	VisibleTools []string `json:",omitempty"`
@@ -490,7 +519,7 @@ func opensDispatched(ctx context.Context, cid string, custom map[string]any, emp
 	if channelType, _ := channelOf(cid); channelType != streamapp.AgentChannelType {
 		return true
 	}
-	for _, stamp := range []string{CustomerField, "support_agent_id", "support_owner_id", "support_access", TriggerField} {
+	for _, stamp := range []string{CustomerField, "support_agent_id", "support_owner_id", ownerKindField, "support_access", TriggerField} {
 		if _, stamped := custom[stamp]; stamped {
 			return false
 		}
@@ -545,6 +574,49 @@ const SessionCommandTrigger = "session_commands"
 // rather than a state, because a client waiting for a reply to settle knows the states it
 // settles in, and a refused reply has failed as far as it is concerned.
 const RefusedField = "refused"
+
+// moneyRefusalField keeps, on a reply that failed on a refusal for money, the refusal's code
+// (policy.Code) and whether the money could not be checked (policy.Transient), so a conversation
+// opened again reads the failure back (commandsIn): a scheduled delivery retried after a reopen
+// ends under the money as the attempt that ran the turn would have.
+const moneyRefusalField = "support_money_refusal"
+
+// ownerKindField is the channel field saying what sort of caller support_owner_id was when the
+// conversation was made. A channel made before the field has none (ownedBy).
+const ownerKindField = "support_owner_kind"
+
+// callerKindKey is the context key WithCallerKind keeps its kind under.
+type callerKindKey struct{}
+
+// WithCallerKind is ctx carrying what sort of caller a conversation is opened or read for, which
+// qualifies the caller's user id. A caller of no kind reaches no conversation whose owner's kind
+// is recorded (ownedBy).
+func WithCallerKind(ctx context.Context, kind auth.Kind) context.Context {
+	return context.WithValue(ctx, callerKindKey{}, kind)
+}
+
+// WithAgentName has a conversation opened on a new channel make its agent's Chat user, when the
+// app has none, with name. Without it the user is made with no name.
+func WithAgentName(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, agentNameKey{}, name)
+}
+
+type agentNameKey struct{}
+
+// agentUser is the Chat user an agent id is made as, with the name ctx carries (WithAgentName).
+func agentUser(ctx context.Context, agentID string) getstream.UserRequest {
+	user := getstream.UserRequest{ID: agentID}
+	if name, _ := ctx.Value(agentNameKey{}).(string); name != "" {
+		user.Name = &name
+	}
+	return user
+}
+
+// callerKind is the kind ctx carries (WithCallerKind).
+func callerKind(ctx context.Context) auth.Kind {
+	kind, _ := ctx.Value(callerKindKey{}).(auth.Kind)
+	return kind
+}
 
 // CustomerField names the customer a channel the router created belongs to.
 const CustomerField = "support_customer_id"
@@ -699,15 +771,17 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		c.mu.Lock()
 		if c.data.Customer != customer || (agentID != "" && c.data.Agent != agentID) || c.data.Owner == "" && caller != "" {
 			c.mu.Unlock()
-			return nil, nil, false, stack.Wrap(invalid(errors.New("conversation belongs to another customer or agent")))
+			return nil, nil, false, stack.Wrap(notYours(callerKind(ctx), invalid(errors.New("conversation belongs to another customer or agent"))))
 		}
 		agentID = c.data.Agent
-		if c.active {
-			c.mu.Unlock()
+		in := c.data.StreamApp
+		// The app's own backend is told the conversation is open before anything is read, as it
+		// always was: whether a conversation exists is no secret from it.
+		openToBackend := c.active && callerKind(ctx) == auth.KindServer
+		c.mu.Unlock()
+		if openToBackend {
 			return nil, nil, false, stack.Wrap(ErrAlreadyOpen)
 		}
-		in := c.data.StreamApp
-		c.mu.Unlock()
 
 		client, err := s.chats.ForApp(ctx, customer, in)
 		if err != nil {
@@ -719,6 +793,14 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		page, err := s.historyIn(ctx, client, customer, agentID, cid, "", caller, unwritten, hidden, voiceAgent)
 		if err != nil {
 			return nil, nil, false, stack.Wrap(err)
+		}
+		// Only a caller who passed the history read above gets ErrAlreadyOpen, since a stranger who got
+		// it would learn that the conversation exists.
+		c.mu.Lock()
+		active := c.active
+		c.mu.Unlock()
+		if active {
+			return nil, nil, false, stack.Wrap(ErrAlreadyOpen)
 		}
 		// A switch an earlier attempt left unfinished is finished once the read has shown the
 		// channel is the caller's, and the history read again without what it hid.
@@ -736,9 +818,9 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.data.Owner != caller && !page.shared {
-			return nil, nil, false, stack.Wrap(invalid(errors.New("conversation belongs to another user")))
+			return nil, nil, false, stack.Wrap(notYours(callerKind(ctx), invalid(errors.New("conversation belongs to another user"))))
 		}
-		c.data.Owner = caller
+		c.data.Owner, c.data.OwnerKind = caller, callerKind(ctx)
 		c.shared, c.thread, c.dispatched, c.sessionCommand = page.shared, page.thread, page.dispatched, page.sessionCommand
 		c.session, c.voiceAgent = sessionOf(ctx), voiceAgent
 		c.active = true
@@ -766,18 +848,26 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		if userID == "" {
 			userID = "support-operator"
 		}
-		err := CreateMissingUsers(ctx, client, map[string]getstream.UserRequest{agentID: {ID: agentID}, userID: {ID: userID}})
+		err := CreateMissingUsers(ctx, client, map[string]getstream.UserRequest{agentID: agentUser(ctx, agentID), userID: {ID: userID}})
 		if err != nil {
 			return nil, nil, false, stack.Wrap(err)
 		}
 		stamped := channelCustom(custom)
 		maps.Copy(stamped, map[string]any{CustomerField: customer, "support_agent_id": agentID, "support_memory_scope": scope, "support_owner_id": caller, TriggerField: SessionCommandTrigger})
+		if kind := callerKind(ctx); kind != "" {
+			stamped[ownerKindField] = kind
+		}
 		data = &getstream.ChannelInput{CreatedByID: &agentID, Members: []getstream.ChannelMemberRequest{{UserID: agentID}, {UserID: userID}}, Custom: stamped}
 		if team != "" {
 			data.Team = &team
 		}
 	}
 	page, err := s.readPage(ctx, client, customer, agentID, cid, "", caller, nil, nil, data, voiceAgent)
+	// Chat answers 400 or 404 for a channel it does not have, as in history. That caller gets
+	// the same refusal as one who names somebody else's conversation, so the two look alike.
+	if refused, ok := errors.AsType[*getstream.StreamError](err); ok && !fresh && (refused.StatusCode == http.StatusBadRequest || refused.StatusCode == http.StatusNotFound) {
+		return nil, nil, false, stack.Wrap(marked{RefusedRead("invalid conversation channel"), ErrNotYours})
+	}
 	if err != nil {
 		return nil, nil, false, stack.Wrap(err)
 	}
@@ -806,7 +896,7 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		s.mu.Unlock()
 		return nil, nil, false, stack.Wrap(errors.New("conversation service is closed"))
 	}
-	c := s.make(ctx, ledger{CID: cid, Customer: customer, Agent: agentID, Owner: caller, Commands: commandsIn(page.Messages), StreamApp: pin})
+	c := s.make(ctx, ledger{CID: cid, Customer: customer, Agent: agentID, Owner: caller, OwnerKind: callerKind(ctx), Commands: commandsIn(page.Messages), StreamApp: pin})
 	s.mu.Unlock()
 	// Nobody here holds the conversation, so a reply Stream still shows as running was
 	// left by a process that stopped.
@@ -893,19 +983,26 @@ func (s *Service) unwritten(customer, cid string) ([]operation, map[string]bool)
 // history rather than an error. An optional voiceAgent is the server-configured
 // media identity used to recognize settled legacy voice transcripts.
 func (s *Service) ContextForCaller(ctx context.Context, customer, agentID, cid, caller string, voiceAgent ...string) ([]llm.Message, bool, error) {
+	messages, truncated, _, err := s.SharedContextForCaller(ctx, customer, agentID, cid, caller, voiceAgent...)
+	return messages, truncated, err
+}
+
+// SharedContextForCaller works like ContextForCaller. It also returns whether the
+// conversation is open to every member of its channel.
+func (s *Service) SharedContextForCaller(ctx context.Context, customer, agentID, cid, caller string, voiceAgent ...string) ([]llm.Message, bool, bool, error) {
 	if cid == "" {
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	if len(voiceAgent) > 1 || (len(voiceAgent) == 1 && voiceAgent[0] != "" && !validAuthorID.MatchString(voiceAgent[0])) {
-		return nil, false, stack.Wrap(invalid(errors.New("invalid voice transcript author")))
+		return nil, false, false, stack.Wrap(invalid(errors.New("invalid voice transcript author")))
 	}
 	pending, hidden := s.unwritten(customer, cid)
 	page, err := s.history(ctx, customer, agentID, cid, "", caller, pending, hidden, voiceAgent...)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	messages, truncated := restored(ctx, cid, page)
-	return messages, truncated, nil
+	return messages, truncated, page.shared, nil
 }
 
 // channelFields are the channel's own fields rather than custom data, and name and
@@ -969,6 +1066,9 @@ func Shared(custom map[string]any) bool {
 	return custom["support_access"] == "members"
 }
 
+// Shared reports whether the page is of a conversation open to every member of it (Shared).
+func (p Page) Shared() bool { return p.shared }
+
 // RefusedRead is a conversation the caller may not read, as against one that could not be
 // read: a store or Stream failure is not a refusal. Its text is the caller's to see.
 type RefusedRead string
@@ -978,29 +1078,49 @@ func (r RefusedRead) Error() string { return string(r) }
 // ownedBy reads server-owned channel metadata. Explicit member access still
 // requires the caller's current membership, checked against the query response.
 // A channel with no owner is a backend-owned demo, which no end user may claim.
-func ownedBy(custom map[string]any, customer, agentID, caller string) error {
+//
+// The owner is a user id and what sort of caller it was: the caller's id has to equal the
+// owner's, and their kind has to reach it, as it has to reach a session's owner. A channel
+// with no kind recorded, made before it was or by a router that does not record it yet, keeps
+// the access it had to its owner's id: its channel does not say which kind made it, and refusing
+// one would shut its owner out. Another member of a shared one is verified whether or not it has a kind.
+func ownedBy(custom map[string]any, customer, agentID, caller string, kind auth.Kind) error {
 	if custom[CustomerField] != customer || (agentID != "" && custom["support_agent_id"] != agentID) {
-		return stack.Wrap(RefusedRead("conversation belongs to another customer or agent"))
+		return stack.Wrap(notYours(kind, RefusedRead("conversation belongs to another customer or agent")))
 	}
 	rawOwner, bound := custom["support_owner_id"]
 	owner, valid := rawOwner.(string)
 	if bound && !valid {
 		return stack.Wrap(RefusedRead("conversation has invalid ownership metadata"))
 	}
+	ownerKind := kind
+	if raw, recorded := custom[ownerKindField]; recorded {
+		name, _ := raw.(string)
+		if name == "" {
+			return stack.Wrap(RefusedRead("conversation has invalid ownership metadata"))
+		}
+		ownerKind = auth.Kind(name)
+	}
 	if mode, present := custom["support_access"]; present {
 		switch mode {
 		case "members":
 			if owner == "" || caller == "" {
-				return stack.Wrap(RefusedRead("shared conversations require a verified user"))
+				return stack.Wrap(notYours(kind, RefusedRead("shared conversations require a verified user")))
 			}
-			return nil
+			// A member is known by id alone, so only a caller whose id was checked is one.
+			if owner != caller {
+				if !kind.Verified() {
+					return stack.Wrap(notYours(kind, RefusedRead("shared conversations require a verified user")))
+				}
+				return nil
+			}
 		case "owner":
 		default:
 			return stack.Wrap(RefusedRead("conversation has invalid access metadata"))
 		}
 	}
-	if owner != caller {
-		return stack.Wrap(RefusedRead("conversation belongs to another user"))
+	if owner != caller || !kind.Reaches(ownerKind, caller) {
+		return stack.Wrap(notYours(kind, RefusedRead("conversation belongs to another user")))
 	}
 	return nil
 }
@@ -1059,7 +1179,7 @@ func (s *Service) CommandForCaller(ctx context.Context, customer, agentID, cid, 
 	if err != nil {
 		return CommandReceipt{}, stack.Wrap(err)
 	}
-	if threadChannel(id, r.Data.Channel.Custom) || ownedBy(r.Data.Channel.Custom, customer, agentID, caller) != nil {
+	if threadChannel(id, r.Data.Channel.Custom) || ownedBy(r.Data.Channel.Custom, customer, agentID, caller, callerKind(ctx)) != nil {
 		return CommandReceipt{}, stack.Wrap(ErrCommandNotFound)
 	}
 	if caller != "" {
@@ -1141,7 +1261,7 @@ func commandsIn(messages []Message) map[string]commandRecord {
 			continue
 		}
 		if !ok {
-			record = commandRecord{CommandReceipt: CommandReceipt{CommandID: m.CommandID, AssistantMessageID: m.ID, State: m.State}}
+			record = commandRecord{CommandReceipt: CommandReceipt{CommandID: m.CommandID, AssistantMessageID: m.ID, State: m.State}, Failure: m.refusal}
 			if readBack(m.CommandID) {
 				record.Reply, record.Files = m.Text, m.Files
 			}
@@ -1150,6 +1270,7 @@ func commandsIn(messages []Message) map[string]commandRecord {
 		}
 		record.AssistantMessageID = m.ID
 		record.State = m.State
+		record.Failure = m.refusal
 		// Only a follow-up, which has no message of a person's, is read back; its
 		// latest message is the one a retry after an abandoned turn answered with.
 		if record.UserMessageID == "" && readBack(m.CommandID) {
@@ -1206,7 +1327,7 @@ func (s *Service) readPage(ctx context.Context, client *getstream.Stream, custom
 	// custom data says it is (opensDispatched).
 	dispatched := opensDispatched(ctx, cid, r.Data.Channel.Custom, len(r.Data.Messages) == 0)
 	if !dispatched {
-		if err := ownedBy(r.Data.Channel.Custom, customer, agentID, caller); err != nil {
+		if err := ownedBy(r.Data.Channel.Custom, customer, agentID, caller, callerKind(ctx)); err != nil {
 			return Page{}, stack.Wrap(err)
 		}
 	}
@@ -1228,7 +1349,7 @@ func (s *Service) readPage(ctx context.Context, client *getstream.Stream, custom
 			}
 		}
 		if !member {
-			return Page{}, stack.Wrap(RefusedRead("conversation caller is not a channel member"))
+			return Page{}, stack.Wrap(notYours(callerKind(ctx), RefusedRead("conversation caller is not a channel member")))
 		}
 	}
 	p := Page{agent: stored, shared: Shared(r.Data.Channel.Custom), thread: thread, named: channelType != streamapp.AgentChannelType, dispatched: dispatched, empty: len(r.Data.Messages) == 0, Messages: []Message{}, Truncated: len(r.Data.Messages) == limit,
@@ -1534,11 +1655,15 @@ func Supplied(lines []HistoryLine) []llm.Message {
 }
 func (c *Conversation) CID() string { return c.data.CID }
 
+// Shared reports whether the conversation is open to every member of its channel (Shared).
+func (c *Conversation) Shared() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.shared }
+
 // CheckCaller rechecks shared membership before session commands, including when
 // a member is removed after opening the session. Session identity stays private.
 func (c *Conversation) CheckCaller(ctx context.Context, caller string) error {
 	c.mu.Lock()
 	shared, customer, agentID, cid, owner := c.shared, c.data.Customer, c.data.Agent, c.data.CID, c.data.Owner
+	ctx = WithCallerKind(ctx, c.data.OwnerKind)
 	c.mu.Unlock()
 	if owner != caller {
 		return stack.Wrap(ErrCommandNotFound)
@@ -2059,6 +2184,16 @@ func (c *Conversation) Observe(event agent.Event) {
 		if e.TurnID != "" && c.acceptTurn(e.TurnID, false) {
 			refuse(m)
 		}
+		// Kept beside the state, so a delivery reads why the reply failed without watching for
+		// this event, which a watcher that has fallen behind never gets.
+		if record, ok := c.data.Commands[m.CommandID]; ok {
+			record.Failure = e.Err
+			c.data.Commands[m.CommandID] = record
+		}
+		// A refusal for money is kept on the reply too, for a conversation opened again to read.
+		if policy.Code(e.Err) != "" {
+			m.refusal = e.Err
+		}
 		c.finish("failed")
 		return
 	case agent.Interrupted:
@@ -2360,6 +2495,7 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 	}
 	m.Saved = !ephemeral
 	m.Error = ""
+	skipEnrich := skipEnrichFor(m.Role)
 	c.mu.Lock()
 	baseFormat, baseContent := c.lastUIFormat, c.lastUIContent
 	c.mu.Unlock()
@@ -2378,6 +2514,9 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 	}
 	if m.Refused {
 		fields[RefusedField] = true
+	}
+	if m.refusal != nil {
+		fields[moneyRefusalField] = map[string]any{"code": policy.Code(m.refusal), "unchecked": policy.Transient(m.refusal)}
 	}
 	if m.Branch != nil {
 		fields[BranchField] = m.Branch
@@ -2415,7 +2554,7 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 		channelType, id := channelOf(c.data.CID)
 		_, err := client.Chat().SendMessage(ctx, channelType, id, &getstream.SendMessageRequest{Message: getstream.MessageRequest{
 			ID: &m.ID, UserID: &user, Text: &text, Custom: custom, Attachments: chatFileAttachments(m.Files, m.Role == "user"),
-		}})
+		}, SkipEnrichUrl: skipEnrich})
 		if err != nil && ctx.Err() == nil {
 			existing, readErr := client.Chat().GetMessage(ctx, m.ID, &getstream.GetMessageRequest{})
 			if readErr == nil {
@@ -2431,11 +2570,20 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 		if op.reasoning != nil {
 			fields["reasoning"] = op.reasoning
 		}
-		_, err := client.Chat().EphemeralMessageUpdate(ctx, m.ID, &getstream.EphemeralMessageUpdateRequest{UserID: &user, Set: fields, Unset: uiUnset(fields)})
+		_, err := client.Chat().EphemeralMessageUpdate(ctx, m.ID, &getstream.EphemeralMessageUpdateRequest{UserID: &user, Set: fields, Unset: uiUnset(fields), SkipEnrichUrl: skipEnrich})
 		return err
 	}
-	_, err = client.Chat().UpdateMessagePartial(ctx, m.ID, &getstream.UpdateMessagePartialRequest{UserID: &user, Set: fields, Unset: uiUnset(fields)})
+	_, err = client.Chat().UpdateMessagePartial(ctx, m.ID, &getstream.UpdateMessagePartialRequest{UserID: &user, Set: fields, Unset: uiUnset(fields), SkipEnrichUrl: skipEnrich})
 	return err
+}
+
+// skipEnrichFor is the skip_enrich_url a write of a message with role carries: the agent's reply
+// asks Stream Chat for no link preview. A user's message is written as the user wrote it.
+func skipEnrichFor(role string) *bool {
+	if role != "assistant" {
+		return nil
+	}
+	return new(true)
 }
 func sameSnapshot(a, b Message) bool {
 	a.Saved = false
@@ -2506,10 +2654,10 @@ func (c *Conversation) flushOne() (bool, *FinishedReply, error) {
 	// parking and unparking are logged: once each, rather than on every retry.
 	if parked(err) && c.parkedUntil.IsZero() {
 		c.service.logger.Warn("parked a conversation whose Stream app cannot be written",
-			"customer", c.data.Customer, "cid", c.data.CID, "stream_app", c.data.StreamApp, "reason", err)
+			"app_id", c.data.Customer, "cid", c.data.CID, "stream_app", c.data.StreamApp, "reason", err)
 	} else if !parked(err) && !c.parkedUntil.IsZero() {
 		c.service.logger.Info("unparked a conversation whose Stream app can be written again",
-			"customer", c.data.Customer, "cid", c.data.CID, "stream_app", c.data.StreamApp)
+			"app_id", c.data.Customer, "cid", c.data.CID, "stream_app", c.data.StreamApp)
 		c.parkedUntil = time.Time{}
 	}
 	if err != nil {
@@ -2703,18 +2851,26 @@ func (c *Conversation) run() {
 // failures back off from a second, doubling to eight. A refused update is not lost: the
 // next one carries the reply as it is by then, and any thinking it did not deliver.
 func liveBackoff(err error, failures int, now time.Time) time.Duration {
-	var refused *getstream.StreamError
-	if errors.As(err, &refused) && refused.StatusCode == http.StatusTooManyRequests {
-		if refused.RetryAfter > 0 {
-			return min(refused.RetryAfter, maxLivePause)
-		}
-		if refused.RateLimit != nil && refused.RateLimit.Reset > 0 {
-			if wait := time.Unix(refused.RateLimit.Reset, 0).Sub(now); wait > 0 {
-				return min(wait, maxLivePause)
-			}
-		}
+	if wait, _ := rateLimitWait(err, now); wait > 0 {
+		return min(wait, maxLivePause)
 	}
 	return time.Second << min(max(failures, 1)-1, 3)
+}
+
+// rateLimitWait says whether err is Stream's 429 and how long it asks to wait: its Retry-After, or
+// else the end of its rate-limit window. It is zero when Stream says nothing usable.
+func rateLimitWait(err error, now time.Time) (time.Duration, bool) {
+	var refused *getstream.StreamError
+	if !errors.As(err, &refused) || refused.StatusCode != http.StatusTooManyRequests {
+		return 0, false
+	}
+	if refused.RetryAfter > 0 {
+		return refused.RetryAfter, true
+	}
+	if refused.RateLimit != nil && refused.RateLimit.Reset > 0 {
+		return max(time.Unix(refused.RateLimit.Reset, 0).Sub(now), 0), true
+	}
+	return 0, true
 }
 
 // indicate tells watchers what a live reply is doing with Stream's AI indicator events,

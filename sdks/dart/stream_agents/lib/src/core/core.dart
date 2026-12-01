@@ -6,7 +6,7 @@ library;
 
 export 'agent_event.dart';
 export 'agent_session.dart' hide CameraHandler, CameraPicture;
-export 'backend.dart' hide expireBackendToken, sdkVersion, streamClient;
+export 'backend.dart' hide expireBackendToken, sdkVersion, streamClient, userAgent;
 export 'command.dart';
 export 'conversation.dart';
 export 'errors.dart' hide withoutCredentials;
@@ -19,3 +19,4 @@ export 'sessions.dart' show Responses, Sessions;
 export 'socket.dart';
 export 'stream_agents.dart';
 export 'tools.dart';
+export 'turn_message.dart';

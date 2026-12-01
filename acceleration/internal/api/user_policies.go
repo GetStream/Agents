@@ -4,18 +4,22 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/transitional"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
 // errUserPolicyQuotaOnly answers a user's policy that sets anything but a quota.
 var errUserPolicyQuotaOnly = invalidRequest("a user's policy holds a quota only: data_policy, prompt_injection, " +
-	"allowed_models, tags, require_own_stream_app and balance_warning_micros are set on the app or the organization")
+	"prompt_injection_fail_closed, allowed_models, tags, require_own_stream_app and balance_warning_micros are set on " +
+	"the app or the organization")
 
 // customerPolicyPath is the route of a customer's policy, whose {id} of a user's policy is
 // <app>/<user id>.
@@ -142,7 +146,7 @@ type updateCustomerPolicyRequest struct {
 func (s *Server) registerUserPolicies(api huma.API) {
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}
 	serverSide := "\n\nServer-side only: it needs a server-side token, so it cannot be reached from an end user's device."
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listUserPolicies",
 		Method:      http.MethodGet,
 		Path:        "/v1/policies/users",
@@ -152,7 +156,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of users"}},
 		Errors:    errs,
 	}, s.listUserPolicies)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getUserPolicy",
 		Method:      http.MethodGet,
 		Path:        "/v1/policies/users/{user_id}",
@@ -163,7 +167,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The user's quota"}},
 		Errors:    errs,
 	}, s.getUserPolicy)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateUserPolicy",
 		Method:      http.MethodPut,
 		Path:        "/v1/policies/users/{user_id}",
@@ -176,7 +180,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The user's quota as it now stands"}},
 		Errors:    errs,
 	}, s.updateUserPolicy)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteUserPolicy",
 		Method:        http.MethodDelete,
 		Path:          "/v1/policies/users/{user_id}",
@@ -191,7 +195,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		"An app or a user of an app that is not the organization's answers 404, as does an organization id " +
 		"that is not the one in the path."
 	manageErrs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound}
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCustomerPolicy",
 		Method:      http.MethodGet,
 		Path:        customerPolicyPath,
@@ -202,7 +206,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Responses:   map[string]*huma.Response{"200": {Description: "The policy"}},
 		Errors:      manageErrs,
 	}, s.getCustomerPolicy)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateCustomerPolicy",
 		Method:      http.MethodPut,
 		Path:        customerPolicyPath,
@@ -230,6 +234,75 @@ func (s *Server) userPolicyCaller(ctx context.Context) (string, error) {
 		return "", errNoPolicies
 	}
 	return customerID, nil
+}
+
+// reservedUserIDPrefix starts the user ids Stream keeps for itself, such as anonymous users'.
+const reservedUserIDPrefix = "!"
+
+// refuseReservedUserID refuses a user id, named in field, that Stream keeps for itself.
+//
+// Why: the router acts as the ids it is handed with the app's own credentials. Chat refuses
+// storing a reserved id on its own writes, but not the token the router signs locally or the
+// call it joins, so the router checks them where they come in.
+func refuseReservedUserID(field, userID string) (APIError, bool) {
+	if reservedUserID(userID) {
+		return invalidRequest(field + " " + reservedUserIDMessage), true
+	}
+	return APIError{}, false
+}
+
+const reservedUserIDMessage = "may not start with " + reservedUserIDPrefix + ": Stream keeps those user ids for itself"
+
+func reservedUserID(userID string) bool {
+	return strings.HasPrefix(strings.TrimSpace(userID), reservedUserIDPrefix)
+}
+
+// reservedUserIDProblem is refuseReservedUserID for a Resolve: what is wrong with the user id
+// the request names at field, or nil.
+func reservedUserIDProblem(prefix *huma.PathBuffer, field, userID string) *huma.ErrorDetail {
+	if !reservedUserID(userID) {
+		return nil
+	}
+	return invalid(prefix, field, reservedUserIDMessage, userID)
+}
+
+// refuseReservedActingFor refuses a backend's session, run, task or connection made for a user
+// id Stream keeps for itself, named in X-Stream-User-Id or ?user_id=. The router stores what it
+// writes under that id and acts as it in Chat.
+//
+// Why: the Chat proxy refuses such an id, but the router is reachable by other ways too. Reads
+// and deletes are left open, so what is already kept under the id stays readable and erasable.
+// A device's id comes from its verified token, which the proxy has already held to Chat's rules.
+func refuseReservedActingFor(ctx context.Context, endpoint string) (APIError, bool) {
+	if !ServerSideFrom(ctx) {
+		return APIError{}, false
+	}
+	return refuseReservedNewly(ctx, endpoint, "the user acted for ("+auth.UserHeader+" or ?"+auth.UserParam+"=)", CallerFrom(ctx).UserID)
+}
+
+// reservedIDsSwitch turns on refusing a reserved user id in the places CHA-7277 added: the
+// acting-for id, a guest's id and a call id that becomes the agent id. Off, such a request is
+// let through as before and counted (transitional.Switch).
+var reservedIDsSwitch = transitional.Switch{
+	Name: "security.cha7277.reserved_user_ids",
+	Env:  "ROUTER_SECURITY_CHA7277_RESERVED_USER_IDS",
+}
+
+// refuseReservedNewly is refuseReservedUserID for the places reservedIDsSwitch covers: a
+// reserved id is counted, and refused only while the switch is on.
+func refuseReservedNewly(ctx context.Context, endpoint, field, userID string) (APIError, bool) {
+	failure, refused := refuseReservedUserID(field, userID)
+	if !refused || !reservedIDsApply(ctx, endpoint) {
+		return APIError{}, false
+	}
+	return failure, true
+}
+
+// reservedIDsApply is whether a reserved id is refused to the caller of endpoint, which
+// reservedIDsSwitch decides, and counts when it is not.
+func reservedIDsApply(ctx context.Context, endpoint string) bool {
+	customer, _ := CustomerFrom(ctx)
+	return reservedIDsSwitch.Applies(customer, endpoint)
 }
 
 // checkUserID holds a user id to Stream Chat's rule, as a spend limit's is.
@@ -351,7 +424,7 @@ func (s *Server) userPolicyOf(ctx context.Context, appID, userID string) (UserPo
 	held := s.quota.Effective(ctx, appID, userID)
 	messages, tokens, reset, err := s.quota.Today(ctx, appID, userID)
 	if err != nil {
-		s.logger.Error("could not read what a user spent today", "customer", appID, "error", err)
+		s.logger.Error("could not read what a user spent today", "app_id", appID, "error", err)
 	}
 	return UserPolicy{
 		UserId: userID, Quota: quotaFor(own.Quota),
@@ -443,8 +516,8 @@ func (s *Server) updateCustomerPolicy(ctx context.Context, request *updateCustom
 	auditedAs := id
 	if scope == store.ScopeUser {
 		appID, userID, _ := store.SplitUserScopeID(id)
-		if sent.DataPolicy != nil || sent.PromptInjection != nil || sent.AllowedModels != nil ||
-			sent.Tags != nil || sent.RequireOwnStreamApp != nil || sent.BalanceWarningMicros != nil {
+		if sent.DataPolicy != nil || sent.PromptInjection != nil || sent.PromptInjectionFailClosed != nil ||
+			sent.AllowedModels != nil || sent.Tags != nil || sent.RequireOwnStreamApp != nil || sent.BalanceWarningMicros != nil {
 			return nil, errUserPolicyQuotaOnly
 		}
 		if err := s.saveUserPolicy(ctx, appID, userID, sent.Quota, appID); err != nil {

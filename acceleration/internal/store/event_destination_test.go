@@ -53,7 +53,7 @@ func (s *StoreSuite) TestAnEventDestinationIsOnlyItsOwnCustomers() {
 	s.Require().NoError(err)
 	s.Empty(listed)
 	s.ErrorIs(s.store.EventDestinations.Delete(s.ctx, "other-app", "slack_bot", "acme-hook"), ErrNoEventDestination)
-	_, err = s.store.EventDestinations.RotateSecret(s.ctx, "other-app", "slack_bot", "acme-hook", []byte("theirs"), 1, s.base)
+	_, err = s.store.EventDestinations.RotateSecret(s.ctx, "other-app", "slack_bot", "acme-hook", []byte("theirs"), 1, nil, s.base)
 	s.ErrorIs(err, ErrNoEventDestination)
 }
 
@@ -94,18 +94,21 @@ func (s *StoreSuite) TestAClaimedDeliveryIsNotClaimedAgainUntilItsLeaseRunsOut()
 
 	s.Require().NoError(err)
 
-	claimed, err := s.store.EventDeliveries.Claim(s.ctx, s.base, 10, 10, nil, s.base.Add(time.Minute))
+	claimed, err := s.store.EventDeliveries.Claim(s.ctx, 10, 10, nil, time.Minute)
 	s.Require().NoError(err)
 	s.Require().Len(claimed, 1)
 	s.Equal(destination.URL, claimed[0].URL)
 	s.Equal([]byte(`{"a":1}`), claimed[0].Body)
 	s.Equal(map[string]string{"Content-Type": "application/json"}, claimed[0].Headers)
 	s.Equal(destination.SecretSealed, claimed[0].SecretSealed)
+	s.InDelta(time.Minute, s.leftOnTheDatabasesClock(claimed[0].NextAttemptAt), float64(time.Second), "a minute on Postgres's clock")
 
-	again, err := s.store.EventDeliveries.Claim(s.ctx, s.base.Add(59*time.Second), 10, 10, nil, s.base.Add(2*time.Minute))
+	s.timePasses("connector_event_deliveries", 55*time.Second)
+	again, err := s.store.EventDeliveries.Claim(s.ctx, 10, 10, nil, 2*time.Minute)
 	s.Require().NoError(err)
 	s.Empty(again, "another worker leaves it while the lease runs")
-	after, err := s.store.EventDeliveries.Claim(s.ctx, s.base.Add(time.Minute), 10, 10, nil, s.base.Add(2*time.Minute))
+	s.timePasses("connector_event_deliveries", 5*time.Second)
+	after, err := s.store.EventDeliveries.Claim(s.ctx, 10, 10, nil, 2*time.Minute)
 	s.Require().NoError(err)
 	s.Len(after, 1, "a stopped worker's delivery is taken once its lease ran out")
 }
@@ -124,7 +127,7 @@ func (s *StoreSuite) TestAClaimTakesAtMostPerDestinationLessWhatIsBeingSent() {
 
 	s.Require().NoError(err)
 
-	claimed, err := s.store.EventDeliveries.Claim(s.ctx, s.base.Add(time.Second), 10, 2, map[string]int{"slow": 1}, s.base.Add(time.Minute))
+	claimed, err := s.store.EventDeliveries.Claim(s.ctx, 10, 2, map[string]int{"slow": 1}, time.Minute)
 
 	s.Require().NoError(err)
 	taken := map[string]int{}
@@ -147,10 +150,10 @@ func (s *StoreSuite) TestTwoRoutersClaimingAtOnceTakeEachDeliveryOnce() {
 	routerA, err := s.openRouter()
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.Require().NoError(routerA.Close()) })
-	ranked := "    WHERE cedl.next_attempt_at <= ?\n), due AS ("
+	ranked := "    WHERE cedl.next_attempt_at <= now()\n), due AS ("
 	s.Require().Contains(claimEventDeliveriesQuery, ranked)
 	paused := strings.Replace(claimEventDeliveriesQuery, ranked,
-		"    WHERE cedl.next_attempt_at <= ? AND (SELECT 1 FROM pg_sleep(0.5)) = 1\n), due AS (", 1)
+		"    WHERE cedl.next_attempt_at <= now() AND (SELECT 1 FROM pg_sleep(0.5)) = 1\n), due AS (", 1)
 
 	type claim struct {
 		claimed []ClaimedEventDelivery
@@ -158,7 +161,7 @@ func (s *StoreSuite) TestTwoRoutersClaimingAtOnceTakeEachDeliveryOnce() {
 	}
 	byA := make(chan claim, 1)
 	go func() {
-		claimed, err := routerA.EventDeliveries.claim(s.ctx, paused, s.base, 10, 2, nil, s.base.Add(time.Minute))
+		claimed, err := routerA.EventDeliveries.claim(s.ctx, paused, 10, 2, nil, time.Minute)
 		byA <- claim{claimed, err}
 	}()
 	s.Require().Eventually(func() bool {
@@ -167,7 +170,7 @@ func (s *StoreSuite) TestTwoRoutersClaimingAtOnceTakeEachDeliveryOnce() {
 			"SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname = current_database()").Scan(&sleeping))
 		return sleeping == 1
 	}, 5*time.Second, 10*time.Millisecond, "router A's claim is in its pause")
-	byB, err := s.store.EventDeliveries.Claim(s.ctx, s.base, 10, 2, nil, s.base.Add(time.Minute))
+	byB, err := s.store.EventDeliveries.Claim(s.ctx, 10, 2, nil, time.Minute)
 	s.Require().NoError(err)
 	a := <-byA
 	s.Require().NoError(a.err)
@@ -204,7 +207,7 @@ func (s *StoreSuite) TestAClaimedDeliveryKeepsUntilWhenItsProviderHeadersVerify(
 
 	s.Require().NoError(err)
 
-	claimed, err := s.store.EventDeliveries.Claim(s.ctx, s.base, 10, 2, nil, s.base.Add(time.Minute))
+	claimed, err := s.store.EventDeliveries.Claim(s.ctx, 10, 2, nil, time.Minute)
 
 	s.Require().NoError(err)
 	s.Require().Len(claimed, 1)
@@ -217,12 +220,13 @@ func (s *StoreSuite) TestARetriedDeliveryIsDueAtItsNextAttempt() {
 	_, err := s.store.EventDeliveries.Queue(s.ctx, "acme-app", "slack_bot", []string{ForwardAll, ForwardUnhandled}, EventDelivery{ID: "msg_one", Body: []byte("{}"), NextAttemptAt: s.base})
 	s.Require().NoError(err)
 
-	s.Require().NoError(s.store.EventDeliveries.Retry(s.ctx, "every", "msg_one", s.base.Add(5*time.Second)))
+	s.Require().NoError(s.store.EventDeliveries.Retry(s.ctx, "every", "msg_one", time.Now().Add(time.Hour)))
 
-	early, err := s.store.EventDeliveries.Claim(s.ctx, s.base.Add(4*time.Second), 10, 10, nil, s.base.Add(time.Minute))
+	early, err := s.store.EventDeliveries.Claim(s.ctx, 10, 10, nil, time.Minute)
 	s.Require().NoError(err)
 	s.Empty(early)
-	due, err := s.store.EventDeliveries.Claim(s.ctx, s.base.Add(5*time.Second), 10, 10, nil, s.base.Add(time.Minute))
+	s.timePasses("connector_event_deliveries", time.Hour+time.Minute)
+	due, err := s.store.EventDeliveries.Claim(s.ctx, 10, 10, nil, time.Minute)
 	s.Require().NoError(err)
 	s.Require().Len(due, 1)
 	s.Equal(1, due[0].Attempts, "the claim that took it, as Retry counts none")
@@ -235,20 +239,17 @@ func (s *StoreSuite) TestAClaimCountsItsAttemptAndAReleaseTakesItBack() {
 	_, err := s.store.EventDeliveries.Queue(s.ctx, "acme-app", "slack_bot", []string{ForwardAll}, EventDelivery{ID: "msg_one", Body: []byte("{}"), NextAttemptAt: s.base})
 	s.Require().NoError(err)
 
-	first, err := s.store.EventDeliveries.Claim(s.ctx, s.base, 10, 10, nil, s.base)
+	first, err := s.store.EventDeliveries.Claim(s.ctx, 10, 10, nil, 0)
 	s.Require().NoError(err)
 	s.Require().Len(first, 1)
-	second, err := s.store.EventDeliveries.Claim(s.ctx, s.base, 10, 10, nil, s.base.Add(time.Hour))
+	second, err := s.store.EventDeliveries.Claim(s.ctx, 10, 10, nil, time.Hour)
 	s.Require().NoError(err)
 	s.Require().Len(second, 1)
 	s.Equal([]int{1, 2}, []int{first[0].Attempts, second[0].Attempts})
 
 	s.Require().NoError(s.store.EventDeliveries.Release(s.ctx, second[0], 0))
 
-	// A minute on, past the release's now() on Postgres's clock, which may run ahead of this
-	// process's.
-	later := time.Now().Add(time.Minute)
-	again, err := s.store.EventDeliveries.Claim(s.ctx, later, 10, 10, nil, later.Add(time.Hour))
+	again, err := s.store.EventDeliveries.Claim(s.ctx, 10, 10, nil, time.Hour)
 	s.Require().NoError(err)
 	s.Require().Len(again, 1, "due again after the release's wait, though the last claim's lease runs an hour")
 	s.Equal(2, again[0].Attempts, "the released claim is not counted")
@@ -260,10 +261,10 @@ func (s *StoreSuite) TestAReleaseOfAClaimTakenOverChangesNothing() {
 	s.eventDestination("acme-app", "slack_bot", "every", ForwardAll)
 	_, err := s.store.EventDeliveries.Queue(s.ctx, "acme-app", "slack_bot", []string{ForwardAll}, EventDelivery{ID: "msg_one", Body: []byte("{}"), NextAttemptAt: s.base})
 	s.Require().NoError(err)
-	stale, err := s.store.EventDeliveries.Claim(s.ctx, s.base, 10, 10, nil, s.base)
+	stale, err := s.store.EventDeliveries.Claim(s.ctx, 10, 10, nil, 0)
 	s.Require().NoError(err)
 	s.Require().Len(stale, 1)
-	current, err := s.store.EventDeliveries.Claim(s.ctx, s.base, 10, 10, nil, s.base.Add(time.Hour))
+	current, err := s.store.EventDeliveries.Claim(s.ctx, 10, 10, nil, time.Hour)
 	s.Require().NoError(err)
 	s.Require().Len(current, 1)
 
@@ -272,7 +273,7 @@ func (s *StoreSuite) TestAReleaseOfAClaimTakenOverChangesNothing() {
 	var held EventDelivery
 	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&held).Where("id = ?", "msg_one").Scan(s.ctx))
 	s.Equal(2, held.Attempts, "the current claim's count")
-	s.True(held.NextAttemptAt.Equal(s.base.Add(time.Hour)), "the current claim's lease: %s", held.NextAttemptAt)
+	s.True(held.NextAttemptAt.Equal(current[0].NextAttemptAt), "the current claim's lease: %s", held.NextAttemptAt)
 }
 
 func (s *StoreSuite) TestDeletingADestinationDropsItsPendingDeliveries() {
@@ -288,7 +289,7 @@ func (s *StoreSuite) TestDeletingADestinationDropsItsPendingDeliveries() {
 func (s *StoreSuite) TestARotationKeepsTheReplacedSecretUntilItsTime() {
 	s.eventDestination("acme-app", "slack_bot", "every", ForwardAll)
 
-	rotated, err := s.store.EventDestinations.RotateSecret(s.ctx, "acme-app", "slack_bot", "every", []byte("sealed-new"), 2, s.base)
+	rotated, err := s.store.EventDestinations.RotateSecret(s.ctx, "acme-app", "slack_bot", "every", []byte("sealed-new"), 2, nil, s.base)
 
 	s.Require().NoError(err)
 	s.Equal([]byte("sealed-new"), rotated.SecretSealed)
@@ -325,7 +326,7 @@ func (s *StoreSuite) TestEventDestinationQueryBudgets() {
 		s.Len(listed, 3)
 	}), "Select")
 	s.Equal(1, s.countQueries(func() {
-		_, err := s.store.EventDestinations.RotateSecret(s.ctx, "acme-app", "github", "last", []byte("rotated"), 1, s.base.Add(time.Hour))
+		_, err := s.store.EventDestinations.RotateSecret(s.ctx, "acme-app", "github", "last", []byte("rotated"), 1, nil, s.base.Add(time.Hour))
 		s.Require().NoError(err)
 	}), "RotateSecret")
 	s.Equal(1, s.countQueries(func() { s.Require().NoError(s.store.EventDestinations.Delete(s.ctx, "acme-app", "github", "last")) }), "Delete")
@@ -351,7 +352,7 @@ func (s *StoreSuite) TestEventDeliveryQueryBudgets() {
 	var claimed []ClaimedEventDelivery
 	s.Equal(1, s.countQueries(func() {
 		var err error
-		claimed, err = s.store.EventDeliveries.Claim(s.ctx, s.base.Add(time.Second), 20, 2, map[string]int{}, s.base.Add(time.Minute))
+		claimed, err = s.store.EventDeliveries.Claim(s.ctx, 20, 2, map[string]int{}, time.Minute)
 		s.Require().NoError(err)
 		s.Len(claimed, 2*MaxEventDestinations, "two of each destination")
 	}), "Claim")
@@ -368,4 +369,114 @@ func (s *StoreSuite) TestEventDeliveryQueryBudgets() {
 	s.Equal(1, s.countQueries(func() {
 		s.Require().NoError(s.store.EventDeliveries.Release(s.ctx, claimed[2], time.Minute))
 	}), "Release")
+}
+
+// sealedAs stores a destination of customerID whose current and previous secrets both hold
+// blob, under key version 1.
+func (s *StoreSuite) sealedAs(customerID, id string, blob []byte) {
+	destination := EventDestination{
+		ID: id, CustomerID: customerID, ConnectorID: "slack_bot", URL: "https://hooks.example.com/" + id,
+		Forward: ForwardAll, SecretSealed: blob, KEKVersion: 1,
+	}
+	s.Require().NoError(s.store.EventDestinations.Insert(s.ctx, &destination))
+	_, err := s.store.GlobalDB().ExecContext(s.ctx,
+		"UPDATE connector_event_destinations SET previous_secret_sealed = ?, previous_kek_version = 1 WHERE id = ?", blob, id)
+	s.Require().NoError(err)
+}
+
+// storedDestination reads a destination as the table holds it.
+func (s *StoreSuite) storedDestination(id string) EventDestination {
+	var destination EventDestination
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&destination).Where("id = ?", id).Scan(s.ctx))
+	return destination
+}
+
+// A reseal writes only the destination it names, and only while that destination still holds
+// the secret it read. The other rows hold the same blob, one of the same app and one of
+// another, so a reseal that matched on the blob or the app alone would change them too.
+func (s *StoreSuite) TestAResealChangesOnlyTheSecretItRead() {
+	blob := []byte("sealed-under-the-routers-key")
+	s.sealedAs("acme-app", "target", blob)
+	s.sealedAs("acme-app", "sibling", blob)
+	s.sealedAs("other-app", "theirs", blob)
+	reseals := map[string]struct {
+		reseal                     func(id string, was, sealed []byte) (bool, error)
+		secret                     func(EventDestination) []byte
+		kekVersion, dataKeyVersion func(EventDestination) any
+		other                      func(EventDestination) []byte
+	}{
+		"current": {
+			reseal: func(id string, was, sealed []byte) (bool, error) {
+				return s.store.EventDestinations.ResealSecret(s.ctx, id, was, sealed, 2, 1)
+			},
+			secret:         func(d EventDestination) []byte { return d.SecretSealed },
+			kekVersion:     func(d EventDestination) any { return d.KEKVersion },
+			dataKeyVersion: func(d EventDestination) any { return d.SecretDataKeyVersion },
+			other:          func(d EventDestination) []byte { return d.PreviousSecretSealed },
+		},
+		"previous": {
+			reseal: func(id string, was, sealed []byte) (bool, error) {
+				return s.store.EventDestinations.ResealPreviousSecret(s.ctx, id, was, sealed, 2, 1)
+			},
+			secret:         func(d EventDestination) []byte { return d.PreviousSecretSealed },
+			kekVersion:     func(d EventDestination) any { return d.PreviousKEKVersion },
+			dataKeyVersion: func(d EventDestination) any { return d.PreviousSecretDataKeyVersion },
+			other:          func(d EventDestination) []byte { return d.SecretSealed },
+		},
+	}
+	for name, column := range reseals {
+		s.Run(name, func() {
+			resealed := []byte("sealed-under-the-data-key-" + name)
+			applied, err := column.reseal("target", blob, resealed)
+			s.Require().NoError(err)
+			s.True(applied)
+
+			target := s.storedDestination("target")
+			s.Equal(resealed, column.secret(target))
+			s.Equal(2, column.kekVersion(target))
+			s.Equal(new(1), column.dataKeyVersion(target))
+			s.Equal(blob, column.other(s.storedDestination("sibling")), "the app's other destination keeps its secret")
+			for _, untouched := range []string{"sibling", "theirs"} {
+				other := s.storedDestination(untouched)
+				s.Equal(blob, column.secret(other), untouched)
+				s.Equal(1, column.kekVersion(other), untouched)
+				s.Nil(column.dataKeyVersion(other), untouched)
+			}
+
+			applied, err = column.reseal("target", blob, []byte("a later reseal"))
+			s.Require().NoError(err)
+			s.False(applied, "the secret it read was replaced meanwhile")
+			s.Equal(resealed, column.secret(s.storedDestination("target")))
+		})
+	}
+	s.Equal(blob, s.storedDestination("sibling").SecretSealed)
+
+	closed, err := Open(s.dsn)
+	s.Require().NoError(err)
+	s.Require().NoError(closed.Close())
+	_, err = closed.EventDestinations.ResealSecret(s.ctx, "sibling", blob, []byte("never written"), 2, 1)
+	s.Error(err, "a write that failed is not reported as a secret replaced meanwhile")
+}
+
+// A rotation moves the data key version with the secret, so the previous secret still opens
+// under the key that sealed it.
+func (s *StoreSuite) TestARotationMovesTheDataKeyVersionWithTheSecret() {
+	destination := EventDestination{
+		ID: "keyed", CustomerID: "acme-app", ConnectorID: "slack_bot", URL: "https://hooks.example.com/keyed",
+		Forward: ForwardAll, SecretSealed: []byte("sealed-under-the-data-key"), KEKVersion: 1, SecretDataKeyVersion: new(1),
+	}
+	s.Require().NoError(s.store.EventDestinations.Insert(s.ctx, &destination))
+
+	rotated, err := s.store.EventDestinations.RotateSecret(s.ctx, "acme-app", "slack_bot", "keyed", []byte("sealed-under-the-routers-key"),
+		1, nil, s.base)
+	s.Require().NoError(err)
+	s.Nil(rotated.SecretDataKeyVersion)
+	s.Equal(new(1), rotated.PreviousSecretDataKeyVersion)
+
+	rotated, err = s.store.EventDestinations.RotateSecret(s.ctx, "acme-app", "slack_bot", "keyed", []byte("sealed-under-the-data-key-again"),
+		1, new(1), s.base)
+	s.Require().NoError(err)
+	s.Equal(new(1), rotated.SecretDataKeyVersion)
+	s.Nil(rotated.PreviousSecretDataKeyVersion)
+	s.Equal(rotated, s.storedDestination("keyed"))
 }

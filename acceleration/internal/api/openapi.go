@@ -9,12 +9,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/apispec"
 )
 
@@ -28,7 +32,7 @@ An end user comes at one of three levels â€” anonymous, guest or authenticated â
 
 A session belongs to whoever opened it, and an end user reaches only their own. The session records the customer, the end user and which kind of caller that was, and one that does not match is told the session does not exist rather than that it may not have it. A caller presenting a verified token is a different owner from an anonymous one claiming the same name, so naming somebody else's user id gets an anonymous caller nowhere. The exception is a session a backend opened in a named user's name, which that user's own device reaches: a server-side caller may send X-Stream-User-Id to say who it is acting for, and is then held only to the daily quotas the customer set for that user, never to the router's default.
 
-An end user's device is capped at a number of model responses (a reply of a text or speech-to-speech model, or a search) and a number of tokens per UTC day, counted against both the ` + "`user_id`" + ` its token names and the address it came from. A caller with nothing left is answered 429 with a ` + "`Retry-After`" + ` naming the seconds until the limit resets; on a socket the same refusal arrives as an ` + "`error`" + ` frame, because the socket was already open when the day ran out. A server-side caller is held only to quotas the customer set: one naming a user counts toward that user's quota, and is refused only work that asks a model for something (a session, a turn, a run, a search, a socket), never a read. The router's default allowances, which count devices only, are ROUTER_RATE_LIMIT_MESSAGES_PER_DAY and ROUTER_RATE_LIMIT_TOKENS_PER_DAY, and a deployment with no Redis to count in caps nothing. In noauth mode the end user is named by ` + "`X-Stream-User-Id`" + `, or by a ` + "`user_id`" + ` query parameter on a socket.
+An end user's device is capped at a number of model responses (a reply of a text or speech-to-speech model, or a search) and a number of tokens per UTC day, counted against both the ` + "`user_id`" + ` its token names and the address it came from, an IPv6 address by its /64. A caller with nothing left is answered 429 with a ` + "`Retry-After`" + ` naming the seconds until the limit resets; on a socket the same refusal arrives as an ` + "`error`" + ` frame, because the socket was already open when the day ran out. A server-side caller is held only to quotas the customer set: one naming a user counts toward that user's quota, and is refused only work that asks a model for something (a session, a turn, a run, a search, a socket), never a read. The router's default allowances, which count devices only, are ROUTER_RATE_LIMIT_MESSAGES_PER_DAY and ROUTER_RATE_LIMIT_TOKENS_PER_DAY, and a deployment with no Redis to count in caps nothing. In noauth mode the end user is named by ` + "`X-Stream-User-Id`" + `, or by a ` + "`user_id`" + ` query parameter on a socket.
 `
 
 // Either the customer header, or an API key and the token signed with its secret. Which of
@@ -46,6 +50,14 @@ var securitySchemes = map[string]*huma.SecurityScheme{
 		Name: opsKeyHeader,
 		Description: "Stream staff's own key, for reviewing 10DLC use cases across apps. It is " +
 			"held by Stream's internal tools and never by an app or a browser.",
+	},
+	"ActivityKey": {
+		Type: "apiKey",
+		In:   "header",
+		Name: activityKeyHeader,
+		Description: "Stream staff's read-only key for organizations' activity, held by the job that " +
+			"reads it. It reaches listActivity and getOrganizationActivity and nothing else, and is " +
+			"never held by an app or a browser.",
 	},
 	"ManageKey": {
 		Type: "apiKey",
@@ -215,7 +227,7 @@ func withoutRefusedValues(errs []error) []error {
 	kept := make([]error, 0, len(errs))
 	for _, err := range errs {
 		var detail *huma.ErrorDetail
-		if errors.As(err, &detail) && (strings.Contains(strings.ToLower(detail.Location), "secret") || !scalar(detail.Value) || long(detail.Value)) {
+		if errors.As(err, &detail) && (detail.Value == nil || strings.Contains(strings.ToLower(detail.Location), "secret") || !scalar(detail.Value) || long(detail.Value)) {
 			kept = append(kept, errors.New(detail.Message+" ("+detail.Location+")"))
 			continue
 		}
@@ -250,14 +262,7 @@ func scalar(value any) bool {
 // namedEnum declares a string enum as a schema of its own, where a Huma enum tag would
 // repeat the values inline on every field using it, and returns the reference to it.
 func namedEnum(registry huma.Registry, name, description string, values ...string) *huma.Schema {
-	enum := make([]any, 0, len(values))
-	for _, value := range values {
-		enum = append(enum, value)
-	}
-	schema := &huma.Schema{Type: huma.TypeString, Description: description, Enum: enum}
-	schema.PrecomputeMessages()
-	registry.Map()[name] = schema
-	return &huma.Schema{Ref: "#/components/schemas/" + name}
+	return schema.NamedEnum(registry, name, description, values...)
 }
 
 // optionalParam is a query parameter a request may leave out. Huma takes no pointer for one,
@@ -304,12 +309,7 @@ func itemLimit(length int) *int {
 // errorResponse is a failure an operation describes in words of its own, answered in the
 // Error shape every other failure is.
 func errorResponse(description string) *huma.Response {
-	return &huma.Response{
-		Description: description,
-		Content: map[string]*huma.MediaType{
-			"application/json": {Schema: &huma.Schema{Ref: "#/components/schemas/ErrorResponse"}},
-		},
-	}
+	return humabind.ErrorResponse(description)
 }
 
 // newAPI registers every operation declared in Go on router, and returns the API whose
@@ -351,11 +351,12 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	// against a newer spec sends them.
 	config.AllowAdditionalPropertiesByDefault = true
 
-	api := humachi.New(router, config)
+	api := humabind.New(humachi.New(router, config))
 	// First, so a request its next middleware refuses still names its operation.
 	api.UseMiddleware(nameHumaOperation)
 	api.UseMiddleware(s.requireStaffKey(api))
 	api.UseMiddleware(requireCustomer(api))
+	api.UseValidator(validators...)
 	s.registerHealth(api)
 	s.registerPolicies(api)
 	s.registerUserPolicies(api)
@@ -388,7 +389,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerSimulations(api)
 	s.registerCalls(api)
 	s.registerReviews(api)
-	s.registerSessionCreate(api)
+	sessions.Register(api, sessionDeps{server: s})
 	s.registerRuns(api)
 	s.registerGuests(api)
 	s.registerSessions(api)
@@ -493,6 +494,10 @@ type operationSummary struct {
 	public bool
 	// open is an operation marked x-client-accessible.
 	open bool
+	// maxBody and bodyTimeout are the operation's MaxBodyBytes and BodyReadTimeout, 0 for one
+	// that takes no body.
+	maxBody     int64
+	bodyTimeout time.Duration
 }
 
 // nameHumaOperation names the operation a huma.Register declared for the access line, by its id
@@ -520,6 +525,9 @@ func specifiedOperations(document *huma.OpenAPI) []operationSummary {
 				id:     operation.OperationID,
 				public: operation.Security != nil && len(operation.Security) == 0,
 				open:   open,
+
+				maxBody:     operation.MaxBodyBytes,
+				bodyTimeout: operation.BodyReadTimeout,
 			})
 		}
 	}

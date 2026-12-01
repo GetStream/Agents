@@ -84,14 +84,20 @@ func (a *Agent) respondNative(ctx context.Context, text string, images []llm.Ima
 		return stack.Wrap(errNotJoined)
 	}
 	caller := stt.Participant{ID: "caller"}
+	sender, _ := routing.CallerFrom(ctx)
+	scheduled := routing.ScheduledTurn(ctx)
+	drained := !a.waitingForPlayout()
 	// A typed turn is not transcribed, so it is written into the history here, where a
 	// spoken one is written when the model reports having heard it.
 	a.mu.Lock()
+	if callerTyped(sender, scheduled) {
+		a.heardLocked(drained)
+	}
 	a.history = append(a.history, llm.Message{Role: llm.User, Content: harness.Defang(text)})
 	a.heardText = text
 	a.lastParticipant = caller
 	a.lastWriter = writer{}
-	a.scheduled = routing.ScheduledTurn(ctx)
+	a.scheduled = scheduled
 	a.mu.Unlock()
 	a.turns.typedTurn()
 	return session.SendText(text, caller)
@@ -196,8 +202,9 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			// pending, so no change starts until it settles.
 			certain, known := a.nativeResponses[typed.ResponseID]
 			unsure := a.toolsChanging || (known && !certain)
+			var refusal error
 			if unsure {
-				a.refuseCallLocked(call.ID, fmt.Errorf("agent: the model's tools were changing as it called %s; call it again", call.Name))
+				refusal = harness.Correctable(fmt.Errorf("agent: the model's tools were changing as it called %s; call it again", call.Name))
 			}
 			a.mu.Unlock()
 			requested := harness.ToolRequested{
@@ -208,14 +215,12 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			if tool, offered := a.offeredTool(call.Name); offered && !unsure {
 				requested.Tool = tool
 			} else if !unsure {
-				a.mu.Lock()
-				a.refuseCallLocked(call.ID, fmt.Errorf("agent: %s is not one of the model's tools", call.Name))
-				a.mu.Unlock()
+				refusal = notOffered(call.Name)
 			}
 			ctx, cancel := a.prepareTool(requested)
 			goroutine.Go(a.ctx, func() {
 				defer a.running.Done()
-				a.executeTool(ctx, cancel, requested)
+				a.executeTool(ctx, cancel, requested, refusal)
 			})
 			continue
 		case sts.ToolCancel:
@@ -260,9 +265,13 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			// A stop is answered by the next reply: the one the server opens for it, or,
 			// when a reply was still open, the one asked for after that reply ends
 			// (openairealtime's owe). On Gemini the open reply takes it, and none follows.
+			// Counted here, in order with the tool calls, so a yes the model gives to these
+			// words finds them counted.
+			drained := !a.waitingForPlayout()
 			a.mu.Lock()
 			a.nativeListening = false
 			a.nativeAnswerDue = !typed.Answered
+			a.heardLocked(drained)
 			a.mu.Unlock()
 		case sts.AudioChunk:
 			a.goodbyeBegan(typed.ResponseID)
@@ -501,7 +510,7 @@ func (a *Agent) recoverNative(p *pipeline, retry bool, failure error) {
 			a.logger.Warn("closing the failed speech-to-speech session failed", "error", err)
 		}
 		a.startNative(&prepared{sts: next})
-		a.switching.Store(false)
+		a.endSwitching()
 		leave = false
 		return
 	}
@@ -712,7 +721,9 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 		a.speakingTurn = ""
 	}
 	a.generating = false
+	a.reporting = true
 	a.saying = ""
+	a.repliedLocked(complete.ResponseID, complete.Interrupted, complete.AudioDurationMs > 0)
 	// A goodbye cut short is either the caller talking, which SpeechStarted cancels, or a
 	// lost session, which recoverNative finishes: providers report both as interrupted.
 	if bye := a.goodbye; bye != nil && bye.reply == complete.ResponseID && !complete.Interrupted {
@@ -745,7 +756,7 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 		// Remembering happens off the turn path: extraction takes longer than a turn and
 		// the next thing the participant says must not wait for it.
 		if a.memory != nil {
-			a.memory.Remember(exchange)
+			a.memory.Remember(complete.ResponseID, exchange)
 		}
 	}
 
@@ -761,6 +772,9 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 			TimeToFirstByteMs: complete.TimeToFirstByteMs,
 		})
 	}
+	a.mu.Lock()
+	a.reporting = false
+	a.mu.Unlock()
 	a.followUp()
 }
 
@@ -821,13 +835,16 @@ func (a *Agent) nativeDelegate(ctx context.Context, call llm.ToolCall) ([]llm.Co
 		Prompt string `json:"prompt"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
-		return nil, false, err
+		return nil, false, harness.Correctable(err)
 	}
-	if a.harness == nil {
+	a.mu.Lock()
+	current := a.harness
+	a.mu.Unlock()
+	if current == nil {
 		return nil, false, errors.New("agent: no subagent configured")
 	}
 	if call.Name == cancelSkill {
-		err := a.harness.CancelSkill(arguments.Skill)
+		err := current.CancelSkill(arguments.Skill)
 		return llm.TextParts("Cancelled the skill's pending work."), false, err
 	}
 	a.mu.Lock()
@@ -839,7 +856,7 @@ func (a *Agent) nativeDelegate(ctx context.Context, call llm.ToolCall) ([]llm.Co
 	}
 	charged := a.chargedLocked(context.WithoutCancel(ctx), a.toolScheduled[call.ID])
 	a.mu.Unlock()
-	id, err := a.harness.Delegate(charged, arguments.Skill, arguments.Prompt, call.ID, nil, history)
+	id, err := current.Delegate(charged, arguments.Skill, arguments.Prompt, call.ID, nil, history)
 	if err != nil {
 		return nil, false, err
 	}

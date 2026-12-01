@@ -17,8 +17,12 @@ import 'notice.dart';
 /// same knowledge, the same skills and the same tools running on this phone. What is new in
 /// writing is that the reply shows its working, with Stream's AI components: the agent's
 /// reasoning as it thinks, each tool call as it runs, and a question when a tool asks first.
+///
+/// An [incognito] conversation keeps no channel and is never listed.
 class ChatView extends StatefulWidget {
-  const ChatView({super.key});
+  const ChatView({super.key, this.incognito = false});
+
+  final bool incognito;
 
   @override
   State<ChatView> createState() => _ChatViewState();
@@ -42,11 +46,14 @@ class _ChatViewState extends State<ChatView> {
     _opening = true;
     if (_failure != null) setState(() => _failure = null);
     try {
-      // A model that streams its reasoning, which is what fills the reply's thinking panel.
-      // The call keeps the agent's own model, which answers sooner.
       final session = await Demo.agents
           .agent(Demo.agentName)
-          .chat(SessionOptions(llm: 'xai/grok-4.7', tools: Demo.tools));
+          .chat(
+            SessionOptions(
+              tools: Demo.tools,
+              incognito: widget.incognito ? true : null,
+            ),
+          );
       final chat = await AgentChat.open(session);
       if (!mounted) {
         await chat.close();
@@ -134,22 +141,14 @@ class _AgentConversationState extends State<_AgentConversation> {
   //
   // The router addresses a question to the person whose message the call answers, and
   // Stream's components show it only to them. The answer goes back over the session's
-  // socket, which is also what runs the tool once it is allowed.
+  // socket, which is also what runs the tool once it is allowed, a question the router
+  // holds itself included.
   late final _approver = AIToolApprover(
     identity: const AIClientIdentity(userId: Demo.userId),
-    decide: (call, decision) async {
-      final session = widget.chat.session;
-      // The session drops an answer to a question it is not waiting on, such as one asked
-      // before its socket dropped, which would leave the step saying it was sent while the
-      // tool never runs.
-      if (!session.approvals.value.any((request) => request.id == call.id)) {
-        throw StateError('This question is no longer waiting for an answer.');
-      }
-      session.decide(
-        call.id,
-        allowed: decision == AIToolApprovalDecision.allowed,
-      );
-    },
+    decide: (call, decision) async => widget.chat.decide(
+      call,
+      allowed: decision == AIToolApprovalDecision.allowed,
+    ),
   );
 
   // Stream's components, with the composer without its attachment button: a question goes to
@@ -198,11 +197,19 @@ class _AgentConversationState extends State<_AgentConversation> {
                       _conversation.status.isAnswering && activity?.text != null
                       ? AITypingIndicatorView(text: activity!.text!)
                       : null,
-                  emptyContent: Notice(
-                    icon: context.streamIcons.archive,
-                    title: 'Ask about an order',
-                    message: 'Orders A-1042 and A-1043 are on this account.',
-                  ),
+                  emptyContent: widget.chat.session.session.incognito
+                      ? Notice(
+                          icon: context.streamIcons.lock,
+                          title: 'Incognito chat',
+                          message:
+                              'This conversation is not kept. Ask about order A-1042 or A-1043.',
+                        )
+                      : Notice(
+                          icon: context.streamIcons.archive,
+                          title: 'Ask about an order',
+                          message:
+                              'Orders A-1042 and A-1043 are on this account.',
+                        ),
                 ),
               ),
               if (isWelcoming)

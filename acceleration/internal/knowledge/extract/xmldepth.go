@@ -1,0 +1,63 @@
+package extract
+
+import (
+	"bytes"
+	"encoding/xml"
+	"fmt"
+)
+
+// nesting counts how deep the open elements of a part are, so that a part nested deeper than
+// maxXMLDepth can be refused. The workbook reader and the Word and OpenDocument readers count with it.
+type nesting struct {
+	depth int
+	// what names the file in the error message, such as "workbook", and writer the program that
+	// writes such files, such as "a spreadsheet program".
+	what, writer string
+}
+
+// enter counts an element that opens. It returns an overLimit error once the element is nested
+// deeper than maxXMLDepth.
+func (n *nesting) enter() error {
+	n.depth++
+	if n.depth > maxXMLDepth {
+		return overLimit{fmt.Errorf("the %s has XML elements nested more than %d deep, deeper than %s writes them", n.what, maxXMLDepth, n.writer)}
+	}
+	return nil
+}
+
+// leave counts an element that closes.
+func (n *nesting) leave() {
+	n.depth--
+}
+
+// depthTokens counts the nesting of a part before the XML decoder sees it, and stops at the first
+// element nested deeper than maxXMLDepth. It reads raw tokens, which keep no stack of open
+// elements, so no stack grows past the limit.
+type depthTokens struct {
+	raw *xml.Decoder
+	nesting
+	// err is the first error, kept so that a reader that goes on after it is refused again.
+	err error
+}
+
+func (d *depthTokens) Token() (xml.Token, error) {
+	if d.err != nil {
+		return nil, d.err
+	}
+	token, err := d.raw.RawToken()
+	switch token.(type) {
+	case xml.StartElement:
+		if d.err = d.enter(); d.err != nil {
+			return nil, d.err
+		}
+	case xml.EndElement:
+		d.leave()
+	}
+	return token, err
+}
+
+// newDocumentDecoder reads a part of a Word or OpenDocument file as XML. A part nested deeper than
+// maxXMLDepth fails with an overLimit error, which unreadable and xmlFailure report as too large.
+func newDocumentDecoder(part []byte) *xml.Decoder {
+	return xml.NewTokenDecoder(&depthTokens{raw: xml.NewDecoder(bytes.NewReader(part)), nesting: nesting{what: "document", writer: "a word processor"}})
+}

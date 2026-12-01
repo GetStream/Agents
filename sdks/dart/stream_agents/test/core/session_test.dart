@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:test/test.dart';
+import 'package:stream_agents/src/core/backend.dart' show streamClient;
 import 'package:stream_agents/src/core/core.dart';
 
 import 'support/fixtures.dart';
@@ -35,6 +37,7 @@ void main() {
         'customer_id': 'acme',
         'user_id': 'ada',
         'stream-auth-type': 'jwt',
+        'X-Stream-Client': streamClient,
       });
       await chat.close();
     });
@@ -49,6 +52,7 @@ void main() {
         'token': 'tok',
         'authorization': 'tok',
         'stream-auth-type': 'jwt',
+        'X-Stream-Client': streamClient,
       });
       await chat.close();
       keyed.close();
@@ -316,7 +320,7 @@ void main() {
               run: (_) async => const ToolOutput(
                 text: 'the room',
                 images: [
-                  AgentImage('data:image/jpeg;base64,AAAA', detail: 'low'),
+                  AgentImage('data:image/jpeg;base64,AAAA', detail: ImageDetail.low),
                   AgentImage('https://example.com/room.jpg'),
                 ],
               ),
@@ -576,6 +580,65 @@ void main() {
       },
     );
 
+    test('a call the router says this device runs is run and answered', () async {
+      final chat = await agents.chat(
+        SessionOptions(
+          tools: [
+            AgentTool(
+              name: 'lookup_order',
+              description: 'Look up an order.',
+              run: (_) async => 'found',
+            ),
+          ],
+        ),
+      );
+      final socket = await router.socket();
+
+      socket.send(
+        '{"type":"tool_call","id":"here","name":"lookup_order","arguments":"{}","run":true}',
+      );
+
+      final result = await socket.next();
+      expect(result['tool_call_id'], 'here');
+      expect(result['output'], 'found');
+      await chat.close();
+    });
+
+    test('a call with no run flag, as an older router sends it, is run and answered', () async {
+      final chat = await agents.chat(
+        SessionOptions(
+          tools: [
+            AgentTool(
+              name: 'lookup_order',
+              description: 'Look up an order.',
+              run: (_) async => 'found',
+            ),
+          ],
+        ),
+      );
+      final socket = await router.socket();
+
+      socket.send('{"type":"tool_call","id":"here","name":"lookup_order","arguments":"{}"}');
+
+      final result = await socket.next();
+      expect(result['tool_call_id'], 'here');
+      expect(result['output'], 'found');
+      await chat.close();
+    });
+
+    test('the events show a call meant for another watcher as not this device\'s to run', () async {
+      final chat = await agents.chat();
+      final socket = await router.socket();
+      final seen = chat.events().firstWhere((event) => event.kind == AgentEventKind.toolCall);
+
+      socket.send(
+        '{"type":"tool_call","id":"elsewhere","name":"lookup_order","arguments":"{}","run":false}',
+      );
+
+      expect((await seen).toolCall!.run, isFalse);
+      await chat.close();
+    });
+
     test('keeps each tool call\'s last state, and a handler hears its kind until cancelled', () async {
       final chat = await agents.chat();
       final socket = await router.socket();
@@ -686,6 +749,10 @@ void main() {
           '{"type":"tool_call","id":"c1","name":"issue_refund",'
           r'"arguments":"{\"order_id\":\"A-1042\",\"reason\":\"it arrived unopened\"}",'
           '"request_id":"m1","turn_id":"t1"}';
+
+      /// `c1` as the router sends it once the person allowed it out loud, on a voice call.
+      final approvedRefundCall =
+          '${refundCall.substring(0, refundCall.length - 1)},"approved":true}';
       late List<Object?> ran;
 
       Future<AgentSession> open() => agents.chat(
@@ -749,6 +816,87 @@ void main() {
         await chat.close();
       });
 
+      /// A session kept nowhere whose reply waits on the person's answer to a refund.
+      Future<AgentSession> waitingUnkept() async {
+        // The router's session keeps no conversation: sessionJson's conversation_id is empty.
+        final chat = await agents
+            .withUser('ada')
+            .chat(
+              SessionOptions(
+                incognito: true,
+                tools: [
+                  AgentTool(
+                    name: 'issue_refund',
+                    description: 'Refund an order.',
+                    approval: const ToolApproval(
+                      title: 'Refund order A-1042?',
+                      reasonArgument: 'reason',
+                      allowTitle: 'Refund',
+                    ),
+                    run: (arguments) async => 'Refunded',
+                  ),
+                ],
+              ),
+            );
+        final socket = await router.socket();
+
+        // The router's order: the reply is answered as waiting on its tools, which then start.
+        socket
+          ..send('{"type":"responding","turn_id":"t1"}')
+          ..send(
+            '{"pending_work":true,"type":"responded","turn_id":"t1","text":"",'
+            '"time_to_first_token_ms":90}',
+          )
+          ..send(
+            '{"type":"tool_started","tool_call_id":"c1","tool":"issue_refund","turn_id":"t1",'
+            '"started_at":"2026-11-19T09:00:00Z"}',
+          )
+          ..send(refundCall);
+        await until(() => chat.approvals.value.isNotEmpty);
+        return chat;
+      }
+
+      test(
+        'waits on its step of the reply, for the agents\' user, in a conversation kept nowhere',
+        () async {
+          final chat = await waitingUnkept();
+
+          final step = chat.turnMessages.last.steps.single;
+          expect(step.type, 'ai_tool_call');
+          expect(step.payload, {
+            'id': 'c1',
+            'name': 'issue_refund',
+            'status': 'awaiting_approval',
+            // The person using the app, whom Stream's approver shows the card to: the session's own
+            // user_id is the name the agent joined the call as.
+            'target_user_id': 'ada',
+            'approval': {
+              'title': 'Refund order A-1042?',
+              'reason': 'it arrived unopened',
+              'allow_title': 'Refund',
+            },
+          });
+          await chat.close();
+        },
+      );
+
+      test('allowed in a conversation kept nowhere, its step runs', () async {
+        final chat = await waitingUnkept();
+
+        chat.decide('c1', allowed: true);
+
+        expect(chat.turnMessages.last.steps.single.payload['status'], 'running');
+        await chat.close();
+      });
+
+      test('closed while its reply waits, the reply is no longer being written', () async {
+        final chat = await waitingUnkept();
+
+        await chat.close();
+
+        expect(chat.turnMessages.last.isGenerating, isFalse);
+      });
+
       test('declined, never runs, tells the model so, and a second answer does nothing', () async {
         final chat = await open();
         final socket = await router.socket();
@@ -796,6 +944,263 @@ void main() {
         expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
         await chat.close();
       });
+
+      /// `c1` as an approval card restored from the channel shows it, which this session's
+      /// socket was never asked.
+      const shownRefund = ShownToolCall(
+        id: 'c1',
+        name: 'issue_refund',
+        arguments: '{"order_id":"A-1042","reason":"it arrived unopened"}',
+        requestId: 'm1',
+        turnId: 't1',
+      );
+
+      /// Waits until the session has read every frame the router sent before, and answered
+      /// what it could.
+      Future<void> readPast(AgentSession chat, TestSocket socket) async {
+        final seen = chat.events().firstWhere((event) => event.type == 'read_past');
+        socket.send('{"type":"read_past"}');
+        await seen;
+      }
+
+      test(
+        'a call shown from the conversation, allowed, is answered on its turn and runs here',
+        () async {
+          final chat = await open();
+          final socket = await router.socket();
+
+          chat.decideShown(shownRefund, allowed: true);
+
+          expect(await socket.next(), {
+            'type': 'tool_approval',
+            'tool_call_id': 'c1',
+            'allowed': true,
+            'request_id': 'm1',
+            'turn_id': 't1',
+          });
+          expect(await socket.next(), {
+            'type': 'tool_result',
+            'tool_call_id': 'c1',
+            'output': 'Refunded A-1042',
+            'error': '',
+            'request_id': 'm1',
+            'turn_id': 't1',
+          });
+          expect(ran, ['A-1042']);
+          await chat.close();
+        },
+      );
+
+      test(
+        'a call shown from the conversation, declined, never runs and the model is told so',
+        () async {
+          final chat = await open();
+          final socket = await router.socket();
+
+          chat.decideShown(shownRefund, allowed: false, summary: 'Kept the order');
+
+          expect(await socket.next(), {
+            'type': 'tool_approval',
+            'tool_call_id': 'c1',
+            'allowed': false,
+            'summary': 'Kept the order',
+            'request_id': 'm1',
+            'turn_id': 't1',
+          });
+          expect(await socket.next(), {
+            'type': 'tool_result',
+            'tool_call_id': 'c1',
+            'output': '',
+            'error': 'The person declined this call.',
+            'request_id': 'm1',
+            'turn_id': 't1',
+          });
+          expect(ran, isEmpty);
+          await chat.close();
+        },
+      );
+
+      test(
+        'a call the router holds, of a tool this session lacks, allowed, is only answered',
+        () async {
+          final chat = await open();
+          final socket = await router.socket();
+
+          // As the router holds the agent's own scheduling tool, or a connector's call under
+          // require_approval, for the person: on the reply's step, never as a tool_call frame.
+          chat
+            ..decideShown(
+              const ShownToolCall(
+                id: 'call-schedule',
+                name: 'schedule_task',
+                arguments: '{"title":"Call mum","run_at":"2026-11-26T18:00:00Z"}',
+                requestId: 'cmd-1',
+                turnId: 't1',
+              ),
+              allowed: true,
+            )
+            ..say('still there?');
+
+          expect(await socket.next(), {
+            'type': 'tool_approval',
+            'tool_call_id': 'call-schedule',
+            'allowed': true,
+            'request_id': 'cmd-1',
+            'turn_id': 't1',
+          });
+          expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+          expect(ran, isEmpty);
+          await chat.close();
+        },
+      );
+
+      test('a call shown without its arguments, allowed, runs once the router sends it', () async {
+        final chat = await open();
+        final socket = await router.socket();
+
+        chat.decideShown(
+          const ShownToolCall(id: 'c1', name: 'issue_refund', arguments: null, requestId: 'm1'),
+          allowed: true,
+        );
+        expect((await socket.next())['type'], 'tool_approval');
+        socket.send(refundCall);
+
+        expect(await socket.next(), {
+          'type': 'tool_result',
+          'tool_call_id': 'c1',
+          'output': 'Refunded A-1042',
+          'error': '',
+          'request_id': 'm1',
+          'turn_id': 't1',
+        });
+        expect(ran, ['A-1042']);
+        expect(chat.approvals.value, isEmpty);
+        await chat.close();
+      });
+
+      test('a call shown from the conversation, allowed, is neither asked about nor run again when '
+          'the router sends it', () async {
+        final chat = await open();
+        final socket = await router.socket();
+
+        chat.decideShown(shownRefund, allowed: true);
+        expect((await socket.next())['type'], 'tool_approval');
+        expect((await socket.next())['output'], 'Refunded A-1042');
+
+        socket
+          ..send(refundCall)
+          ..send(approvedRefundCall);
+        await readPast(chat, socket);
+        chat.say('still there?');
+
+        expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+        expect(ran, ['A-1042']);
+        expect(chat.approvals.value, isEmpty);
+        await chat.close();
+      });
+
+      test('a call shown from the conversation, declined, is not asked about again when the router '
+          'sends it', () async {
+        final chat = await open();
+        final socket = await router.socket();
+
+        chat.decideShown(shownRefund, allowed: false);
+        expect((await socket.next())['type'], 'tool_approval');
+        expect((await socket.next())['type'], 'tool_result');
+
+        socket.send(refundCall);
+        await readPast(chat, socket);
+        chat.say('still there?');
+
+        expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+        expect(chat.approvals.value, isEmpty);
+        expect(ran, isEmpty);
+        await chat.close();
+      });
+
+      test('a call shown from the conversation that already ran here is not run again', () async {
+        final chat = await open();
+        final socket = await router.socket();
+
+        // Allowed out loud, so the router sent it as already approved and it ran at once.
+        socket.send(approvedRefundCall);
+        expect((await socket.next())['output'], 'Refunded A-1042');
+        chat
+          ..decideShown(shownRefund, allowed: true)
+          ..say('still there?');
+
+        expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+        expect(ran, ['A-1042']);
+        await chat.close();
+      });
+
+      test('a call shown from the conversation answered twice, such as a double tap, is answered '
+          'and run once', () async {
+        final chat = await open();
+        final socket = await router.socket();
+
+        chat
+          ..decideShown(shownRefund, allowed: true)
+          ..decideShown(shownRefund, allowed: true)
+          ..decideShown(shownRefund, allowed: false);
+
+        expect((await socket.next())['type'], 'tool_approval');
+        expect((await socket.next())['type'], 'tool_result');
+        chat.say('still there?');
+        expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+        expect(ran, ['A-1042']);
+        await chat.close();
+      });
+
+      test('a call shown from the conversation that the session holds is answered as the one it '
+          'holds, once', () async {
+        final chat = await open();
+        final socket = await router.socket();
+
+        socket.send(refundCall);
+        await until(() => chat.approvals.value.isNotEmpty);
+        chat.decideShown(
+          const ShownToolCall(id: 'c1', name: 'issue_refund', arguments: null),
+          allowed: true,
+        );
+
+        expect(chat.approvals.value, isEmpty);
+        // The request and turn, and the arguments it runs with, are the socket's own.
+        expect(await socket.next(), {
+          'type': 'tool_approval',
+          'tool_call_id': 'c1',
+          'allowed': true,
+          'request_id': 'm1',
+          'turn_id': 't1',
+        });
+        expect((await socket.next())['output'], 'Refunded A-1042');
+        chat
+          ..decideShown(shownRefund, allowed: true)
+          ..say('still there?');
+        expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+        expect(ran, ['A-1042']);
+        await chat.close();
+      });
+
+      test(
+        'a call the router cancelled while its card showed is not answered from the card',
+        () async {
+          final chat = await open();
+          final socket = await router.socket();
+
+          socket.send(refundCall);
+          await until(() => chat.approvals.value.isNotEmpty);
+          socket.send('{"type":"tool_cancel","id":"c1","request_id":"m1","turn_id":"t1"}');
+          await until(() => chat.approvals.value.isEmpty);
+          chat
+            ..decideShown(shownRefund, allowed: true)
+            ..say('still there?');
+
+          expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+          expect(ran, isEmpty);
+          await chat.close();
+        },
+      );
     });
 
     test('declining a sign-in says only that the call is not allowed', () async {
@@ -1200,24 +1605,31 @@ void main() {
         },
       );
 
+      /// How many times [reserved] asked, which names its calls: a call answered here is not
+      /// run again when the router sends it again, so each probe's calls are new ones.
+      var probes = 0;
+
       /// What a call of `reserve_table` is answered with here, or null when nothing here runs
       /// it. `now`, called straight after, always answers, and a call is run as it arrives, so
       /// once `now` has answered a `reserve_table` run here is counted, however long it takes.
       Future<String?> reserved(TestSocket socket) async {
         final before = reservations;
+        probes++;
+        final reserving = 'reserve-$probes';
+        final telling = 'now-$probes';
         socket
-          ..send('{"type":"tool_call","id":"c1","name":"reserve_table","arguments":"{}"}')
-          ..send('{"type":"tool_call","id":"c2","name":"now","arguments":"{}"}');
+          ..send('{"type":"tool_call","id":"$reserving","name":"reserve_table","arguments":"{}"}')
+          ..send('{"type":"tool_call","id":"$telling","name":"now","arguments":"{}"}');
         final answers = <Object?, Map<String, Object?>>{};
-        while (!answers.containsKey('c2')) {
+        while (!answers.containsKey(telling)) {
           final answer = await socket.next();
           answers[answer['tool_call_id']] = answer;
         }
-        if (reservations == before && !answers.containsKey('c1')) {
+        if (reservations == before && !answers.containsKey(reserving)) {
           return null;
         }
-        final reservation = answers['c1'] ?? await socket.next();
-        expect(reservation['tool_call_id'], 'c1');
+        final reservation = answers[reserving] ?? await socket.next();
+        expect(reservation['tool_call_id'], reserving);
         return reservation['output'] as String;
       }
 
@@ -1530,6 +1942,20 @@ void main() {
       expect(chat.state, ConversationState.ended);
     });
 
+    test(
+      'a session the router ended with no close code is over, with no failure to report',
+      () async {
+        final chat = await agents.chat();
+        final socket = await router.socket();
+
+        await socket.close();
+
+        await until(() => chat.connection.value is Disconnected);
+        expect(chat.failure, isNull);
+        expect(chat.state, ConversationState.ended);
+      },
+    );
+
     test('a socket lost mid-conversation reports why, with its close code', () async {
       final chat = await agents.chat();
       final socket = await router.socket();
@@ -1557,6 +1983,7 @@ void main() {
       await socket.done;
       expect(socket.closeCode, 1000);
       expect(chat.connection.value, const Disconnected());
+      expect(router.happened.where((route) => route.endsWith('/stop')), isEmpty);
     });
 
     test('closing keeps reading until the router hangs up', () async {
@@ -1575,7 +2002,9 @@ void main() {
       expect(chat.failure, isNull);
     });
 
-    test('closing gives up waiting on a router that never hangs up', () async {
+    test('closing stops a session whose router never hangs up with a request', () async {
+      // The close frame may have been lost behind a proxy, leaving the agent running.
+      router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
       final chat = await agents.chat();
       final socket = await router.socket();
       socket.onClose = () async {};
@@ -1586,6 +2015,7 @@ void main() {
       expect(watch.elapsed, greaterThanOrEqualTo(const Duration(seconds: 5)));
       await socket.done;
       expect(chat.connection.value, const Disconnected());
+      expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
     });
 
     test('closing a session whose socket dropped stops it with a request', () async {
@@ -1610,6 +2040,182 @@ void main() {
 
       expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
     });
+
+    test('closing with the router out of reach does not throw, the second time either', () async {
+      router.answer('POST /v1/agents/sessions/s1/stop', const Answer.hangUp());
+      final chat = await agents.chat();
+      final socket = await router.socket();
+      await socket.close(4000, 'draining');
+      await until(() => chat.connection.value is Disconnected);
+
+      await chat.close();
+      await chat.close();
+
+      expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
+    });
+
+    test('closing returns although the token provider never answers', () {
+      fakeAsync((time) {
+        final hanging = StreamAgents(
+          url: router.url,
+          apiKey: 'key',
+          token: () => Completer<String>().future,
+        );
+        final chat = AgentSession(
+          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          backend: hanging.backend,
+          sessions: hanging.sessions,
+        );
+        chat.start().ignore();
+        var closed = false;
+        chat.close().then((_) => closed = true);
+
+        time.elapse(const Duration(seconds: 45));
+
+        expect(closed, isTrue);
+        hanging.close();
+      });
+    });
+
+    test('closing passes on a mistake in the token provider', () async {
+      final keyed = StreamAgents(url: router.url, apiKey: 'key', token: () => throw TypeError());
+      addTearDown(keyed.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: keyed.backend,
+        sessions: keyed.sessions,
+      );
+
+      await expectLater(chat.close(), throwsA(isA<TypeError>()));
+      expect(chat.state, ConversationState.ended);
+    });
+
+    test('closing ends the conversation here before the router answers the stop', () async {
+      final answered = Completer<void>();
+      router
+        ..answer('POST /v1/agents/sessions/s1/stop', const Answer(204))
+        ..hold('POST /v1/agents/sessions/s1/stop', answered.future);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: agents.backend,
+        sessions: agents.sessions,
+      );
+
+      final closing = chat.close();
+      await until(() => router.happened.contains('POST /v1/agents/sessions/s1/stop'));
+
+      expect(chat.state, ConversationState.ended);
+      answered.complete();
+      await closing;
+    });
+
+    test('a session whose socket could not get a token is stopped, not left running', () async {
+      // The token server goes away for a moment: a request refused for the first token cannot
+      // get a second, and nor can the socket, but the stop after it can.
+      var issuing = 'tok';
+      var down = false;
+      var refuseNext = false;
+      final keyed = StreamAgents(
+        url: router.url,
+        apiKey: 'key',
+        token: () async {
+          if (down || refuseNext) {
+            refuseNext = false;
+            throw StateError('the token server is unreachable');
+          }
+          return issuing;
+        },
+      );
+      addTearDown(keyed.close);
+      final created = Completer<void>();
+      router
+        ..hold('POST /v1/agents/sessions', created.future)
+        ..answer(
+          'GET /v1/agents/sessions/s2',
+          Answer(401, errorJson('auth', 'token_expired', 'expired')),
+        )
+        ..answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+      final opening = keyed.chat();
+      await until(() => router.arrived.any((seen) => seen.path == '/v1/agents/sessions'));
+      // The 401 drops the token held, and with the server down no other is held after it.
+      down = true;
+      await expectLater(keyed.sessions.get('s2'), throwsStateError);
+      down = false;
+      issuing = 'tok-2';
+      refuseNext = true;
+
+      created.complete();
+
+      await expectLater(opening, throwsStateError);
+      expect(
+        router.last('POST /v1/agents/sessions/s1/stop').header('Authorization'),
+        'Bearer tok-2',
+      );
+      expect(router.upgrades, isEmpty);
+    });
+
+    test('voice follows its conversation even when asked not to watch', () async {
+      final call = await agents.voice(const SessionOptions(watch: false));
+
+      expect(call.isConnected, isTrue);
+      expect(router.upgrades, hasLength(1));
+      await call.close();
+    });
+
+    test('voice declares its tools even when asked not to watch', () async {
+      final call = await agents.voice(
+        SessionOptions(
+          watch: false,
+          tools: [AgentTool(name: 'now', description: 'The time.', run: (_) async => 'noon')],
+        ),
+      );
+
+      final created = jsonDecode(router.last('POST /v1/agents/sessions').body) as Map;
+      expect((created['tools'] as List).map((tool) => (tool as Map)['name']), ['now']);
+      await call.close();
+    });
+
+    test('closing a session whose socket closed with no code stops it with a request', () async {
+      router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+      final chat = await agents.chat();
+      final socket = await router.socket();
+      await socket.close();
+      await until(() => chat.connection.value is Disconnected);
+
+      await chat.close();
+
+      expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
+    });
+
+    test(
+      'closing while the socket opens stops the session only once the opening is over',
+      () async {
+        // Watching an ended conversation carries it on, so an upgrade landing after the stop
+        // would start the agent again.
+        router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+        final upgrade = Completer<void>();
+        router.holdUpgrades = upgrade.future;
+        final chat = AgentSession(
+          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          backend: agents.backend,
+          sessions: agents.sessions,
+        );
+        final starting = chat.start();
+        await until(() => router.upgrades.isNotEmpty);
+
+        var closed = false;
+        final closing = chat.close().then((_) => closed = true);
+        await until(() => chat.state == ConversationState.ended);
+
+        expect(closed, isFalse);
+        upgrade.complete();
+        await closing;
+        await starting;
+
+        expect(router.happened, ['upgraded', 'POST /v1/agents/sessions/s1/stop']);
+        expect(chat.isConnected, isFalse);
+      },
+    );
 
     group('an unstarted session', () {
       late AgentSession chat;
@@ -1643,6 +2249,35 @@ void main() {
         expect(router.upgrades, isEmpty);
         expect(chat.connection.value, const Disconnected());
         expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
+      });
+
+      test('detached while asking for its token opens no socket once it has one', () async {
+        final token = Completer<String>();
+        final keyed = StreamAgents(url: router.url, apiKey: 'key', token: () => token.future);
+        addTearDown(keyed.close);
+        final held = AgentSession(
+          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          backend: keyed.backend,
+          sessions: keyed.sessions,
+        );
+
+        final started = held.start();
+        await held.detach();
+        token.complete('tok');
+        await started;
+        await pumpEventQueue();
+
+        expect(router.upgrades, isEmpty);
+        expect(held.connection.value, const Disconnected());
+      });
+
+      test('detached before it started opens no socket when started', () async {
+        await chat.detach();
+        await chat.start();
+        await pumpEventQueue();
+
+        expect(router.upgrades, isEmpty);
+        expect(chat.connection.value, const Disconnected());
       });
     });
 
@@ -1697,6 +2332,16 @@ void main() {
       expect(router.last('DELETE /v1/agents/sessions/s1').method, 'DELETE');
       await socket.done;
       expect(chat.connection.value, const Disconnected());
+    });
+
+    test('closing a deleted conversation has nothing left to stop', () async {
+      router.answer('DELETE /v1/agents/sessions/s1', const Answer(204));
+      final chat = await agents.chat();
+      await chat.delete();
+
+      await chat.close();
+
+      expect(router.happened.where((route) => route.contains('/stop')), isEmpty);
     });
 
     test('renaming refreshes the session and keeps the conversation open', () async {

@@ -20,7 +20,7 @@ type ResumeHistories interface {
 
 // restoring is ctx with the session's resume_history applied to every conversation it
 // reads back, and a thread channel's history cut at the boundary of its number's link
-// (store.ThreadHistorySince). A session asking for nothing, on no linked number's thread, gets
+// (store.UserPhones.ThreadHistorySince). A session asking for nothing, on no linked number's thread, gets
 // ctx as it was, and the default with it. The boundary that cannot be read refuses the session:
 // it is the linked user's word on what they may be told.
 func (m *Manager) restoring(ctx context.Context, spec Spec) (context.Context, error) {
@@ -37,7 +37,8 @@ func (m *Manager) restoring(ctx context.Context, spec Spec) (context.Context, er
 	}
 	restore := persistent.Restore{MaxMessages: asked.MaxMessages, MaxRunes: asked.MaxCharacters, Since: since}
 	if asked.Tools() && m.options.Store != nil {
-		restore.Recorded = recordedConversation{store: m.options.Store, customerID: spec.CustomerID, logger: m.logger}
+		restore.Recorded = recordedConversation{store: m.options.Store, customerID: spec.CustomerID, logger: m.logger,
+			reader: store.SessionOwner{UserID: spec.Caller.UserID, CallerKind: string(spec.CallerKind)}}
 	}
 	return persistent.WithRestore(ctx, restore), nil
 }
@@ -50,10 +51,17 @@ type recordedConversation struct {
 	store      *store.Store
 	customerID string
 	logger     *slog.Logger
+	// reader is the owner of the session this conversation is read for. A read for its own
+	// sessions finds only the replies those sessions wrote.
+	reader store.SessionOwner
 }
 
-func (r recordedConversation) Rounds(ctx context.Context, cid string, turns []string) map[string][]llm.Message {
-	replies, err := r.store.Responses.Replies(ctx, r.customerID, cid, turns)
+func (r recordedConversation) Rounds(ctx context.Context, cid string, turns []string, own bool) map[string][]llm.Message {
+	var owner *store.SessionOwner
+	if own {
+		owner = &r.reader
+	}
+	replies, err := r.store.Responses.Replies(ctx, r.customerID, cid, turns, owner)
 	if err != nil {
 		r.logger.Warn("resuming a conversation without its tool calls", "conversation", cid, "error", err)
 		return nil

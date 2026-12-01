@@ -295,7 +295,7 @@ func (s *UsageIdentitySuite) TestATeamASessionCannotBeCountedUnderIsRefused() {
 	request.Team = pointerTo("finance")
 	status, message := s.userWith(nil, "").failure(http.MethodPost, "/v1/agents/sessions", request)
 	s.Equal(http.StatusForbidden, status, message)
-	s.Contains(message, "team is sent server-side")
+	s.Contains(message, "field team can only be sent using server-side authentication")
 
 	signed := s.signedIn(jwt.MapClaims{"server": true, "team": "sales"}, auth.AuthTypeServer, server, "")
 	status, message = signed.failure(http.MethodPost, "/v1/agents/sessions", request)
@@ -346,7 +346,7 @@ func (s *UsageIdentitySuite) searched(client *testClient) store.Request {
 // hookRow records a row of work a chat hook started, which names the origin hook:chat in
 // place of a key.
 func (s *UsageIdentitySuite) hookRow() {
-	s.Require().NoError(s.store.Requests.Insert(context.Background(), &store.Request{
+	s.Require().NoError(insertRequest(context.Background(), s.store, &store.Request{
 		Modality: "stt", CustomerID: s.customerID(), OrganizationID: s.app.organization.ID, APIKey: "hook:chat",
 		Provider: "stub", Model: "stub-stt", StartedAt: time.Now(), CostMicros: 1_000, Billable: true, Success: true,
 	}))

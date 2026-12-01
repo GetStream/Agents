@@ -16,12 +16,16 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/credentialstores/pgsealed"
@@ -57,6 +61,10 @@ type AuthorizationsSuite struct {
 	scheme   *oauth2code.Scheme
 	// logged is what the router logged, for the lines a consent that ends otherwise leaves.
 	logged *lockedLog
+	// endpointRefused, when set, is why the scheme refuses every endpoint.
+	endpointRefused atomic.Pointer[error]
+	// clientKeys, when set, are the data keys the scheme's client lookup opens secrets with.
+	clientKeys atomic.Pointer[appkeys.Keys]
 }
 
 func TestAuthorizationsSuite(t *testing.T) {
@@ -76,9 +84,14 @@ func (s *AuthorizationsSuite) SetupSuite() {
 		// Built at each call, since the store and the sealer exist only once the router suite
 		// has started.
 		Clients: func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
-			return ConnectorClients(s.store, s.sealer, func(name string) string { return environment[name] })(ctx, ref, m, registration)
+			return ConnectorClients(s.store, s.sealer, s.clientKeys.Load(), func(name string) string { return environment[name] })(ctx, ref, m, registration)
 		},
-		PublicEndpoint: loopbackOrPublic,
+		PublicEndpoint: func(ctx context.Context, raw string) error {
+			if refused := s.endpointRefused.Load(); refused != nil {
+				return *refused
+			}
+			return loopbackOrPublic(ctx, raw)
+		},
 	})
 	s.Require().NoError(err)
 	s.scheme = scheme
@@ -110,6 +123,36 @@ func (s *AuthorizationsSuite) TestOnlyTheAppsBackendMayStartAConsent() {
 		id := s.connection("")
 		return as.do(http.MethodPost, "/v1/agents/connections/"+id+"/authorizations", nil, nil)
 	})
+}
+
+// refuseEndpoints has the scheme refuse every endpoint, for the reason it returns, until the
+// test ends.
+func (s *AuthorizationsSuite) refuseEndpoints() string {
+	reason := errors.New("the test's reason " + s.utils.uuid())
+	s.endpointRefused.Store(&reason)
+	s.T().Cleanup(func() { s.endpointRefused.Store(nil) })
+	return reason.Error()
+}
+
+func (s *AuthorizationsSuite) TestAConsentWhoseEndpointIsRefusedLogsWhy() {
+	id := s.connection("")
+	reason := s.refuseEndpoints()
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/authorizations", nil)
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.NotContains(string(body), reason)
+	s.Contains(s.logged.String(), "is not an https URL of a public host that resolves: "+reason)
+}
+
+func (s *AuthorizationsSuite) TestARevokeWhoseEndpointIsRefusedLogsWhy() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	s.connect(id)
+	reason := s.refuseEndpoints()
+
+	s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connections/"+id, nil, nil))
+
+	s.Contains(s.logged.line(s.T(), revokeFailed, id), "is not an https URL of a public host that resolves: "+reason)
 }
 
 func (s *AuthorizationsSuite) TestAliceCannotStartAConsentForBobsConnection() {
@@ -579,6 +622,35 @@ func (s *AuthorizationsSuite) TestAReconnectRestoresTheEventSubscriptionsItsBind
 	s.Equal(1, held)
 }
 
+// TestAConsentRacingTheConnectionsDeleteStillConnectsAndLogsNoError: the connection is deleted
+// after the consent stored its credentials and before the MCP events are subscribed. The
+// consent still answers connected; the missing connection is an expected outcome, logged at
+// Info, and the error line stays for any other failure.
+func (s *AuthorizationsSuite) TestAConsentRacingTheConnectionsDeleteStillConnectsAndLogsNoError() {
+	id := s.connection("")
+	alice := s.browser()
+	callback := s.consent(alice.handOff(s.start(id)))
+	var once sync.Once
+	// The router's logger holds its lock while it writes a line, so the delete is made here, in
+	// the store, not through a request that would log.
+	s.logged.whenWritten(func(line string) {
+		if strings.Contains(line, "connector credential event") && strings.Contains(line, id) {
+			once.Do(func() {
+				_, err := s.store.GlobalDB().ExecContext(context.Background(),
+					"UPDATE connector_connections SET deleted_at = now() WHERE id = ?", id)
+				s.NoError(err)
+			})
+		}
+	})
+	s.T().Cleanup(func() { s.logged.whenWritten(nil) })
+
+	response := alice.finish(callback)
+
+	s.Equal(s.landing(id, consentConnected), response.Header.Get("Location"))
+	s.Empty(s.logged.lines("could not subscribe a reconnected connection's MCP events", id))
+	s.NotEmpty(s.logged.lines("a connection was deleted while its consent finished, so its MCP events were not subscribed", id))
+}
+
 // TestAConsentLeavesOneGrantCreatedRowNamingItsAttempt: T47's audit of a grant created at the
 // callback.
 func (s *AuthorizationsSuite) TestAConsentLeavesOneGrantCreatedRowNamingItsAttempt() {
@@ -694,7 +766,7 @@ func (s *AuthorizationsSuite) TestAChatConsentIsCheckedAgainstTheSameEmail() {
 	s.Require().Equal(http.StatusOK, s.serverClient.actingFor(alice).withEmail("alice@fake.example").do(http.MethodGet,
 		"/v1/agents/connections?owner_type=user", nil, nil))
 
-	consent, err := ConnectorConsents(s.store, s.connectors, s.sealer, s.publicURL)(context.Background(),
+	consent, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(),
 		session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: connector, UserID: alice.userID})
 	s.Require().NoError(err)
 	b := s.browser()
@@ -763,7 +835,7 @@ func (s *AuthorizationsSuite) TestABackendSayingTheSameEmailAgainCostsNoWrite() 
 	backend := s.serverClient.actingFor(alice).withEmail("alice@fake.example")
 	s.Require().Equal(http.StatusOK, backend.do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
 	s.Require().Equal("alice@fake.example", s.userEmail(alice))
-	s.Require().NoError(s.store.SetUserEmail(context.Background(), s.customerID(), alice.userID, "behind@fake.example"))
+	s.Require().NoError(s.store.Users.SetEmail(context.Background(), s.customerID(), alice.userID, "behind@fake.example"))
 
 	for range 3 {
 		s.Require().Equal(http.StatusOK, backend.do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
@@ -1211,11 +1283,11 @@ func (s *AuthorizationsSuite) TestAChatConsentWithoutAClientNamesProviderAppOnly
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
 	request := session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: "slack_bot", UserID: "chat-user"}
 
-	_, err := ConnectorConsents(s.store, s.connectors, s.sealer, "https://router.example")(context.Background(), request)
+	_, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, "https://router.example")(context.Background(), request)
 	s.Require().Error(err)
 	s.Contains(err.Error(), "provider-app", "an https public URL")
 
-	_, err = ConnectorConsents(s.store, s.connectors, s.sealer, "http://router.example")(context.Background(), request)
+	_, err = ConnectorConsents(s.store, s.connectors, s.sealer, nil, "http://router.example")(context.Background(), request)
 	s.Require().Error(err)
 	s.NotContains(err.Error(), "provider-app", "a public URL that is not https")
 	s.Contains(err.Error(), "oauth-client")
@@ -1363,6 +1435,35 @@ func (s *AuthorizationsSuite) TestARotatedSecretIsWhatTheNextRefreshOfEveryConne
 	for _, id := range connections {
 		s.NoError(s.refresh(id))
 	}
+}
+
+// The app's own client secret under its data key is what the consent's token request and the
+// next refresh send, so the fake provider grants both.
+func (s *AuthorizationsSuite) TestAConsentAndARefreshSendTheAppsClientSecretSealedUnderItsDataKey() {
+	ctx := context.Background()
+	options := appkeystest.Options()
+	options.Seal = true
+	keys, err := appkeys.New(s.store, appkeystest.NewKMS(), options)
+	s.Require().NoError(err)
+	s.clientKeys.Store(keys)
+	s.T().Cleanup(func() { s.clientKeys.Store(nil) })
+	// A margin longer than CommaScopes' 12-hour access token, so the refresh below happens.
+	connector := s.connectorRegistering("customer", "refresh:\n  margin: 24h\n")
+	record := &store.ConnectorOAuthClient{CustomerID: s.customerID(), ConnectorID: connector, Registration: core.ClientCustomer,
+		ClientID: s.provider.ClientID}
+	record.SecretSealed, record.KEKVersion, record.SecretDataKeyVersion, err = sealOAuthSecret(ctx, s.sealer, keys,
+		clientSecretOf(*record), s.provider.ClientSecret, oauthClientAAD(s.customerID(), connector))
+	s.Require().NoError(err)
+	s.Require().NotNil(record.SecretDataKeyVersion, "the secret went under the router's key")
+	_, err = s.store.ConnectorOAuthClients.Upsert(ctx, record)
+	s.Require().NoError(err)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+
+	s.connect(created.ID)
+
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(created.ID).Status)
+	s.NoError(s.refresh(created.ID))
 }
 
 // consentFailure is the status and the failure an app-owned connection to connector answers
@@ -1614,7 +1715,7 @@ func (s *AuthorizationsSuite) assertNothingStored(id string) {
 }
 
 func (s *AuthorizationsSuite) userEmail(user *testClient) string {
-	email, err := s.store.UserEmail(context.Background(), s.customerID(), user.userID)
+	email, err := s.store.Users.GetEmail(context.Background(), s.customerID(), user.userID)
 	s.Require().NoError(err)
 	return email
 }
@@ -1811,7 +1912,8 @@ func (s *AuthorizationsWithoutAPublicURLSuite) TestAConsentIsRefusedWhenItStarts
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "ROUTER_PUBLIC_URL")
+	s.Equal("this deployment is not set up to start consents", failure,
+		"nothing of the public URL, which only the operator sets")
 	var attempts int
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT count(*) FROM connector_authorization_attempts WHERE connection_id = ?", created.ID).Scan(&attempts))
@@ -1826,5 +1928,8 @@ func (s *AuthorizationsWithoutAPublicURLSuite) TestAConnectorShowsNoRedirectURI(
 }
 
 func (s *AuthorizationsWithoutAPublicURLSuite) TestThereIsNoClientMetadataDocument() {
-	s.Equal(http.StatusNotFound, s.unauthenticatedClient.do(http.MethodGet, ConnectorClientMetadataPath, nil, nil))
+	status, failure := s.unauthenticatedClient.failure(http.MethodGet, ConnectorClientMetadataPath, nil)
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal("no client metadata document", failure, "anyone may ask, and only the operator sets the public URL")
 }

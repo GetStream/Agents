@@ -107,11 +107,15 @@ func (s *ForwarderSuite) TestAForwardWhoseSenderDiesEveryTimeIsGivenUpAfterItsAt
 	s.Require().NoError(err)
 	customer := s.destinationOf(stopped, target.URL)
 	s.Require().NoError(stopped.Forward(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"dies":1}`)}))
+	// Make it due one minute ago. Forward sets the due time with the clock of this process, but
+	// the claims compare it with Postgres's clock, which can be a little behind.
+	_, err = s.store.GlobalDB().ExecContext(s.ctx, `UPDATE connector_event_deliveries SET next_attempt_at = now() - interval '1 minute'
+		WHERE destination_id IN (SELECT id FROM connector_event_destinations WHERE customer_id = ?)`, customer)
+	s.Require().NoError(err)
 	// The first attempt and the two waits of s.forwarder's, each claimed by a router that
 	// stopped before it sent, its lease over at once.
 	for range 3 {
-		now := time.Now()
-		claimed, err := s.store.EventDeliveries.Claim(s.ctx, now, 10, 10, nil, now)
+		claimed, err := s.store.EventDeliveries.Claim(s.ctx, 10, 10, nil, 0)
 		s.Require().NoError(err)
 		s.Require().NotEmpty(claimed)
 	}
@@ -383,7 +387,7 @@ func (s *ForwarderSuite) TestStreamEventsReachAStreamDestination() {
 	destination := store.EventDestination{
 		ID: uuid.NewString(), CustomerID: app, ConnectorID: store.StreamSource, URL: target.URL, Forward: store.ForwardAll,
 	}
-	secret, err := forwarder.NewSecret(destination.CustomerID, destination.ConnectorID, destination.ID)
+	secret, err := forwarder.NewSecret(s.ctx, destination.CustomerID, destination.ConnectorID, destination.ID)
 	s.Require().NoError(err)
 	destination.SecretSealed, destination.KEKVersion = secret.Sealed, secret.Version
 	s.Require().NoError(s.store.EventDestinations.Insert(s.ctx, &destination))
@@ -442,7 +446,7 @@ func (s *ForwarderSuite) destinationOf(forwarder *Forwarder, url string) string 
 	destination := store.EventDestination{
 		ID: uuid.NewString(), CustomerID: "customer-" + uuid.NewString(), ConnectorID: "slack_bot", URL: url, Forward: store.ForwardAll,
 	}
-	secret, err := forwarder.NewSecret(destination.CustomerID, destination.ConnectorID, destination.ID)
+	secret, err := forwarder.NewSecret(s.ctx, destination.CustomerID, destination.ConnectorID, destination.ID)
 	s.Require().NoError(err)
 	destination.SecretSealed, destination.KEKVersion = secret.Sealed, secret.Version
 	s.Require().NoError(s.store.EventDestinations.Insert(s.ctx, &destination))

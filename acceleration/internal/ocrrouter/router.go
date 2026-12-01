@@ -55,7 +55,9 @@ type Options struct {
 	Pricer pricing.Pricer
 	// AttemptTimeout is how long one candidate has. Zero is DefaultAttemptTimeout.
 	AttemptTimeout time.Duration
-	Logger         *slog.Logger
+	// SafetyKey is the secret the router hashes end-user ids with before sending them to a vendor; see routing.Options.SafetyKey.
+	SafetyKey []byte
+	Logger    *slog.Logger
 }
 
 // Request is a page to read and who pays for it.
@@ -97,15 +99,16 @@ type Router struct {
 // New validates the options and returns a Router.
 func New(options Options) (*Router, error) {
 	core, err := routing.New(routing.Options[ocr.Provider]{
-		Modality: routing.OCR,
-		Config:   options.Config,
-		Registry: options.Registry,
-		Store:    options.Store,
-		Live:     options.Live,
-		Gate:     options.Gate,
-		Writer:   options.Writer,
-		Pricer:   options.Pricer,
-		Logger:   options.Logger,
+		Modality:  routing.OCR,
+		Config:    options.Config,
+		Registry:  options.Registry,
+		Store:     options.Store,
+		Live:      options.Live,
+		Gate:      options.Gate,
+		Writer:    options.Writer,
+		Pricer:    options.Pricer,
+		SafetyKey: options.SafetyKey,
+		Logger:    options.Logger,
 	})
 	if err != nil {
 		return nil, err
@@ -148,6 +151,8 @@ func (r *Router) Read(ctx context.Context, request Request) (Reading, error) {
 	candidates = describing(candidates, request.Page.Mode)
 
 	var failures []error
+	// A candidate this walk moves past on a failure is a failover once the next is started.
+	moves := &routing.Failovers{}
 	for _, candidate := range candidates {
 		if err := ctx.Err(); err != nil {
 			return Reading{}, ocr.Fail(ocr.CodeOf(err), err)
@@ -157,6 +162,7 @@ func (r *Router) Read(ctx context.Context, request Request) (Reading, error) {
 		one := core
 		one.Target = candidate.Config.Name()
 		one.Providers = nil
+		one.Failovers = moves
 		provider, config, err := r.Select(ctx, one)
 		if err != nil {
 			failures = append(failures, err)
@@ -170,6 +176,7 @@ func (r *Router) Read(ctx context.Context, request Request) (Reading, error) {
 		if ctx.Err() != nil || routing.ReservationRefused(err) {
 			return reading, err
 		}
+		moves.Failed(ctx, config, err)
 		failures = append(failures, fmt.Errorf("%s: %w", config.Name(), err))
 	}
 	if len(failures) == 0 {

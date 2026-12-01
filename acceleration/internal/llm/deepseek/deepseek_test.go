@@ -52,7 +52,23 @@ func (s *DeepSeekSuite) TestThinkingIsOffByDefault() {
 	provider, err := New(Options{APIKey: "k"})
 	s.Require().NoError(err)
 
-	s.Empty(provider.Capabilities().ReasoningEfforts)
+	s.False(provider.Capabilities().StreamsReasoning)
+	s.Empty(provider.Capabilities().DefaultEffort)
+	s.True(provider.Capabilities().ThinksOnlyWhenAsked)
+}
+
+func (s *DeepSeekSuite) TestAnEffortTurnsThinkingOnForThatRequest() {
+	provider, err := New(Options{APIKey: "k"})
+	s.Require().NoError(err)
+	s.NoError(provider.Capabilities().Validate(llm.ResponseParams{Reasoning: llm.ReasoningParams{Effort: "high"}}))
+
+	s.Equal(map[string]any{
+		"chat_template_kwargs": map[string]any{"thinking": true, "reasoning_effort": "high"},
+	}, requestFields("DeepSeek-V4-Flash-0731", false)(llm.ResponseParams{}, "high"))
+	s.Equal(map[string]any{
+		"thinking":         map[string]any{"type": "enabled"},
+		"reasoning_effort": "low",
+	}, requestFields("DeepSeek-V4-Pro-0813", false)(llm.ResponseParams{}, "low"))
 }
 
 func (s *DeepSeekSuite) TestThinkingCanBeTurnedOn() {

@@ -62,6 +62,7 @@ final class RouterException extends AgentsException {
     this.code,
     this.docUrl,
     this.requestId,
+    this.retryAfterSeconds,
   });
 
   /// The HTTP status.
@@ -90,9 +91,16 @@ final class RouterException extends AgentsException {
   /// "something went wrong", and this is how the rest of it is found.
   final String? requestId;
 
-  /// A 403, which is what a device gets for a path only a backend may take, and for
-  /// everything when the app turned its kind of user away.
-  bool get isServerSideOnly => status == 403;
+  /// How many seconds the response's `Retry-After` says to wait before asking again. Set on a
+  /// 429, such as an address that has minted too many guests or a device that has used up its
+  /// day, and on a 503 that will pass. Null when the response named no wait.
+  final int? retryAfterSeconds;
+
+  /// Whether this is a 403 with code `server_side_only`: a path or a field only a backend may use.
+  ///
+  /// Other 403s, such as a suspended account or an app that admits no guests, would turn a
+  /// backend away too.
+  bool get isServerSideOnly => status == 403 && code == 'server_side_only';
 
   @override
   String toString() =>

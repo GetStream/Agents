@@ -19,6 +19,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
@@ -41,6 +42,12 @@ const pingEvery = 30 * time.Second
 // pongWait is how long a silent peer is given before it is treated as gone. It is longer
 // than the ping interval so one lost ping is not a disconnection.
 const pongWait = 90 * time.Second
+
+// healthcheckEvery is how often a watcher that asked for healthchecks is sent one. A browser
+// answers control pings without telling the page, so a page whose network went away without a
+// close (a sleeping laptop, a change of network) cannot tell the socket is dead until TCP gives
+// up, minutes later. A frame it reads on a schedule lets it notice within a few intervals.
+const healthcheckEvery = 10 * time.Second
 
 // newUpgrader accepts the origins originAllowed accepts, and any request that names none.
 //
@@ -120,29 +127,27 @@ func (s *Server) watchSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	found, ok := s.sessions.Get(id, OwnerFrom(r.Context()))
+	_, ok := s.sessions.Get(id, OwnerFrom(r.Context()))
 	// A session this node is not running may still be running on another one, and a
 	// browser reconnecting has no reason to land back where it was. The relay asks the rest
 	// of the deployment for it; without one, this node is the deployment.
 	if !ok && s.relayed != nil && s.watchRemoteSession(w, r, id, OwnerFrom(r.Context())) {
 		return
 	}
-	// A text conversation that ended is carried on under the same id, as a message to it
-	// is, so watching it again is how a client resumes it.
-	if !ok || found.State() == session.Ended {
-		reopened, sent, err := s.sessionToAnswer(r.Context(), id)
-		var failure APIError
-		if errors.As(err, &failure) {
-			writeError(w, failure)
-			return
-		}
-		if err != nil {
-			writeFailure(w, r, err)
-			return
-		}
-		sent()
-		found, ok = reopened, true
+	// Found as a message to it finds it: one running here is watched only by an end user still
+	// in its config's team, and a text conversation that ended is carried on under the same id,
+	// so watching it again is how a client resumes it.
+	found, sent, err := s.sessionToAnswer(r.Context(), id)
+	var failure APIError
+	if errors.As(err, &failure) {
+		writeError(w, failure)
+		return
 	}
+	if err != nil {
+		writeFailure(w, r, err)
+		return
+	}
+	sent()
 	if !canReadSession(r.Context(), found.Spec()) {
 		writeError(w, errUnknownSession)
 		return
@@ -254,18 +259,43 @@ func namesIn(list string) []string {
 //
 // Interim transcripts and decisions arrive several times a second, which is what a person
 // watching a call wants and what an SDK holding a conversation would only have to throw
-// away. Neither is worth sending to somebody who is not reading it.
+// away. Neither is worth sending to somebody who is not reading it. Healthchecks are only for
+// a client that cannot see the control pings, which is a browser.
 type wanted struct {
-	interim   bool
-	decisions bool
+	interim     bool
+	decisions   bool
+	healthcheck bool
 }
 
 func watching(r *http.Request) wanted {
 	asked := r.URL.Query()
 	return wanted{
-		interim:   asked.Get("interim") == "true",
-		decisions: asked.Get("decisions") != "false",
+		interim:     asked.Get("interim") == "true",
+		decisions:   asked.Get("decisions") != "false",
+		healthcheck: asked.Get("healthcheck") == "true",
 	}
+}
+
+// healthchecks ticks every s.healthcheckEvery for a watcher that asked for healthchecks, and never
+// for one that did not: a receive from a nil channel blocks for good.
+func (s *Server) healthchecks(asked wanted) (<-chan time.Time, func()) {
+	if !asked.healthcheck {
+		return nil, func() {}
+	}
+	ticker := time.NewTicker(s.healthcheckEvery)
+	return ticker.C, ticker.Stop
+}
+
+// writeHealthcheck sends one healthcheck. It carries no cursor: it is this socket's, not the
+// session's, so it is not kept for a socket that resumes and takes no place among the frames a
+// session keeps for one. The node that holds the socket writes it, the session's or not, which
+// is the hop a browser cannot see. A relayed socket whose holder gave its watcher back or went
+// quiet is closed with 1011 (writeRelayedEvents), so healthchecks never stand in for a session
+// that can no longer be reached. It names its interval so a client waits for the router's, not
+// one it was built with.
+func (s *Server) writeHealthcheck(connection *websocket.Conn) error {
+	connection.SetWriteDeadline(time.Now().Add(writeWait))
+	return connection.WriteJSON(frame{"type": "healthcheck", "interval_ms": s.healthcheckEvery.Milliseconds()})
 }
 
 func (w wanted) takes(event session.Event) bool {
@@ -300,6 +330,8 @@ func (w wanted) takesFrame(kind string) bool {
 func (s *Server) writeEvents(connection *websocket.Conn, events <-chan session.Event, asked wanted, gone <-chan error, ended ending) socketEnd {
 	ping := time.NewTicker(pingEvery)
 	defer ping.Stop()
+	healthcheck, stopHealthcheck := s.healthchecks(asked)
+	defer stopHealthcheck()
 
 	for {
 		select {
@@ -331,13 +363,18 @@ func (s *Server) writeEvents(connection *websocket.Conn, events <-chan session.E
 			connection.SetWriteDeadline(time.Now().Add(writeWait))
 			if err := connection.WriteJSON(encoded); err != nil {
 				s.logger.Debug("session socket write failed", "error", err)
-				return socketEnd{cause: clientGone}
+				return writeEnd(err, gone)
 			}
 
 		case <-ping.C:
 			connection.SetWriteDeadline(time.Now().Add(writeWait))
 			if err := connection.WriteMessage(websocket.PingMessage, nil); err != nil {
-				return socketEnd{cause: clientGone}
+				return writeEnd(err, gone)
+			}
+
+		case <-healthcheck:
+			if err := s.writeHealthcheck(connection); err != nil {
+				return writeEnd(err, gone)
 			}
 		}
 	}
@@ -443,7 +480,7 @@ var errDeviceSay = errors.New("say is server-side only: an end user's device can
 	"say words the model did not choose")
 
 // errToolResultNeedsCall answers a tool_result that names no call.
-var errToolResultNeedsCall = errors.New("tool_result needs tool_call_id: the id of the tool_call it answers")
+var errToolResultNeedsCall = invalidRequest("tool_result needs tool_call_id: the id of the tool_call it answers")
 
 // errNoResultWaits answers a tool_result no call waits for.
 var errNoResultWaits = errors.New("tool_result reached no call waiting for it: the call was already " +
@@ -516,7 +553,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		parts, err := parseToolOutput(command.Output)
 		failure := command.Error
 		if err != nil {
-			found.Report(err, "tool")
+			found.Report(invalidContent(err), "tool")
 			parts, failure = nil, err.Error()
 		}
 		// Without a word back, a result naming no call it can settle looks to its sender as
@@ -545,7 +582,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 
 	case "tool_approval":
 		if command.Allowed == nil {
-			found.Report(fmt.Errorf("tool_approval needs allowed"), "tool")
+			found.Report(invalidRequest("tool_approval needs allowed"), "tool")
 			return true
 		}
 		// A connector call the router holds for the person's approval is sent only once they
@@ -585,7 +622,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 	case "respond":
 		if leftToDispatch(found, owner.Kind) {
 			if len(command.Images) > 0 {
-				found.Report(errors.New("this agent hands what is written to its server, which takes text only"), "dispatch")
+				found.Report(invalidRequest("this agent hands what is written to its server, which takes text only"), "dispatch")
 				return true
 			}
 			if _, err := s.dispatchText(ctx, found, dispatch.Message{
@@ -597,17 +634,17 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		}
 		images, err := imagesFromWire(command.Images)
 		if err != nil {
-			found.Report(err, "llm")
+			found.Report(invalidContent(err), "llm")
 			return true
 		}
 		if command.CommandID != "" && found.Durable() {
 			if _, _, err := found.RespondCommand(routing.WithCaller(ctx, sender), command.CommandID, command.Text, "", images, options.LLM{}); err != nil {
-				found.Report(err, "llm")
+				found.Report(refusedResponse(err), "llm")
 			}
 			return true
 		}
 		if _, err := found.Respond(routing.WithCaller(ctx, sender), command.Text, images, options.LLM{}, images...); err != nil {
-			found.Report(err, "llm")
+			found.Report(refusedResponse(err), "llm")
 		}
 
 	case "interrupt":
@@ -635,7 +672,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		return false
 
 	default:
-		found.Report(fmt.Errorf("unknown command %q", command.Type), "command")
+		found.Report(invalidRequest(fmt.Sprintf("unknown command %q", command.Type)), "command")
 	}
 	return true
 }
@@ -744,7 +781,7 @@ func frameOf(event session.Event) (frame, bool) {
 		return updated, true
 
 	case agent.Joined:
-		return frame{"type": "joined", "at": typed.At}, true
+		return frame{"type": "joined", "at": typed.At, "on_call": !typed.Text}, true
 
 	case agent.ParticipantJoined:
 		return frame{
@@ -1198,34 +1235,63 @@ func participantOf(participant stt.Participant) frame {
 }
 
 // errorText renders a failure as the empty string when there was none, so a client can
-// read one field rather than checking whether it is there. A provider's error can echo the
-// credential it was sent, so the text goes through the redactor the requests table keeps
-// failures by. A failure of what the router depends on says only that something went wrong.
+// read one field rather than checking whether it is there. A refusal can echo a credential
+// the caller sent, so the text goes through the redactor the requests table keeps failures by.
 func errorText(err error) string {
 	if err == nil {
 		return ""
 	}
-	if dependencyFailed(err) {
-		return somethingWentWrong
+	return store.SafeLogText(refusalText(err))
+}
+
+// refusalText is what a frame tells the caller of err, as an HTTP answer would: a refusal the
+// caller can correct (refusedRequest), a start frame the router would not take (startRefused)
+// and a tool call's failure the model or the caller can correct (harness.ErrCorrectable) in
+// their own words, a turn the prompt injection screen refused in the screen's fixed words
+// without the harms it found, as the turn stores them, and any other failure only that
+// something went wrong.
+// The failure itself is kept by what reported it: the agent's log line, the socket's access
+// line or a router's request row.
+func refusalText(err error) string {
+	if errors.Is(err, policy.ErrScreenUnchecked) {
+		return screenUncheckedMessage
 	}
-	return store.SafeLogText(err.Error())
+	if _, refused := errors.AsType[startRefused](err); refused || errors.Is(err, harness.ErrCorrectable) {
+		return err.Error()
+	}
+	if answer, refused := refusedRequest(err).(interface{ apiError() APIError }); refused {
+		return answer.apiError().Message
+	}
+	if errors.Is(err, policy.ErrScreenImages) {
+		return policy.ErrScreenImages.Error()
+	}
+	if errors.Is(err, policy.ErrPromptInjection) {
+		return policy.ErrPromptInjection.Error()
+	}
+	return somethingWentWrong
 }
 
 // dependencyFailed reports whether err is a failure of what the router depends on rather than
-// a refusal of what the caller asked: a deadline that passed, the network, or a vendor. Its
-// text names hosts, addresses, URLs and bodies, so a caller is never sent it.
+// a refusal of what the caller asked: a deadline that passed, the network, a vendor, or the
+// database. Its text names hosts, addresses, URLs, bodies and SQL, so a caller is never sent it.
 func dependencyFailed(err error) bool {
 	_, network := errors.AsType[net.Error](err)
 	_, vendor := errors.AsType[*llm.ProviderFailure](err)
-	return network || vendor || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, routing.ErrVendorsFailed)
+	return network || vendor || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, routing.ErrVendorsFailed) ||
+		store.Transient(err)
 }
 
 // withRefusal adds the code naming a refusal to an error frame for one, so a client can tell
 // a turn the prompt injection screen refused from any other failure. Every other error frame
 // is the one it always was.
 func withRefusal(failed frame, err error) frame {
-	if errors.Is(err, policy.ErrPromptInjection) {
+	if errors.Is(err, policy.ErrScreenUnchecked) {
+		failed["code"] = codePromptInjectionUnchecked
+	} else if errors.Is(err, policy.ErrPromptInjection) {
 		failed["code"] = codePromptInjection
+	}
+	if answer, ok := errors.AsType[APIError](err); ok && answer.Code == codeInvalidImage {
+		failed["code"] = codeInvalidImage
 	}
 	return failed
 }

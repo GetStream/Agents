@@ -1,8 +1,18 @@
+import 'package:meta/meta.dart';
+
 /// The release this is: the `version` in pubspec.yaml, which a package cannot read when it runs.
 const sdkVersion = '0.7.0';
 
 /// This SDK and its release, as the router reads it: any client named stream-agents- is an SDK.
 const streamClient = 'stream-agents-dart-v$sdkVersion';
+
+/// This SDK and its release again, for the router's request log, in place of the HTTP client's own.
+///
+/// Null in a browser, which names its own: neither the router's nor the proxy's CORS list
+/// allows `User-Agent`, so a page that set it would be refused at the preflight.
+const String? userAgent = bool.fromEnvironment('dart.library.js_interop')
+    ? null
+    : 'stream-agents-dart/$sdkVersion';
 
 /// Hands over a token for the user, and a fresh one when asked again.
 ///
@@ -47,14 +57,22 @@ final class Backend {
     TokenProvider? token,
   }) : this._(url ?? defaultUrl, customerId, apiKey, userId, token, _StreamClients());
 
-  Backend._(this.url, this.customerId, this.apiKey, this.userId, this.token, this._clients) {
+  Backend._(
+    this.url,
+    this.customerId,
+    this.apiKey,
+    this.userId,
+    this._tokenProvider,
+    this._clients,
+  ) {
     if (customerId.isEmpty && apiKey.isEmpty) {
       throw ArgumentError('a backend needs a customerId or an apiKey');
     }
   }
 
-  /// Stream's hosted router, which is where a client goes when nothing says otherwise.
-  static final Uri defaultUrl = Uri.parse('https://accelerate-us-east4.gcp.stream-io-api.com');
+  /// Stream's hosted router in the nearest healthy region, which is where a client goes when
+  /// nothing says otherwise.
+  static final Uri defaultUrl = Uri.parse('https://accelerate.gcp.stream-io-api.com');
 
   /// The shape of a region name, such as us-east4 or europe-west4. Only the shape is checked:
   /// which regions are served is the hosted router's to say, so offering another needs no
@@ -85,27 +103,31 @@ final class Backend {
   /// Stream Video need it named.
   final String userId;
 
-  final TokenProvider? token;
+  final TokenProvider? _tokenProvider;
 
   final _StreamClients _clients;
 
   Future<String>? _pendingToken;
-  bool _tokenFetched = false;
+
+  /// What [_pendingToken] was fetched as, once it has finished: what a 401 is checked against,
+  /// and what makes it one a refresh may drop.
+  String? _fetchedToken;
 
   bool get _byCustomer => customerId.isNotEmpty;
 
   /// Whether this holds the app's key and no token yet, which is how a guest is asked for
   /// before there is one: `Stream-Auth-Type: anonymous` and no token.
-  bool get anonymous => !_byCustomer && token == null;
+  @internal
+  bool get anonymous => !_byCustomer && _tokenProvider == null;
 
   /// The same router, asked by somebody else. Shares this one's Stream clients, which are
   /// kept per user.
   Backend withUser(String userId, {TokenProvider? token}) {
-    final next = Backend._(url, customerId, apiKey, userId, token ?? this.token, _clients);
+    final next = Backend._(url, customerId, apiKey, userId, token ?? _tokenProvider, _clients);
     if (token == null && userId == this.userId) {
       next
         .._pendingToken = _pendingToken
-        .._tokenFetched = _tokenFetched;
+        .._fetchedToken = _fetchedToken;
     }
     return next;
   }
@@ -117,13 +139,16 @@ final class Backend {
   /// in the query instead, where both Stream's proxy and the router read it.
   ///
   /// `X-Stream-Client` names this SDK and its release, which the router counts its requests
-  /// under. A socket carries none: it has only its query.
+  /// under, and [userAgent] names them again for its request log. A socket carries neither: it
+  /// has only its query, which names the SDK instead.
+  @internal
   Future<Map<String, String>> headers() async {
     if (_byCustomer) {
       return {
         'X-Customer-Id': customerId,
         'Stream-Auth-Type': 'jwt',
         'X-Stream-Client': streamClient,
+        'User-Agent': ?userAgent,
         if (userId.isNotEmpty) 'X-Stream-User-Id': userId,
       };
     }
@@ -131,12 +156,15 @@ final class Backend {
       'Authorization': 'Bearer ${await _token()}',
       'Stream-Auth-Type': 'jwt',
       'X-Stream-Client': streamClient,
+      'User-Agent': ?userAgent,
     };
   }
 
   /// The URL for a request path, with the query values that are set and the API key, the
   /// public half of the credential.
+  @internal
   Uri requestUri(String path, [Map<String, String?> query = const {}]) {
+    _requirePath(path);
     final present = {
       if (!_byCustomer) 'api_key': apiKey,
       for (final MapEntry(:key, :value) in query.entries) key: ?value,
@@ -157,7 +185,10 @@ final class Backend {
   /// device's tools. By key the token also goes as `authorization` with `stream-auth-type=jwt`,
   /// which is how Stream's proxy reads a socket's credential: it refuses one carrying only
   /// `token`. The router itself reads `token` and ignores both.
+  ///
+  /// `X-Stream-Client` names this SDK in the query, since the handshake cannot carry the header.
   Future<Uri> socketUri(String path, [Map<String, String> query = const {}]) async {
+    _requirePath(path);
     final Map<String, String> credentials;
     if (_byCustomer) {
       credentials = {
@@ -177,7 +208,7 @@ final class Backend {
     return url.replace(
       scheme: url.scheme == 'https' ? 'wss' : 'ws',
       path: _join(url.path, path),
-      queryParameters: {...query, ...credentials},
+      queryParameters: {...query, ...credentials, 'X-Stream-Client': streamClient},
     );
   }
 
@@ -188,9 +219,9 @@ final class Backend {
   /// refreshing at once fetch one token.
   Future<StreamCredentials> streamCredentials({bool refresh = false}) async {
     _requireStreamIdentity();
-    if (refresh && _tokenFetched) {
+    if (refresh && _fetchedToken != null) {
       _pendingToken = null;
-      _tokenFetched = false;
+      _fetchedToken = null;
     }
     return StreamCredentials(apiKey: apiKey, userId: userId, token: await _token());
   }
@@ -199,6 +230,7 @@ final class Backend {
   /// It is never disconnected here.
   ///
   /// For chat and rtc, whose `useChat` and `useVideo` are what an app calls.
+  @internal
   void give(String kind, Object client) {
     _requireStreamIdentity();
     _clients.given[_key(kind)] = client;
@@ -209,6 +241,7 @@ final class Backend {
   /// and one that fails to open is opened again by the next to ask.
   ///
   /// For chat and rtc.
+  @internal
   Future<T> shared<T extends Object>(
     String kind, {
     required Future<T> Function(StreamCredentials credentials) open,
@@ -242,6 +275,7 @@ final class Backend {
   }
 
   /// Disconnects every Stream client built here, for every user, and none the app gave.
+  @internal
   Future<void> disconnectStream() async {
     final built = [..._clients.built.values];
     _clients.built.clear();
@@ -266,7 +300,7 @@ final class Backend {
     if (_pendingToken case final pending?) {
       return pending;
     }
-    final provider = token;
+    final provider = _tokenProvider;
     if (provider == null) {
       throw ArgumentError(
         'an apiKey needs a token to go with it: pass token, or use withUser or withGuest',
@@ -274,11 +308,11 @@ final class Backend {
     }
     final pending = Future<String>(provider);
     _pendingToken = pending;
-    _tokenFetched = false;
+    _fetchedToken = null;
     try {
       final minted = await pending;
       if (identical(_pendingToken, pending)) {
-        _tokenFetched = true;
+        _fetchedToken = minted;
       }
       return minted;
     } catch (_) {
@@ -290,15 +324,30 @@ final class Backend {
     }
   }
 
-  bool _expireToken() {
-    if (_byCustomer || token == null) {
+  bool _expireToken(Map<String, String> refused) {
+    final authorization = refused['Authorization'];
+    if (_byCustomer || _tokenProvider == null || authorization == null) {
       return false;
     }
-    if (_tokenFetched) {
+    // One fetched since, or still being fetched, is kept: it is what the refused request is
+    // tried again with.
+    if (_fetchedToken != null && authorization == 'Bearer $_fetchedToken') {
       _pendingToken = null;
-      _tokenFetched = false;
+      _fetchedToken = null;
     }
     return true;
+  }
+
+  /// Refuses a path with an empty, `.` or `..` segment, which is what an id like that makes.
+  ///
+  /// Encoding leaves such a segment as it is, and the URL would then name another path of the
+  /// router, with this caller's credentials.
+  void _requirePath(String path) {
+    for (final segment in path.split('/').skip(1)) {
+      if (segment.isEmpty || segment == '.' || segment == '..') {
+        throw ArgumentError.value(path, 'path', 'an id cannot be empty, "." or ".."');
+      }
+    }
   }
 
   void _requireStreamIdentity() {
@@ -308,7 +357,7 @@ final class Backend {
     if (userId.isEmpty) {
       throw ArgumentError('Stream Chat and Video need to know who is connecting: pass userId');
     }
-    if (token == null) {
+    if (_tokenProvider == null) {
       throw ArgumentError('Stream Chat and Video need the user\'s token: pass token');
     }
   }
@@ -330,9 +379,12 @@ final class _Built {
   bool disconnected = false;
 }
 
-/// Drops the token [backend] holds, so the next request asks the provider again, and says
-/// whether there is a provider to ask.
-bool expireBackendToken(Backend backend) => backend._expireToken();
+/// Drops the held token if it is the one a request sent with [refused] headers was refused
+/// for, so the next request asks the provider again. A token fetched since, or still being
+/// fetched, is kept. Returns false, so the 401 is final, when requests go by customer id, when
+/// there is no token provider, or when the refused request carried no `Authorization`.
+bool expireBackendToken(Backend backend, Map<String, String> refused) =>
+    backend._expireToken(refused);
 
 String _join(String base, String path) =>
     base.endsWith('/') ? '${base.substring(0, base.length - 1)}$path' : '$base$path';

@@ -3,10 +3,12 @@
 package campaign
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"log/slog"
+	"regexp"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
@@ -40,7 +42,7 @@ func (s *RunnerSuite) counting(dialer Dialer) (runner *Runner, write func()) {
 	return runner, record.Close
 }
 
-// counted is what the activity record holds for the suite's app under phone_sms and client api.
+// counted is what the activity record holds for the suite's app under phone_sms and client router.
 func (s *RunnerSuite) counted() dialsCounted {
 	var (
 		row  dialsCounted
@@ -49,7 +51,7 @@ func (s *RunnerSuite) counted() dialsCounted {
 	err := s.store.GlobalDB().QueryRowContext(s.ctx, `
 SELECT COALESCE(sum(requests), 0), COALESCE(sum(refused), 0), max(last_refusal_code)
 FROM customer_activity WHERE app_id = ? AND area = ? AND client = ?`,
-		s.customerID, activity.AreaPhoneSMS, store.AuditSourceAPI).Scan(&row.requests, &row.refused, &code)
+		s.customerID, activity.AreaPhoneSMS, "router").Scan(&row.requests, &row.refused, &code)
 	s.Require().NoError(err)
 	row.code = code.String
 	return row
@@ -117,6 +119,24 @@ func (s *RunnerSuite) TestADialThatCouldNotBeTriedIsCountedRefused() {
 	s.Equal(dialsCounted{requests: 1, refused: 1, code: codeDialFailed}, s.counted())
 }
 
+// Defect: a dial that failed was logged with only the campaign and the contact, so nobody could
+// tell whose campaign it was.
+func (s *RunnerSuite) TestADialThatFailedIsLoggedNamingTheApp() {
+	// Read only once tick has waited for the dial, so no lock is needed.
+	var logged bytes.Buffer
+	runner, err := New(Options{
+		Store: s.store, Dialer: failingDialer{}, Transcripts: s.transcripts, Classifier: s.classifier,
+		Owner: "router-logged", Now: s.clock.now, Logger: slog.New(slog.NewTextHandler(&logged, nil)),
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(runner.Close)
+	s.launched(s.single(), 1, "UTC", "+15550000001")
+
+	s.tick(runner)
+
+	s.Regexp(`level=WARN msg="a campaign dial failed" [^\n]*app_id=`+regexp.QuoteMeta(s.customerID)+` `, logged.String())
+}
+
 // Defect: a dial a stopping router never placed counted refused, so the contact, rung by
 // another router later, reads as two dials, one of them refused.
 func (s *RunnerSuite) TestADialTheRouterDidNotPlaceAsItStopsIsNotCounted() {
@@ -126,7 +146,7 @@ func (s *RunnerSuite) TestADialTheRouterDidNotPlaceAsItStopsIsNotCounted() {
 	stop()
 	s.Require().NoError(runner.Start(stopped))
 	s.Require().Eventually(runner.stopping, 5*time.Second, 10*time.Millisecond)
-	claimed, err := s.store.CampaignContacts.Claim(s.ctx, "router-counting", s.clock.now(), lease, 10)
+	claimed, err := s.store.CampaignContacts.Claim(s.ctx, "router-counting", store.ShardClaim{}, s.clock.now(), lease, 10)
 	s.Require().NoError(err)
 	s.Require().Len(claimed, 1)
 

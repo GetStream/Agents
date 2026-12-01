@@ -5,20 +5,24 @@ import {
   CallNotHeldError,
   Client,
   ConfigurationError,
+  EventsOverrunError,
   Conversation,
   RouterError,
   Session,
   Socket,
+  ToolCallNotYoursError,
   ToolOutput,
   Tools,
   branchErrorOf,
   connectorScopeRequiredOf,
   type SessionEvent,
+  type SessionOptions,
   type Tool,
   type ToolCallContext,
 } from "../src/index.js";
 import { TestRouter, type Connection } from "./router.js";
-import { QUERY_PATH, arrive, channelPage, chatClient, chatMessage, heldIds, rewind, until, watch } from "./stream-chat.js";
+import { registerChat, registerVideo, type VideoConstructor } from "../src/stream.js";
+import { EVENT_PATH, QUERY_PATH, arrive, channelPage, chatClient, chatMessage, heldIds, rewind, until, watch } from "./stream-chat.js";
 
 describe("Socket", () => {
   let router: TestRouter;
@@ -100,6 +104,82 @@ describe("Socket", () => {
       Socket.open(api.backend, "ws://127.0.0.1:1/v1/agents/sessions/x/events"),
     );
   });
+
+  /** A socket whose close is delivered once `later` resolves, dropped by the router. */
+  async function dropped(later: () => Promise<void>): Promise<Socket> {
+    const backend = new Client({ url: router.url, customerId: "local", webSocket: closingLate(later) }).backend;
+    const opening = Socket.open(backend, await backend.socketURL("/v1/llm/stream"));
+    const connection = await router.socket();
+    const socket = await opening;
+    connection.socket.terminate();
+    await until(() => !socket.open, "the error never arrived");
+    return socket;
+  }
+
+  it("ends a reader that starts between the error and the close only once the close says why", async () => {
+    let deliver = () => {};
+    const delivered = new Promise<void>((resolve) => {
+      deliver = resolve;
+    });
+    const socket = await dropped(() => delivered);
+
+    const reading = (async () => {
+      for await (const _ of socket.messages()) {
+        // Nothing arrives on a dropped socket.
+      }
+      return socket.closedBy?.message ?? "";
+    })();
+    // A turn between the error and the close, as a browser may take: a reader that ended at the
+    // error has ended by now.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    deliver();
+
+    assert.match(await reading, /1006/, "read before the close said which code");
+  });
+
+  it("ends its readers without the close when none follows the error", async () => {
+    const socket = await dropped(() => new Promise<void>(() => {}));
+
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const ended = await Promise.race([
+      (async () => {
+        for await (const _ of socket.messages()) {
+          // Nothing arrives on a dropped socket.
+        }
+        return true;
+      })(),
+      new Promise<false>((resolve) => {
+        deadline = setTimeout(() => resolve(false), 5000);
+      }),
+    ]);
+    clearTimeout(deadline);
+
+    assert.ok(ended, "a reader waiting for a close that never comes is never ended");
+    assert.match(socket.closedBy?.message ?? "", /failed/);
+  });
+
+  it("ends a reader waiting for the close behind an error at once when it is closed from this side", async () => {
+    const socket = await dropped(() => new Promise<void>(() => {}));
+    const reading = (async () => {
+      for await (const _ of socket.messages()) {
+        // Nothing arrives on a dropped socket.
+      }
+      return "ended";
+    })();
+
+    socket.close();
+
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const first = await Promise.race([
+      reading,
+      new Promise<string>((resolve) => {
+        // Well short of the wait for a close that never comes.
+        deadline = setTimeout(() => resolve("still waiting"), 200);
+      }),
+    ]);
+    clearTimeout(deadline);
+    assert.equal(first, "ended");
+  });
 });
 
 describe("Session", () => {
@@ -128,8 +208,8 @@ describe("Session", () => {
   });
 
   /** Opens a session and hands back both ends of it. */
-  async function opened(tools?: Tools): Promise<[Session, Connection]> {
-    const opening = Session.open(api, { start_voice: true }, tools ? { tools } : {});
+  async function opened(tools?: Tools, options: SessionOptions = {}): Promise<[Session, Connection]> {
+    const opening = Session.open(api, { start_voice: true }, { ...options, ...(tools ? { tools } : {}) });
     const connection = await router.socket();
     return [await opening, connection];
   }
@@ -141,6 +221,20 @@ describe("Session", () => {
     assert.equal(connection.path, "/v1/agents/sessions/sess_1/events");
     assert.equal(connection.query.get("customer_id"), "local");
     await session.close();
+  });
+
+  it("lets go of a conversation on detach without ending it for everyone else watching", async () => {
+    const [session, connection] = await opened();
+    const sent: string[] = [];
+    connection.socket.on("message", (data) => sent.push(String(data)));
+    const gone = new Promise((resolve) => connection.socket.once("close", resolve));
+
+    await session.detach();
+    await gone;
+
+    assert.deepEqual(sent, [], "no close frame, which would end the session for every watcher");
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 0);
+    assert.equal(session.live, false);
   });
 
   it("asks for interim speech only when told to", async () => {
@@ -355,6 +449,28 @@ describe("Session", () => {
     connection.send({ type: "tool_cancel", id: "call_1" });
 
     assert.deepEqual(await connection.next(), { type: "tool_result", tool_call_id: "call_1", error: "slow was cancelled" });
+    await session.close();
+  });
+
+  it("aborts the signal a running tool was handed when the model cancels it, so its work can stop", async () => {
+    let handed: AbortSignal | undefined;
+    const tools = new Tools().register({
+      name: "slow",
+      description: "Take a while",
+      run: (_input, context) => {
+        handed = context.signal;
+        return new Promise(() => undefined);
+      },
+    });
+    const [session, connection] = await opened(tools);
+
+    connection.send({ type: "tool_call", id: "call_1", name: "slow", arguments: "{}" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(handed?.aborted, false);
+    connection.send({ type: "tool_cancel", id: "call_1" });
+
+    assert.equal((await connection.next())["error"], "slow was cancelled");
+    assert.equal(handed?.aborted, true);
     await session.close();
   });
 
@@ -676,6 +792,65 @@ describe("Session", () => {
     await session.close();
   });
 
+  it("shows the same words heard again, from the same person or another, since only a typed question waits for its echo", () => {
+    const conversation = new Conversation(true);
+    const john = { id: "p1", user_id: "john", name: "John" };
+    const jane = { id: "p2", user_id: "jane", name: "Jane" };
+
+    conversation.said("Book the 7pm table", 1);
+    conversation.observe({ type: "heard", text: "Book the 7pm table", participant: john }, 2);
+    conversation.observe({ type: "heard", text: "Yes", participant: john }, 3);
+    conversation.observe({ type: "heard", text: "Yes", participant: john }, 4);
+    conversation.observe({ type: "heard", text: "Sounds good", participant: john }, 5);
+    conversation.observe({ type: "heard", text: "Sounds good", participant: jane }, 6);
+
+    assert.deepEqual(
+      conversation.get().turns.map((turn) => [turn.text, turn.participant?.userId]),
+      [
+        ["Book the 7pm table", "john"],
+        ["Yes", "john"],
+        ["Yes", "john"],
+        ["Sounds good", "john"],
+        ["Sounds good", "jane"],
+      ],
+      "the typed question once, named by its echo, and every line spoken after it",
+    );
+  });
+
+  it("shows words said on a call that match a question typed earlier in writing, which nothing echoed", () => {
+    const conversation = new Conversation(true);
+    const john = { id: "p1", user_id: "john", name: "John" };
+
+    conversation.said("Yes", 1);
+    conversation.observe({ type: "responding", turn_id: "t1" }, 2);
+    conversation.observe({ type: "responded", turn_id: "t1", text: "Booked." }, 3);
+    conversation.observe({ type: "heard", text: "Yes", participant: john }, 4);
+
+    assert.deepEqual(
+      conversation.get().turns.map((turn) => [turn.speaker, turn.text]),
+      [
+        ["participant", "Yes"],
+        ["agent", "Booked."],
+        ["participant", "Yes"],
+      ],
+    );
+  });
+
+  it("keeps one turn for a reply whose words came before its responding, so the rest is not split off", () => {
+    const conversation = new Conversation(true);
+
+    conversation.observe({ type: "response_delta", turn_id: "t1", text: "Two " }, 1);
+    conversation.observe({ type: "responding", turn_id: "t1" }, 2);
+    conversation.observe({ type: "response_delta", turn_id: "t1", text: "meetings " }, 3);
+    conversation.observe({ type: "responding", turn_id: "t1" }, 4);
+    conversation.observe({ type: "response_delta", turn_id: "t1", text: "today." }, 5);
+
+    assert.deepEqual(
+      conversation.get().turns.map((turn) => [turn.speaker, turn.id, turn.text]),
+      [["agent", "t1", "Two meetings today."]],
+    );
+  });
+
   it("shows a typed question at once, and once, when the router hears it back", async () => {
     const [session, connection] = await opened();
     router.serve("POST", "/v1/agents/sessions/sess_1/responses", {
@@ -709,14 +884,14 @@ describe("Session", () => {
   });
 
   it("says why the socket stopped when the router dropped it, and nothing when it ended normally", async () => {
-    const [dropped, connection] = await opened();
+    const [dropped, connection] = await opened(undefined, { reconnect: false });
     connection.socket.close(1011, "router restarting");
     await dropped.wait();
 
     assert.match(dropped.failure?.message ?? "", /1011: router restarting/);
     assert.equal(dropped.conversation.get().connected, false);
 
-    const [closed, second] = await opened();
+    const [closed, second] = await opened(undefined, { reconnect: false });
     second.socket.close(1000);
     await closed.wait();
     assert.equal(closed.failure, undefined);
@@ -738,7 +913,7 @@ describe("Session", () => {
     await session.close();
   });
 
-  it("ends a reader that falls too far behind rather than leave a hole in what it reads", async () => {
+  it("tells a reader that fell too far behind, rather than leave a hole or look like the conversation ended", async () => {
     const [session, connection] = await opened();
     const slow = session.events();
     const started = slow.next();
@@ -753,20 +928,70 @@ describe("Session", () => {
     }
 
     let read = 0;
-    for await (const event of slow) {
-      read++;
-      assert.notEqual(event.kind, "say", "nothing after the hole");
+    await assert.rejects(async () => {
+      for await (const event of slow) {
+        read++;
+        assert.notEqual(event.kind, "say", "nothing after the hole");
+      }
+    }, EventsOverrunError);
+    assert.equal(read, 256, "what it held is read first");
+    assert.equal(session.live, true, "the conversation goes on");
+    await session.close();
+  });
+
+  it("reports a handler that throws without ending the process or the handlers after it", async () => {
+    const [session, connection] = await opened();
+    const reported: unknown[] = [];
+    const global = globalThis as { reportError?: ((error: unknown) => void) | undefined };
+    const before = global.reportError;
+    global.reportError = (error) => reported.push(error);
+    const heard: string[] = [];
+    session.on("heard", () => {
+      throw new Error("the page's mistake");
+    });
+    session.on("heard", (event) => heard.push(event.kind));
+    try {
+      connection.send({ type: "heard", text: "hello" });
+      connection.send({ type: "say", text: "marker" });
+      for await (const event of session.events()) {
+        if (event.kind === "say") break;
+      }
+    } finally {
+      if (before) {
+        global.reportError = before;
+      } else {
+        delete global.reportError;
+      }
     }
-    assert.equal(read, 256);
+
+    assert.deepEqual(heard, ["heard"]);
+    assert.match(String(reported[0]), /the page's mistake/);
+    assert.equal(session.live, true);
     await session.close();
   });
 
   it("says why the socket stopped when the connection simply dropped", async () => {
-    const [session, connection] = await opened();
+    const [session, connection] = await opened(undefined, { reconnect: false });
     connection.socket.terminate();
     await session.wait();
 
     assert.match(session.failure?.message ?? "", /1006/, "the close code, not only that it failed");
+  });
+
+  it("says which code the socket closed with when the close comes a turn after the error, as in a browser", async () => {
+    const late = new Client({
+      url: router.url,
+      customerId: "local",
+      webSocket: closingLate(() => new Promise((resolve) => setTimeout(resolve, 0))),
+    });
+    const opening = Session.open(late, { start_voice: true }, { reconnect: false });
+    const connection = await router.socket();
+    const session = await opening;
+
+    connection.socket.terminate();
+    await session.wait();
+
+    assert.match(session.conversation.get().socketError?.message ?? "", /1006/, "the close's code, not only that it failed");
   });
 
   it("keeps the part of the agent that failed, until the agent works again", async () => {
@@ -1100,6 +1325,24 @@ describe("Session", () => {
         session.say("still there?");
         assert.deepEqual(await connection.next(), { type: "say", text: "still there?" });
         assert.deepEqual(ran, ["A-1042"]);
+        await session.close();
+      });
+
+      it("refuses a call the conversation shows waiting for somebody else, and sends nothing", async () => {
+        const page = new Client({ url: router.url, customerId: "local", apiKey: "vak_live_x" });
+        await page.setUser({ id: "bob" }, "token-for-bob");
+        const opening = Session.open(page, { start_voice: true }, { tools: refunds() });
+        const connection = await router.socket();
+        const session = await opening;
+
+        assert.throws(
+          () => session.decide("call_1", { allowed: true, call: { ...shown, targetUserId: "ana" } }),
+          (raised: unknown) => raised instanceof ToolCallNotYoursError && raised.waitsFor === "ana",
+        );
+        session.say("still there?");
+
+        assert.deepEqual(await connection.next(), { type: "say", text: "still there?" });
+        assert.deepEqual(ran, []);
         await session.close();
       });
 
@@ -1756,6 +1999,54 @@ describe("Session", () => {
     await session.close();
   });
 
+  /** Sends `frames` and waits until the session has read them all. */
+  async function reads(session: Session, connection: Connection, frames: Record<string, unknown>[]): Promise<void> {
+    const read = (async () => {
+      const kinds: string[] = [];
+      for await (const event of session.events()) {
+        kinds.push(event.kind);
+        if (kinds.length === frames.length) {
+          return;
+        }
+      }
+    })();
+    for (const frame of frames) {
+      connection.send(frame);
+    }
+    await read;
+  }
+
+  it("holds no reply for a voice once another process stops it, though it had been heard", async () => {
+    // Voice stopping sends the agent in writing's joined and no left, and this process's
+    // voice.started still says on: only the joined's on_call says the call is over.
+    const [session, connection] = await opened();
+
+    await reads(session, connection, [
+      { type: "joined", on_call: true },
+      { type: "speaking", turn_id: "turn-0", synthesis_id: "turn-0", text: "Hi." },
+      { type: "joined", on_call: false },
+      { type: "response_delta", turn_id: "turn-1", text: "In writing now." },
+    ]);
+
+    assert.equal(session.voice.started, true, "this process was not told");
+    assert.equal(session.speech.heard("turn-1"), undefined, "a reply in writing is shown as it is");
+    await session.close();
+  });
+
+  it("holds a reply for its voice once another process starts it again", async () => {
+    // Nothing is heard before the reply, so only the joined puts it back on the call.
+    const [session, connection] = await opened();
+
+    await reads(session, connection, [
+      { type: "joined", on_call: false },
+      { type: "joined", on_call: true },
+      { type: "response_delta", turn_id: "turn-1", text: "Back on the call." },
+    ]);
+
+    assert.deepEqual(session.speech.heard("turn-1"), { chars: 0, done: false });
+    await session.close();
+  });
+
   it("abandons the reply to one request, or whatever is being said", async () => {
     const [session, connection] = await opened();
 
@@ -1765,6 +2056,143 @@ describe("Session", () => {
     assert.deepEqual(await connection.next(), { type: "interrupt" });
 
     await session.close();
+  });
+
+  it("stops the reply from the stop button of the channel it opened, until it is closed", async () => {
+    router.serve("POST", "/v1/agents/sessions", {
+      status: 201,
+      body: {
+        id: "sess_1",
+        conversation_id: "agent:support-1",
+        user_id: "john",
+        agent_id: "john",
+        state: "live",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    router.serve("POST", QUERY_PATH, channelPage([]));
+    router.serve("POST", EVENT_PATH, { status: 201, body: { event: { type: "ai_indicator.stop" }, duration: "1ms" } });
+    api.use({ chat: (await chatClient(router.url)) as never });
+    const [session, connection] = await opened();
+    const { channel } = await session.chat();
+    await watch(channel);
+    // What the default stop button of stream-chat-react's composer calls.
+    const stopButton = () => (channel as { stopAIResponse(): Promise<void> }).stopAIResponse();
+    const stopEvents = () =>
+      router.requestsTo("POST", EVENT_PATH).map((one) => (one.body as { event?: { type?: string } }).event?.type);
+
+    await stopButton();
+
+    assert.deepEqual(await connection.next(), { type: "interrupt" });
+    assert.deepEqual(stopEvents(), ["ai_indicator.stop"], "the views that follow the event still get it");
+
+    await session.close();
+    assert.deepEqual(await connection.next(), { type: "close" });
+    // A closed session's socket refuses an interrupt, so the button would reject if still attached.
+    await stopButton();
+    assert.deepEqual(stopEvents(), ["ai_indicator.stop", "ai_indicator.stop"]);
+  });
+
+  it("keeps the app's own stop working under the session's, and gives exactly that back when the session lets go", async () => {
+    router.serve("POST", "/v1/agents/sessions", {
+      status: 201,
+      body: {
+        id: "sess_1",
+        conversation_id: "agent:support-1",
+        user_id: "john",
+        agent_id: "john",
+        state: "live",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    router.serve("POST", QUERY_PATH, channelPage([]));
+    const chat = await chatClient(router.url);
+    api.use({ chat: chat as never });
+    // The client hands every caller the same channel object, so the app's stop is on the one the session opens.
+    const shared = chat.channel("agent", "support-1") as { stopAIResponse(): Promise<void> };
+    let appStops = 0;
+    const appStop = async (): Promise<void> => {
+      appStops++;
+    };
+    shared.stopAIResponse = appStop;
+    const [session, connection] = await opened();
+    const { channel } = await session.chat();
+    assert.equal(channel, shared);
+
+    await shared.stopAIResponse();
+
+    assert.deepEqual(await connection.next(), { type: "interrupt" });
+    assert.equal(appStops, 1, "what the app's button did still happens");
+    await session.detach();
+    assert.equal(shared.stopAIResponse, appStop, "the app's own, not Stream Chat's");
+  });
+
+  it("gives the stop button back to the session that held the channel before, and lets go once the socket ends", async () => {
+    router.serve("POST", "/v1/agents/sessions", {
+      status: 201,
+      body: {
+        id: "sess_1",
+        conversation_id: "agent:support-1",
+        user_id: "john",
+        agent_id: "john",
+        state: "live",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    router.serve("POST", QUERY_PATH, channelPage([]));
+    router.serve("POST", EVENT_PATH, { status: 201, body: { event: { type: "ai_indicator.stop" }, duration: "1ms" } });
+    api.use({ chat: (await chatClient(router.url)) as never });
+    const [first, firstConnection] = await opened();
+    const { channel } = await first.chat();
+    await watch(channel);
+    const interrupts: string[] = [];
+    firstConnection.socket.on("message", (data) => interrupts.push(String(data)));
+    const [second] = await opened();
+    await second.chat();
+    const stopButton = () => (channel as { stopAIResponse(): Promise<void> }).stopAIResponse();
+    const stopEvents = () => router.requestsTo("POST", EVENT_PATH).length;
+
+    await second.detach();
+    await stopButton();
+
+    await until(() => interrupts.length === 1, "the first session's hook was not given back");
+    assert.deepEqual(JSON.parse(interrupts[0]!), { type: "interrupt" });
+    assert.equal(stopEvents(), 1);
+
+    // A normal close ends it for good: a 1011 or 1012 would be dialled again.
+    firstConnection.socket.close(1000, "done");
+    await first.wait();
+    // A socket that has ended refuses an interrupt, so a hook left attached would reject.
+    await stopButton();
+    assert.equal(stopEvents(), 2);
+    assert.equal(Object.hasOwn(channel as object, "stopAIResponse"), false, "Stream Chat's own again");
+  });
+
+  it("puts Stream Chat's own stop back once both sessions on a channel let go, whichever goes first", async () => {
+    router.serve("POST", "/v1/agents/sessions", {
+      status: 201,
+      body: {
+        id: "sess_1",
+        conversation_id: "agent:support-1",
+        user_id: "john",
+        agent_id: "john",
+        state: "live",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    router.serve("POST", QUERY_PATH, channelPage([]));
+    api.use({ chat: (await chatClient(router.url)) as never });
+    const [first] = await opened();
+    const { channel } = await first.chat();
+    await watch(channel);
+    const [second] = await opened();
+    await second.chat();
+
+    // The one underneath goes first, then the one on top: nothing of either is left behind.
+    await first.detach();
+    await second.detach();
+
+    assert.equal(Object.hasOwn(channel as object, "stopAIResponse"), false, "Stream Chat's own again");
   });
 
   it("opens the channel on the chat client the app handed over, and leaves it connected", async () => {
@@ -1986,6 +2414,68 @@ describe("Session", () => {
     await session.close();
   });
 
+  // A session remembers its channel and call, but signing out disconnects the clients they were
+  // opened on: the next ask has to open them again on the clients of whoever is signed in now.
+  it("opens chat and the call again once signing out disconnected the clients they were on", async () => {
+    class Chat {
+      userID?: string;
+      disconnected = false;
+      channel(type: string, id: string): unknown {
+        return { type, id };
+      }
+      async connectUser(user: { id: string }): Promise<void> {
+        this.userID = user.id;
+      }
+      async disconnectUser(): Promise<void> {
+        this.disconnected = true;
+      }
+    }
+    class Video {
+      readonly streamClient: { userID?: string };
+      disconnected = false;
+      constructor(options: { user: { id: string } }) {
+        this.streamClient = { userID: options.user.id };
+      }
+      call(type: string, id: string): unknown {
+        return { type, id };
+      }
+      async disconnectUser(): Promise<void> {
+        this.disconnected = true;
+      }
+    }
+    registerChat(Chat);
+    registerVideo(Video as VideoConstructor);
+    const page = new Client({ url: router.url, customerId: "local", apiKey: "vak_live_x" });
+    await page.setUser({ id: "john" }, "token-for-john");
+    router.serve("POST", "/v1/agents/sessions", {
+      status: 201,
+      body: {
+        id: "sess_1",
+        call_id: "sess_1",
+        conversation_id: "agent:support-1",
+        user_id: "john",
+        agent_id: "john",
+        state: "live",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    const opening = Session.open(page, { start_voice: true });
+    await router.socket();
+    const session = await opening;
+    const before = { chat: (await session.chat()).client as Chat, video: (await session.video()).client as Video };
+
+    page.clearUser();
+    await page.setUser({ id: "john" }, "another-token-for-john");
+    await until(() => before.chat.disconnected && before.video.disconnected, "signing out left john connected");
+    const after = { chat: (await session.chat()).client as Chat, video: (await session.video()).client as Video };
+
+    assert.notEqual(after.chat, before.chat, "chat is still on the client signing out disconnected");
+    assert.notEqual(after.video, before.video, "the call is still on the client signing out disconnected");
+    assert.equal(after.chat.disconnected, false);
+    assert.equal(after.video.disconnected, false);
+    await session.close();
+  });
+
   it("tries the call again after opening it failed, so a failed join can be retried", async () => {
     const page = new Client({ url: router.url, customerId: "local", apiKey: "vak_live_x" });
     router.serve("POST", "/v1/agents/sessions", {
@@ -2094,6 +2584,42 @@ describe("Session", () => {
 
     await session.wait();
     assert.equal(session.live, false);
+  });
+
+  it("stops a conversation once when it is closed twice at once, as a page unmounting twice does", async () => {
+    const session = await Session.open(api, {}, { watch: false });
+    router.serve("POST", "/v1/agents/sessions/sess_1/stop", { status: 204 });
+
+    await Promise.all([session.close(), session.close()]);
+
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 1);
+    assert.equal(session.live, false);
+  });
+
+  it("fails every close waiting on a stop that failed, and stops again on the next", async () => {
+    const session = await Session.open(api, {}, { watch: false });
+    router.serve("POST", "/v1/agents/sessions/sess_1/stop", (_request, calls) =>
+      calls === 0 ? { status: 500, body: { error: { message: "lost", type: "internal_error" } } } : { status: 204 },
+    );
+
+    const results = await Promise.allSettled([session.close(), session.close()]);
+    assert.deepEqual(results.map((result) => result.status), ["rejected", "rejected"], "the one stop failed for both");
+    assert.equal(session.live, true);
+
+    await session.close();
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 2);
+    assert.equal(session.live, false);
+  });
+
+  it("has a second close wait for the conversation to end, as the first does", async () => {
+    const [session, connection] = await opened();
+
+    const first = session.close();
+    await session.close();
+
+    assert.equal(session.live, false, "resolved before the socket was let go");
+    assert.deepEqual(await connection.next(), { type: "close" });
+    await first;
   });
 });
 
@@ -2375,3 +2901,53 @@ describe("Regenerate, edit and branches", () => {
     await session.close();
   });
 });
+
+/**
+ * Node's own WebSocket, with the close delivered to its listeners only once `later` resolves.
+ * Node dispatches the error of a dropped connection and the close behind it in one stack, where a
+ * browser runs what was waiting between the two; this gives a test the browser's timing. A
+ * listener removed before the close is delivered is not called, as a browser calls none removed
+ * before its event.
+ */
+function closingLate(later: () => Promise<void>) {
+  return class extends WebSocket {
+    private readonly late = new Map<EventListenerOrEventListenerObject, EventListener>();
+
+    override addEventListener(
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: boolean | AddEventListenerOptions,
+    ): void {
+      if (type !== "close") {
+        super.addEventListener(type, listener, options);
+        return;
+      }
+      const deferred = (event: Event) => {
+        void later().then(() => {
+          if (this.late.get(listener) !== deferred) {
+            return;
+          }
+          if (typeof listener === "function") {
+            listener.call(this, event);
+          } else {
+            listener.handleEvent(event);
+          }
+        });
+      };
+      this.late.set(listener, deferred);
+      super.addEventListener(type, deferred, options);
+    }
+
+    override removeEventListener(
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: boolean | EventListenerOptions,
+    ): void {
+      const deferred = type === "close" ? this.late.get(listener) : undefined;
+      if (deferred) {
+        this.late.delete(listener);
+      }
+      super.removeEventListener(type, deferred ?? listener, options);
+    }
+  };
+}

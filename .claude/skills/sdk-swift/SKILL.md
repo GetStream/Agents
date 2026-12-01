@@ -24,7 +24,8 @@ That is the price of one artifact; do not split it back up without being asked.
   same `stream-chat-swift`, which the app adds itself; see [Views](#views).
 - Stream's types cross the public API only where an app uses Stream's own SDK: the app's
   `StreamVideo` or `ChatClient` in `use`, `chat()` answering a `ChatChannelController`,
-  `VoiceSession.call`, and `LiveReasoning.read(_:)` taking a `ChatMessage`. The exception is
+  `VoiceSession.call`, `LiveReasoning.read(_:)` taking a `ChatMessage`, and `setUser` taking
+  Stream Chat's `TokenProvider`, so one closure connects a `ChatClient` and this. The exception is
   StreamCore, which Chat and Video both stand on: its `User` is who `setUser` acts for and its
   `RawJSON` is every open-ended value, and core `@_exported import`s it as they do. Do not
   write a second `User` or JSON enum beside them. Nothing generated crosses.
@@ -75,6 +76,22 @@ pump = Task { [weak self] in
 `guard let self` *outside* an infinite loop is the same retain cycle written differently: the
 task owns the object that owns the task, and `deinit` never runs to cancel it.
 
+Where `AgentSession` stands is one private enum, `Lifecycle` (unwatched, waiting, connecting,
+connected, reconnecting, dropped, closed), never flags beside each other. Each change is one assignment made
+before the next `await`, `isConnected` and `failure` are written from it alone, and an attempt to
+connect carries an id it checks after every `await`, since `close()` can run during any of them.
+`close()` stops the session over the socket only while it is connected, and over HTTP
+(`stopSession`) otherwise: before `start()`, while it starts or reconnects, once the socket
+stopped. An attempt still connecting or reconnecting is over before that request, since the router
+carries an ended text conversation on when it is watched again. A socket the
+router refused never reads as connected. `detach()` closes the socket and leaves the session
+running, for a screen following a conversation something else holds; `VoiceSession.leave()` on an
+attached voice session does that. A `VoiceSession` holds its `AgentSession` one of three ways
+(`VoiceSession.Holding`), and `leave()` follows it: owned (`start`) closes it, watching
+(`attach`) detaches it, handed (`VoiceSession(_:)`, a chat moved onto its call) leaves it
+followed, since the chat goes on. `end()` closes it in every case, and `deinit` leaves the call
+only.
+
 - Exactly one `receive()` in flight per connection. Concurrent receives reorder frames.
 - Never `Task { @MainActor in }` per frame. It loses ordering and cancellation.
 - Never a callback the socket invokes to mutate state. One sequential pump.
@@ -94,8 +111,16 @@ task owns the object that owns the task, and `deinit` never runs to cancel it.
 - A tool with an `approval` is not run when its call arrives. The call waits in
   `AgentSession.approvals` until `decide` sends `tool_approval`; then the tool runs (allowed) or
   the call is answered with an error (declined), since the router wants a `tool_result` either
-  way. A `tool_cancel` drops a waiting call. A failed send puts the call back, so the person can
-  answer again.
+  way. A `tool_cancel` drops a waiting call, stops a running one (its task is cancelled, and
+nothing is sent for it), and keeps an answer on its way from running it. A failed send puts the call back, so the person can
+  answer again. A call the conversation shows waiting that the socket never asked, one the router
+  holds itself (a connector's `require_approval`, the agent's scheduling tools for a repeating
+  task) or one shown from
+  the channel after a restart, is answered with `decide(_: ShownToolCall, ...)`, which sends
+  `tool_approval` with the reply's `support_runtime` request and turn and runs an allowed call
+  only if it is one of the session's tools. A call answered or run here, either way, is neither
+  asked about nor run again when the router sends it again, and one the router cancelled is not
+  answered.
 
 ## Observation
 
@@ -107,10 +132,15 @@ observing the voice session follows `voice.session` too, as nested reads did und
 of its own, the shape of StreamVideo's `CallViewModel`; the demos' `CurrentVoice` is one.
 
 The public stream of events is `AgentSession.events()`, handing each caller its own bounded
-continuation — never one stored `AsyncStream` property. A single stream is not a broadcast: two
-iterators compete for elements. It uses `.bufferingNewest(256)`, checks the `yield` result, and
-finishes a subscriber that falls behind rather than dropping an unknown number of events
-silently; every subscriber finishes when the session stops. `.unbounded` turns a stalled
+continuation — never one stored `AsyncThrowingStream` property. A single stream is not a broadcast:
+two iterators compete for elements. It uses `.bufferingOldest(256)`, checks the `yield` result, and
+ends a subscriber that falls behind with `AgentsError.fellBehind` once it has read the 256 it holds,
+in order, rather than dropping an unknown number of events silently or finishing it as though the
+session had ended (as JavaScript's `EventsOverrunError`); every subscriber finishes when the socket
+stops for good or the session closes, not
+when an attempt that never got a socket fails, so a reader waits for `start()` to try again, nor
+while a dropped socket is being reconnected.
+`.unbounded` turns a stalled
 consumer into a leak.
 
 ## The socket
@@ -121,18 +151,88 @@ control frames yourself.
 
 - The task answers the router's pings itself. Do not decode ping frames as application
   messages, and do not send JSON `"ping"`.
+- The task never says when a ping came, and never notices a connection that went away without a
+  close (out of a network's range, a node lost): `receive()` waits on, and the request timeout
+  does not apply once the socket is open. So every session's socket asks for the router's
+  healthchecks (`healthcheck=true`), a call's too, and once one has come, three of its intervals going by with
+  nothing read is a lost connection (`SessionSocket.watch`). Nothing is timed before the first
+  healthcheck: a router from before them sends none, and its quiet socket is not a dead one. A
+  healthcheck never reaches `events()`.
+- A socket the session lets go while it still looks open (no healthchecks, the network gone, the
+  background task over) goes through `SessionSocket.drop`, which ends its stream with
+  `socketClosed` itself and then cancels the task, for the opening it was decided for only. Never
+  `close()`: a cancelled read finishes quietly, which reads as the session ending.
 - Set `maximumMessageSize`. A socket gone wrong at the far end otherwise buffers without bound.
 - Closing is idempotent: cancel the reader, then `cancel(with: .normalClosure, reason:)`. Never
   a bare `cancel()` for a close the user asked for.
 - A cancelled read is a close we asked for, not a failure. Finish the stream, do not throw.
+- A 1000 close (or 1005, no code) is the router saying the session ended, not a failure: finish
+  the stream, so `failure` stays nil. Any other close throws `socketClosed` with the router's
+  `closeReason`, never URLSession's description of the connection going.
+- URLSession names only the close codes in `CloseCode`. One it does not know, such as the 1012
+  the router closes a resumable socket with on its way down, comes back as 1005 with the whole
+  close payload as `closeReason`, its first two bytes the code. `SessionSocket.closing` reads it
+  back; without that, a router restart reads as the session ending.
 
-**No automatic reconnection, on purpose.** `respond` and `tool_result` are not idempotent, and
-the protocol has no sequence number, cursor or acknowledgement to resume from. Replaying after
-a reconnect would duplicate turns and tool results. The socket reports `socketClosed` and the
-caller decides. Adding reconnection means adding resume semantics to the router first.
+**Every session's socket is resumed** (`AgentSession.reconnect`), as the [sdk](../sdk/SKILL.md)
+skill's paragraph on resuming `watchSession` describes, a call's too: its audio is Stream Video's,
+which a dropped socket never touches, as JavaScript's does (`2026-11-30-session-socket-resume.md`).
+But a router going down takes a call with it (the agent leaves it, and a watch on the next router
+reopens the conversation in writing), so a call's socket the router closes with 1012 is the call's
+end, and a call's socket looks its session up (`sessions.get`) before each attempt and stops once
+it ended. That is decided when the socket first opens: a text session moved onto a call
+(`startVoice()`) is still a text one, as its conversation outlives the call. It opens with `resumable=true`, keeps the last `cursor` a frame carried (not every
+frame carries one, and a reconnected socket's `resumed` names the newest frame before the missed
+ones follow, so its cursor is taken only when `complete` is false), and skips the `resumed` its
+first socket starts with. On any close but 1000
+or 1005, a connection lost without one, or a socket let go here (no healthchecks, the network gone,
+the background task over), it opens again with the cursor and the `request_id` of
+the last question asked through `responses`, until it opens, a 4xx refuses it (a 401 is tried once
+more with a fresh token, a 429 is not a refusal), or the session is closed. Nothing is resent:
+a command is not idempotent, and what the router missed it resends itself. Meanwhile readers of
+`events()` read on, approvals wait and tools keep running; a result that could not be sent waits
+for the socket that carries on. A reconnected socket's `resumed` reaches `events()`. When
+`complete` is false the router may have restarted and lost the calls waiting for approval, so
+`approvals` is emptied and the ones it still waits on are asked again after it; the reply in
+flight is finished in `Conversation` when the receipt says the question is settled, or there is
+none, rather than left streaming; and one `interrupted` is asked once more under a new request id,
+if it was asked within `Reconnection.askAgainWithin`, and closing waits for that request before
+stopping the session. Missed turns are not read back into `turns`.
+
+The waits are StreamCore's, the ones Stream Chat and Video reconnect with: `DefaultRetryStrategy`
+for the backoff, one for the session, whose failures are counted across reconnects and started
+over (`resetConsecutiveFailures`) only after a socket that stayed open `Reconnection.steadyAfter`
+(10 s, one healthcheck interval), as Chat starts over once a socket is connected. Started over on
+every accepted upgrade, a router that takes the socket and closes it at once would be asked again
+with no wait, for good. Its count lives in a class every copy shares, so reset it rather than
+trust a copy to start from none.
+`Recovery` (`Reconnection.swift`) watches `InternetConnection` and `IOSBackgroundTaskScheduler`
+for as long as a session is followed, as StreamCore's `DefaultConnectionRecoveryHandler` does
+for Stream Chat: the network going lets the socket go at once; no attempt is made while the
+network is gone or the app is in the background, and the first after either comes back is at once.
+Only a change to no network counts, to let the socket go or to hold an attempt back: a first
+reading of none is not believed, as when a router on the device can still be reached, and a
+monitor that never changes it would stop every reconnect.
+Background state comes from the app's notifications, never `isAppActive`, which is false where
+there is no `UIApplication` (an app extension, a test) and would stop every reconnect there. StreamCore's `WebSocketClient` is not
+used: it counts a socket connected only after Stream's own health-check event, which the router
+never sends, and then drops it unless another comes every 25 seconds; it retries a refused upgrade
+forever; and it reopens with a fixed request, where a reconnect needs a new cursor and token. A Combine
+closure handed one of them is built in a nonisolated function: one formed on the main actor is
+isolated to it, and the monitor calls it on a queue of its own, which traps.
 
 Backgrounding will break the socket; that is iOS, not a bug. Do not promise uninterrupted
-background streaming, and do not hold a chat socket open with repeated background tasks.
+background streaming, and do not hold a chat socket open with repeated background tasks. A text
+session's socket is kept for one background task, as Stream Chat keeps its own
+(`staysConnectedInBackground`), so a reply in flight or a tool running can finish, and let go when
+its time runs out, or at once when iOS gives none; it is resumed when the app comes back. One that
+opens while the app is in the background with no time left, as when the app went while it was
+opening, is let go at once, so `Recovery` is made before the first socket opens. Letting go when
+the time runs out is best effort: StreamCore ends the task before it calls the expiration handler,
+so iOS may suspend the app first, and the socket is let go when the app comes back. A session on a call, opened on one or moved onto one (`startVoice()`), keeps it: the call
+keeps the app running and its tools are still called, as Video exempts a call in progress. The
+background task is ended on every way out (foreground, `close()`, `detach()`, the socket stopping,
+the session released): one left running past its time gets the app killed.
 
 ## Frames
 
@@ -140,8 +240,10 @@ Distinct types per direction: `AgentEvent` in, `Command` out. Never one bidirect
 with invalid combinations.
 
 Decoding is forward compatible by keeping the whole frame as `RawJSON` and exposing `type`
-plus a `kind` that is nil for anything unknown. An event added to the router after this SDK
-shipped still reaches the caller whole. A frame that cannot be decoded at all is skipped rather
+plus a `kind`, a `RawRepresentable` struct with a constant for every frame the router's
+`frameOf` writes (`WireTests` reads `sessionws.go` and fails on one it does not name). An event
+added to the router after this SDK shipped still reaches the caller whole, its `kind` carrying
+its name. A frame that cannot be decoded at all is skipped rather
 than closing the socket, which is what the router does with a command it cannot read.
 
 Never `[String: Any]`: not `Codable`, not `Sendable`, and it loses the type guarantees.
@@ -192,8 +294,10 @@ to the generator. Never return a generated model or `DefaultAPI`.
 
 Rewrap deliberately:
 
-- **Enums** get an `unknown(String)`-style case or a raw-value fallback. Never `fatalError` on a
-  value the server added.
+- **Enums** the router sends become a `RawRepresentable` struct with static constants, as
+  `ToolCallState.Status` is: a value the router added keeps its `rawValue` and equals none of the
+  known ones, and a constant added later breaks no app's `switch`. Never a closed enum, an
+  `.unknown` that drops the value, a fallback to a known case, or `fatalError`.
 - **Dates** go through `RouterDates`, which `JSONDecoder.default`, the decoder `DefaultAPI` is
   built with, reads every timestamp with. It exists because Go writes as many fractional digits
   as a value needs and none when it needs none. Before iOS 26, a format style that includes
@@ -212,9 +316,15 @@ that is why every request sends `Stream-Auth-Type: jwt`.
 
 ## Errors
 
-One `AgentsError`, deliberately: it has five cohesive cases over one service, not a dumping
+One `AgentsError`, deliberately: it has seven cohesive cases over one service, not a dumping
 ground. If it starts collecting unrelated cases, split it per domain (REST, socket, session)
-rather than letting it grow.
+rather than letting it grow. Every `failure` the SDK publishes is one: `AgentSession.failure`,
+`VoiceSession.failure` (Stream Video's own errors as `.transport`, with them inside) and
+`Conversation.failure`, the router's `error` frame as `.reported(code:context:message:)`.
+`AgentsError(reporting:)` is how an error becomes one, and a cancellation becomes none. It is not
+built on StreamCore's `ClientError`, whose `APIError` is Stream Chat and Video's error body, not
+the router's (`type`, `code` as strings, `doc_url`), and whose subclasses cannot be switched
+over exhaustively.
 
 `CancellationError` is never wrapped and never mapped. A view that goes away mid-request is not
 a failure. It must never be confused with a timeout, a lost connection, an HTTP 408, a normal
@@ -222,6 +332,8 @@ socket close, or a session ending.
 
 Distinguish, and keep distinguishing: transport failure before any response; an HTTP status;
 a decoded error body; a socket close code. Never classify by parsing `localizedDescription`.
+The one exception is a voice session's `failure`: what Stream Video, the microphone or the
+camera failed with is `.transport` too, with their error inside to tell it apart.
 
 `http` carries an `HTTPFailure`: the status, the envelope's `type`, `code`, `message` and
 `docURL`, and `requestID` from `X-Request-Id`, which is what a user quotes for a 500. `type` and
@@ -244,20 +356,31 @@ Stream's alone, for chat and video, and the router is still reached by customer 
 
 ```swift
 let agents = StreamAgents(apiKey: "your_api_key")
-agents.setUser(User(id: "jlahey")) { try await yourBackend.agentToken() }
+agents.setUser(User(id: "jlahey")) { completion in   // Stream Chat's TokenProvider
+    Task {
+        do { completion(.success(try Token(rawValue: try await yourBackend.agentToken()))) }
+        catch { completion(.failure(error)) }
+    }
+}
 let session = try await agents.agent("myagent").sessions.create()
 let turn = try await session.responses.create("Where is order 1042?")
 ```
 
 `sessions.create` returns once the session's socket is open, so the tools in its options are
-answered from the first turn, as in JS. `watch = false` opens it with no socket; `chat` and
-`voice` open one whose socket waits for `start()`.
+answered from the first turn, as in JS. `watch = false` opens it with no socket. `agents.chat`
+and `agents.voice` open as it does, the one held in writing and the other a `VoiceSession`, the
+same as `VoiceSession.start`, which takes `SessionOptions` too. `VoiceSession(session)` joins
+the call of a session already on one (`startVoice()`) with no second socket, and throws
+`.configuration` for one held in writing, as JavaScript's `VoiceSession.of` does. `sessions.attach(_:)` returns
+once the socket is open too, and throws if it cannot; `sessions.attach(_:start: false)` returns
+before, since watching an ended conversation waits seconds while the router carries it on, and
+a screen shows the conversation's channel meanwhile (`swift_assistant`'s `AgentChat`).
 
 and the advanced form is a request value, not thirty initialiser parameters:
 
 ```swift
 var options = SessionOptions(agent: "myagent")
-options.greeting = Greeting("Hello.", mode: .variation)
+options.title = "Order 1042"
 let session = try await agents.sessions.create(options)
 ```
 
@@ -268,12 +391,23 @@ the token goes in `Authorization` and never in a URL.
 server's default". A schema default copied into the client is how a caller silently loses the
 model their config named.
 
+`@discardableResult` goes on a call made for what it does that also hands back the result:
+an update or a change of state (`update`, `pin`, `unpin`, `startVoice`, `stopVoice`, `pause`,
+`resume`) and asking (`responses.create`). Never on one made for what it returns: a read, a
+list, opening, attaching or forking a session, minting a guest.
+
 Async/await only. No completion handlers, no `.shared` singleton, no configuration read from
 `Info.plist` or the environment.
 
-**A token provider, not a token,** for anything with credentials. `Backend` takes a
-`TokenProvider` in `setUser` and threads it through requests, the socket handshake and a
-single 401 retry, single-flighted.
+**A token provider, not a token,** for anything with credentials. `Backend` takes Stream Chat's
+`TokenProvider` in `setUser`, asks it through `Backend.ask` (on the main queue, as Stream Chat
+does; the first answer heard, a second ignored rather than resuming a continuation twice, and a
+completion released uncalled failing the fetch rather than hanging it) and threads the result
+through requests, the socket handshake and a single 401 retry, single-flighted. Inside, a token
+is the async `FetchToken`, which the string form of `setUser` and guest renewal hand over
+directly. There is no public `TokenProvider` of our own: one beside Stream Chat's is ambiguous
+wherever an app importing both names it.
+It is the one completion handler in the public API, so that an app writes its provider once.
 
 **Stream is set up once.** The key, the user and the token from `setUser` are the one identity
 for the router, Stream Chat and Stream Video. `VoiceSession.join()` and `session.chat()` take
@@ -283,14 +417,21 @@ true)`, so an hour-long call outlives its token and two clients refreshing at on
 `agents.use(_:)` hands over the app's own `ChatClient` or `StreamVideo`, which is used first,
 kept across `setUser` and never disconnected here; one connected as another user is a
 `.configuration` error. `agents.disconnect()` closes only what was built, and closing a session
-closes nothing. A client is built only when a session first asks for one.
+closes nothing. Signing out (`clearUser`, `forgetGuest`) and `setUser` with another user
+disconnect what was built for the last user, since it would go on receiving what was theirs, and
+a client built next waits for that, so two of a kind are never connected at once; the same user
+with a new token keeps them. A client is built only when a session first asks for one.
 
 **Guests.** `agents.guestUser(_:store:)` mints a guest (`createGuestUser`), or hands back the
 one a `GuestStore` remembers; one whose token has expired is asked for again with its id and
 the `refresh_secret` the store keeps beside it, which the router answers with the same guest, a
 fresh token and the next secret. A secret works once, so whatever comes back replaces what was
 stored; one lost or spent gets a new guest. The secret stays in the store, never on `Guest`.
-`setUser(_ guest:)` acts as them, and `forgetGuest(store:)` clears the store and the user. `GuestStore` is three methods so an app
+`setUser(_ guest:)` acts as them, and `forgetGuest(store:)` clears the store and the user.
+A guest from a store is renewed through it once the router refuses their token (a day after it
+was minted): `Backend.guests` remembers each guest's store, a renewal goes anonymously, since the
+expired token proves nothing and the secret does, and one secret is spent on one renewal, which
+two at once share. A renewal answered with another guest is an error, never acted on. `GuestStore` is three methods so an app
 keeps the guest wherever it keeps things, the keychain included; `FileGuestStore(url:)` is the
 one provided, and a store holding something unreadable means a new guest, not an error.
 `GuestOptions(fresh: true)` is a "not me" button. Claiming a guest's history for an account is
@@ -312,8 +453,11 @@ working. What the router writes is what it renders:
   `StreamingReasoningView(part:text:)`. Look a step up by its reply and its id: every reply
   numbers its steps from `r1`.
 - A call that asks first is `awaiting_approval` with an `approval`: `AIToolApprovalView`, with
-  an `AIToolApprover` whose `decide` is `session.decide`. On a call there is no channel; show
-  `session.approvals` with `AIToolApprovalCard`.
+  an `AIToolApprover` whose `decide` is `session.decide` with a `ShownToolCall` read from the
+  reply that shows the call waiting (`swift_assistant`'s `AgentChat.decide`), with the reply's
+  author as `writtenBy` and the step's `targetUserID`: a call on a message the agent did not
+  write, or one waiting for somebody else, is refused, since anybody in the channel can post a
+  step. On a call there is no channel; show `session.approvals` with `AIToolApprovalCard`.
 - A connector call that waits for the person to sign in is `awaiting_authorization` with an
   `authorization`, which `AIToolAuthorizationView` shows when the `AIToolApprover` has an
   `AIToolAuthorizer`. Its `callbackScheme` is the scheme of the session's
@@ -324,7 +468,9 @@ working. What the router writes is what it renders:
   `returnURL` sends the sign-in back to the dashboard, and the sheet never comes back.
 - A reply's interactive UI (`ai_ui`) reaches the session's socket first, as `ui_delta` and
   `ui_completed`, which `Conversation` folds onto the turn as `Turn.ui` (`TurnUI`), merging an
-  `openui` patch onto the turn before's card. While OpenUI streams, `TurnUI.content` holds only
+  `openui` patch onto the router's base: the latest card before the turn that is complete and was
+  not interrupted, in any format (one that is not OpenUI leaves the turn no UI), as Kotlin and Dart
+  merge it. While OpenUI streams, `TurnUI.content` holds only
   its finished statements, so a card grows a part at a time. `LiveUI` shows it on the reply while
   Chat is writing it and its own `ai_ui` isn't complete, by the rules in the `generative-ui`
   skill: `observe` the conversation, and read each message's custom data through `overlay(_:)`
@@ -336,7 +482,9 @@ working. What the router writes is what it renders:
 - `AIComposerView`'s stop button is `session.interrupt()`, which cancels the reply in flight.
   The router does not listen for `ai_indicator.stop`.
 - An incognito session has no channel, and `chat()` throws. `Conversation` folds the socket's
-  `reasoning_delta`, `tool_started`, `tool_updated` and `tool_ran` into `Turn.steps`, and
+  `reasoning_delta` and each call's `tool_call.*` state (a `ToolCallState`, the one type a call's
+  progress is kept in) into `Turn.steps`, whose calls alone are `Turn.toolCalls`, leaving the `tool_started`, `tool_updated` and
+  `tool_ran` the router sends beside them alone so no call shows twice, and
   `session.turnMessages` (`TurnMessage`) is the conversation in the channel's shape: one reply
   per question, its steps as attachment payloads for `AIMessagePart.parts(from:)`, rounds
   numbered across the reply, the whole thinking in `reasoning`, and a call in `approvals` as
@@ -418,7 +566,7 @@ Reject it if it:
 
 - mutates conversation state off the main actor, or hops per frame;
 - exposes a generated type publicly, or a Stream type outside `use`, `chat()`,
-  `VoiceSession.call` and `LiveReasoning`;
+  `VoiceSession.call`, `LiveReasoning` and `setUser`'s `TokenProvider`;
 - runs a tool that has an `approval` before `decide` allows it;
 - builds a second Stream client for a user who already has one, or disconnects one the app
   handed over;

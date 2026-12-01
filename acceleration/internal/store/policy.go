@@ -56,6 +56,9 @@ type PolicyDocument struct {
 	DataPolicy PolicyDataPolicy `json:"data_policy,omitzero"`
 	// PromptInjection screens what an LLM is asked for injection attempts.
 	PromptInjection *bool `json:"prompt_injection,omitempty"`
+	// PromptInjectionFailClosed refuses a response the screen could not check, the same way
+	// as a flagged one. Without it, such a response goes through unchecked.
+	PromptInjectionFailClosed *bool `json:"prompt_injection_fail_closed,omitempty"`
 	// AllowedModels are the "provider/model" names requests may be routed to. Nil allows
 	// every model, and an empty list allows none.
 	AllowedModels *[]string `json:"allowed_models,omitempty"`
@@ -288,9 +291,13 @@ func (r *Policies) HasUsers(ctx context.Context, appID string) (bool, error) {
 func (r *Policies) keys(ctx context.Context, scope PolicyScope, id string) []string {
 	keys := policyKeys(scope, id)
 	if scope == ScopeOrganization && r.store.cache != nil {
+		// Detached, as the write it follows outlives its request, but bounded: a lock held on
+		// app_organizations would otherwise keep the write's caller waiting on this list.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.store.writeTimeout)
+		defer cancel()
 		var apps []string
 		err := r.store.global.NewSelect().Model((*AppOrganization)(nil)).Column("app_id").
-			Where("organization_id = ?", id).Scan(context.WithoutCancel(ctx), &apps)
+			Where("organization_id = ?", id).Scan(ctx, &apps)
 		if err != nil {
 			slog.Default().Error("could not list the apps whose cached policies an organization's changed", "organization", id, "error", err)
 		}

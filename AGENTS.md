@@ -21,6 +21,20 @@ Work happens on the `main` branch here, and the agents docs live in getstream.io
 | `sdks/go/` | The Go SDK, released from `main` as `sdks/go/vX.Y.Z`. `go.work` ties the Go modules together. See the `sdk-go` skill |
 | `performance_benchmark/` | Load benchmark: ramps real WebRTC callers against the router's mock models until it breaks |
 
+## Go
+
+For any change to Go code or Go tests in this repository, use the `go` skill
+(`.claude/skills/go/SKILL.md`) first. Also read the file for what you change, by its full path:
+
+- An error, or the text of one (an `APIError`, a socket error frame, a tool result that a model
+  reads, an error stored for a later read): `.claude/skills/go/errors.md`.
+- A table, a column, a query, a model, a repository or a Redis key: `.claude/skills/go/store.md`.
+- A log line, or a value that you log: `.claude/skills/go/logging.md`.
+- A goroutine or background work: `.claude/skills/go/async.md`.
+- What an HTTP request accepts (a request field, a struct tag, a `Resolve` rule):
+  `.claude/skills/go/api.md`.
+- A test: `.claude/skills/go-testing/SKILL.md`, and also the file above for what the test checks.
+
 ## SDK changes
 
 When you need to make an SDK change start by only changing Go
@@ -28,6 +42,7 @@ Leave a note that the other SDKs also need to update, as a new file in `.claude/
 (see «SDK updates» in the sdk skill). Never add it to the end of the skill itself.
 We run this periodically, you don't need to change all SDKs at once.
 Go goes first, and later on we update the others.
+Generated code that CI checks is the exception. Regenerate it for every SDK in the same PR, with the commands in «Regenerate the HTTP layer» in `acceleration/README.md`. The note is for hand-written code only.
 
 To publish every SDK at once, or one of them, read the `release-sdks` skill
 (`.claude/skills/release-sdks/SKILL.md`). A release of the whole repo publishes them all.
@@ -98,11 +113,34 @@ The router serves its API with [chi](https://github.com/go-chi/chi) and [Huma](h
 The Go structs are the source of truth: `acceleration/api/openapi.yaml` is rendered from them and
 is never edited by hand.
 
-- Declare an operation with `huma.Register` in the file for its resource, with its request and
-  response bodies as Go structs beside it. `internal/api/policies.go` is the example to copy.
+- A new operation is a controller: read `acceleration/internal/api/AGENTS.md`. The operations
+  still in `package api` use `register` (the function in `internal/api/validate.go`, not
+  `huma.Register`), as `internal/api/policies.go` does; do not add new ones that way.
 - Describe fields with `doc:` tags and constrain them with `minimum:`, `enum:`, `readOnly:` and
   the rest, so what validates a request is also what documents it. A type's own description goes
   in a `TransformSchema` method, and a named string enum in a `Schema` method using `namedEnum`.
+- Validate input as `internal/api/validate.go` describes, in this order:
+  - The request is a struct. A required field (the body) is a value, an optional one a pointer;
+    never a pointer tagged `required:"true"`, and never a `nil` check in a handler.
+  - Tags say what they can (`minLength`, `minimum`, `enum`, `pattern`, `maxItems`, ...). Huma
+    checks them before the handler runs; a handler never re-checks what a tag says.
+  - A field only a backend may send carries `serverside:"true"`
+    and is a pointer, slice, map or interface, so nil is "not sent". `register` refuses a
+    client-side request that sends it with a 403 `server_side_only`, naming each field. The
+    session socket calls `refuseServerSideFields` to do the same. Never write that check by hand.
+  - A rule a tag cannot say (two fields that exclude each other, a value that must parse) is a
+    `Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error` method on the request type
+    (`huma.ResolverWithPath`). Build its errors with `invalid(prefix, "field", "message", value)`,
+    a `*huma.ErrorDetail` located at the field, and keep the Resolve free of stored state: what
+    only a store can decide stays in the handler. A refusal that needs its own status or code is
+    returned from `Resolve` as an `APIError`.
+  - Never `UnmarshalJSON` (or `SkipValidateBody`) to validate: a type that keeps raw JSON to be
+    read later has its `Resolve` read it.
+  - Changing a tag changes `openapi.yaml` and so every SDK. A rule that would add `minLength`
+    or the like to a published field is a `Resolve` when the spec must not move.
+  - `TestRequestsFollowTheValidationRules` and `TestRequestStructsFollowTheValidationRules` fail on a
+    `serverside` field that nil cannot say, a `serverside` tag whose value is not `"true"`, a pointer
+    body tagged `required`, and `SkipValidateBody`.
 - Fail with an `APIError` (`internal/api/apierror.go`): `invalidRequest(...)`, `notFound(...)`
   and their siblings, whose type decides the status. A failure answered from several places is
   an `APIError` value of its own, named `errX` (`errUnknownConfig`, `errNoSessions`, built with
@@ -110,7 +148,8 @@ is never edited by hand.
   everywhere. Every failure is the `{"error": {"message", "type", "code",
   "doc_url"}}` envelope; any other error an operation returns is a 500 saying only "something went
   wrong", logged with its stack. A request that fails validation is a 400 `validation_failed`.
-- An operation is server-side only unless it sets `Extensions: {"x-client-accessible": true}`.
+- An operation is server-side only unless it sets `Extensions: {"x-client-accessible": true}`
+  (a controller: `Access: endpoint.AccessClientAccessible` in its `Spec`).
 - List endpoints page by cursor. Read the `pagination` skill
   (`.claude/skills/pagination/SKILL.md`) before adding one or a `limit` parameter.
 - After changing an operation, run `go run ./cmd/openapi` in `acceleration/`, then regenerate the
@@ -200,10 +239,6 @@ For a security review of the router's API or of the clusters it runs on, read th
 skill (`.claude/skills/security/SKILL.md`).
 
 ## Testing
-
-For Go tests, read the `go-testing` skill (`.claude/skills/go-testing/SKILL.md`) first: testify
-suites, the shared `RouterSuite` for integration tests, and how to wait for async writes.
-Before you write Go, read the `go` skill (`.claude/skills/go/SKILL.md`): errors, logging, spans and comments.
 
 Before you run more than one coding agent at once (parallel PRs, reviewers, fixers), read the
 `parallel-agents` skill (`.claude/skills/parallel-agents/SKILL.md`): test databases, migration

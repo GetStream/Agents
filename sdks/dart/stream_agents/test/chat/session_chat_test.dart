@@ -67,7 +67,7 @@ void main() {
   group('LiveReasoning', () {
     late LiveReasoning reasoning;
 
-    void window(String text, int offset, [String id = 'r1', String message = 'reply']) =>
+    void window(String text, num offset, [String id = 'r1', String message = 'reply']) =>
         reasoning.read(
           stream.Message(
             id: message,
@@ -90,6 +90,22 @@ void main() {
       window('delivered unopened.', 14);
 
       expect(reasoning[(message: 'reply', step: 'r1')], 'The order was delivered unopened.');
+    });
+
+    test('ignores a window at an offset no thinking could reach', () {
+      // Any member of the channel can write their own message's extra data.
+      for (final offset in [double.infinity, -5, 2.5, 0x80000000, 1e12]) {
+        window('nonsense', offset);
+      }
+      window('The order was delivered.', 0);
+
+      expect(reasoning[(message: 'reply', step: 'r1')], 'The order was delivered.');
+    });
+
+    test('reads a window at the furthest offset thinking could reach', () {
+      window('Much later.', 0x7fffffff);
+
+      expect(reasoning[(message: 'reply', step: 'r1')], 'Much later.');
     });
 
     test('a repeat of recent thinking adds only what is new', () {
@@ -299,6 +315,84 @@ void main() {
       final unnamed = reply('r1', {'generating': true});
       expect(identical(liveUI.overlay([named]).single, named), isTrue);
       expect(identical(liveUI.overlay([unnamed]).single, unnamed), isTrue);
+    });
+
+    test('a turn whose UI is taken back shows none of it', () {
+      // A patch previewed onto a card before it, whose base turns out to take no patch.
+      final liveUI = LiveUI();
+      var conversation = const Conversation()
+          .apply(event('{"type":"responding","turn_id":"t1"}'))
+          .apply(
+            event('{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$card"}'),
+          )
+          .apply(event('{"type":"responding","turn_id":"t2"}'))
+          .apply(event('{"type":"responding","turn_id":"t3"}'))
+          .apply(
+            event(
+              r'{"type":"ui_delta","turn_id":"t3","format":"openui","mode":"patch",'
+              r'"delta":"$party = 4\n"}',
+            ),
+          );
+      liveUI.observe(conversation);
+      final inFlight = reply('m3', {'generating': true, 'turn_id': 't3'});
+      expect(liveUI.overlay([inFlight]).single.extraData['ai_ui'], isNotNull);
+
+      conversation = conversation
+          .apply(
+            event(
+              r'{"type":"ui_completed","turn_id":"t2","format":"a2ui",'
+              r'"content":"{\"createSurface\":{}}"}',
+            ),
+          )
+          .apply(
+            event(
+              r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+              r'"content":"$party = 4"}',
+            ),
+          );
+
+      expect(liveUI.observe(conversation), isTrue);
+      expect(liveUI['t3'], isNull);
+      expect(identical(liveUI.overlay([inFlight]).single, inFlight), isTrue);
+    });
+
+    test('reports a turn whose UI is taken back as a change when it is not the newest', () {
+      final liveUI = LiveUI();
+      var conversation = const Conversation()
+          .apply(event('{"type":"responding","turn_id":"t1"}'))
+          .apply(
+            event('{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$card"}'),
+          )
+          .apply(event('{"type":"responding","turn_id":"t2"}'))
+          .apply(event('{"type":"responding","turn_id":"t3"}'))
+          .apply(
+            event(
+              r'{"type":"ui_delta","turn_id":"t3","format":"openui","mode":"patch",'
+              r'"delta":"$party = 4\n"}',
+            ),
+          )
+          .apply(event('{"type":"responding","turn_id":"t4"}'));
+      liveUI.observe(conversation);
+      final inFlight = reply('m3', {'generating': true, 'turn_id': 't3'});
+      expect(liveUI.overlay([inFlight]).single.extraData['ai_ui'], isNotNull);
+
+      // The card before the patch turns out to be A2UI; the patch has not settled yet.
+      conversation = conversation.apply(
+        event(
+          r'{"type":"ui_completed","turn_id":"t2","format":"a2ui",'
+          r'"content":"{\"createSurface\":{}}"}',
+        ),
+      );
+      liveUI.observe(conversation);
+      conversation = conversation.apply(
+        event(
+          r'{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch",'
+          r'"content":"$party = 4"}',
+        ),
+      );
+
+      expect(liveUI.observe(conversation), isTrue);
+      expect(identical(liveUI.overlay([inFlight]).single, inFlight), isTrue);
     });
 
     test('reports no change for a delta that finishes no statement', () {

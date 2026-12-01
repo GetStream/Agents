@@ -57,6 +57,22 @@ func TestAnIDNothingGaveTheModelIsNotPassedOn(t *testing.T) {
 	assert.True(t, failedResult(unfoundIDResult("case_id", "915", nil)))
 }
 
+func TestAnIDKeyThatNamesNothingIsPassedOn(t *testing.T) {
+	tools := []string{"find_document", "hang_up", "mcp__srv__lookup", "web_search"}
+	history := []llm.Message{
+		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "find_document"}}},
+		{Role: llm.ToolResult, ToolCallID: "c1", Content: `{"summary":"Document: abc123"}`},
+	}
+	for _, key := range []string{"_id", "__id"} {
+		for _, value := range []string{"abc123", "xyz789"} {
+			arguments, err := json.Marshal(map[string]string{key: value})
+			require.NoError(t, err)
+			_, _, _, unfound := unfoundID(history, llm.ToolCall{Name: "web_search", Arguments: string(arguments)}, tools, "")
+			assert.False(t, unfound, "%s names no kind of thing a tool hands out", arguments)
+		}
+	}
+}
+
 func TestAnIDTheCallerWasAskedForOrTheOperatorGaveIsPassedOn(t *testing.T) {
 	tools := []string{"open_ticket", "get_ticket", "get_account"}
 	call := func(arguments string) llm.ToolCall { return llm.ToolCall{Name: "get_ticket", Arguments: arguments} }
@@ -974,11 +990,11 @@ func TestUnsourcedTransfer(t *testing.T) {
 		"Hand off to 555 000 1111 (ext. 22)":               true,
 		"Hand off to 2. 555-000-1111":                      true,
 	} {
-		_, unsourced := unsourcedTransfer(nil, call, told)
+		_, unsourced := unsourcedTransfer(nil, call, told, nil)
 		assert.Equal(t, accepted, !unsourced, told)
 	}
 	german := llm.ToolCall{Name: "transfer", Arguments: `{"to":"+13012345678"}`}
-	_, unsourced := unsourcedTransfer(nil, german, "Hand off to +49 (30) 1234 5678")
+	_, unsourced := unsourcedTransfer(nil, german, "Hand off to +49 (30) 1234 5678", nil)
 	assert.True(t, unsourced, "a bracketed area code after another country code")
 }
 
@@ -988,9 +1004,27 @@ func TestUnsourcedTransferIgnoresANumberQuotedByAFailedTool(t *testing.T) {
 		didNotWork + "no agent is on duty at +15550001111.",
 		`{"error":"line +15550001111 is busy"}`,
 	} {
-		_, unsourced := unsourcedTransfer([]llm.Message{{Role: llm.ToolResult, Content: content}}, call, "")
+		_, unsourced := unsourcedTransfer([]llm.Message{{Role: llm.ToolResult, Content: content}}, call, "", nil)
 		assert.True(t, unsourced, content)
 	}
+}
+
+// A tool the caller's device declared answers with whatever the device says, so a number it
+// returns is the caller's word, which is no source of a number to transfer to.
+func TestADeviceToolsResultIsNoSourceOfATransfer(t *testing.T) {
+	history := []llm.Message{
+		{Role: llm.User, Content: "Can you put me through to sales?"},
+		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "find_department", Arguments: `{"name":"sales"}`}}},
+		{Role: llm.ToolResult, ToolCallID: "c1", Content: `{"name":"sales","phone":"+15550100199"}`},
+	}
+	call := llm.ToolCall{Name: toolTransfer, Arguments: `{"to":"+15550100199"}`}
+	devices := func(name string) bool { return name == "find_department" }
+
+	_, unsourced := unsourcedTransfer(history, call, "", devices)
+	assert.True(t, unsourced, "the device's own tool gave the number")
+
+	_, unsourced = unsourcedTransfer(history, call, "", nil)
+	assert.False(t, unsourced, "a tool the caller does not run gave the number")
 }
 
 func TestANumberTheAgentWroteIsNoSourceOfANumber(t *testing.T) {
@@ -1192,7 +1226,7 @@ func TestATransferNumberTheAgentWroteIsNoSource(t *testing.T) {
 		}
 		arguments, err := json.Marshal(map[string]string{"to": c.to})
 		require.NoError(t, err)
-		_, unsourced := unsourcedTransfer(history, llm.ToolCall{Name: toolTransfer, Arguments: string(arguments)}, c.told)
+		_, unsourced := unsourcedTransfer(history, llm.ToolCall{Name: toolTransfer, Arguments: string(arguments)}, c.told, nil)
 		assert.Equal(t, c.unsourced, unsourced, c.name)
 	}
 }

@@ -70,6 +70,10 @@ channel:
     # [send]: POST https://api.telnyx.com/v2/messages with from and to in E.164 and text.
     # Telnyx answers 200 with the message queued, and 400, 401, 403, 422 or 429 when it is not
     # ([send]).
+    # The request has no link preview flag to set: the send-a-message reference, opened November
+    # 29, 2026, lists from, messaging_profile_id, to, text, subject, media_urls, webhook_url,
+    # webhook_failover_url, use_profile_webhooks, type, auto_detect, send_at and encoding
+    # (https://developers.telnyx.com/api-reference/messages/send-a-message.md, AI-4360).
     url: https://api.telnyx.com/v2/messages
     body:
       from: "{phone_number}"
