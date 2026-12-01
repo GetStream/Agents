@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/rand"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -843,6 +844,18 @@ func (c *converse) Unasked(candidateID string) {
 	c.forgetOverlapLocked(candidateID)
 	c.mu.Unlock()
 	c.cadence.Resolve(candidateID, true)
+}
+
+// Unruled drops the turns put to a flow controller that is gone, so no ruling on them will come.
+// Kept, their words would be answered in front of the caller's next turn, however much later.
+func (c *converse) Unruled() {
+	c.mu.Lock()
+	lost := slices.Collect(maps.Keys(c.candidates))
+	clear(c.candidates)
+	c.mu.Unlock()
+	for _, candidateID := range lost {
+		c.cadence.Drop(candidateID)
+	}
 }
 
 // forgetOverlapLocked drops a provisional ask and returns what has been asked about the

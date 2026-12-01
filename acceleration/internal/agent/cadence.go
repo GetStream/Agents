@@ -384,6 +384,22 @@ func (c *cadence) resolve(candidateID string, wait bool, again time.Duration) bo
 	return false
 }
 
+// Drop lets go of a candidate's words unanswered, so they are not put again or carried.
+func (c *cadence) Drop(candidateID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	for _, current := range c.speakers {
+		if current.candidateID == candidateID {
+			current.candidateID = ""
+			current.text = ""
+			current.carried = ""
+			current.speaker = ""
+			return
+		}
+	}
+}
+
 // Hold removes a settled candidate from active listening while a reply finishes. The
 // candidate stays owned by its queue so a numbered revision can replace it and Waiting
 // can commit exactly this turn when it is answered. It clears ready's utterance number when

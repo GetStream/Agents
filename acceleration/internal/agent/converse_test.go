@@ -672,6 +672,17 @@ func (s *ConverseSuite) TestAQueuedTurnKeepsItsNumberWhenAnotherParticipantGetsA
 	s.Nil(s.converse.queued, "the queued turn is part of what the caller is still saying")
 }
 
+func (s *ConverseSuite) TestATurnNoRulingWillComeOnIsNoLongerPut() {
+	s.build(DuplexOptions{})
+	ready := s.settle("book a table", s.quiet())
+	s.Require().Equal(ActAsk, s.converse.Settled(ready, s.quiet()).Kind)
+
+	s.converse.Unruled()
+
+	_, put := s.converse.settled(ready.ID)
+	s.False(put)
+}
+
 func (s *ConverseSuite) TestQueuedWordsAreOwedToOneAnswerOnly() {
 	dropped := testutil.ToFloat64(staleQueuedTurns)
 	queued := s.queueSettledTurn("a window seat too", 0, harness.Continue)

@@ -884,3 +884,44 @@ func (s *CadenceSuite) TestUnnumberedWordsAnsweredBeforeAreStillPutWholeAfterANe
 
 	s.Equal("cancel my order and book a table", s.ready().Said())
 }
+
+// Words let go of are neither put again nor carried into what is said next, and the voice they
+// were heard in goes with them.
+func (s *CadenceSuite) TestWordsLetGoOfAreNotPartOfWhatIsSaidNext() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table", Speaker: "A"})
+	dropped := s.ready()
+	s.cadence.Drop(dropped.ID)
+	s.False(s.cadence.Resolve(dropped.ID, true), "the words are not put again")
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 2, Text: "what time is it"})
+
+	next := s.ready()
+	s.Equal("what time is it", next.Text)
+	s.Empty(next.Speaker)
+}
+
+// Nor are the words that were carried in front of them.
+func (s *CadenceSuite) TestWordsCarriedInFrontOfWordsLetGoOfAreLetGoOfToo() {
+	alice, _ := s.beforeANewTranscriber()
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "for two people"})
+	dropped := s.ready()
+	s.Equal("book a table for two people", dropped.Text)
+	s.cadence.Drop(dropped.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what time is it"})
+
+	s.Equal("what time is it", s.ready().Text)
+}
+
+// Words said since stay: they are another candidate's.
+func (s *CadenceSuite) TestWordsSaidSinceTheOnesLetGoOfAreStillPut() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table"})
+	moved := s.ready()
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table for two"})
+
+	s.cadence.Drop(moved.ID)
+
+	s.Equal("book a table for two", s.ready().Text)
+}

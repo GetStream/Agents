@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -86,6 +87,8 @@ type swappable struct {
 	models map[string][]*stubLLM
 	voices map[string][]*stubTTS
 	ears   []*stubSTT
+	// flows are the flow controllers opened, in order.
+	flows  []*stubLLM
 	speech []*stubSTS
 
 	// refuses is the error a provider's conversation models answer with, so a test can
@@ -174,6 +177,7 @@ func (s *AgentSuite) joinSwappable() *swappable {
 				w.models[provider] = append(w.models[provider], opened)
 			} else {
 				opened.reply = []string{`{"disposition":"respond","floor":"stop"}`}
+				w.flows = append(w.flows, opened)
 			}
 			w.opens[provider]++
 			return opened, nil
@@ -413,6 +417,57 @@ func (s *AgentSuite) TestAfterASwitchBackFromASpeechToSpeechModelTheNewTranscrib
 		s.Require().Len(requests, 1)
 		s.Equal("What name did I tell you at the start?", requests[0].Input[len(requests[0].Input)-1].Content)
 	})
+}
+
+// Words being ruled on when the session moves to a speech-to-speech model lose their ruling with
+// the cascade. A cascade that comes back later does not answer them in front of the caller's next
+// turn: the speech-to-speech model may have dealt with them since.
+func (s *AgentSuite) TestWordsBeingRuledOnWhenASpeechToSpeechModelTookOverAreNotAnsweredAfterTheSwitchBack() {
+	s.onFakeClock(func() { s.switchesOverARuling(1, "Book a table.", "What name did I tell you?") })
+}
+
+func (s *AgentSuite) TestWordsBeingRuledOnWhenASpeechToSpeechModelTookOverAreNotAnsweredUnderAnotherNumber() {
+	s.onFakeClock(func() { s.switchesOverARuling(3, "Can you cancel my order", "Is it raining in Porto?") })
+}
+
+// switchesOverARuling moves the session to a speech-to-speech model while the flow controller is
+// ruling on said, in utterance, and back half a minute later, and has the new transcriber hear
+// next as utterance 1. The reply model is asked about next alone.
+func (s *AgentSuite) switchesOverARuling(utterance int64, said, next string) {
+	w := s.joinSwappable()
+	alice := stt.Participant{ID: "alice"}
+	flow := w.flows[0]
+	flow.mu.Lock()
+	flow.holdCreate = make(chan struct{})
+	flow.mu.Unlock()
+	s.hearsIn(w, alice, utterance, said, 0)
+	s.eventually(func() bool { return len(flow.requests()) == 1 }, "the turn was never put to the flow controller")
+
+	s.switchesToNativeAndBack()
+
+	s.hearsIn(w, alice, 1, next, 1)
+	s.Equal([]string{next}, s.prompts())
+}
+
+// prompts are the words each reply the agent began was asked about.
+func (s *AgentSuite) prompts() []string {
+	var prompts []string
+	for _, event := range s.reported() {
+		if responding, ok := event.(Responding); ok {
+			prompts = append(prompts, responding.Prompt)
+		}
+	}
+	return prompts
+}
+
+// switchesToNativeAndBack moves the session to a speech-to-speech model, and back half a
+// minute later.
+func (s *AgentSuite) switchesToNativeAndBack() {
+	native := cascadeOnStub
+	native.STSTarget = "openai/gpt-realtime-2"
+	s.Require().NoError(s.agent.SetSettings(s.ctx, native))
+	time.Sleep(30 * time.Second)
+	s.Require().NoError(s.agent.SetSettings(s.ctx, cascadeOnStub))
 }
 
 // A transcriber that refuses the session mid-call hands it to the next one, which numbers the
