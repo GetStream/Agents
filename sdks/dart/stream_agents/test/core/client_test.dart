@@ -2119,6 +2119,47 @@ void main() {
       });
     });
 
+    group('a renewal that starts once forgetGuest has finished', () {
+      late StreamAgents keyed;
+      late MemoryGuestStore store;
+
+      setUp(() async {
+        router.answer(
+          'POST /v1/agents/guests',
+          Answer(201, {...guest('guest-1', token: 'new'), 'refresh_secret': 's2'}),
+        );
+        keyed = StreamAgents(url: router.url, apiKey: 'key');
+        addTearDown(keyed.close);
+        store = MemoryGuestStore();
+        final later = DateTime.utc(2999).toIso8601String();
+        await store.write(
+          '{"id":"guest-1","token":"old","refresh_secret":"s1","expires_at":"$later"}',
+        );
+        keyed.setGuest(await keyed.guestUser(store: store));
+        await keyed.backend.streamCredentials();
+      });
+
+      /// Asks for a fresh token, whose provider runs on a later turn, and signs out before it
+      /// does.
+      Future<Object?> signOutBeforeRenewalStarts() async {
+        final refreshed = keyed.backend
+            .streamCredentials(refresh: true)
+            .then<Object?>((c) => c, onError: (Object e) => e);
+        await keyed.forgetGuest(store);
+        return refreshed;
+      }
+
+      test('writes no guest into the cleared store', () async {
+        await signOutBeforeRenewalStarts();
+
+        expect(await store.read(), isNull);
+      });
+
+      test('fails with a StateError', () async {
+        expect(await signOutBeforeRenewalStarts(), isA<StateError>());
+      });
+    });
+
     test('after signing out a device with the app key asks for a guest anonymously', () async {
       router.answer('POST /v1/agents/guests', Answer(201, guest('guest-2')));
       final keyed = StreamAgents(url: router.url, apiKey: 'key')

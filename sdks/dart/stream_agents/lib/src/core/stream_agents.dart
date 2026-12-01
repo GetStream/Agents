@@ -149,8 +149,8 @@ final class StreamAgents {
   /// Forgets the remembered guest without minting another, and the user, which is what
   /// signing a guest out is.
   ///
-  /// A renewal of their token still running is not written back, and what it was for throws
-  /// a [StateError]. A store that fails to clear leaves the user as they were.
+  /// A renewal of their token, still running or starting after this, is not written back, and
+  /// what it was for throws a [StateError]. A store that fails to clear leaves the user as they were.
   Future<void> forgetGuest(GuestStore store) async {
     // Counted before the store is cleared, so a renewal answered meanwhile is not written.
     // ignore: invalid_use_of_internal_member

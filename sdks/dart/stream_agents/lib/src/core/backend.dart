@@ -421,11 +421,18 @@ final class Backend {
   /// The guest [store] holds, or a new one: what `StreamAgents.guestUser` answers.
   ///
   /// [refused] is a token the router refused: a remembered guest holding it is renewed whatever
-  /// its expiry says, and one holding another was renewed since, so it is handed back.
+  /// its expiry says, and one holding another was renewed since, so it is handed back. [since]
+  /// is the count of [store] the guest was set at, so a sign-out after that is seen even when
+  /// the renewal starts after it.
   @internal
-  Future<Guest> guest(GuestOptions options, {GuestStore? store, String? refused}) async {
+  Future<Guest> guest(
+    GuestOptions options, {
+    GuestStore? store,
+    String? refused,
+    int? since,
+  }) async {
     // Taken before the store is read, so a sign-out at any point after it is seen.
-    final generation = store == null ? 0 : guests.generationOf(store);
+    final generation = since ?? (store == null ? 0 : guests.generationOf(store));
     final held = store == null || options.fresh ? null : await readGuest(store);
     final expires = held?.guest.expiresAt;
     if (held != null &&
@@ -475,6 +482,8 @@ final class Backend {
   /// the one the store they came from is renewed to.
   TokenProvider _tokenFor(Guest guest) {
     final store = guests.storeOf(guest.id);
+    // A renewal is for the guest the store held when they were set, however late it starts.
+    final generation = store == null ? 0 : guests.generationOf(store);
     // The token handed out last, null until the first is: asked again, it is the one refused.
     String? handed;
     return () async {
@@ -483,7 +492,12 @@ final class Backend {
         handed = guest.token;
         return guest.token;
       }
-      final renewed = await this.guest(const GuestOptions(), store: store, refused: refused);
+      final renewed = await this.guest(
+        const GuestOptions(),
+        store: store,
+        refused: refused,
+        since: generation,
+      );
       if (renewed.id != guest.id) {
         throw StateError(
           'guest ${guest.id} could not be renewed, so the router made another, ${renewed.id}, '
