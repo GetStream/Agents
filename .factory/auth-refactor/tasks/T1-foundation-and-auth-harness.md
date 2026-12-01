@@ -19,7 +19,13 @@
 
 ## Plan
 
-1. **Migrations (global):**
+1. **Migrations (global), in two PRs (decision 2026-12-01):**
+   - **Expand:** `20270301009900_organization_tier_and_app_owner.sql`.
+     - It adds `organizations.tier`, `tier_seen_at` and `kyc_verified`.
+     - It backfills `organizations` and `apps`, keeping today's rule that the organization seen in a request beats the registered one.
+     - The stores read the new columns and still write the old tables, in one statement each, so a rollback loses nothing.
+   - **Contract:** once every staging router runs the expand release and the snapshot is taken (Q8), a second migration re-runs the backfill (for rows the old routers wrote during the overlap), drops the old writes, and drops both tables.
+   - The bullets below are the whole of both PRs:
    - Add `organizations.tier` and backfill it from `organization_tiers`. Also add `organizations.kyc_verified` (Q6).
    - Drop `organization_tiers` and `app_organizations`, and rewrite their readers (`store/organization_tier.go`, `store/app_organization.go`, `policy.go`, `activity.go`, `notice.go`, `limit_grant_use.go`; verified 2026-12-01 by grep for the two table names) to join `apps` + `organizations`.
    - Add the ES256 columns `algorithm`, `public_key` and `fingerprint` to `api_keys`. The sealed columns stay until T2.
@@ -42,7 +48,10 @@
 6. **Org and app upsert:**
    - Add `PUT /v1/manage/organizations/{organization_id}` (`tier`, KYC) and `PUT /v1/manage/apps/{app_id}` (`organization_id`), behind today's manage key.
    - The gateway calls both on `agent.sync`.
-   - The router stops reading the tier and KYC headers. The gateway stops sending them in T2.
+   - **The per-request writes stay until T2** (decision 2026-12-01): the router still records an app's organization on each request (`limits.go`) and the tier from the header (`policy.go`), now into `apps` and `organizations`.
+     - Otherwise an app whose first call is not a sync would have no organization or tier.
+     - So would every app between the router deploy and the gateway deploy.
+   - T2 removes those writes along with the headers.
 7. **Auth harness (§4):**
    - `sdks/testdata/auth/cases.yaml` with every §3 row, each carrying its "today" and target expectations and its `since:` stage.
    - The Go reference runner `sdks/go/authit`.

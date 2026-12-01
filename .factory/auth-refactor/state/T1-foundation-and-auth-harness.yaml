@@ -11,7 +11,9 @@ depends_on: []
 needs_answers: []
 regions: [staging]
 steps:
-  migrations-org-tier-app-orgs-api-keys-es256: todo
+  migration-expand-org-tier-and-app-owner: in_progress
+  migration-contract-drop-old-tables: todo
+  api-keys-es256-columns: todo
   router-keys-es256: todo
   store-mandatory-app-id: todo
   endpoint-and-routes-framework: todo

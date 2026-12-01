@@ -17,3 +17,15 @@ In progress.
 - before: all stages todo; Q1-Q12 answered (Q9-Q11 left as the known gap)
 - after: T1 in_progress; work on stage branches `auth-refactor-t1-<what>` from origin/main
 - verdict: pass
+
+### 2026-12-01 17:20 UTC | decision | local | split the T1 schema change into expand and contract PRs | tommaso
+- command: n/a (plan change; T1 task text updated)
+- before: one migration that drops `organization_tiers` and `app_organizations`; org and tier only from the gateway's `agent.sync` upsert
+- after: staging migrates before an overlap deploy, so the old router still reads both tables when the migration lands. The expand PR adds the columns, backfills and moves the readers, keeping the old tables written; the contract PR drops them after staging runs the expand and the snapshot is taken (Q8). The per-request org and tier writes stay, now into `apps`/`organizations`, until T2 removes the headers; otherwise an app that never syncs, or any app between the router and gateway deploys, would have no org or tier
+- verdict: pass
+
+### 2026-12-01 17:20 UTC | finding | local | the router does not read KYC from the gateway today | tommaso
+- command: `rg 'Organization-KYC|kyc' acceleration/` (no reader); `acceleration/internal/phone/service.go:494`
+- before: Q6 assumed the router uses the gateway's `X-Stream-Organization-KYC`
+- after: number purchase is gated on the tier `unverified` (Vision-Agents#2290); the KYC header is sent by the gateway (chat#21743) and read by nothing. T1 adds and writes `organizations.kyc_verified`; switching the phone gate to read it is a separate change, not part of this factory unless decided
+- verdict: pass
