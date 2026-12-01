@@ -10,10 +10,9 @@ import type { SpeechSnapshot } from "./speech.js";
 import type { VoiceStatus } from "./voice-session.js";
 
 /*
- * The state every public object of this package holds, as it will be once each exposes one
- * `StateStore` as `state`. Types only: nothing reads or writes these yet, and no entry exports
- * them. They are here first so the shape can be agreed before anything is built on it, since a
- * field renamed, retyped or given another meaning afterwards is a breaking release.
+ * The state every public object of this package holds, each in one `StateStore` as `state`.
+ * A field renamed, retyped or given another meaning is a breaking release, so they are kept
+ * together here, to be read as one contract.
  *
  * What holds for all of them:
  *
