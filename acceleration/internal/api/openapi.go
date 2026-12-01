@@ -362,7 +362,6 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerConversations(api)
 	s.registerCampaigns(api)
 	s.registerCampaignContacts(api)
-	s.registerSimulations(api)
 	simulations.Register(api, simulationctl.Deps{Store: s.store, Runner: s.simulations})
 	s.registerCalls(api)
 	s.registerReviews(api)

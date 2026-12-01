@@ -1,20 +1,175 @@
-// Package payload holds the wire types of the simulation operations.
+// Package payload holds the wire types of the simulation operations, and how they are
+// read from and written to the store.
 package payload
 
 import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 )
 
-// RunSimulationInput names the simulation to run.
+type ListSimulationsInput struct{}
+
+type ListSimulationsOutput struct {
+	Body []Simulation `nullable:"false"`
+}
+
+type CreateSimulationInput struct {
+	Body SimulationRequest
+}
+
+type CreateSimulationOutput struct {
+	Body Simulation
+}
+
+type GetSimulationInput struct {
+	Id string `path:"id" doc:"The resource, as returned when it was created."`
+}
+
+type GetSimulationOutput struct {
+	Body Simulation
+}
+
+type UpdateSimulationInput struct {
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body SimulationRequest
+}
+
+type UpdateSimulationOutput struct {
+	Body Simulation
+}
+
+type DeleteSimulationInput struct {
+	Id string `path:"id" doc:"The resource, as returned when it was created."`
+}
+
+type DeleteSimulationOutput struct{}
+
 type RunSimulationInput struct {
 	Id string `path:"id" doc:"The resource, as returned when it was created."`
 }
 
-// RunSimulationOutput is the run that was started.
 type RunSimulationOutput struct {
 	Body SimulationRun
+}
+
+type ListSimulationRunsInput struct {
+	SimulationId schema.OptionalParam[string]                        `query:"simulation_id"`
+	State        schema.OptionalParam[ListSimulationRunsParamsState] `query:"state" enum:"running,passed,failed,cancelled,errored"`
+	Limit        schema.OptionalParam[int]                           `query:"limit" doc:"Up to 500. Omitted is 50." minimum:"1" maximum:"500"`
+}
+
+type ListSimulationRunsOutput struct {
+	Body []SimulationRun `nullable:"false"`
+}
+
+type GetSimulationRunInput struct {
+	Id string `path:"id" doc:"The resource, as returned when it was created."`
+}
+
+type GetSimulationRunOutput struct {
+	Body SimulationRun
+}
+
+type CancelSimulationRunInput struct {
+	Id string `path:"id" doc:"The resource, as returned when it was created."`
+}
+
+type CancelSimulationRunOutput struct {
+	Body SimulationRun
+}
+
+// Simulation is the Simulation schema.
+type Simulation struct {
+	Assertion    string             `json:"assertion"`
+	CallerStt    *string            `json:"caller_stt,omitempty"`
+	CallerTarget *string            `json:"caller_target,omitempty"`
+	CallerTts    *string            `json:"caller_tts,omitempty"`
+	CallerVoice  *string            `json:"caller_voice,omitempty"`
+	ConfigId     string             `json:"config_id"`
+	CreatedAt    time.Time          `json:"created_at"`
+	Id           string             `json:"id"`
+	JudgeTarget  *string            `json:"judge_target,omitempty"`
+	MaxTurns     int                `json:"max_turns"`
+	Mode         SimulationMode     `json:"mode" enum:"text,audio"`
+	Name         string             `json:"name"`
+	Scenario     string             `json:"scenario"`
+	Tags         *map[string]string `json:"tags,omitempty"`
+	UpdatedAt    *time.Time         `json:"updated_at,omitempty"`
+	Variations   int                `json:"variations"`
+}
+
+func (*Simulation) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Properties["max_turns"].Format = ""
+	schema.Properties["variations"].Format = ""
+	return schema
+}
+
+// SimulationRequest is the SimulationRequest schema.
+type SimulationRequest struct {
+	Assertion    string                 `json:"assertion" doc:"What has to be true at the end for the run to have passed."`
+	CallerStt    *string                `json:"caller_stt,omitempty" doc:"How the caller hears the agent. Audio simulations only."`
+	CallerTarget *string                `json:"caller_target,omitempty" doc:"The model that plays the caller. Empty takes llm-scenario-runner, the deployment's fast-tier default."`
+	CallerTts    *string                `json:"caller_tts,omitempty" doc:"How the caller speaks. Audio simulations only."`
+	CallerVoice  *string                `json:"caller_voice,omitempty" doc:"The voice the caller speaks in. Audio simulations only."`
+	ConfigId     string                 `json:"config_id" doc:"The agent being tested."`
+	JudgeTarget  *string                `json:"judge_target,omitempty" doc:"The model that rules on the conversations, named the way any other routing target is. Empty takes llm-judge, the deployment's quality-tier default, since nobody is waiting for it."`
+	MaxTurns     *int                   `json:"max_turns,omitempty" doc:"How many times the caller may speak, up to two hundred. It is what stops a caller that never decides it is finished. Twelve when left out."`
+	Mode         *SimulationRequestMode `json:"mode,omitempty" doc:"Text hands the agent the words, which tests everything between hearing and answering. Audio generates speech and runs the whole pipeline, so what is judged is what a caller would actually have heard. Text when left out." enum:"text,audio"`
+	Name         string                 `json:"name"`
+	Scenario     string                 `json:"scenario" doc:"What to ask, in your own words and over as many turns as it takes. This is a brief for the caller rather than a script, so it may describe things that depend on what the agent says back."`
+	Tags         *map[string]string     `json:"tags,omitempty"`
+	Variations   *int                   `json:"variations,omitempty" doc:"How many ways of asking the same thing one run tries, up to ten. The scenario as written is always the first of them, and one is what left out means."`
+}
+
+func (*SimulationRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Properties["max_turns"].Format = ""
+	schema.Properties["variations"].Format = ""
+	return schema
+}
+
+// SimulationMode is the SimulationMode schema.
+type SimulationMode string
+
+// Defines values for SimulationMode.
+const (
+	SimulationModeAudio SimulationMode = "audio"
+	SimulationModeText  SimulationMode = "text"
+)
+
+// Valid indicates whether the value is a known member of the SimulationMode enum.
+func (e SimulationMode) Valid() bool {
+	switch e {
+	case SimulationModeAudio:
+		return true
+	case SimulationModeText:
+		return true
+	default:
+		return false
+	}
+}
+
+// SimulationRequestMode is the SimulationRequestMode schema.
+type SimulationRequestMode string
+
+// Defines values for SimulationRequestMode.
+const (
+	SimulationRequestModeAudio SimulationRequestMode = "audio"
+	SimulationRequestModeText  SimulationRequestMode = "text"
+)
+
+// Valid indicates whether the value is a known member of the SimulationRequestMode enum.
+func (e SimulationRequestMode) Valid() bool {
+	switch e {
+	case SimulationRequestModeAudio:
+		return true
+	case SimulationRequestModeText:
+		return true
+	default:
+		return false
+	}
 }
 
 // SimulationCase is the SimulationCase schema.
@@ -181,6 +336,36 @@ func (e SimulationRunState) Valid() bool {
 	case SimulationRunStatePassed:
 		return true
 	case SimulationRunStateRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// ListSimulationRunsParamsState is the ListSimulationRunsParamsState schema.
+type ListSimulationRunsParamsState string
+
+// Defines values for ListSimulationRunsParamsState.
+const (
+	ListSimulationRunsParamsStateCancelled ListSimulationRunsParamsState = "cancelled"
+	ListSimulationRunsParamsStateErrored   ListSimulationRunsParamsState = "errored"
+	ListSimulationRunsParamsStateFailed    ListSimulationRunsParamsState = "failed"
+	ListSimulationRunsParamsStatePassed    ListSimulationRunsParamsState = "passed"
+	ListSimulationRunsParamsStateRunning   ListSimulationRunsParamsState = "running"
+)
+
+// Valid indicates whether the value is a known member of the ListSimulationRunsParamsState enum.
+func (e ListSimulationRunsParamsState) Valid() bool {
+	switch e {
+	case ListSimulationRunsParamsStateCancelled:
+		return true
+	case ListSimulationRunsParamsStateErrored:
+		return true
+	case ListSimulationRunsParamsStateFailed:
+		return true
+	case ListSimulationRunsParamsStatePassed:
+		return true
+	case ListSimulationRunsParamsStateRunning:
 		return true
 	default:
 		return false
