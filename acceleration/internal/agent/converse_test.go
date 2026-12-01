@@ -633,6 +633,21 @@ func (s *ConverseSuite) TestATurnQueuedAcrossANewTranscriberIsNotDroppedByItsFir
 	s.Equal("book a table", s.converse.queued.candidate.Text)
 }
 
+func (s *ConverseSuite) TestAQueuedTurnKeepsItsNumberWhenAnotherParticipantGetsANewTranscriber() {
+	// The caller adds to the queued turn in the same utterance, the transcriber writing its
+	// start differently, so only the number says it is the same utterance.
+	s.queueSettledTurn("book a table at 7", 1, harness.Continue)
+	s.converse.renumbered("somebody else")
+
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeFinal, Utterance: 1, Text: "Book a table at seven for two",
+	}, s.talking())
+
+	s.converse.mu.Lock()
+	defer s.converse.mu.Unlock()
+	s.Nil(s.converse.queued, "the queued turn is part of what the caller is still saying")
+}
+
 func (s *ConverseSuite) TestQueuedWordsAreOwedToOneAnswerOnly() {
 	dropped := testutil.ToFloat64(staleQueuedTurns)
 	queued := s.queueSettledTurn("a window seat too", 0, harness.Continue)
