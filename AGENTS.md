@@ -21,6 +21,20 @@ Work happens on the `main` branch here, and the agents docs live in getstream.io
 | `sdks/go/` | The Go SDK, released from `main` as `sdks/go/vX.Y.Z`. `go.work` ties the Go modules together. See the `sdk-go` skill |
 | `performance_benchmark/` | Load benchmark: ramps real WebRTC callers against the router's mock models until it breaks |
 
+## Go
+
+For any change to Go code or Go tests in this repository, use the `go` skill
+(`.claude/skills/go/SKILL.md`) first. Also read the file for what you change, by its full path:
+
+- An error, or the text of one (an `APIError`, a socket error frame, a tool result that a model
+  reads, an error stored for a later read): `.claude/skills/go/errors.md`.
+- A table, a column, a query, a model, a repository or a Redis key: `.claude/skills/go/store.md`.
+- A log line, or a value that you log: `.claude/skills/go/logging.md`.
+- A goroutine or background work: `.claude/skills/go/async.md`.
+- What an HTTP request accepts (a request field, a struct tag, a `Resolve` rule):
+  `.claude/skills/go/api.md`.
+- A test: `.claude/skills/go-testing/SKILL.md`, and also the file above for what the test checks.
+
 ## SDK changes
 
 When you need to make an SDK change start by only changing Go
@@ -225,10 +239,6 @@ For a security review of the router's API or of the clusters it runs on, read th
 skill (`.claude/skills/security/SKILL.md`).
 
 ## Testing
-
-For Go tests, read the `go-testing` skill (`.claude/skills/go-testing/SKILL.md`) first: testify
-suites, the shared `RouterSuite` for integration tests, and how to wait for async writes.
-Before you write Go, read the `go` skill (`.claude/skills/go/SKILL.md`): errors, logging, spans and comments.
 
 Before you run more than one coding agent at once (parallel PRs, reviewers, fixers), read the
 `parallel-agents` skill (`.claude/skills/parallel-agents/SKILL.md`): test databases, migration

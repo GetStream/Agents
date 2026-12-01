@@ -658,8 +658,22 @@ public final class AgentSession: ObservableObject {
     /// router sends it. Answer only a call whose step is `awaiting_approval`: the router ignores
     /// an answer to one that is not, but an allowed one would still run here. If the answer
     /// cannot be sent, it can be answered again.
+    ///
+    /// Only the agent's own reply asks for a tool, as the router reads a turn of the agent's: a
+    /// call shown on a message somebody else wrote, whose arguments they chose, is refused with
+    /// `AgentsError.configuration`, and so is one that waits for another person than the one the
+    /// conversation is with.
     public func decide(_ call: ShownToolCall, allowed: Bool, summary: String = "") async throws {
         let socket = try held()
+        guard call.writtenBy == session.agentID else {
+            throw AgentsError.configuration(
+                "tool call \(call.id) is shown on a message \(call.writtenBy) wrote, not on the agent's reply: "
+                    + "only the agent asks for a tool")
+        }
+        guard call.targetUserID.isEmpty || call.targetUserID == session.userID else {
+            throw AgentsError.configuration(
+                "tool call \(call.id) waits for \(call.targetUserID), whose it is to answer, not \(session.userID)")
+        }
         guard !cancelled.contains(call.id), !answered.contains(call.id) else { return }
         if try await decideHeld(call.id, allowed: allowed, summary: summary, on: socket) { return }
         answered.insert(call.id)
@@ -1057,16 +1071,29 @@ public struct ShownToolCall: Sendable, Hashable, Identifiable {
     public let name: String
     /// The arguments as JSON, or nil when they were too long for the step to keep.
     public let arguments: String?
+    /// Who wrote the message that shows the call: its author's user id, `message.author.id`. A
+    /// channel can hold other people, and a step one of them posted would run a tool here with
+    /// arguments they chose, so only a call on the agent's own reply, `Session.agentID`, is
+    /// answered.
+    public let writtenBy: String
+    /// Whom the call waits for, the step's `target_user_id` (`AIToolCallPart.targetUserID`). Empty
+    /// when the step names nobody, which is the person the conversation is with.
+    public let targetUserID: String
     /// The request the call is part of, `support_runtime.command_id`. Empty when the reply has
     /// none.
     public let requestID: String
     /// The turn the call is part of, `support_runtime.turn_id`. Empty when the reply has none.
     public let turnID: String
 
-    public init(id: String, name: String, arguments: String?, requestID: String = "", turnID: String = "") {
+    public init(
+        id: String, name: String, arguments: String?, writtenBy: String, targetUserID: String = "",
+        requestID: String = "", turnID: String = ""
+    ) {
         self.id = id
         self.name = name
         self.arguments = arguments
+        self.writtenBy = writtenBy
+        self.targetUserID = targetUserID
         self.requestID = requestID
         self.turnID = turnID
     }

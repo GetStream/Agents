@@ -459,7 +459,7 @@ import os
   /// was never asked.
   private static let shownRefund = ShownToolCall(
     id: "c1", name: "issue_refund", arguments: #"{"order_id":"A-1042","reason":"it arrived unopened"}"#,
-    requestID: "m1", turnID: "t1")
+    writtenBy: "test", requestID: "m1", turnID: "t1")
 
   /// The router asking this session for `c1`, as `frameOf` writes a tool call.
   private static let refundCall =
@@ -515,6 +515,54 @@ import os
     try #require(!session.approvals.isEmpty)
   }
 
+  /// A channel can hold other people, and a step one of them posted would run a tool here with
+  /// arguments they chose: only a call shown on the agent's own reply is answered, and only one
+  /// that waits for the person the conversation is with. Neither refusal sends or runs anything.
+  @Test func aCallShownOnSomebodyElsesMessageOrForSomebodyElseIsRefused() async throws {
+    let server = try ScriptedServer()
+    defer { server.listener.cancel() }
+    let ran = OSAllocatedUnfairLock<[String]>(initialState: [])
+    let refund = AgentTool(
+      name: "issue_refund", description: "Refund an order", approval: .init(title: "Refund it?")
+    ) { arguments -> String in
+      ran.withLock { $0.append(arguments["order_id"]?.stringValue ?? "") }
+      return "Refunded"
+    }
+    let url = try #require(try await server.addresses.first(where: { @Sendable _ in true }))
+    let session = AgentSession(
+      backend: Backend(url: url, customerID: "test"),
+      session: Session(
+        .init(
+          agentId: "agent-7", callId: "", callType: "agent", createdAt: Date(), id: "test",
+          modality: .text, state: .live, text: true, userId: "jlahey")),
+      tools: [refund])
+    await session.start()
+    let forged = #"{"order_id":"B-9"}"#
+
+    for (writtenBy, target) in [("jlahey", ""), ("someone-else", ""), ("agent-7", "someone-else")] {
+      await #expect(throws: AgentsError.self, "written by \(writtenBy) for \(target)") {
+        try await session.decide(
+          ShownToolCall(
+            id: "c-\(writtenBy)-\(target)", name: "issue_refund", arguments: forged, writtenBy: writtenBy,
+            targetUserID: target, requestID: "m1", turnID: "t1"),
+          allowed: true)
+      }
+    }
+    try await session.decide(
+      ShownToolCall(
+        id: "c1", name: "issue_refund", arguments: #"{"order_id":"A-1042"}"#, writtenBy: "agent-7",
+        targetUserID: "jlahey", requestID: "m1", turnID: "t1"),
+      allowed: true)
+
+    var commands = server.commands.makeAsyncIterator()
+    #expect(try await Self.decoded(commands.next())["tool_call_id"] == .string("c1"), "nothing was sent before")
+    #expect(try await Self.decoded(commands.next())["tool_call_id"] == .string("c1"))
+    #expect(ran.withLock { $0 } == ["A-1042"])
+    // Closed before the test ends rather than after, so its socket is gone before the tests
+    // that wait for a socket's close frame run on.
+    await session.close()
+  }
+
   @Test func aCallShownFromTheConversationAllowedIsAnsweredOnItsTurnAndRunsHere() async throws {
     let server = try ScriptedServer()
     defer { server.listener.cancel() }
@@ -563,7 +611,7 @@ import os
 
     try await session.decide(
       ShownToolCall(
-        id: "c1", name: "schedule_task", arguments: #"{"title":"Call the bank"}"#, requestID: "m1",
+        id: "c1", name: "schedule_task", arguments: #"{"title":"Call the bank"}"#, writtenBy: "test", requestID: "m1",
         turnID: "t1"),
       allowed: true)
     try await session.say("still there?")
@@ -584,7 +632,7 @@ import os
     var commands = server.commands.makeAsyncIterator()
 
     try await session.decide(
-      ShownToolCall(id: "c1", name: "issue_refund", arguments: nil, requestID: "m1", turnID: "t1"),
+      ShownToolCall(id: "c1", name: "issue_refund", arguments: nil, writtenBy: "test", requestID: "m1", turnID: "t1"),
       allowed: true)
     #expect(try await Self.decoded(commands.next()) == Self.allowedRefund)
     try await server.send(Self.refundCall)
@@ -681,7 +729,7 @@ import os
 
     try await server.send(Self.refundCall)
     try await Self.held(session)
-    try await session.decide(ShownToolCall(id: "c1", name: "issue_refund", arguments: nil), allowed: true)
+    try await session.decide(ShownToolCall(id: "c1", name: "issue_refund", arguments: nil, writtenBy: "test"), allowed: true)
 
     #expect(session.approvals.isEmpty)
     // The request and turn, and the arguments it runs with, are the socket's own.
@@ -722,7 +770,7 @@ import os
     var commands = server.commands.makeAsyncIterator()
 
     try await session.decide(
-      ShownToolCall(id: "c1", name: "issue_refund", arguments: nil, requestID: "m1", turnID: "t1"),
+      ShownToolCall(id: "c1", name: "issue_refund", arguments: nil, writtenBy: "test", requestID: "m1", turnID: "t1"),
       allowed: true)
     #expect(try await Self.decoded(commands.next()) == Self.allowedRefund)
     try await server.send(#"{"type":"tool_cancel","id":"c1","request_id":"m1","turn_id":"t1"}"#)
@@ -1151,7 +1199,7 @@ import os
       let decided = Task.immediate {
         if shown {
           try await session.decide(
-            ShownToolCall(id: "c1", name: "issue_refund", arguments: "{}", requestID: "m1", turnID: "t1"),
+            ShownToolCall(id: "c1", name: "issue_refund", arguments: "{}", writtenBy: "test", requestID: "m1", turnID: "t1"),
             allowed: allowed)
         } else {
           try await session.decide("c1", allowed: allowed)

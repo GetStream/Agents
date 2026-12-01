@@ -263,7 +263,7 @@ final class Backend {
   ///
   /// `X-Stream-Client` names this SDK and its release, which the router counts its requests
   /// under, and [userAgent] names them again for its request log. A socket carries neither: it
-  /// has only its query.
+  /// has only its query, which names the SDK instead.
   @internal
   Future<Map<String, String>> headers() async {
     if (_byCustomer) {
@@ -287,6 +287,7 @@ final class Backend {
   /// public half of the credential.
   @internal
   Uri requestUri(String path, [Map<String, String?> query = const {}]) {
+    _requirePath(path);
     final present = {
       if (!_byCustomer) 'api_key': apiKey,
       for (final MapEntry(:key, :value) in query.entries) key: ?value,
@@ -307,7 +308,10 @@ final class Backend {
   /// device's tools. By key the token also goes as `authorization` with `stream-auth-type=jwt`,
   /// which is how Stream's proxy reads a socket's credential: it refuses one carrying only
   /// `token`. The router itself reads `token` and ignores both.
+  ///
+  /// `X-Stream-Client` names this SDK in the query, since the handshake cannot carry the header.
   Future<Uri> socketUri(String path, [Map<String, String> query = const {}]) async {
+    _requirePath(path);
     final Map<String, String> credentials;
     if (_byCustomer) {
       credentials = {
@@ -327,7 +331,7 @@ final class Backend {
     return url.replace(
       scheme: url.scheme == 'https' ? 'wss' : 'ws',
       path: _join(url.path, path),
-      queryParameters: {...query, ...credentials},
+      queryParameters: {...query, ...credentials, 'X-Stream-Client': streamClient},
     );
   }
 
@@ -626,6 +630,18 @@ final class Backend {
   void _dropToken() {
     _pendingToken = null;
     _fetchedToken = null;
+  }
+
+  /// Refuses a path with an empty, `.` or `..` segment, which is what an id like that makes.
+  ///
+  /// Encoding leaves such a segment as it is, and the URL would then name another path of the
+  /// router, with this caller's credentials.
+  void _requirePath(String path) {
+    for (final segment in path.split('/').skip(1)) {
+      if (segment.isEmpty || segment == '.' || segment == '..') {
+        throw ArgumentError.value(path, 'path', 'an id cannot be empty, "." or ".."');
+      }
+    }
   }
 
   _Identity _requireStreamIdentity() {
