@@ -42,8 +42,8 @@ agents.setUser(User(id: "jlahey")) { completion in
 
 // In writing. No call is joined, nothing is transcribed or spoken. It opens watched: the
 // socket is open when this returns, so session.turns grows as the reply streams in, the
-// session's tools run here, and every event is on session.events(), an AsyncStream of its own
-// for each caller.
+// session's tools run here, and every event is on session.events(), a stream of its own for
+// each caller (`for try await event in session.events()`).
 let session = try await agents.agent("myagent").sessions.create()
 let turn = try await session.responses.create("What are your opening hours?")
 // session.responses.items(responseID: turn.id) reads back what the agent did.

@@ -503,7 +503,7 @@ import os
   private static func readPast(_ session: AgentSession, on server: ScriptedServer) async throws {
     var events = session.events().makeAsyncIterator()
     try await server.send(#"{"type":"read_past"}"#)
-    while let event = await events.next(), event.type != "read_past" {}
+    while let event = try await events.next(), event.type != "read_past" {}
   }
 
   /// Waits until the session holds a call for the person.
@@ -704,7 +704,7 @@ import os
     try await Self.held(session)
     var events = session.events().makeAsyncIterator()
     try await server.send(#"{"type":"tool_cancel","id":"c1","request_id":"m1","turn_id":"t1"}"#)
-    while let event = await events.next(), event.kind != .toolCancel {}
+    while let event = try await events.next(), event.kind != .toolCancel {}
     try await session.decide(Self.shownRefund, allowed: true)
     try await session.say("still there?")
 
@@ -813,13 +813,49 @@ import os
     var second = session.events().makeAsyncIterator()
 
     await session.start()
-    let seen = [await first.next(), await second.next()]
+    let seen = [try await first.next(), try await second.next()]
     await session.close()
 
     #expect(seen.map { $0?.string("id") } == ["c1", "c1"])
-    #expect(await first.next() == nil)
+    #expect(try await first.next() == nil)
     var late = session.events().makeAsyncIterator()
-    #expect(await late.next() == nil)
+    #expect(try await late.next() == nil)
+  }
+
+  /// A reader that falls 256 events behind reads the ones it holds, in order, and is then told
+  /// so, rather than reading on past a hole or ending as though the session had. The session goes
+  /// on, and reading `events()` again carries on from what comes next.
+  @Test(.timeLimit(.minutes(1))) func aReaderThatFallsBehindReadsWhatItHoldsAndIsToldSo() async throws {
+    let server = try ScriptedServer()
+    defer { server.listener.cancel() }
+    let url = try #require(try await server.addresses.first(where: { @Sendable _ in true }))
+    let session = AgentSession(backend: Backend(url: url, customerID: "test"), session: Self.session, tools: [])
+    var behind = session.events().makeAsyncIterator()
+    let counted = OSAllocatedUnfairLock(initialState: 0)
+    let counting = session.on(AgentEvent.Kind(rawValue: "tick")) { _ in counted.withLock { $0 += 1 } }
+    defer { counting.cancel() }
+    await session.start()
+    defer { Task { await session.close() } }
+
+    for index in 0..<300 {
+      try await server.send(#"{"type":"tick","n":\#(index)}"#)
+    }
+    try await waitUntil { counted.withLock { $0 } == 300 }
+
+    var read: [Int] = []
+    do {
+      while let event = try await behind.next() {
+        read.append(Int(event["n"].numberValue ?? -1))
+      }
+      Issue.record("the stream ended as though the session had")
+    } catch AgentsError.fellBehind(let events) {
+      #expect(events == 256)
+    }
+    #expect(read == Array(0..<256))
+    #expect(session.isConnected)
+    var after = session.events().makeAsyncIterator()
+    try await server.send(#"{"type":"tick","n":300}"#)
+    #expect(try await after.next()?["n"].numberValue == 300)
   }
 
   @Test func sayingSomethingOverTheAgentStopsItFirst() async throws {
@@ -919,7 +955,7 @@ import os
     #expect(server.upgrades == 0)
     #expect(!connected.withLock { $0.contains(true) }, "it never showed itself connected")
     #expect(session.failure == nil)
-    #expect(await events.next() == nil)
+    #expect(try await events.next() == nil)
     await session.start()
     #expect(server.upgrades == 0)
   }
@@ -953,7 +989,7 @@ import os
     #expect(await until { server.hungUp })
     #expect(!connected.withLock { $0.contains(true) }, "it never showed itself connected")
     #expect(session.failure == nil)
-    #expect(await events.next() == nil)
+    #expect(try await events.next() == nil)
     await session.start()
     #expect(server.upgrades == 1)
   }
@@ -974,7 +1010,7 @@ import os
     #expect(!session.isConnected)
     #expect(session.failure == nil)
     var late = session.events().makeAsyncIterator()
-    #expect(await late.next() == nil)
+    #expect(try await late.next() == nil)
   }
 
   /// Opening a socket again, even while its first upgrade is on its way, closes what the first
@@ -1186,7 +1222,7 @@ import os
 
     #expect(session.isConnected)
     #expect(session.failure == nil)
-    #expect(await events.next()?.type == "astonished")
+    #expect(try await events.next()?.type == "astonished")
     await session.close()
   }
 }

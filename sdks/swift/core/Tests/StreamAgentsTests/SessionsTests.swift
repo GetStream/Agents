@@ -553,7 +553,7 @@ import os
 
         #expect(session.isConnected)
         #expect(session.failure == nil)
-        #expect(await events.next()?.string("id") == "c1")
+        #expect(try await events.next()?.string("id") == "c1")
     }
 
     /// What is asked is shown at once, and taken back when the router refused it. A gateway's
@@ -670,7 +670,7 @@ import os
         await session.start()
         defer { Task { await session.close() } }
         var seen: [String] = []
-        while let event = await events.next() {
+        while let event = try await events.next() {
             seen.append(event.type)
             if event.kind == .responded { break }
         }
@@ -844,8 +844,8 @@ import os
         }
         #expect(refused.status == 404)
         #expect(!session.isConnected)
-        #expect(await events.next()?.string("id") == "c1")
-        #expect(await events.next() == nil)
+        #expect(try await events.next()?.string("id") == "c1")
+        #expect(try await events.next() == nil)
         await session.close()
         var requests = server.requests.makeAsyncIterator()
         #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
@@ -971,7 +971,7 @@ import os
         _ = try await session.responses.create("Where is order 1042?")
         await session.start()
         var markers = 0
-        while let event = await events.next() {
+        while let event = try await events.next() {
             if event.type == "marker" { markers += 1 }
         }
         // Ended by the router, so closing stops it over HTTP, after anything asked.
@@ -1104,7 +1104,7 @@ import os
 
         await session.start()
         defer { Task { await session.close() } }
-        while let event = await events.next(), event.type != "marker" {}
+        while let event = try await events.next(), event.type != "marker" {}
 
         #expect(session.approvals.map(\.id) == waiting)
     }
@@ -1168,8 +1168,8 @@ import os
         #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/stop")
         #expect(session.failure == nil)
         #expect(!session.isConnected)
-        #expect(await events.next()?.string("id") == "c1")
-        #expect(await events.next() == nil)
+        #expect(try await events.next()?.string("id") == "c1")
+        #expect(try await events.next() == nil)
         try await waitUntil { network.stopped }
     }
 
@@ -1195,7 +1195,7 @@ import os
         await session.start()
         defer { Task { await session.close() } }
         var seen: [String] = []
-        while let event = await events.next() {
+        while let event = try await events.next() {
             seen.append(event.type)
             if event.type == "marker" { break }
         }
@@ -1230,7 +1230,7 @@ import os
         await session.start()
         defer { Task { await session.close() } }
         var seen: [String] = []
-        while let event = await events.next() {
+        while let event = try await events.next() {
             seen.append(event.type)
             if event.type == "marker" || event.kind == .toolCall { break }
         }
@@ -1262,7 +1262,7 @@ import os
 
         await session.start()
         defer { Task { await session.close() } }
-        while let event = await events.next(), event.type != "responding" {}
+        while let event = try await events.next(), event.type != "responding" {}
         network.goes()
         try await waitUntil { !session.isConnected }
         try await waitUntil { !waits.given.withLock { $0.isEmpty } }
@@ -1306,10 +1306,10 @@ import os
         await session.start()
         defer { Task { await session.close() } }
         // Where the socket got to is read before the app goes.
-        while let event = await events.next(), event.type != "marker" {}
+        while let event = try await events.next(), event.type != "marker" {}
         app.goesToTheBackground()
         if granted {
-            while let event = await events.next(), event.type != "responding" {}
+            while let event = try await events.next(), event.type != "responding" {}
             #expect(session.isConnected)
             #expect(app.hasTask)
             app.runsOutOfTime()
@@ -1354,7 +1354,7 @@ import os
 
         // A socket opened again is sent a call, not the reply.
         var next = ""
-        while let event = await events.next() {
+        while let event = try await events.next() {
             if event.type == "responding" || event.kind == .toolCall {
                 next = event.type
                 break
@@ -1528,7 +1528,7 @@ import os
         try await waitUntil { released == nil }
         let carried = try #require(try await server.closes.first { @Sendable _ in true }, "the socket is closed")
         #expect(carried.isEmpty, "nothing, such as a close command, is sent to end the session")
-        for await _ in events {}
+        for try await _ in events {}
         _ = try await StreamAgents(backend: backend).sessions.get("s1")
         var requests = server.requests.makeAsyncIterator()
         #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")

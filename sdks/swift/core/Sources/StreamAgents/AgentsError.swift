@@ -25,6 +25,10 @@ public enum AgentsError: Error, Sendable {
     /// named none; `context` is the part of the agent that failed, such as `stt`, `llm`, `tts`
     /// or `edge`, and empty when the router named none; `message` is for a person.
     case reported(code: String, context: String, message: String)
+    /// A reader of `AgentSession.events()` fell this many events behind. It read the ones it
+    /// held, in order, and its stream ended here rather than go on with a hole in it. The
+    /// session goes on, its tool calls answered: `events()` again reads what comes next.
+    case fellBehind(events: Int)
 }
 
 /// A failure the router answered, as its body and headers tell it.
@@ -118,6 +122,8 @@ extension AgentsError: LocalizedError {
             // this is never blank.
             return "the agent reported a failure" + (context.isEmpty ? "" : " in \(context)")
                 + (code.isEmpty ? "" : " (\(code))")
+        case .fellBehind(let events):
+            return "a reader of the session's events fell \(events) behind, so its stream ended; the session goes on"
         }
     }
 }

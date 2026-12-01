@@ -128,10 +128,12 @@ observing the voice session follows `voice.session` too, as nested reads did und
 of its own, the shape of StreamVideo's `CallViewModel`; the demos' `CurrentVoice` is one.
 
 The public stream of events is `AgentSession.events()`, handing each caller its own bounded
-continuation — never one stored `AsyncStream` property. A single stream is not a broadcast: two
-iterators compete for elements. It uses `.bufferingNewest(256)`, checks the `yield` result, and
-finishes a subscriber that falls behind rather than dropping an unknown number of events
-silently; every subscriber finishes when the socket stops for good or the session closes, not
+continuation — never one stored `AsyncThrowingStream` property. A single stream is not a broadcast:
+two iterators compete for elements. It uses `.bufferingOldest(256)`, checks the `yield` result, and
+ends a subscriber that falls behind with `AgentsError.fellBehind` once it has read the 256 it holds,
+in order, rather than dropping an unknown number of events silently or finishing it as though the
+session had ended (as JavaScript's `EventsOverrunError`); every subscriber finishes when the socket
+stops for good or the session closes, not
 when an attempt that never got a socket fails, so a reader waits for `start()` to try again, nor
 while a dropped socket is being reconnected.
 `.unbounded` turns a stalled
@@ -310,7 +312,7 @@ that is why every request sends `Stream-Auth-Type: jwt`.
 
 ## Errors
 
-One `AgentsError`, deliberately: it has six cohesive cases over one service, not a dumping
+One `AgentsError`, deliberately: it has seven cohesive cases over one service, not a dumping
 ground. If it starts collecting unrelated cases, split it per domain (REST, socket, session)
 rather than letting it grow. Every `failure` the SDK publishes is one: `AgentSession.failure`,
 `VoiceSession.failure` (Stream Video's own errors as `.transport`, with them inside) and
