@@ -86,7 +86,11 @@ stopped. An attempt still connecting or reconnecting is over before that request
 carries an ended text conversation on when it is watched again. A socket the
 router refused never reads as connected. `detach()` closes the socket and leaves the session
 running, for a screen following a conversation something else holds; `VoiceSession.leave()` on an
-attached voice session does that.
+attached voice session does that. A `VoiceSession` holds its `AgentSession` one of three ways
+(`VoiceSession.Holding`), and `leave()` follows it: owned (`start`) closes it, watching
+(`attach`) detaches it, handed (`VoiceSession(_:)`, a chat moved onto its call) leaves it
+followed, since the chat goes on. `end()` closes it in every case, and `deinit` leaves the call
+only.
 
 - Exactly one `receive()` in flight per connection. Concurrent receives reorder frames.
 - Never `Task { @MainActor in }` per frame. It loses ordering and cancellation.
@@ -128,10 +132,12 @@ observing the voice session follows `voice.session` too, as nested reads did und
 of its own, the shape of StreamVideo's `CallViewModel`; the demos' `CurrentVoice` is one.
 
 The public stream of events is `AgentSession.events()`, handing each caller its own bounded
-continuation — never one stored `AsyncStream` property. A single stream is not a broadcast: two
-iterators compete for elements. It uses `.bufferingNewest(256)`, checks the `yield` result, and
-finishes a subscriber that falls behind rather than dropping an unknown number of events
-silently; every subscriber finishes when the socket stops for good or the session closes, not
+continuation — never one stored `AsyncThrowingStream` property. A single stream is not a broadcast:
+two iterators compete for elements. It uses `.bufferingOldest(256)`, checks the `yield` result, and
+ends a subscriber that falls behind with `AgentsError.fellBehind` once it has read the 256 it holds,
+in order, rather than dropping an unknown number of events silently or finishing it as though the
+session had ended (as JavaScript's `EventsOverrunError`); every subscriber finishes when the socket
+stops for good or the session closes, not
 when an attempt that never got a socket fails, so a reader waits for `start()` to try again, nor
 while a dropped socket is being reconnected.
 `.unbounded` turns a stalled
@@ -310,7 +316,7 @@ that is why every request sends `Stream-Auth-Type: jwt`.
 
 ## Errors
 
-One `AgentsError`, deliberately: it has six cohesive cases over one service, not a dumping
+One `AgentsError`, deliberately: it has seven cohesive cases over one service, not a dumping
 ground. If it starts collecting unrelated cases, split it per domain (REST, socket, session)
 rather than letting it grow. Every `failure` the SDK publishes is one: `AgentSession.failure`,
 `VoiceSession.failure` (Stream Video's own errors as `.transport`, with them inside) and
@@ -363,7 +369,9 @@ let turn = try await session.responses.create("Where is order 1042?")
 `sessions.create` returns once the session's socket is open, so the tools in its options are
 answered from the first turn, as in JS. `watch = false` opens it with no socket. `agents.chat`
 and `agents.voice` open as it does, the one held in writing and the other a `VoiceSession`, the
-same as `VoiceSession.start`, which takes `SessionOptions` too. `sessions.attach(_:)` returns
+same as `VoiceSession.start`, which takes `SessionOptions` too. `VoiceSession(session)` joins
+the call of a session already on one (`startVoice()`) with no second socket, and throws
+`.configuration` for one held in writing, as JavaScript's `VoiceSession.of` does. `sessions.attach(_:)` returns
 once the socket is open too, and throws if it cannot; `sessions.attach(_:start: false)` returns
 before, since watching an ended conversation waits seconds while the router carries it on, and
 a screen shows the conversation's channel meanwhile (`swift_assistant`'s `AgentChat`).

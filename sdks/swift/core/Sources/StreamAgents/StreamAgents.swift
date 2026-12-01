@@ -168,7 +168,9 @@ public struct StreamAgents: Sendable {
     /// refresh secret the store keeps beside it, which works once; a store that lost it, or
     /// holds one already spent, gets a new guest. Pass it to `setUser` to act as them. With no user
     /// set it is asked for anonymously, which a router must admit; one that does not is
-    /// answered with a guest your backend mints instead. Moving a
+    /// answered with a guest your backend mints instead. One address minting too many new guests
+    /// is refused with a 429 `rate_limited`, whose `HTTPFailure.retryAfter` says when to ask
+    /// again. Moving a
     /// guest's conversations onto the account they turn out to be is server-side only: it is
     /// the backend that just authenticated them that knows which guest they were.
     public func guestUser(
