@@ -21,21 +21,24 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 internal class Recovery {
     /** Something the device said. */
-    enum class Signal {
-        /** A default network is there, the first reading of one included. */
-        NetworkAvailable,
+    sealed interface Signal {
+        /**
+         * [network] is the default network, the first reading of one included: anything that
+         * tells one network from another, such as Android's `Network`.
+         */
+        data class NetworkAvailable(val network: Any) : Signal
 
-        /** The default network went, and no other took its place. */
-        NetworkLost,
+        /** The default network [network] went, and no other took its place. */
+        data class NetworkLost(val network: Any) : Signal
 
         /** The app went to the background: none of its activities is started any more. */
-        Background,
+        data object Background : Signal
 
         /** The app's grace period in the background, from its last [Background], is over. */
-        GraceOver,
+        data object GraceOver : Signal
 
         /** The app came back to the foreground. */
-        Foreground,
+        data object Foreground : Signal
     }
 
     /** What the session does about a [Signal]. */
@@ -43,7 +46,10 @@ internal class Recovery {
         /** Nothing. */
         None,
 
-        /** Lets the socket go as lost, rather than read on a connection nothing will come over. */
+        /**
+         * Lets the socket go as lost, rather than read on a connection nothing will come over:
+         * the network went, or the default moved to another one.
+         */
         LetGo,
 
         /** Lets the socket go, unless the session is on a call, as the app is in the background. */
@@ -55,6 +61,9 @@ internal class Recovery {
 
     /** What the device last said of the network: null before it said anything. */
     private var network: Boolean? = null
+
+    /** The default network the device last said is there, while it is. */
+    private var current: Any? = null
 
     /**
      * Whether the network is gone: the reading changed from there to gone, and has not changed
@@ -80,18 +89,31 @@ internal class Recovery {
     fun on(signal: Signal): Decision {
         val was = network
         return when (signal) {
-            Signal.NetworkLost -> {
+            is Signal.NetworkLost -> {
+                // One the default moved away from, going after another took its place.
+                if (was == true && signal.network != current) return Decision.None
                 network = false
+                current = null
                 if (was != true) return Decision.None
                 isOffline = true
                 Decision.LetGo
             }
-            Signal.NetworkAvailable -> {
+            is Signal.NetworkAvailable -> {
+                val before = current
                 network = true
+                current = signal.network
                 isOffline = false
-                if (was != false) return Decision.None
-                wakes.update { it + 1 }
-                Decision.Wake
+                when (was) {
+                    // The default moved to another network, often with no word of the old one
+                    // going: a socket on that one may never hear it went, so it is let go and
+                    // opened again at once, on this one.
+                    true -> if (signal.network == before) Decision.None else Decision.LetGo
+                    false -> {
+                        wakes.update { it + 1 }
+                        Decision.Wake
+                    }
+                    null -> Decision.None
+                }
             }
             Signal.Background -> {
                 isAway = true

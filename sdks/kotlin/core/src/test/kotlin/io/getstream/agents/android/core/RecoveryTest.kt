@@ -15,13 +15,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 
+private const val WIFI = "wifi"
+private const val CELLULAR = "cellular"
+
 /** What a text session decides from the device's signals, without a device. Waits run in real time. */
 class RecoveryTest {
     private val recovery = Recovery()
 
     @Test
     fun `a first reading of no network is not believed`() {
-        assertEquals(Decision.None, recovery.on(Signal.NetworkLost))
+        assertEquals(Decision.None, recovery.on(Signal.NetworkLost(WIFI)))
 
         assertFalse(recovery.isOffline)
         assertTrue(recovery.mayTry(onCall = false), "a reading stuck on no network would stop every reconnect")
@@ -29,46 +32,68 @@ class RecoveryTest {
 
     @Test
     fun `the network going lets the socket go and holds every attempt until it is back`() {
-        assertEquals(Decision.None, recovery.on(Signal.NetworkAvailable))
-        // Another network taking the default's place is not the network coming back.
-        assertEquals(Decision.None, recovery.on(Signal.NetworkAvailable))
+        assertEquals(Decision.None, recovery.on(Signal.NetworkAvailable(WIFI)))
+        // The same network said again is not the network coming back.
+        assertEquals(Decision.None, recovery.on(Signal.NetworkAvailable(WIFI)))
 
-        assertEquals(Decision.LetGo, recovery.on(Signal.NetworkLost))
+        assertEquals(Decision.LetGo, recovery.on(Signal.NetworkLost(WIFI)))
         assertFalse(recovery.mayTry(onCall = false))
-        assertEquals(Decision.Wake, recovery.on(Signal.NetworkAvailable))
+        assertEquals(Decision.Wake, recovery.on(Signal.NetworkAvailable(WIFI)))
         assertTrue(recovery.mayTry(onCall = false))
     }
 
     @Test
+    fun `the default moving to another network lets the socket go and opens it again at once`() {
+        recovery.on(Signal.NetworkAvailable(WIFI))
+
+        // A handover says the new network is there, and often nothing of the old one going.
+        val moved = recovery.on(Signal.NetworkAvailable(CELLULAR))
+
+        assertEquals(Decision.LetGo, moved)
+        assertTrue(recovery.letsGo(moved, onCall = true), "a socket on the old network was kept")
+        assertFalse(recovery.isOffline)
+        assertTrue(recovery.mayTry(onCall = false), "the socket was not opened again on the new network")
+        // The old one going after the new one took its place is not the network going.
+        assertEquals(Decision.None, recovery.on(Signal.NetworkLost(WIFI)))
+        assertTrue(recovery.mayTry(onCall = false))
+        assertEquals(Decision.None, recovery.on(Signal.NetworkAvailable(CELLULAR)))
+    }
+
+    @Test
+    fun `a first reading of a network is not a move to it`() {
+        assertEquals(Decision.None, recovery.on(Signal.NetworkAvailable(CELLULAR)))
+    }
+
+    @Test
     fun `an attempt held for the network is made as soon as it is back`() = runBlocking {
-        recovery.on(Signal.NetworkAvailable)
-        recovery.on(Signal.NetworkLost)
+        recovery.on(Signal.NetworkAvailable(WIFI))
+        recovery.on(Signal.NetworkLost(WIFI))
         val waiting = launch(start = CoroutineStart.UNDISPATCHED) { recovery.untilMayTry { false } }
         delay(200)
         assertTrue(waiting.isActive, "an attempt was made with the network gone")
 
-        recovery.on(Signal.NetworkAvailable)
+        recovery.on(Signal.NetworkAvailable(WIFI))
 
         withTimeout(1.seconds) { waiting.join() }
     }
 
     @Test
     fun `a wait between attempts is cut short when the network comes back`() = runBlocking {
-        recovery.on(Signal.NetworkAvailable)
-        recovery.on(Signal.NetworkLost)
+        recovery.on(Signal.NetworkAvailable(WIFI))
+        recovery.on(Signal.NetworkLost(WIFI))
         val waiting = launch(start = CoroutineStart.UNDISPATCHED) { recovery.pause(25.seconds) }
         delay(100)
 
-        recovery.on(Signal.NetworkAvailable)
+        recovery.on(Signal.NetworkAvailable(WIFI))
 
         withTimeout(1.seconds) { waiting.join() }
     }
 
     @Test
     fun `a wake from before a wait does not cut that wait short`() = runBlocking {
-        recovery.on(Signal.NetworkAvailable)
-        recovery.on(Signal.NetworkLost)
-        recovery.on(Signal.NetworkAvailable)
+        recovery.on(Signal.NetworkAvailable(WIFI))
+        recovery.on(Signal.NetworkLost(WIFI))
+        recovery.on(Signal.NetworkAvailable(WIFI))
 
         val took = measureTime { recovery.pause(300.milliseconds) }
 

@@ -47,9 +47,9 @@ internal class DeviceWatch(
     private var watchingNetwork = false
 
     private val network = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = act(recovery.on(Recovery.Signal.NetworkAvailable))
+        override fun onAvailable(network: Network) = act(recovery.on(Recovery.Signal.NetworkAvailable(network)))
 
-        override fun onLost(network: Network) = act(recovery.on(Recovery.Signal.NetworkLost))
+        override fun onLost(network: Network) = act(recovery.on(Recovery.Signal.NetworkLost(network)))
     }
 
     private val graceOver = Runnable { act(recovery.on(Recovery.Signal.GraceOver)) }
@@ -116,6 +116,12 @@ internal class DeviceWatch(
 
     private fun act(decision: Recovery.Decision) {
         if (!recovery.letsGo(decision, onCall())) return
-        lost(if (decision == Recovery.Decision.LetGo) "the network went away" else "the app has been in the background for $BACKGROUND_GRACE")
+        lost(
+            when {
+                decision != Recovery.Decision.LetGo -> "the app has been in the background for $BACKGROUND_GRACE"
+                recovery.isOffline -> "the network went away"
+                else -> "the device moved to another network"
+            },
+        )
     }
 }

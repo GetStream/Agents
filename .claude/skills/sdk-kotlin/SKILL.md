@@ -68,7 +68,10 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   network going lets a socket carrying the conversation go (`SessionSocket.drop`, for the opening
   recorded as `opening`); no attempt is made while it is gone (`untilMayTry`), and it coming back
   wakes the wait, so the first attempt after is at once. Only a change counts: a first reading of
-  no network is not believed. The app going to the background (`ON_STOP`) keeps the socket for
+  no network is not believed. The signals carry the `Network`, so a default network changing to a
+  different one (a handover, which often comes as `onAvailable` for the new one with no `onLost`
+  for the old) lets the socket go too and reopens it at once, and an `onLost` for a network the
+  default already moved away from is ignored. The app going to the background (`ON_STOP`) keeps the socket for
   `BACKGROUND_GRACE`, 10 s: Stream Chat lets its socket go at `ON_STOP` itself (which
   `ProcessLifecycleOwner` sends 700 ms after the last activity stops), and a reply in flight or a
   tool running is given a little longer, short of the cached-app freezer. Then it is let go, no
