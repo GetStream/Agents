@@ -254,49 +254,14 @@ export function browserStore(key: string = GUEST_STORAGE_KEY): GuestStore | unde
     if (!own) {
       return undefined;
     }
-    // A guest remembered by a version that kept one per site becomes this app's the first time
-    // it is read, so it stays the same guest; it is taken out of the shared key as it goes.
-    store = key === GUEST_STORAGE_KEY ? own : adopting(own, browserStore(GUEST_STORAGE_KEY));
+    // A guest an earlier version kept for the whole site, under `GUEST_STORAGE_KEY` alone, is not
+    // taken: nothing in it says which app it was minted for, and another app's guest would be
+    // handed to this one. A returning visitor starts again as a new guest, once. It is left
+    // where it is for a page of that earlier version still reading it.
+    store = own;
     stores.set(key, store);
   }
   return store;
-}
-
-/** `store`, taking over what `earlier` holds the first time it holds nothing itself. */
-function adopting(store: GuestStore, earlier: GuestStore | undefined): GuestStore {
-  if (!earlier) {
-    return store;
-  }
-  return {
-    read() {
-      const held = store.read();
-      if (held !== undefined) {
-        return held;
-      }
-      const carried = earlier.read();
-      if (carried !== undefined) {
-        try {
-          store.write(carried);
-          earlier.clear();
-        } catch {
-          // Not kept under this app's key: read from the shared one again next time.
-        }
-      }
-      return carried;
-    },
-    // Whatever is written for this app replaces what the shared key held, so a guest minted
-    // fresh for the next person never leaves the previous one's token behind in it.
-    write(value) {
-      store.write(value);
-      if (earlier.read() !== undefined) {
-        earlier.clear();
-      }
-    },
-    clear() {
-      store.clear();
-      earlier.clear();
-    },
-  };
 }
 
 /**

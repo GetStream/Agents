@@ -1544,8 +1544,8 @@ describe("guest users", () => {
       assert.deepEqual(written, []);
     });
 
-    it("moves a guest an earlier version kept in a cookie into localStorage, and clears the cookie", async () => {
-      const cookie = `${GUEST_STORAGE_KEY}=${encodeURIComponent(JSON.stringify(minted))}`;
+    it("moves a guest kept in a cookie into localStorage, and clears the cookie", async () => {
+      const cookie = `${guestStorageKey(api)}=${encodeURIComponent(JSON.stringify(minted))}`;
       const { items, jar } = page({ https: true, cookie });
 
       const guest = await api.guestUser();
@@ -1553,20 +1553,21 @@ describe("guest users", () => {
       assert.equal(guest.id, "guest-1", "the same guest, with the same history");
       assert.equal(router.received.length, 0);
       assert.ok(items.get(guestStorageKey(api)));
-      assert.equal(items.get(GUEST_STORAGE_KEY), undefined);
       assert.equal(jar(), "");
     });
 
-    it("takes over the guest an earlier version kept for the whole site, as this app's", async () => {
+    it("never takes the guest an earlier version kept for the whole site, which names no app", async () => {
       const { items } = page({ https: true });
-      items.set(GUEST_STORAGE_KEY, JSON.stringify(minted));
+      const sitewide = JSON.stringify({ id: "another-apps-guest", token: "theirs" });
+      items.set(GUEST_STORAGE_KEY, sitewide);
+      router.serve("POST", "/v1/agents/guests", { status: 201, body: minted });
 
       const guest = await api.guestUser();
 
-      assert.equal(guest.id, "guest-1", "the same guest, with the same history");
-      assert.equal(router.received.length, 0);
-      assert.deepEqual(JSON.parse(items.get(guestStorageKey(api)) ?? "{}"), minted);
-      assert.equal(items.get(GUEST_STORAGE_KEY), undefined, "no longer there for another app to take");
+      assert.equal(guest.id, "guest-1", "a guest of this app's own, not one another app may have minted");
+      assert.equal(router.received.length, 1);
+      assert.deepEqual(router.last.body, {}, "minted afresh, naming no id");
+      assert.equal(items.get(GUEST_STORAGE_KEY), sitewide, "left for a page of the earlier version");
     });
 
     it("keeps a guest each for two apps served from one site", async () => {
@@ -1608,7 +1609,7 @@ describe("guest users", () => {
 
     it("clears another visitor's guest from an old cookie when minting a fresh one", async () => {
       const previous = { id: "guest-0", token: "their-token", refresh_secret: "their-secret" };
-      const { items, jar } = page({ https: true, cookie: `${GUEST_STORAGE_KEY}=${encodeURIComponent(JSON.stringify(previous))}` });
+      const { items, jar } = page({ https: true, cookie: `${guestStorageKey(api)}=${encodeURIComponent(JSON.stringify(previous))}` });
       router.serve("POST", "/v1/agents/guests", { status: 201, body: minted });
 
       const guest = await api.guestUser({ fresh: true });
@@ -1623,14 +1624,14 @@ describe("guest users", () => {
     it("keeps a refreshed guest in a cookie when a full localStorage refuses it", async () => {
       const expired = { ...minted, expires_at: "2000-01-01T00:00:00Z" };
       const { items, jar } = page({ https: true, storage: "full" });
-      items.set(GUEST_STORAGE_KEY, JSON.stringify(expired));
+      items.set(guestStorageKey(api), JSON.stringify(expired));
       const renewed = { id: "guest-1", token: "fresh-token", refresh_secret: "renew-twice" };
       router.serve("POST", "/v1/agents/guests", { status: 201, body: renewed });
 
       const guest = await api.guestUser();
 
       assert.deepEqual(guest, renewed, "handed back although localStorage would not keep it");
-      assert.equal(items.get(GUEST_STORAGE_KEY), undefined, "the spent secret is not read again");
+      assert.equal(items.get(guestStorageKey(api)), undefined, "the spent secret is not read again");
       assert.match(jar(), /fresh-token/);
       assert.deepEqual(await api.guestUser(), renewed, "read back from the cookie, not minted again");
       assert.equal(router.received.length, 1);
@@ -1658,12 +1659,12 @@ describe("guest users", () => {
     });
 
     it("clears a malformed guest cookie on sign-out, and takes it for no guest", async () => {
-      const { jar } = page({ https: true, cookie: `${GUEST_STORAGE_KEY}=%E0%A4%A` });
+      const { jar } = page({ https: true, cookie: `${guestStorageKey(api)}=%E0%A4%A` });
 
       api.forgetGuest();
       assert.equal(jar(), "", "forgetGuest finished, and the cookie is gone");
 
-      page({ https: true, cookie: `${GUEST_STORAGE_KEY}=%` });
+      page({ https: true, cookie: `${guestStorageKey(api)}=%` });
       router.serve("POST", "/v1/agents/guests", { status: 201, body: minted });
       assert.equal((await api.guestUser()).id, "guest-1", "a fresh guest rather than a thrown URIError");
     });
