@@ -1,7 +1,7 @@
 import { followRewinds, heldIds, pruneRewound } from "./branches.js";
 import type { Client, Schemas } from "./client.js";
 import { Conversation } from "./conversation.js";
-import { ConfigurationError, EventsOverrunError, RouterError, reportListenerError } from "./errors.js";
+import { ConfigurationError, EventsOverrunError, RouterError, reportListenerError } from "./errors/index.js";
 import { CameraFrames } from "./frames.js";
 import { Responses } from "./responses.js";
 import { Socket, type Frame, flag, nested, text } from "./socket.js";

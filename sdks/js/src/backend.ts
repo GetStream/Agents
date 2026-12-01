@@ -1,4 +1,4 @@
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError } from "./errors/index.js";
 
 /** Stream's hosted router in the nearest healthy region, which is where a client goes when nothing says otherwise. */
 export const DEFAULT_URL = "https://accelerate.gcp.stream-io-api.com";

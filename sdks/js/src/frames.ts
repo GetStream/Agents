@@ -1,4 +1,4 @@
-import { StreamAgentsError } from "./errors.js";
+import { NoFrames } from "./errors/index.js";
 /**
  * What this device's camera showed lately, kept so the agent can look when it asks.
  *
@@ -69,12 +69,3 @@ export interface CameraFrame {
   readonly jpeg: string;
 }
 
-/** The camera has shown nothing recent enough. */
-export class NoFrames extends StreamAgentsError {
-  constructor() {
-    super(
-      "The camera has shown nothing in the last few seconds; ask them to point it at what they mean again.",
-    );
-    this.name = "NoFrames";
-  }
-}

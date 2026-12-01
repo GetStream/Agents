@@ -1,4 +1,4 @@
-import { reportListenerError } from "./errors.js";
+import { reportListenerError } from "./errors/index.js";
 import { nested, text, type Frame } from "./socket.js";
 import type { Participant, ToolApprovalRequest } from "./session.js";
 

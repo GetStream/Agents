@@ -1,4 +1,4 @@
-import { reportListenerError } from "./errors.js";
+import { reportListenerError } from "./errors/index.js";
 import type { Schemas } from "./client.js";
 import { nested, number, text, type Frame } from "./socket.js";
 

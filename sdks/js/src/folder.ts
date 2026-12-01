@@ -3,7 +3,7 @@ import { basename, extname, isAbsolute, join, posix, relative, sep } from "node:
 
 import type { ConnectorDeclaration, Declaration, Folder, Skill, SyncStamp } from "./agent.js";
 import type { Schemas } from "./client.js";
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError } from "./errors/index.js";
 import {
   compileUIPrompt,
   type UIBlueprint,

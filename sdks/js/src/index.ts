@@ -120,16 +120,18 @@ export {
 } from "./guests.js";
 
 export {
+  CallNotHeldError,
   ConfigurationError,
   EventsOverrunError,
   HostingRefusedError,
   NoCallError,
+  NoFrames,
   RouterError,
   SocketClosedError,
   StreamAgentsError,
   UnnamedTurnError,
   type RouterErrorType,
-} from "./errors.js";
+} from "./errors/index.js";
 
 export type { components, operations, paths } from "./generated/api.js";
 
@@ -144,7 +146,6 @@ export {
 } from "./socket.js";
 
 export {
-  CallNotHeldError,
   ToolCallContext,
   ToolOutput,
   type ToolOutputPart,
@@ -187,7 +188,7 @@ export {
   type TurnUI,
 } from "./conversation.js";
 
-export { CameraFrames, NoFrames, type CameraFrame } from "./frames.js";
+export { CameraFrames, type CameraFrame } from "./frames.js";
 
 export type { ChatClient, StreamClients, VideoClient } from "./stream.js";
 

@@ -7,7 +7,7 @@ import {
   type VerifiedToken,
 } from "./backend.js";
 import { Connections } from "./connections.js";
-import { ConfigurationError, errorOf, RouterError } from "./errors.js";
+import { ConfigurationError, errorOf, RouterError } from "./errors/index.js";
 import type { components, paths } from "./generated/api.js";
 import {
   ANONYMOUS_GUEST_REFUSED,

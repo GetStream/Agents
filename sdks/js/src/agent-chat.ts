@@ -1,5 +1,5 @@
 import type { Turn } from "./conversation.js";
-import { RouterError, StreamAgentsError } from "./errors.js";
+import { ConversationClosedError, RouterError, ToolCallNotShownError } from "./errors/index.js";
 import { LiveUI } from "./live-ui.js";
 import { LiveReasoning } from "./reasoning.js";
 import type { CreateResponseOptions, ImageSource, UIAction } from "./responses.js";
@@ -783,24 +783,3 @@ function mayHaveReachedRouter(error: unknown): boolean {
   return error instanceof RouterError && (error.status === 0 || error.status >= 500);
 }
 
-/** What an `AgentChat` that was closed answers whatever is asked of it after. */
-export class ConversationClosedError extends StreamAgentsError {
-  constructor() {
-    super("The conversation was closed");
-    this.name = "ConversationClosedError";
-  }
-}
-
-/**
- * What `AgentChat.decide` answers for a call neither its session nor a loaded reply of the
- * agent's shows waiting, such as one already answered, so the card can offer to try again.
- */
-export class ToolCallNotShownError extends StreamAgentsError {
-  readonly toolCallId: string;
-
-  constructor(toolCallId: string) {
-    super(`No loaded message shows the tool call ${toolCallId} waiting for an answer`);
-    this.name = "ToolCallNotShownError";
-    this.toolCallId = toolCallId;
-  }
-}

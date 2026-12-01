@@ -329,7 +329,9 @@ checked.
 - `unknown` over `any`, always. There is no `any` in this package and no `// @ts-ignore`.
 - One error type per failure kind: `RouterError` (status, operation, what the router said),
   `SocketClosedError`, `ConfigurationError`, each extending `StreamAgentsError`, whose `retryable`
-  says whether the same call could work again as it is. A listener or handler that throws is
+  says whether the same call could work again as it is. Each lives in its own file under
+  `src/errors/`, kebab-cased after the class (`router-error.ts`), and modules import them from
+  `errors/index.js`; the entries name which they export. A listener or handler that throws is
   reported with `reportListenerError` (`reportError`, else the console), never thrown again
   from a microtask, which would end a Node process. A request that never arrived is `status: 0`,
   because a caller retrying a network failure and one retrying a 500 are different.

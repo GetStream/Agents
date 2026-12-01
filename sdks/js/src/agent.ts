@@ -2,7 +2,7 @@ import type { BackendOptions } from "./backend.js";
 import { Client, type Schemas } from "./client.js";
 import { Dispatch } from "./dispatch.js";
 import { DEFAULT_CALL_TYPE, Edge } from "./edge.js";
-import { ConfigurationError, EventsOverrunError, RouterError, SocketClosedError } from "./errors.js";
+import { ConfigurationError, EventsOverrunError, RouterError, SocketClosedError } from "./errors/index.js";
 import { Session, type ResumeOptions, type SessionOptions } from "./session.js";
 import { Tools } from "./tools.js";
 import type { UIDeclaration } from "./ui-catalog.js";

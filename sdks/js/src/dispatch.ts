@@ -1,7 +1,7 @@
 import type { Agent } from "./agent.js";
 import { speakingFor, type BackendOptions } from "./backend.js";
 import { Client } from "./client.js";
-import { ConfigurationError, HostingRefusedError, SocketClosedError } from "./errors.js";
+import { ConfigurationError, HostingRefusedError, SocketClosedError } from "./errors/index.js";
 import { callOf, messageOf, type InboundCall, type InboundMessage } from "./inbound.js";
 import { createResponse, type AgentResponse } from "./responses.js";
 import type { Session } from "./session.js";

@@ -1,6 +1,6 @@
 import { checkCategory, checkTeam } from "./backend.js";
 import type { Client, Schemas } from "./client.js";
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError } from "./errors/index.js";
 import { amountOf, type Amount } from "./usd.js";
 
 /** What a limit, a grant, a reset or a usage read is about. */
