@@ -106,14 +106,14 @@ class WireTest {
     fun `a step-up is opened with its handoff in the fragment`() {
         val event = assertNotNull(
             AgentEvent.decode(
-                """{"type":"connector_scope_required","name":"crm","connector_id":"custom_crm","connection_id":"conn-1","scopes":[],"authorization_id":"attempt-1","launch_url":"https://router.example/v1/agents/connectors/oauth/launch/attempt-1","handoff_token":"q5Xn0dZJb9C2_4bKzWm-Y1t3o8pLr6vHs7aEeUiFgQw","expires_at":"2026-10-07T12:00:00Z"}""",
+                """{"type":"connector_scope_required","name":"crm","connector_id":"custom_crm","connection_id":"conn-1","scopes":[],"authorization_id":"attempt-1","launch_url":"https://router.example/v1/agents/connectors/oauth/launch/attempt-1","handoff_token":"handoff-token-1","expires_at":"2026-10-07T12:00:00Z"}""",
             ),
         )
 
         val url = assertNotNull(event.connectorScopeRequired).authorizationUrl
 
         assertEquals(
-            "https://router.example/v1/agents/connectors/oauth/launch/attempt-1#handoff_token=q5Xn0dZJb9C2_4bKzWm-Y1t3o8pLr6vHs7aEeUiFgQw",
+            "https://router.example/v1/agents/connectors/oauth/launch/attempt-1#handoff_token=handoff-token-1",
             url,
         )
         assertNull(java.net.URI(url).query)
