@@ -56,6 +56,15 @@ func (a *API) UseValidator(validators ...ValidateFunc) {
 	a.validators = append(a.validators, validators...)
 }
 
+// With returns a copy of the API whose controllers also run validators, after the ones the API already has. The API
+// itself does not change.
+func (a *API) With(validators ...ValidateFunc) *API {
+	return &API{
+		API:        a.API,
+		validators: slices.Concat(a.validators, validators),
+	}
+}
+
 // RegisterOperation registers handler on api. The validators run in order before it, and the
 // first error is the answer.
 func RegisterOperation[Input, Output any](api huma.API, operation huma.Operation, validators Validators, handler func(context.Context, *Input) (*Output, error)) {

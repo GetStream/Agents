@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -44,6 +45,21 @@ func (s *SessionCreateSuite) TestASessionIsHeldByTheIdTheDeviceChose() {
 
 	s.Equal(id, s.client.createSession(textSession(&id)).Id)
 	s.Equal(id, s.client.getSession(id).Id)
+}
+
+// A router that only routes models would answer with its own failure, since it has no session manager to ask.
+func (s *SessionCreateSuite) TestARouterThatRunsNoSessionsSaysSo() {
+	modelsOnly, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.Sessions = nil })
+
+	for _, caller := range []*testClient{s.client, s.serverClient} {
+		status, body := caller.on(modelsOnly).call(http.MethodPost, "/v1/agents/sessions", textSession(nil))
+
+		s.Equal(http.StatusBadRequest, status)
+		var answer ErrorResponse
+		s.Require().NoError(json.Unmarshal(body, &answer))
+		s.Equal(ErrorDetail{Message: "this deployment does not run sessions", Type: "invalid_request", Code: "not_configured",
+			DocURL: "https://getstream.io/agents/docs/api/errors/#not_configured"}, answer.Error)
+	}
 }
 
 // A database that fails is the router's failure, and its text names the database's address.

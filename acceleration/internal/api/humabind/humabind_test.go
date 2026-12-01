@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -149,6 +150,78 @@ func (s *HumabindSuite) TestValidatorsRefuseInOrderBeforeTheController() {
 		s.router.ServeHTTP(rec, req)
 		s.Equal(status, rec.Code, name)
 	}
+}
+
+// echoes registers the echo controller on api at path.
+func (s *HumabindSuite) echoes(api *humabind.API, path string) {
+	humabind.Post(api, path, bodyEchoController{spec: endpoint.Spec{Name: "echo" + path, Status: http.StatusCreated}})
+}
+
+// refuses is a validator that answers failure to a request that sends one of names.
+func (s *HumabindSuite) refuses(failure error, names ...string) humabind.ValidateFunc {
+	return func(_ context.Context, input any) error {
+		if slices.Contains(names, input.(*echoInput).Body.Name) {
+			return failure
+		}
+		return nil
+	}
+}
+
+// answers is the status a request that sends name is answered with at path.
+func (s *HumabindSuite) answers(path, name string) int {
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{"name":"`+name+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.router.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+// A validator that ran before the API's own would answer a device's request before its server-side fields are checked.
+func (s *HumabindSuite) TestValidatorsOfACopyRunInOrderAfterTheOnesOfTheAPI() {
+	s.api.UseValidator(s.refuses(huma.Error403Forbidden("not yours"), "all"))
+	s.echoes(s.api.With(
+		s.refuses(huma.Error409Conflict("taken"), "all", "copy"),
+		s.refuses(huma.Error410Gone("gone"), "all", "copy", "last"),
+	), "/copy")
+
+	s.Equal(http.StatusForbidden, s.answers("/copy", "all"))
+	s.Equal(http.StatusConflict, s.answers("/copy", "copy"))
+	s.Equal(http.StatusGone, s.answers("/copy", "last"))
+	s.Equal(http.StatusCreated, s.answers("/copy", "alpha"))
+}
+
+// A validator that leaked would refuse the requests of another resource. Three separate calls leave the API's slice
+// with room for a fourth validator, which is where a copy that shares the slice writes its own.
+func (s *HumabindSuite) TestValidatorsOfACopyRunOnlyForTheCopy() {
+	for range 3 {
+		s.api.UseValidator(s.refuses(nil))
+	}
+	first := s.api.With(s.refuses(huma.Error409Conflict("taken"), "first"))
+	second := s.api.With(s.refuses(huma.Error410Gone("gone"), "second"))
+	s.api.UseValidator(s.refuses(huma.Error403Forbidden("not yours"), "original"))
+	s.echoes(s.api, "/original")
+	s.echoes(first, "/first")
+	s.echoes(second, "/second")
+
+	for path, refused := range map[string]string{"/original": "original", "/first": "first", "/second": "second"} {
+		for name, status := range map[string]int{
+			"original": http.StatusForbidden, "first": http.StatusConflict, "second": http.StatusGone,
+		} {
+			if name != refused {
+				status = http.StatusCreated
+			}
+			s.Equal(status, s.answers(path, name), "%s sent to %s", name, path)
+		}
+	}
+}
+
+// A copy that lost the API it wraps would register its operations where no request reaches them.
+func (s *HumabindSuite) TestACopyRegistersOnTheSameAPI() {
+	grouped := humabind.New(huma.NewGroup(s.api.API, "/v1"))
+
+	humabind.Get(grouped.With(), "/items/{id}", pathLookupController{})
+
+	s.NotNil(s.api.OpenAPI().Paths["/v1/items/{id}"])
 }
 
 func (s *HumabindSuite) TestBodyControllerRefusesMissingRequestBody() {
