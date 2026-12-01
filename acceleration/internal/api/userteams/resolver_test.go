@@ -1,9 +1,11 @@
 package userteams
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -11,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
@@ -30,11 +33,12 @@ var deploymentsOwn = streamapp.CustomerOf(deploymentApp)
 // inDeploymentApp is a resolver whose customers all act in the deployment's Stream app, which chat
 // answers for, and anya as her token says she is.
 func (s *UserTeamsSuite) inDeploymentApp(opts ...Option) (*Resolver, *chattest.Server, routing.Caller) {
+	s.logged = &bytes.Buffer{}
 	chat := chattest.NewServer(s.T())
 	stream := streamapp.NewClients(streamapp.NewDeployment(streamapp.DeploymentOptions{
 		APIKey: streamKey, Secret: "secret", BaseURL: chat.URL, App: deploymentApp,
 	}), streamapp.ClientsOptions{})
-	resolver := NewResolver(&store.Store{}, stream, slog.New(slog.DiscardHandler), opts...)
+	resolver := NewResolver(&store.Store{}, stream, slog.New(slog.NewTextHandler(s.logged, nil)), opts...)
 	return resolver, chat, routing.Caller{UserID: "anya", Verified: true}
 }
 
@@ -94,11 +98,13 @@ func (s *UserTeamsSuite) TestACallerWithNoTokenIsCheckedAndInNoTeam() {
 
 // A deployment with no Stream app that let an end user through would open every team's agents.
 func (s *UserTeamsSuite) TestWithNoStreamAppTheTeamsOfAUserAreUnreadable() {
-	resolver := NewResolver(&store.Store{}, nil, slog.New(slog.DiscardHandler))
+	logged := &bytes.Buffer{}
+	resolver := NewResolver(&store.Store{}, nil, slog.New(slog.NewTextHandler(logged, nil)))
 
 	_, err := resolver.callerTeams(s.T().Context(), deploymentsOwn, routing.Caller{UserID: "anya", Verified: true})
 
 	s.ErrorIs(err, ErrUnreadable)
+	s.Contains(logged.String(), errNoStream.Error())
 }
 
 // A customer that borrows the deployment's app must not read teams there, since whoever holds that
@@ -110,6 +116,7 @@ func (s *UserTeamsSuite) TestACustomerThatBorrowsTheDeploymentsAppReadsNoTeamsTh
 	_, err := resolver.callerTeams(s.T().Context(), streamapp.CustomerOf(17), anya)
 
 	s.ErrorIs(err, ErrUnreadable)
+	s.Contains(s.logged.String(), errSharedStream.Error())
 	s.Zero(s.teamReads(chat))
 }
 
@@ -120,6 +127,7 @@ func (s *UserTeamsSuite) TestAReadThatFailedIsUnreadableAndIsNotHeld() {
 	chat.Fail(http.MethodGet, "/users")
 	_, err := resolver.callerTeams(s.T().Context(), deploymentsOwn, anya)
 	s.Require().ErrorIs(err, ErrUnreadable)
+	s.Contains(s.logged.String(), `level=ERROR msg="could not read a user's teams from Stream" user=anya`)
 	chat.Heal(http.MethodGet, "/users")
 
 	scope, err := resolver.callerTeams(s.T().Context(), deploymentsOwn, anya)
@@ -142,7 +150,7 @@ func (s *UserTeamsSuite) TestTeamsAreHeldForTTLByTheResolversClock() {
 	s.Require().True(opensRed())
 	s.put(chat, anya, "blue")
 
-	now = now.Add(TTL - 1)
+	now = now.Add(30*time.Second - 1)
 	s.True(opensRed(), "still held")
 	now = now.Add(1)
 	s.False(opensRed(), "read again once TTL passed")
@@ -162,6 +170,22 @@ func (s *UserTeamsSuite) TestAUserAddedToATeamIsLetInWhileTheirTeamsAreHeld() {
 	s.False(scope.Refuses(s.T().Context(), s.configOf("red")))
 }
 
+// A refusal that stands because Stream could not be asked again would look like any other without
+// the line that says so.
+func (s *UserTeamsSuite) TestARefusalThatStandsWhileStreamCannotBeAskedIsLogged() {
+	resolver, chat, anya := s.inDeploymentApp()
+	s.put(chat, anya, "blue")
+	_, err := resolver.callerTeams(s.T().Context(), deploymentsOwn, anya)
+	s.Require().NoError(err)
+	chat.Fail(http.MethodGet, "/users")
+
+	scope, err := resolver.callerTeams(s.T().Context(), deploymentsOwn, anya)
+
+	s.Require().NoError(err)
+	s.True(scope.Refuses(s.T().Context(), s.configOf("red")))
+	s.Contains(s.logged.String(), `level=WARN msg="could not read a user's teams from Stream again, the held ones stand" user=anya`)
+}
+
 // A resolver left with no clock would panic on the first user it holds.
 func (s *UserTeamsSuite) TestANilClockLeavesTheWallClock() {
 	resolver, chat, anya := s.inDeploymentApp(WithClock(nil))
@@ -171,6 +195,28 @@ func (s *UserTeamsSuite) TestANilClockLeavesTheWallClock() {
 
 	s.Require().NoError(err)
 	s.False(scope.Refuses(s.T().Context(), s.configOf("red")))
+}
+
+// Teams held under a key that leaves one of these out would be lent to a user of the same id of
+// another customer or app, or to another user.
+func (s *UserTeamsSuite) TestTeamsAreHeldApartForEachCustomerAppAndUser() {
+	client := func(key, url string) *getstream.Stream {
+		client, err := getstream.NewClient(key, "secret", getstream.WithBaseUrl(url))
+		s.Require().NoError(err)
+		return client
+	}
+	one := client("one", "https://one.example")
+
+	keys := []string{
+		heldTeamsKey("17", one, "anya"),
+		heldTeamsKey("18", one, "anya"),
+		heldTeamsKey("17", client("two", "https://one.example"), "anya"),
+		heldTeamsKey("17", client("one", "https://two.example"), "anya"),
+		heldTeamsKey("17", one, "bob"),
+	}
+
+	slices.Sort(keys)
+	s.Len(slices.Compact(keys), 5)
 }
 
 // However many users ask, a router holds the teams of at most maxHeld of them.
@@ -213,4 +259,99 @@ func (s *UserTeamsSuite) TestRefusalsWhileStreamIsAskedAgainWaitForItsOneAnswer(
 			require.Equal(t, []string{"red"}, <-answers, "a refusal took the teams held before the read")
 		}
 	})
+}
+
+// A user refused over and over who asked Stream each time would spend the app's rate limit, and one
+// asked again less often would keep a user out of a team they were added to.
+func (s *UserTeamsSuite) TestStreamIsAskedAgainForAUserOnceASecond() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		held := newHeldTeams()
+		held.keep("anya", nil)
+		reads := 0
+		refused := func() {
+			_, _, err := held.again(t.Context(), "anya", func(context.Context) ([]string, error) {
+				reads++
+				return nil, nil
+			})
+			require.NoError(t, err)
+		}
+
+		refused()
+		time.Sleep(time.Second - 1)
+		refused()
+		require.Equal(t, 1, reads)
+		time.Sleep(1)
+		refused()
+		require.Equal(t, 2, reads)
+	})
+}
+
+// A slow answer that let a second read start would ask Stream once a second for one user for as
+// long as it took.
+func (s *UserTeamsSuite) TestStreamIsNotAskedAgainWhileItsAnswerIsStillAwaited() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		held := newHeldTeams()
+		held.keep("anya", nil)
+		var reads atomic.Int32
+		told := make(chan struct{})
+		read := func(context.Context) ([]string, error) {
+			reads.Add(1)
+			<-told
+			return []string{"red"}, nil
+		}
+		for range 2 {
+			go func() { _, _, _ = held.again(t.Context(), "anya", read) }()
+			time.Sleep(Recheck)
+		}
+
+		asked := reads.Load()
+		close(told)
+		synctest.Wait()
+		require.Equal(t, int32(1), asked)
+	})
+}
+
+// A refusal that waits for Stream after its request ended would hold the request's goroutine.
+func (s *UserTeamsSuite) TestARefusalDoesNotWaitForStreamOnceItsRequestEnded() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		held := newHeldTeams()
+		held.keep("anya", []string{"blue"})
+		told := make(chan struct{})
+		go func() {
+			_, _, _ = held.again(t.Context(), "anya", func(context.Context) ([]string, error) {
+				<-told
+				return []string{"red"}, nil
+			})
+		}()
+		synctest.Wait()
+		ended, end := context.WithCancel(t.Context())
+		end()
+		answered := make(chan []string, 1)
+		go func() {
+			teams, _, _ := held.again(ended, "anya", nil)
+			answered <- teams
+		}()
+
+		synctest.Wait()
+		waited := len(answered) == 0
+		close(told)
+		require.False(t, waited)
+		require.Equal(t, []string{"blue"}, <-answered)
+	})
+}
+
+// Teams read anew while Stream was asked again are the later ones, so an older answer that took
+// their place would undo them.
+func (s *UserTeamsSuite) TestAnAnswerForTeamsReplacedSinceIsNotHeld() {
+	held := newHeldTeams()
+	held.keep("anya", nil)
+
+	_, _, err := held.again(s.T().Context(), "anya", func(context.Context) ([]string, error) {
+		held.keep("anya", []string{"blue"})
+		return []string{"red"}, nil
+	})
+
+	s.Require().NoError(err)
+	teams, _ := held.of("anya")
+	s.Equal([]string{"blue"}, teams)
 }

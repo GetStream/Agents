@@ -1,6 +1,7 @@
 package userteams
 
 import (
+	"bytes"
 	"context"
 	"testing"
 
@@ -12,6 +13,8 @@ import (
 
 type UserTeamsSuite struct {
 	suite.Suite
+	// logged is what the resolver of inDeploymentApp logged.
+	logged *bytes.Buffer
 }
 
 func TestUserTeamsSuite(t *testing.T) {
