@@ -216,22 +216,26 @@ final class Backend {
   ///
   /// A renewal of their token, still running or starting after this, is not written back, and
   /// what it was for throws a [GuestRenewalException]. A guest from [store] set again afterwards
-  /// keeps the
-  /// token they came with. A store that fails to clear leaves the user, and a renewal of their
-  /// token, as they were.
+  /// keeps the token they came with, and a user set while the store is cleared stays set. A
+  /// store that fails to clear leaves the user, and a renewal of their token, as they were.
   Future<void> forgetGuest(GuestStore store) async {
+    final who = _identity;
+    final before = guests.generationOf(store);
     // Counted before the store is cleared, so a renewal answered meanwhile is not written.
     final counted = guests.replaced(store);
     try {
       await store.clear();
     } catch (_) {
-      guests.restore(store, counted);
+      guests.restore(store, counted: counted, before: before);
       rethrow;
     }
     // Counted again, so a renewal that began while the store was being cleared is not written.
     guests.replaced(store);
     guests.forget(store);
-    clearUser();
+    // Somebody the app set while the store was cleared is not signed out with the guest.
+    if (identical(_identity, who)) {
+      clearUser();
+    }
   }
 
   /// What every request carries.
@@ -501,7 +505,7 @@ final class Backend {
     if (store != null) {
       // A renewal for a refused token is for whoever the store held when it began, so it writes
       // nothing once they were signed out, even when it found the store already empty.
-      if ((secret != null || refused != null) && guests.generationOf(store) != generation) {
+      if ((secret != null || refused != null) && !guests.holds(store, generation)) {
         throw const GuestRenewalException('the guest was signed out while their token was renewed');
       }
       if (secret == null) {
