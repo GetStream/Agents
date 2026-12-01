@@ -1,7 +1,7 @@
 import { StateStore } from "@stream-io/state-store";
 import type { Call, StreamVideoClient, StreamVideoParticipant } from "@stream-io/video-client";
 
-import { ConfigurationError } from "./errors/index.js";
+import { ConfigurationError, callFailure, type StreamAgentsError } from "./errors/index.js";
 import { CameraFrames } from "./frames.js";
 import type { Client } from "./client.js";
 import type { AgentHandle } from "./handle.js";
@@ -383,9 +383,9 @@ export class VoiceSession {
     this.sessionChanged();
   }
 
-  /** Keeps what went wrong for the snapshot, as an Error whatever was thrown. */
+  /** Keeps what went wrong for the snapshot, as one of this package's errors whatever was thrown. */
   private failed(cause: unknown): void {
-    this.change({ failure: cause instanceof Error ? cause : new Error(String(cause)) });
+    this.change({ failure: callFailure(cause) });
   }
 
   /** Follows who is speaking on the call and what the conversation is doing, for `status`. */
@@ -476,9 +476,8 @@ export class VoiceSession {
     if (connection.reason === "detached") {
       return;
     }
-    const failure = connection.cause;
-    if (failure) {
-      this.change({ failure });
+    if (connection.cause) {
+      this.change({ failure: callFailure(connection.cause) });
       return;
     }
     void this.hangUp("keep", ended()).catch(() => undefined);
@@ -497,7 +496,7 @@ export class VoiceSession {
    * was waiting on is, since the stale dial it may also wait on may never answer either.
    * `failure` is why, when nobody asked.
    */
-  private hangUp(then: "close" | "stop-watching" | "keep", failure?: Error): Promise<void> {
+  private hangUp(then: "close" | "stop-watching" | "keep", failure?: StreamAgentsError): Promise<void> {
     const phase = this.phase;
     const before =
       phase.kind === "leaving" ? phase.done : phase.kind === "joining" && phase.done !== this.dialling ? phase.left : undefined;
@@ -511,7 +510,7 @@ export class VoiceSession {
   private async leaveCall(
     before: Promise<void> | undefined,
     then: "close" | "stop-watching" | "keep",
-    failure: Error | undefined,
+    failure: StreamAgentsError | undefined,
   ): Promise<void> {
     await before?.catch(() => undefined);
     const call = this.state.getLatestValue().call;

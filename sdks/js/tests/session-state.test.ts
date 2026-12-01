@@ -141,7 +141,7 @@ describe("SessionFold", () => {
         { type: "responding", turn_id: "t1" },
         { type: "error", error: "The model timed out", context: "llm" },
       );
-      assert.deepEqual(state.failure, { message: "The model timed out", context: "llm", at: 1001 });
+      assert.deepEqual(state.failure, { message: "The model timed out", code: "", context: "llm", at: 1001 });
       assert.equal(state.turns[0]?.done, true);
       assert.equal(state.activity.kind, "idle");
     });
@@ -170,6 +170,32 @@ describe("SessionFold", () => {
       assert.equal(state.turns[0]?.text, "");
       assert.equal(state.turns[0]?.steps?.length, 1);
     });
+
+    it("takes back what a reply the screen could not check in time had written, as the kept conversation drops it", () => {
+      const state = after(
+        { type: "reasoning_delta", turn_id: "t1", text: "Hmm" },
+        { type: "response_delta", turn_id: "t1", text: "Unscreened words" },
+        { type: "ui_delta", turn_id: "t1", format: "openui", delta: 'root = Card("x")\n' },
+        { type: "error", error: "Not checked in time", code: "prompt_injection_unchecked", context: "llm" },
+      );
+      assert.equal(state.turns[0]?.text, "");
+      assert.equal(state.turns[0]?.ui, undefined);
+      assert.equal(state.turns[0]?.steps?.length, 1);
+    });
+
+    it("keeps the code a program branches on, beside the words", () => {
+      const state = after({ type: "error", error: "That is no image", code: "invalid_image", context: "llm" });
+      assert.equal(state.failure?.code, "invalid_image");
+      assert.equal(state.failure?.message, "That is no image");
+    });
+
+    it("keeps a reply other failures cut short as written", () => {
+      const state = after(
+        { type: "response_delta", turn_id: "t1", text: "Half a reply" },
+        { type: "error", error: "Timed out", code: "timeout", context: "llm" },
+      );
+      assert.equal(state.turns[0]?.text, "Half a reply");
+    });
   });
 
   describe("turns", () => {
@@ -193,6 +219,77 @@ describe("SessionFold", () => {
       into.apply({ type: "frame", frame: { type: "heard", text: "yes" } });
       into.apply({ type: "frame", frame: { type: "heard", text: "yes" } });
       assert.equal(into.state.turns.length, 2);
+    });
+
+    it("shows each of two questions typed on a call once, when both are typed before either comes back", () => {
+      // The router hears a typed question back before answering it; matched against the last
+      // turn alone, the first echo would find the second question there and add a line.
+      const into = fold();
+      into.apply({ type: "said", id: "q1", text: "book a table" });
+      into.apply({ type: "said", id: "q2", text: "for two" });
+      into.apply({ type: "frame", frame: { type: "heard", text: "book a table" } });
+      into.apply({ type: "frame", frame: { type: "responding", turn_id: "t1", prompt: "book a table" } });
+      into.apply({ type: "frame", frame: { type: "heard", text: "for two" } });
+      assert.deepEqual(
+        into.state.turns.map((turn) => [turn.speaker, turn.id]),
+        [
+          ["participant", "q1"],
+          ["participant", "q2"],
+          ["agent", "t1"],
+        ],
+      );
+    });
+
+    it("shows a question once when its reply begins before the echo, and the echo carries a note after a blank line", () => {
+      const into = fold();
+      into.apply({ type: "said", id: "q1", text: "pick this one" });
+      into.apply({ type: "frame", frame: { type: "responding", turn_id: "t0" } });
+      into.apply({ type: "frame", frame: { type: "heard", text: "pick this one\n\n(the person chose Lisbon)" } });
+      assert.deepEqual(into.state.turns.map((turn) => turn.id), ["q1", "t0"]);
+    });
+
+    it("keeps the same words typed twice on a call as two questions, each settled by its own echo", () => {
+      const into = fold();
+      into.apply({ type: "said", id: "q1", text: "again" });
+      into.apply({ type: "said", id: "q2", text: "again" });
+      into.apply({ type: "frame", frame: { type: "heard", text: "again" } });
+      // The reply to the first must not settle the second before its own echo comes.
+      into.apply({ type: "frame", frame: { type: "responding", turn_id: "t1", prompt: "again" } });
+      into.apply({ type: "frame", frame: { type: "heard", text: "again" } });
+      assert.deepEqual(into.state.turns.map((turn) => turn.id), ["q1", "q2", "t1"]);
+    });
+
+    it("shows words said on a call after the same words were answered in writing", () => {
+      // A text session never hears a typed question back: its `responding` answers it, so the
+      // same words said later are somebody saying them.
+      const into = fold();
+      into.apply({ type: "said", id: "q1", text: "yes" });
+      into.apply({ type: "frame", frame: { type: "responding", turn_id: "t1", prompt: "yes" } });
+      into.apply({ type: "frame", frame: { type: "responded", turn_id: "t1", text: "Done." } });
+      into.apply({ type: "frame", frame: { type: "heard", text: "yes" } });
+      assert.deepEqual(into.state.turns.map((turn) => turn.id), ["q1", "t1", "p1"]);
+    });
+
+    it("shows a line the agent says as written, such as its greeting on a call, as a finished turn", () => {
+      const state = after({ type: "said", turn_id: "g1", text: "Hi, I'm Ava. How can I help?", purpose: "greeting" });
+      assert.deepEqual(state.turns, [{ id: "g1", speaker: "agent", text: "Hi, I'm Ava. How can I help?", at: 1000, done: true }]);
+      assert.equal(state.activity.kind, "idle");
+    });
+
+    it("takes back a line the voice refused before any of it was heard, as the router takes it out of what the model was told", () => {
+      const state = after({ type: "said", turn_id: "g1", text: "Hello!" }, { type: "interrupted", turn_id: "g1" });
+      assert.deepEqual(state.turns, []);
+    });
+
+    it("keeps a line said as written that was cut off once it was being heard", () => {
+      const spoken = after(
+        { type: "said", turn_id: "g1", text: "Hello there" },
+        { type: "speaking", turn_id: "g1", synthesis_id: "s1" },
+        { type: "interrupted", turn_id: "g1" },
+      );
+      assert.deepEqual(spoken.turns.map((turn) => [turn.id, turn.done]), [["g1", true]]);
+      const synthesised = after({ type: "said", turn_id: "g1", text: "Hello there" }, { type: "interrupted", turn_id: "g1", synthesis_id: "s1" });
+      assert.equal(synthesised.turns.length, 1);
     });
 
     it("takes a question back out when it could not be asked", () => {

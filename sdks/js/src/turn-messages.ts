@@ -185,6 +185,9 @@ function toolStep(
     type: "ai_tool_call",
     id: call.tool_call_id,
     name: call.tool,
+    // A kept reply's step carries the title the tool declared, so an incognito one does too:
+    // without it, Stream's view falls back to the tool's name.
+    ...(call.display_title ? { display_title: call.display_title } : {}),
     status: asking ? "awaiting_approval" : status,
     ...(call.summary ? { summary: call.summary } : {}),
     ...(status === "running" ? {} : { duration_ms: call.duration_ms }),

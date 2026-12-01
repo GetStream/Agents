@@ -359,6 +359,11 @@ export class Backend {
   private userIdValue: string;
   private token: TokenSource | undefined;
   /**
+   * Whether the token is a guest's that renews through their store, whose renewal goes with the
+   * key alone: carrying the token it is renewing, it would wait on itself.
+   */
+  private renewsGuest = false;
+  /**
    * What a token function last answered, kept until the router refuses it or it is about
    * to expire. Fetching one per request would put the app's own backend on the path of
    * every call this SDK makes.
@@ -468,7 +473,7 @@ export class Backend {
    * fetched here, but `await client.setUser(...)` is the line that reads as "from here on
    * this is Jim", and making it synchronous would invite requests that raced it.
    */
-  async setUser(user: StreamUser | string, token: TokenSource): Promise<void> {
+  async setUser(user: StreamUser | string, token: TokenSource, options: { renewsGuest?: boolean } = {}): Promise<void> {
     const named = typeof user === "string" ? { id: user } : user;
     if (!named.id) {
       throw new ConfigurationError("a user needs an id");
@@ -482,6 +487,7 @@ export class Backend {
     this.user = named;
     this.userIdValue = named.id;
     this.token = token;
+    this.renewsGuest = options.renewsGuest === true;
     this.forgetToken();
     // The same reasoning as the constructor's, and it has to be here as well because this
     // is the shape a page is written in: the token arrives after the client was built, so
@@ -503,6 +509,7 @@ export class Backend {
     this.user = undefined;
     this.userIdValue = "";
     this.token = undefined;
+    this.renewsGuest = false;
     this.forgetToken();
     this.userChanged();
   }
@@ -675,10 +682,11 @@ export class Backend {
 
   /**
    * Whether this holds the app's key and nothing to prove who is calling yet, which is how a
-   * guest is asked for before there is one: `stream-auth-type: anonymous` and no token.
+   * guest is asked for before there is one: `stream-auth-type: anonymous` and no token. Also
+   * while acting for a guest from a store, whose renewal the refresh secret proves.
    */
   get anonymous(): boolean {
-    return Boolean(this.apiKey) && !this.byCustomer && !this.apiSecret && !this.token;
+    return Boolean(this.apiKey) && !this.byCustomer && !this.apiSecret && (!this.token || this.renewsGuest);
   }
 
   /**

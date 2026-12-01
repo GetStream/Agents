@@ -9,13 +9,14 @@ import {
   type VerifiedToken,
 } from "./backend.js";
 import { Connections } from "./connections.js";
-import { ConfigurationError, errorOf, RouterError } from "./errors/index.js";
+import { ConfigurationError, errorOf, retryAfterMs, RouterError } from "./errors/index.js";
 import type { components, paths } from "./generated/api.js";
 import {
   ANONYMOUS_GUEST_REFUSED,
   browserStore,
   claimGuestUser,
   forgetGuest,
+  guestTokens,
   guestUser,
   type Guest,
   type GuestStore,
@@ -211,13 +212,21 @@ export class Client {
    * with `signed_out`. The same user with a new token keeps both.
    */
   setUser(user: StreamUser | string, token: TokenSource): Promise<void>;
-  /** Acts as a guest from `guestUser`, with the token it was minted with. */
+  /**
+   * Acts as a guest from `guestUser`, with the token it was minted with. One from a store is
+   * renewed through it once the router refuses that token or it is about to expire.
+   */
   setUser(guest: Guest): Promise<void>;
   async setUser(user: StreamUser | string | Guest, token?: TokenSource): Promise<void> {
     if (isGuest(user)) {
+      const renewing = token === undefined ? guestTokens(this, user) : undefined;
       // Only who they are goes on, never the token they carry, which would otherwise be sent to
       // Stream Chat and Video as a field of the user.
-      await this.backend.setUser({ id: user.id, ...(user.name ? { name: user.name } : {}) }, token ?? user.token);
+      await this.backend.setUser(
+        { id: user.id, ...(user.name ? { name: user.name } : {}) },
+        token ?? renewing ?? user.token,
+        { renewsGuest: renewing !== undefined },
+      );
     } else {
       await this.backend.setUser(user, token as TokenSource);
     }
@@ -435,7 +444,16 @@ export class Client {
   }
 
   private async send<T>(method: Method, template: string, options: unknown): Promise<T> {
-    const { path, query, body, signal, headers, idempotent, [ON_RETRY]: resending } = (options ?? {}) as {
+    const {
+      path,
+      query,
+      body,
+      signal,
+      headers,
+      idempotent,
+      [ON_RETRY]: resending,
+      [ON_ARRIVAL]: arrived,
+    } = (options ?? {}) as {
       path?: Record<string, string | number>;
       query?: Record<string, unknown>;
       body?: unknown;
@@ -443,6 +461,7 @@ export class Client {
       headers?: Record<string, string>;
       idempotent?: boolean;
       [ON_RETRY]?: () => void;
+      [ON_ARRIVAL]?: () => void;
     };
 
     const operation = `${method.toUpperCase()} ${template}`;
@@ -481,8 +500,16 @@ export class Client {
         request.signal = anySignal(stops);
       }
       try {
-        return await this.backend.request(url.toString(), request);
+        const response = await this.backend.request(url.toString(), request);
+        // A refusal is the router not acting on it, whatever it was refused for.
+        if (response.status < 400 || response.status >= 500) {
+          arrived?.();
+        }
+        return response;
       } catch (cause) {
+        if (!neverConnected(cause)) {
+          arrived?.();
+        }
         // The caller's own abort is theirs to see as it is: reported as a router that could
         // not be reached, a caller retrying those would send again what it just cancelled.
         if (signal?.aborted) {
@@ -604,6 +631,48 @@ export function onRetry(heard: () => void): Record<never, never> {
   return { [ON_RETRY]: heard };
 }
 
+const ON_ARRIVAL = Symbol("stream-agents.onArrival");
+
+/**
+ * @internal Request options that call `heard` once the request may have been acted on: any
+ * answer but a refusal (4xx), or a failure after the connection may have carried it, such as one
+ * dropped before the answer or a router too slow to begin one. A request whose connection never
+ * opened, or that was never sent because its token could not be had, never calls it.
+ */
+export function onArrival(heard: () => void): Record<never, never> {
+  return { [ON_ARRIVAL]: heard };
+}
+
+/**
+ * The failure codes of a connection that never opened, as Node names them: nothing was sent.
+ * A browser names none, so one there counts as never sent only while it says it is offline.
+ */
+const NEVER_CONNECTED: ReadonlySet<string> = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+/** Whether a failed fetch never opened its connection, so the router cannot have seen it. */
+function neverConnected(cause: unknown): boolean {
+  if ((globalThis as { navigator?: { onLine?: boolean } }).navigator?.onLine === false) {
+    return true;
+  }
+  for (let at: unknown = cause; at instanceof Object; at = (at as { cause?: unknown }).cause) {
+    const code = (at as { code?: unknown }).code;
+    if (typeof code === "string" && NEVER_CONNECTED.has(code)) {
+      return true;
+    }
+    if (at === (at as { cause?: unknown }).cause) {
+      break;
+    }
+  }
+  return false;
+}
+
 /** The answers that say the router could not take the request just now, rather than that it was wrong. */
 const TRANSIENT = new Set([429, 502, 503, 504]);
 
@@ -621,20 +690,6 @@ const MAX_RETRY_AFTER_MS = 30_000;
 function backoff(retries: number): number {
   const ceiling = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** retries);
   return ceiling / 2 + Math.random() * (ceiling / 2);
-}
-
-/** What the response's `Retry-After` asks for, in milliseconds, as seconds or as a date. */
-function retryAfterMs(response: Response): number | undefined {
-  const header = response.headers.get("Retry-After");
-  if (!header) {
-    return undefined;
-  }
-  const seconds = Number(header);
-  if (Number.isFinite(seconds)) {
-    return Math.max(0, seconds * 1000);
-  }
-  const at = Date.parse(header);
-  return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now());
 }
 
 /** Waits, or rejects with the signal's reason as soon as it aborts. */

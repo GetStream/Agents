@@ -1,5 +1,5 @@
 import type { RewoundTo } from "./branches.js";
-import { onRetry, type Client, type Schemas } from "./client.js";
+import { onArrival, onRetry, type Client, type Schemas } from "./client.js";
 import { ConfigurationError, UnnamedTurnError } from "./errors/index.js";
 
 /** How many items are read per request while unwinding. */
@@ -172,19 +172,20 @@ export class Responses {
 
   private readonly client: Client;
   private readonly sessionId: string;
-  private readonly asked: ((text: string, requestId: string) => () => void) | undefined;
+  private readonly asked: ((text: string, options: CreateResponseOptions & { requestId: string }) => () => void) | undefined;
   private readonly branching: Branching | undefined;
 
   /**
-   * `asked` hears each question as it goes, with the request id it goes under, for a transcript
-   * that shows it before the router does and a socket that asks after it when it comes back. It
+   * `asked` hears each question as it goes, with what it goes with and the request id it goes
+   * under, for a transcript that shows it before the router does and a socket that asks after it,
+   * or asks it again, when it comes back. It
    * returns what takes the question back when it could not be asked. `branching`
    * hears a regenerate, an edit or an activation, and where it rewound the channel to.
    */
   constructor(
     client: Client,
     sessionId: string,
-    asked?: (text: string, requestId: string) => () => void,
+    asked?: (text: string, options: CreateResponseOptions & { requestId: string }) => () => void,
     branching?: Branching,
   ) {
     this.client = client;
@@ -202,17 +203,25 @@ export class Responses {
    * same one. A personal conversation kept in Stream Chat needs one, and with it the images, as
    * data URIs, are uploaded to the channel and shown on the person's message.
    *
-   * A question that could not be asked is taken back out of the turns of `session.state`. When the
-   * router took the question but its answer was lost, the retry is answered with no id; the turn
-   * is then looked up by what was asked, so the handle still names it.
+   * A question the router never took is taken back out of the turns of `session.state`: one it
+   * refused, or one that never left this device, as when its token could not be had or the
+   * connection never opened. One that may have started a turn stays, since its reply may still
+   * come: a failure of the router's own, or a connection lost before the answer. When the router
+   * took the question but its answer was lost, the retry is answered with no id; the turn is then
+   * looked up by what was asked, so the handle still names it.
    */
   async create(text: string, options: CreateResponseOptions = {}): Promise<AgentResponse> {
-    const requestId = options.requestId || crypto.randomUUID();
-    const takeBack = this.asked?.(text, requestId);
+    const asking = { ...options, requestId: options.requestId || crypto.randomUUID() };
+    const takeBack = this.asked?.(text, asking);
+    let arrived = false;
     try {
-      return await createResponse(this.client, this.sessionId, text, { ...options, requestId });
+      return await createResponse(this.client, this.sessionId, text, asking, () => {
+        arrived = true;
+      });
     } catch (cause) {
-      takeBack?.();
+      if (!arrived) {
+        takeBack?.();
+      }
       throw cause;
     }
   }
@@ -407,6 +416,7 @@ export async function createResponse(
   sessionId: string,
   text: string,
   options: CreateResponseOptions & { replaces?: string } = {},
+  arrived?: () => void,
 ): Promise<AgentResponse> {
   const id = options.requestId || crypto.randomUUID();
   let resent = false;
@@ -417,6 +427,7 @@ export async function createResponse(
     ...onRetry(() => {
       resent = true;
     }),
+    ...(arrived ? onArrival(arrived) : {}),
     body: {
       text,
       ...(options.images?.length ? { images: options.images } : {}),

@@ -276,6 +276,19 @@ describe("Session reconnecting", () => {
     }
   });
 
+  it("dials on for a session in a state it has never heard of, rather than take it for ended", async () => {
+    const [session, first] = await opened({ reconnect: { ...QUICK, windowMs: 60_000 } });
+    router.refuseSockets(() => true);
+    router.serve("GET", "/v1/agents/sessions/sess_1", { body: { ...LIVE, state: "paused" } });
+    first.socket.terminate();
+    await until(() => router.requestsTo("GET", "/v1/agents/sessions/sess_1").length >= 2, "never looked the session up");
+
+    assert.equal(session.state.getLatestValue().connection.kind, "reconnecting");
+    router.refuseSockets(() => false);
+    await until(() => session.state.getLatestValue().connection.kind === "connected", "never came back");
+    await session.close();
+  });
+
   it("gives up once the window is out, saying why", async () => {
     const [session, first] = await opened({ reconnect: { ...QUICK, windowMs: 150 } });
     router.refuseSockets(() => true);
@@ -540,6 +553,81 @@ describe("Session reconnecting", () => {
     second.send({ type: "tool_call", id: "call_1", name: "refund", arguments: "{}" });
     await until(() => session.state.getLatestValue().approvals.length === 1, "the call still waiting is asked again");
     await session.close();
+  });
+
+  it("asks a question the router lost in a restart once more, under a new request id and with what it went with", async () => {
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", { body: { id: "resp_1" } });
+    const [session, first] = await opened();
+    await session.responses.create("Book the 9:40", { reasoningEffort: "low" });
+    const [asked] = router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses");
+    const askedId = (asked?.body as { request_id: string }).request_id;
+    first.socket.terminate();
+
+    // The router never reruns an interrupted command itself: left alone, the question is
+    // shown asked and never answered.
+    const second = await router.socket();
+    second.send({ type: "resumed", cursor: "c9", complete: false, command: { request_id: askedId, state: "interrupted" } });
+    await until(() => router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses").length === 2, "the question was never asked again");
+    const again = router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses")[1]?.body as Record<string, unknown>;
+    assert.equal(again["text"], "Book the 9:40");
+    assert.equal(again["reasoning_effort"], "low");
+    assert.notEqual(again["request_id"], askedId, "the old id is answered once, and was");
+    assert.deepEqual(
+      session.state.getLatestValue().turns.filter((turn) => turn.speaker === "participant").map((turn) => turn.text),
+      ["Book the 9:40"],
+      "the question already shows",
+    );
+
+    // The next socket asks after the question as asked again, and a second loss asks nothing more.
+    second.socket.terminate();
+    const third = await router.socket();
+    assert.equal(third.query.get("request_id"), again["request_id"]);
+    // Even a receipt naming the first ask again, as a router that restarted twice may send.
+    third.send({ type: "resumed", cursor: "c10", complete: false, command: { request_id: askedId, state: "interrupted" } });
+    third.send({ type: "heard", text: "marker", cursor: "c11" });
+    await until(() => session.state.getLatestValue().turns.length === 2);
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses").length, 2, "asked again once only");
+    await session.close();
+  });
+
+  it("asks nothing again when the socket missed nothing, or the question lost was not this one's", async () => {
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", { body: { id: "resp_1" } });
+    const [session, first] = await opened();
+    await session.responses.create("Book the 9:40");
+    const askedId = (router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses")[0]?.body as { request_id: string }).request_id;
+    first.socket.terminate();
+    const second = await router.socket();
+    second.send({ type: "resumed", cursor: "c1", complete: true, command: { request_id: askedId, state: "interrupted" } });
+    second.socket.terminate();
+    const third = await router.socket();
+    third.send({ type: "resumed", cursor: "c2", complete: false, command: { request_id: "another", state: "interrupted" } });
+    third.send({ type: "heard", text: "marker", cursor: "c3" });
+    await until(() => session.state.getLatestValue().turns.length === 2);
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses").length, 1);
+    await session.close();
+  });
+
+  it("closes only once the question asked again has reached the router, so the conversation it carries on is the one ended", async () => {
+    let answer: (reply: { body: unknown }) => void = () => undefined;
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", (_, calls) =>
+      calls === 0 ? { body: { id: "resp_1" } } : new Promise((resolve) => (answer = resolve)),
+    );
+    const [session, first] = await opened();
+    await session.responses.create("Book the 9:40");
+    const askedId = (router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses")[0]?.body as { request_id: string }).request_id;
+    first.socket.terminate();
+    const second = await router.socket();
+    second.send({ type: "resumed", cursor: "c9", complete: false, command: { request_id: askedId, state: "interrupted" } });
+    await until(() => router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses").length === 2);
+
+    let closed = false;
+    const closing = session.close().then(() => (closed = true));
+    const told = second.next();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(closed, false, "closed while the question was still on its way");
+    answer({ body: { id: "resp_2" } });
+    assert.deepEqual(await told, { type: "close" });
+    await closing;
   });
 
   it("waits for the network rather than dialling without one, and dials as soon as it is back", async () => {

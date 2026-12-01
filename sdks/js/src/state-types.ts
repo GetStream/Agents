@@ -4,6 +4,7 @@ import type { AgentActivity, AgentChatMessage } from "./agent-chat.js";
 import type { StreamUser } from "./backend.js";
 import type { Schemas } from "./client.js";
 import type { Turn } from "./conversation.js";
+import type { StreamAgentsError } from "./errors/index.js";
 import type { ConnectionState } from "./reconnect.js";
 import type { Session, ToolApprovalRequest } from "./session.js";
 import type { SpeechSnapshot } from "./speech.js";
@@ -55,6 +56,13 @@ export type SessionActivity = {
 export type AgentFailure = {
   /** What went wrong, as the router put it. */
   readonly message: string;
+  /**
+   * What a program branches on rather than the words: `prompt_injection` for a reply the screen
+   * refused, `prompt_injection_unchecked` for one it could not check in time, `invalid_image`,
+   * `invalid_request` for a frame the router could not read, or the empty string when it named
+   * none. More may come, so a `switch` over it needs a `default`.
+   */
+  readonly code: string;
   /**
    * Which part of the agent it came from, as the router names it: `stt`, `llm`, `sts`, `tts`,
    * or the empty string when it named none. A call shows "can't hear you" for one and "can't
@@ -181,8 +189,12 @@ export type VoiceState = {
   readonly isMuted: boolean;
   /** Whether this device's camera is on, as the call itself says once on it. */
   readonly isCameraEnabled: boolean;
-  /** Why joining, the microphone or the camera failed, or why the session ended under the call. */
-  readonly failure: Error | undefined;
+  /**
+   * Why joining, the microphone or the camera failed, or why the session ended under the call:
+   * always one of this package's errors, what Stream Video or the browser threw being a
+   * `CallFailedError` with it as `cause`.
+   */
+  readonly failure: StreamAgentsError | undefined;
 };
 
 /** A worker's connection to the router, as one value: `dispatch.state`. */

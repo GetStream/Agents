@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { CameraFrames, Client, ConfigurationError, Session, isLive } from "../src/index.js";
+import { CallFailedError, CameraFrames, Client, ConfigurationError, Session, StreamAgentsError, isLive } from "../src/index.js";
 import { VoiceSession, type VoiceStatus } from "../src/video.js";
 import { inPage } from "./device.js";
 import { TestRouter, type Connection } from "./router.js";
@@ -208,7 +208,13 @@ describe("VoiceSession", () => {
     await assert.rejects(voice.join(), /Permission denied/);
     assert.deepEqual(log.slice(-2).sort(), ["camera.off", "mic.off"]);
     assert.equal(voice.state.getLatestValue().status, "idle");
-    assert.equal(voice.state.getLatestValue().failure?.message, "Permission denied", "kept for the page to show");
+    const failure = voice.state.getLatestValue().failure;
+    assert.equal(failure?.message, "Permission denied", "kept for the page to show");
+    // One type for whatever failed, so a page tells the SDK's failures from anything else
+    // with one check, and still reaches what Stream Video threw.
+    assert.ok(failure instanceof CallFailedError);
+    assert.ok(failure instanceof StreamAgentsError);
+    assert.equal(failure.cause, failJoin);
 
     failJoin = undefined;
     // The client hands back fresh calls from here on; the failed one is never reused.

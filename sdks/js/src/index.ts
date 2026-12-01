@@ -110,6 +110,7 @@ export {
 } from "./guests.js";
 
 export {
+  CallFailedError,
   CallNotHeldError,
   ConfigurationError,
   EventsOverrunError,

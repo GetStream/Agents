@@ -26,7 +26,7 @@ import {
   wait,
   Watchdog,
 } from "./reconnect.js";
-import { Responses } from "./responses.js";
+import { Responses, createResponse, type CreateResponseOptions } from "./responses.js";
 import { Socket, type Frame, flag, nested, number, text } from "./socket.js";
 import { SessionFold, isLive, type SessionInput } from "./session-state.js";
 import { Speech } from "./speech.js";
@@ -48,6 +48,12 @@ const DEFAULT_HEALTHCHECK_MS = 10_000;
  * by whoever is iterating, so neither ever drops a turn.
  */
 const BUFFERED_EVENTS = 256;
+
+/**
+ * How recent a question a socket that came back says was interrupted is asked once more: one
+ * interrupted while the phone was put away is not answered when the app comes back hours later.
+ */
+const ASK_AGAIN_WITHIN_MS = 5 * 60_000;
 
 /** The states a question is over in, which it is never moved out of. */
 const SETTLED: ReadonlySet<string> = new Set(["completed", "cancelled", "interrupted", "failed"]);
@@ -293,6 +299,13 @@ export class Session {
   private cursor = "";
   /** The request id of the last question asked, whose receipt a socket dialled again asks for. */
   private awaiting = "";
+  /**
+   * The last question asked through `responses`, as it was asked and when, which a socket that
+   * came back may ask once more. Undefined once it has been, so it is asked again only once.
+   */
+  private question: { readonly text: string; readonly options: CreateResponseOptions & { requestId: string }; readonly at: number } | undefined;
+  /** The question being asked again, which closing waits for. */
+  private askingAgain: Promise<void> | undefined;
   /** Dials in a row that did not get a lasting socket back, which the next wait grows with. */
   private attempts = 0;
   /**
@@ -420,8 +433,9 @@ export class Session {
     this.responses = new Responses(
       client,
       created.id,
-      (asked, requestId) => {
-        this.awaiting = requestId;
+      (asked, options) => {
+        this.awaiting = options.requestId;
+        this.question = { text: asked, options, at: Date.now() };
         const id = crypto.randomUUID();
         this.apply({ type: "said", id, text: asked });
         return () => this.apply({ type: "unsaid", id });
@@ -1110,6 +1124,9 @@ export class Session {
     if (this.letGo === "closed") {
       return;
     }
+    // A question being asked again would otherwise reach the router after the stop, and carry
+    // on the conversation that was just ended.
+    await this.askingAgain;
     // A socket that went quiet may be gone without a word, and a close written into it would
     // never arrive: the router is told over HTTP instead.
     if (this.socket && this.writable(this.socket)) {
@@ -1339,10 +1356,12 @@ export class Session {
     try {
       // Not retried: the next dial is the retry.
       const found = await this.client.get("/v1/agents/sessions/{id}", { path: { id: this.id }, signal, idempotent: false });
-      const live = found.state === "live";
+      // Only a session the router says has ended is over: one in a state a newer router added,
+      // which this SDK has never heard of, is still worth dialling rather than taken for finished.
+      const ended = (found.state as string) === "ended";
       // A session found over is shown with the end of its connection, in the one value the end is.
-      this.described(found, live);
-      return live ? undefined : "ended";
+      this.described(found, !ended);
+      return ended ? "ended" : undefined;
     } catch (cause) {
       if (cause instanceof RouterError && cause.status === 404) {
         return "ended";
@@ -1370,7 +1389,37 @@ export class Session {
         this.asking.clear();
         this.approvalsChanged();
       }
+      if (resumption.command?.state === "interrupted") {
+        this.askAgain(resumption.command.request_id);
+      }
     }
+  }
+
+  /**
+   * Asks the last question once more, under a new request id, when the router restarted while
+   * answering it: it never reruns an interrupted command itself. Only the question asked
+   * through `responses` that the receipt names, only once, and only if it was asked recently.
+   */
+  private askAgain(requestId: string): void {
+    const question = this.question;
+    if (!question || question.options.requestId !== requestId || Date.now() - question.at > ASK_AGAIN_WITHIN_MS) {
+      return;
+    }
+    this.question = undefined;
+    const options = { ...question.options, requestId: crypto.randomUUID() };
+    this.awaiting = options.requestId;
+    // Nobody waits on this request to be told it failed: the reply stays interrupted, as the
+    // transcript already shows, and the person can ask again.
+    const asking = createResponse(this.client, this.id, question.text, options).then(
+      () => undefined,
+      () => undefined,
+    );
+    this.askingAgain = asking;
+    void asking.finally(() => {
+      if (this.askingAgain === asking) {
+        this.askingAgain = undefined;
+      }
+    });
   }
 
   /** Reads one socket until it closes, telling `watchdog` of everything that arrives. */

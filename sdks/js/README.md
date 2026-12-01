@@ -81,7 +81,13 @@ a credential decide, because a Stream key and secret are in the environment for 
 reasons that have nothing to do with this router.
 
 A page that signs somebody out calls `api.clearUser()`, and a guest from `api.guestUser()` is
-acted as with `api.setUser(guest)`, which takes the token it was minted with. `api.state` holds
+acted as with `api.setUser(guest)`, which takes the token it was minted with. The router stops
+taking that token a day later, so a guest from a store (the page's own, or one passed to
+`guestUser`) is renewed through it once a request is refused or the token is about to expire:
+with their refresh secret, anonymously, once per secret, and the request sent again as them. A
+renewal answered with another guest, or one finishing after `forgetGuest`, fails with a
+`ConfigurationError` rather than go on as somebody else. A guest minted on the app's backend
+comes from no store and keeps its token. `api.state` holds
 who that is, as `user`, for whatever must change with them. Signing out, or signing in as
 somebody else, lets go of the sessions opened as the last person: a guest who becomes an account
 is another person here, so carry their conversation on with `sessions.resume(id)`, which
@@ -122,7 +128,8 @@ the same call is safe to make again as it is and could work: a POST that got no 
 since it may already have done its work. A failure raises `RouterError`, carrying the
 status, the operation and what the router said went wrong. Branch on `code` (`not_configured`, `validation_failed`, ...) or `type`, not on the
 message, and expect codes you do not know; quote `requestId` to support, since a 500 says only
-"something went wrong".
+"something went wrong". `retryAfterMs` is how long the router asked to be left, from its
+`Retry-After`, such as the most of an hour a 429 for too many guests from one address names.
 
 A request that never got an answer is a `RouterError` with status 0, its network error as
 `cause`; one the caller aborted rejects with the signal's own `AbortError`, and a call missing a
@@ -137,7 +144,10 @@ pass the same `requestId` to `responses.create`, which the router answers once p
 When the router took the question and only its answer was lost, it answers the retry with no
 id. A retry the SDK made itself looks the turn up by what was asked, so the response it returns
 still names that turn; a retry of your own comes back without one, and the turn is found in
-`session.responses.items`. A turn left with no id (an incognito session, a speech-to-speech
+`session.responses.items`. A question that fails is taken back out of `session.state`'s turns
+only when the router never took it: it refused it (a 4xx), or it never left the device, as when
+the token function threw or the connection never opened. One that may have started a turn, after
+a 5xx or a connection lost before the answer, stays, since its reply may still come. A turn left with no id (an incognito session, a speech-to-speech
 session, or a retry like that) has no items of its own: its `items` reject with `UnnamedTurnError`, so follow it on
 `session.events()`, or read the whole session with `session.responses.items`.
 
@@ -776,7 +786,8 @@ told after the state holds what its frame changed.
   `responding` or `working`, with the `skills` thinking. It is not whether the conversation is
   still going, which `connection` says: `isLive(state)` reads that.
 - `turns` are what this device typed, what was transcribed on the call and the agent's replies
-  as they were written. Each agent turn has its `steps`, every round of the model's thinking on
+  as they were written, its greeting on a call among them. A question typed on a call shows once,
+  however late the call hears it back. Each agent turn has its `steps`, every round of the model's thinking on
   a written reply and every tool it called, and is `done` once nothing more of it is to come. A
   tool step says only which call, `{ kind: "tool_call", id }`.
 - `toolCalls` has each call by that id, as the session last reported it, whichever process runs
@@ -784,8 +795,9 @@ told after the state holds what its frame changed.
   `display_title`, `progress`, timings, and `summary`, what whoever runs it last said.
   `toolCallTitle(call)` is what to call it.
 - `failure` is what the agent last reported going wrong, such as speech recognition on a call:
-  its `message`, the `context` naming the part (`stt`, `llm`, `sts`, `tts`) and `at`, until the
-  agent next hears, answers or speaks.
+  its `message`, the `code` a program branches on (`prompt_injection`, `invalid_image`, or empty),
+  the `context` naming the part (`stt`, `llm`, `sts`, `tts`) and `at`, until the agent next
+  hears, answers or speaks.
 - `approvals` are the calls waiting for the person.
 - `connection` is where the socket is (see "Staying connected"). Once `disconnected`, its
   `cause` says why when it did not end normally.
@@ -797,7 +809,9 @@ told after the state holds what its frame changed.
 A kind, a reason or a status can gain a value in a minor release, so a `switch` over one needs
 a `default`.
 
-A failed join, mute or camera rejects and is kept as `failure` in `voice.state` too.
+A failed join, mute or camera rejects and is kept as `failure` in `voice.state` too, always a
+`StreamAgentsError`: what Stream Video or the browser threw is a `CallFailedError`, with its
+message and the original as `cause`.
 
 <details><summary>Coming from 0.8: where each read moved</summary>
 
@@ -807,7 +821,7 @@ A failed join, mute or camera rejects and is kept as `failure` in `voice.state` 
 | `session.state.get().kind === "ended"` | `session.state` → `connection.kind === "disconnected"` |
 | `session.conversation.get().turns` | `session.state` → `turns` |
 | A turn's tool step: `name`, `status`, `summary`, `at`, `durationMs` | `session.state` → `toolCalls.get(step.id)` |
-| `conversation.failure`, `failureContext`, `failureAt` | `session.state` → `failure.message`, `.context`, `.at` |
+| `conversation.failure`, `failureContext`, `failureAt` | `session.state` → `failure.message`, `.context`, `.at`, and now `.code` |
 | `conversation.approvals`, `session.approvals` | `session.state` → `approvals` |
 | `conversation.connected`, `conversation.socketError`, `session.failure` | `session.state` → `connection`, whose `cause` is the error |
 | `session.live` | `isLive(session.state.getLatestValue())` |
@@ -1203,16 +1217,12 @@ interval go over HTTP, where a frame written into the socket might never arrive.
 The router keeps a session's last 256 frames. A socket away longer than that, or across a router
 restart that lost them, comes back with `resumed.complete` false. Read what was missed back from
 `responses.items`; `AgentChat` reads the channel again by itself. A question the router stopped
-on its way down is `interrupted` and is never answered, so ask it again:
-
-```ts
-session.on("resumed", () => {
-  const { connection } = session.state.getLatestValue();
-  if (connection.kind === "connected" && connection.resumed?.command?.state === "interrupted") {
-    void session.responses.create(lastQuestion);
-  }
-});
-```
+on its way down is `interrupted`, and the router never answers it, so the session asks the last
+question from `responses.create` once more itself, under a new request id and with what it went
+with, if it was asked in the last five minutes: one interrupted while the laptop slept is not
+answered hours later. `close()` waits for that request before it ends the session. A conversation
+kept in Stream Chat most likely shows the question twice in the channel, since each ask writes
+the person's message.
 
 `reconnect` in the session options tunes it (`windowMs`, `baseDelayMs`, `maxDelayMs`,
 `steadyMs`, and `dialTimeoutMs`, how long one dial may hang before it counts as failed), and `reconnect: false` ends the session with its socket, as before.

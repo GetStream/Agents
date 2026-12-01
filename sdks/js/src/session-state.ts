@@ -69,6 +69,12 @@ interface PendingUI {
 /** The failures of a reply being written, which end it. A call's speech failures are not these. */
 const REPLY_FAILURES: ReadonlySet<string> = new Set(["llm", ""]);
 
+/**
+ * The codes of a reply the prompt injection screen held back: refused, or not checked in time
+ * under a policy that fails closed. The router drops either from the kept conversation.
+ */
+const WITHHELD: ReadonlySet<string> = new Set(["prompt_injection", "prompt_injection_unchecked"]);
+
 const NO_SKILLS: readonly string[] = Object.freeze([]);
 const ACTIVITIES = {
   idle: Object.freeze({ kind: "idle", skills: NO_SKILLS }),
@@ -95,8 +101,22 @@ export class SessionFold {
   private readonly resumedAt = new Map<string, number>();
   /** The agent turns with UI that were interrupted: the router never merges a patch onto theirs. */
   private readonly cut = new Set<string>();
-  /** What the caller typed that the router has not yet said it heard, by turn id. */
+  /**
+   * What the caller typed that the router has not yet said it heard, by turn id. One the router
+   * answers without hearing it back, as a text session does, is heard by then.
+   */
   private readonly unconfirmed = new Set<string>();
+  /**
+   * The words of the typed questions heard back whose `responding` has not come yet. On a call
+   * the router hears a typed question back before it answers it, so that `responding` is not
+   * another question of the same words being answered unheard.
+   */
+  private echoed: readonly string[] = [];
+  /**
+   * The lines the agent said as written (`said`), by turn id, until any of them is heard: an
+   * `interrupted` before then means the caller heard none of it.
+   */
+  private readonly unspoken = new Set<string>();
   /** The calls the router has described with a `tool_call.*` frame, which then has the last word. */
   private readonly described = new Set<string>();
   /**
@@ -218,23 +238,20 @@ export class SessionFold {
       case "heard": {
         this.hearing = false;
         // What the caller typed is already here, so its echo confirms that turn rather than
-        // adding one. Only the last turn is matched, and only when it is a typed one still
-        // waiting with the same words: a turn already heard is not, so a "yes" said twice, or
-        // the same words from a second person, each show; and an older typed turn is not, since
-        // a text session echoes nothing, so "yes" typed then and said on the call later is two.
+        // adding one: the oldest typed turn not heard back yet with these words, not only the
+        // last, since a second question can be typed, or a reply begun, before the first comes
+        // back. A turn already heard is not, so a "yes" said twice, or the same words from a
+        // second person, each show.
         const heard = text(frame, "text");
         const who = participantOf(frame);
-        const index = turns.length - 1;
-        const last = turns[index];
-        const typed =
-          last && last.speaker === "participant" && this.unconfirmed.has(last.id) && last.text === heard
-            ? last
-            : undefined;
+        const index = this.typedAndUnheard(heard);
+        const typed = turns[index];
         if (!typed) {
           this.turns([...turns, participantTurn(this.newId(), heard, who, now)]);
           return;
         }
         this.unconfirmed.delete(typed.id);
+        this.echoed = [...this.echoed, heard];
         if (who) {
           const next = turns.slice();
           next[index] = Object.freeze({ ...typed, participant: who });
@@ -244,6 +261,19 @@ export class SessionFold {
       }
       case "responding": {
         this.hearing = false;
+        // The question it answers: one heard back already, or else one typed here that the
+        // router never hears back, as a text session's, which a line said later in the same
+        // words is not. A reply that carries on after its tools names no question.
+        const prompt = text(frame, "prompt");
+        const echo = this.echoed.indexOf(prompt);
+        if (echo !== -1) {
+          this.echoed = this.echoed.filter((_, each) => each !== echo);
+        } else if (prompt) {
+          const typed = turns[this.typedAndUnheard(prompt)];
+          if (typed) {
+            this.unconfirmed.delete(typed.id);
+          }
+        }
         const turnId = text(frame, "turn_id");
         this.uiRawByTurn.delete(turnId);
         this.resumedAt.set(turnId, now);
@@ -389,8 +419,29 @@ export class SessionFold {
         this.amend(turnId, now, (turn) => (done ? ended(settled(turn, now)) : settled(turn, now)), false);
         return;
       }
+      case "said": {
+        // A line the agent says as written, such as a call's greeting, which a voice reports in
+        // place of `responded`, before any of it is heard. It is the whole turn, and done:
+        // nothing more is written.
+        const turnId = text(frame, "turn_id");
+        const said = text(frame, "text");
+        this.write(turnId, said, now, () => said);
+        this.amend(turnId, now, ended, false);
+        this.unspoken.add(turnId);
+        return;
+      }
+      case "speaking":
+        this.unspoken.delete(text(frame, "turn_id"));
+        return;
       case "interrupted": {
         const turnId = text(frame, "turn_id");
+        // A line said as written that was cut off before any of it was heard, as when the voice
+        // refused it, was never said: the router takes it back out of what the model was told,
+        // and the transcript does the same.
+        if (this.unspoken.delete(turnId) && !text(frame, "synthesis_id")) {
+          this.removeAgentTurn(turnId);
+          return;
+        }
         this.settleUI(turnId, now);
         if (this.current.turns[this.agentTurnIndex(turnId)]?.ui) {
           this.cut.add(turnId);
@@ -420,10 +471,11 @@ export class SessionFold {
       case "error": {
         const failure: AgentFailure = Object.freeze({
           message: text(frame, "error"),
+          code: text(frame, "code"),
           context: text(frame, "context"),
           at: now,
         });
-        if (text(frame, "code") === "prompt_injection") {
+        if (WITHHELD.has(failure.code)) {
           this.refused();
         }
         if (REPLY_FAILURES.has(failure.context)) {
@@ -533,9 +585,31 @@ export class SessionFold {
   }
 
   /**
-   * The prompt injection screen refused the reply being written. What it streamed before the
-   * verdict is not the answer, so its text and UI go, as they do from the kept conversation;
-   * its thinking and tool calls stay.
+   * Where the oldest question typed here, not heard back yet, that `heard` is stands, or -1. The
+   * router hears back and answers a question as typed, but for a note it adds after a blank
+   * line, such as what the person did in a card.
+   */
+  private typedAndUnheard(heard: string): number {
+    return this.current.turns.findIndex(
+      (turn) =>
+        turn.speaker === "participant" &&
+        this.unconfirmed.has(turn.id) &&
+        (heard === turn.text || heard.startsWith(`${turn.text}\n\n`)),
+    );
+  }
+
+  /** Takes the agent turn `turnId` out of the transcript. */
+  private removeAgentTurn(turnId: string): void {
+    const index = this.agentTurnIndex(turnId);
+    if (index !== -1) {
+      this.turns(this.current.turns.filter((_, each) => each !== index));
+    }
+  }
+
+  /**
+   * The prompt injection screen refused the reply being written, or could not check it in time
+   * under a policy that fails closed. What it streamed before the verdict is not the answer, so
+   * its text and UI go, as they do from the kept conversation; its thinking and tool calls stay.
    */
   private refused(): void {
     const turns = this.current.turns;

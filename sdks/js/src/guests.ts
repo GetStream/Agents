@@ -21,6 +21,14 @@ const COOKIE_DAYS = 30;
 
 const refreshing = new WeakMap<GuestStore, Map<string, Promise<Guest>>>();
 const browserStores = new WeakMap<object, Map<string, GuestStore>>();
+/** The store each guest `guestUser` handed back came from, which `setUser` renews them through. */
+const storesOf = new WeakMap<Guest, GuestStore>();
+
+/** A guest being renewed: who they are, and the token the router refused them with. */
+interface Renewing {
+  readonly id: string;
+  readonly refused: string;
+}
 
 export interface GuestUserOptions {
   /** What to call them. Shown in chat and video, so "Guest" is the honest default. */
@@ -69,14 +77,71 @@ export type Guest = Schemas["GuestUser"];
  * anything. Name and custom go along, kept by a returning guest and given to a new one. An
  * expired guest with no secret is minted afresh. One with no `expires_at` is handed back as it
  * is: its token is not verified here, which would mean shipping the key.
+ *
+ * A guest from a store, handed to `setUser` as it came back, is renewed through that store
+ * while the page runs, once the router refuses their token or it is about to expire: the token
+ * a guest is minted with stops working a day later.
  */
 export async function guestUser(
   client: Client,
   options: GuestUserOptions = {},
   store: GuestStore | undefined = browserStore(client),
 ): Promise<Guest> {
+  const guest = await obtain(client, options, store, undefined);
+  if (store) {
+    storesOf.set(guest, store);
+  }
+  return guest;
+}
+
+/**
+ * @internal What `setUser` acts as `guest` with: their token, and once that is asked for again,
+ * as after the router refused it, a renewal through the store they came from. Undefined for a
+ * guest from no store, who keeps the token they were minted with.
+ */
+export function guestTokens(client: Client, guest: Guest): (() => Promise<string>) | undefined {
+  const store = storesOf.get(guest);
+  if (!store) {
+    return undefined;
+  }
+  let given: string | undefined;
+  return async () => {
+    if (given === undefined && !expired(guest)) {
+      given = guest.token;
+      return given;
+    }
+    const renewed = await obtain(client, {}, store, { id: guest.id, refused: given ?? guest.token });
+    if (renewed.id !== guest.id) {
+      // The secret was spent elsewhere, and the router minted somebody new: acting as them
+      // under this guest's name would hand one person's conversations to another.
+      throw new ConfigurationError(
+        `${guest.id} could not be renewed, and the router minted another guest: pass the guest guestUser gives now to setUser`,
+      );
+    }
+    given = renewed.token;
+    return given;
+  };
+}
+
+/**
+ * The guest remembered in `store`, renewed or minted when it has to be. `renewing` names a guest
+ * whose token was refused: one still holding it is renewed whatever its expiry says, one holding
+ * another was renewed since and is handed back, and one no longer there was forgotten, which is
+ * refused rather than answered with somebody new.
+ */
+async function obtain(
+  client: Client,
+  options: GuestUserOptions,
+  store: GuestStore | undefined,
+  renewing: Renewing | undefined,
+): Promise<Guest> {
+  const usable = (guest: Guest | undefined): boolean =>
+    guest !== undefined && !expired(guest) && guest.token !== renewing?.refused;
   const held = options.fresh ? undefined : read(store);
-  if (held && !expired(held)) {
+  if (renewing && held?.id !== renewing.id) {
+    throw forgotten(renewing);
+  }
+  if (held && usable(held)) {
     return held;
   }
 
@@ -96,12 +161,18 @@ export async function guestUser(
     // read by the router as a stolen one, which mints somebody else or clears the guest's
     // secrets altogether, so the guest the other tab renewed is taken instead.
     const current = options.fresh ? undefined : read(store);
-    if (current && !expired(current)) {
+    if (renewing && current?.id !== renewing.id) {
+      throw forgotten(renewing);
+    }
+    if (current && usable(current)) {
       return current;
     }
     // An expired guest with no secret, remembered from before there were any, cannot prove
     // who they are; their token no longer works, so they start again as a new guest.
     const comingBack = current?.refresh_secret ? current : undefined;
+    if (renewing && !comingBack) {
+      throw new ConfigurationError(`${renewing.id} has no refresh secret to be renewed with: ask guestUser for a guest again`);
+    }
     const minted = await client.post("/v1/agents/guests", {
       body: {
         ...(comingBack ? { id: comingBack.id, refresh_secret: comingBack.refresh_secret } : {}),
@@ -109,6 +180,10 @@ export async function guestUser(
         ...(options.custom ? { custom: options.custom } : {}),
       },
     });
+    if (renewing && read(store)?.id !== renewing.id) {
+      // Signed out while this was asked: the guest stays forgotten, and nothing goes on as them.
+      throw forgotten(renewing);
+    }
     try {
       store?.write(JSON.stringify(minted));
     } catch {
@@ -216,6 +291,10 @@ function read(store: GuestStore | undefined): Guest | undefined {
     // the recoverable answer; throwing would leave the page unable to ask anything at all.
     return undefined;
   }
+}
+
+function forgotten(renewing: Renewing): ConfigurationError {
+  return new ConfigurationError(`${renewing.id} was forgotten while their token was renewed, so nothing goes on as them`);
 }
 
 /** Whether the router said when the guest's token stops working, and that time has passed. */
