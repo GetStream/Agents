@@ -383,15 +383,11 @@ final class Backend {
   /// and none the app gave.
   @internal
   Future<void> disconnectStream() async {
-    final built = [..._built.values];
+    // Chained like a sign-out, so a client built while these are disconnected waits for them.
+    final leaving = _disconnecting([..._built.values], after: _leaving);
+    _leaving = leaving;
     _built.clear();
-    for (final entry in built) {
-      entry.disconnected = true;
-    }
-    await _leaving;
-    for (final entry in built) {
-      await _disconnect(entry);
-    }
+    await leaving;
   }
 
   /// Disconnects [built] once what was being disconnected before is, or hands back what was.

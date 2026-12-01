@@ -188,6 +188,37 @@ void main() {
       expect(connected, {'jane'});
     });
 
+    test("another user's client opens once a disconnect under way has finished", () async {
+      final connected = <String>{};
+      var overlapped = false;
+      Future<_Peer> open(StreamCredentials credentials) async {
+        if (connected.isNotEmpty) {
+          overlapped = true;
+        }
+        connected.add(credentials.user.id);
+        return _Peer(credentials.user.id);
+      }
+
+      Future<void> disconnect(_Peer peer) async {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        connected.remove(peer.user);
+        peer.connected = false;
+      }
+
+      final agents = StreamAgents.withBackend(_signedIn('john'));
+      await agents.backend.shared('video', open: open, disconnect: disconnect);
+
+      final disconnecting = agents.disconnect();
+      agents
+        ..clearUser()
+        ..setUser(const StreamUser(id: 'jane'), token: () async => 'token-for-jane');
+      final jane = await agents.backend.shared('video', open: open, disconnect: disconnect);
+      await disconnecting;
+
+      expect(jane.user, 'jane');
+      expect(overlapped, isFalse, reason: "jane's client opened while john's was connected");
+    });
+
     test('a new token for the same user keeps their clients', () async {
       final peers = _Peers();
       final agents = StreamAgents.withBackend(_signedIn('john'));
