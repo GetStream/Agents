@@ -170,7 +170,8 @@ control frames yourself.
 
 **A text session's socket is resumed** (`AgentSession.reconnect`), as the [sdk](../sdk/SKILL.md)
 skill's paragraph on resuming `watchSession` describes; a call's is not, since the call ends with
-the router. It opens with `resumable=true`, keeps the last `cursor` a frame carried (not every
+the router. That is decided when the socket first opens: a text session moved onto a call
+(`startVoice()`) is still resumed, as its conversation outlives the call. It opens with `resumable=true`, keeps the last `cursor` a frame carried (not every
 frame carries one, and a reconnected socket's `resumed` names the newest frame before the missed
 ones follow, so its cursor is taken only when `complete` is false), and skips the `resumed` its
 first socket starts with. On any close but 1000
@@ -189,7 +190,12 @@ if it was asked within `Reconnection.askAgainWithin`, and closing waits for that
 stopping the session. Missed turns are not read back into `turns`.
 
 The waits are StreamCore's, the ones Stream Chat and Video reconnect with: `DefaultRetryStrategy`
-for the backoff, a new one for each reconnect since its count lives in a class every copy shares.
+for the backoff, one for the session, whose failures are counted across reconnects and started
+over (`resetConsecutiveFailures`) only after a socket that stayed open `Reconnection.steadyAfter`
+(10 s, one healthcheck interval), as Chat starts over once a socket is connected. Started over on
+every accepted upgrade, a router that takes the socket and closes it at once would be asked again
+with no wait, for good. Its count lives in a class every copy shares, so reset it rather than
+trust a copy to start from none.
 `Recovery` (`Reconnection.swift`) watches `InternetConnection` and `IOSBackgroundTaskScheduler`
 for as long as a text session is followed, as StreamCore's `DefaultConnectionRecoveryHandler` does
 for Stream Chat: the network going lets the socket go at once; no attempt is made while the

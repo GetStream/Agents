@@ -6,9 +6,13 @@ import StreamCore
 /// it again, the ones Stream Chat and Video wait, and the network and app state that drop it or
 /// cut a wait short. Tests shorten the waits and stand in for the network and the app.
 struct Reconnection: Sendable {
-    /// A strategy for each reconnect, starting again from no failures: StreamCore's counts them
-    /// in a class, so a copy of one would carry the last reconnect's count on.
+    /// The waits between attempts, one strategy for the session: its failures are counted across
+    /// reconnects, and started over once a socket stayed open `steadyAfter`.
     var retries: @Sendable () -> any RetryStrategy = { DefaultRetryStrategy() }
+    /// How long a socket stays open to count as having worked, so the next reconnect after it
+    /// starts at once: one healthcheck interval. A socket the router closed sooner is one more
+    /// failure, and the wait before the next attempt grows.
+    var steadyAfter: TimeInterval = 10
     var network: @Sendable () -> any InternetConnectionMonitor = { InternetConnection.Monitor() }
     var app: @Sendable () -> any BackgroundTaskScheduler = { IOSBackgroundTaskScheduler() }
     /// How long after it was asked a question the router interrupted is still asked again: one

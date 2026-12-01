@@ -118,6 +118,13 @@ public final class AgentSession: ObservableObject {
     private var recovery: Recovery?
     /// The opening of the socket followed, which a drop decided here is meant for.
     private var opening = 0
+    /// When the socket followed opened, as uptime: how long it stayed open says whether it was
+    /// working.
+    private var openedAt: TimeInterval = 0
+    /// The waits between attempts to open the socket again, kept from one drop to the next and
+    /// started over only after a socket that stayed open `Reconnection.steadyAfter`, so a router
+    /// that takes the socket and closes it at once is asked again less and less often.
+    private var retries: (any RetryStrategy)?
 
     /// Where following the conversation stands.
     private enum Lifecycle {
@@ -198,7 +205,8 @@ public final class AgentSession: ObservableObject {
 
     private func connect(_ attempt: UUID) async {
         // A text session outlives its socket, so its socket can be resumed. A call's cannot:
-        // the call is the router's, and ends with it.
+        // the call is the router's, and ends with it. Decided here once: a text session moved
+        // onto a call is still resumed, as its conversation outlives the call.
         let resumable = session.callID.isEmpty
         // Watched from before the socket opens, so the app going to the background meanwhile
         // is not missed.
@@ -233,6 +241,7 @@ public final class AgentSession: ObservableObject {
         lifecycle = .connected(
             attempt: attempt, pump: follow(stream, attempt, resumable: resumable, reconnected: false))
         self.opening = opening
+        openedAt = ProcessInfo.processInfo.systemUptime
         letGoIfAway()
     }
 
@@ -315,15 +324,21 @@ public final class AgentSession: ObservableObject {
     /// tools running keep running, what they return sent once the socket is back.
     private func reconnect(_ dropped: UUID) {
         guard isCurrent(dropped) else { return }
+        // A socket that stayed open a while was working, so this reconnect starts over from no
+        // failures, at once. One dropped soon after it opened is one more failure.
+        if retries == nil {
+            retries = reconnection.retries()
+        }
+        if ProcessInfo.processInfo.systemUptime - openedAt >= reconnection.steadyAfter {
+            retries?.resetConsecutiveFailures()
+        }
         let attempt = UUID()
-        let reconnection = reconnection
         let recovery = recovery
         // Isolated to the main actor as this is, so it runs only once `lifecycle` names it.
         let retrying = Task { [weak self] in
-            var retries = reconnection.retries()
             var renewed = false
             while !Task.isCancelled {
-                await recovery?.pause(retries.getDelayAfterTheFailure())
+                await recovery?.pause(self?.retries?.getDelayAfterTheFailure() ?? 0)
                 while !Task.isCancelled, self?.mayTry == false {
                     await recovery?.pause(nil)
                 }
@@ -371,6 +386,7 @@ public final class AgentSession: ObservableObject {
             lifecycle = .connected(
                 attempt: attempt, pump: follow(stream, attempt, resumable: true, reconnected: true))
             self.opening = opening
+            openedAt = ProcessInfo.processInfo.systemUptime
             letGoIfAway()
             let results = unsent
             unsent = []
@@ -730,8 +746,11 @@ public final class AgentSession: ObservableObject {
         recovery = nil
         approvals = []
         unsent = []
-        // Asked before the session is stopped, so the router does not carry it on after.
-        await askingAgain?.value
+        // Asked before the session is stopped, so the router does not carry it on after. Detached
+        // or deleted, nothing is stopped here, so nothing waits for it.
+        if stopping {
+            await askingAgain?.value
+        }
         conversation.state = .ended
         finishSubscribers()
         for call in running.values {

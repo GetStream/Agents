@@ -903,17 +903,20 @@ import os
         #expect(session.turns.filter { $0.text == "Where is order 1042?" }.count == 1)
     }
 
-    /// Each reconnect starts again from no failures, so the first attempt of every one is at once
-    /// however many came before it.
+    /// A socket that stayed open long enough to have been working starts the next reconnect over
+    /// from no failures, so its first attempt is at once however many came before it.
     @MainActor
-    @Test(.timeLimit(.minutes(1))) func everyReconnectStartsAtOnce() async throws {
+    @Test(.timeLimit(.minutes(1))) func aReconnectAfterASocketThatWorkedStartsAtOnce() async throws {
         let server = try RouterServer(upgrades: [
-            .close(1012, "router restarting"), .close(1012, "router restarting"), .close(1012, "router restarting"),
+            .frames([], then: .closesLater(0.3, 1012)), .frames([], then: .closesLater(0.3, 1012)),
+            .frames([], then: .closesLater(0.3, 1012)),
         ])
         defer { server.listener.cancel() }
         let session = AgentSession(
             backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
-        session.reconnection.retries = { Waits([0, 3600]) }
+        let waits = Waits([0, 3600])
+        session.reconnection.retries = { waits }
+        session.reconnection.steadyAfter = 0.2
 
         await session.start()
         defer { Task { await session.close() } }
@@ -923,6 +926,28 @@ import os
             #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
         }
         try await waitUntil { session.isConnected }
+        #expect(waits.given.withLock { $0 } == [0, 0, 0])
+    }
+
+    /// A socket the router closes as soon as it opens did not work, so the waits go on growing
+    /// from one reconnect to the next rather than starting over: a router that takes the socket and
+    /// closes it at once is not asked again and again with no wait.
+    @MainActor
+    @Test(.timeLimit(.minutes(1))) func aSocketClosedAsSoonAsItOpensMakesTheWaitsGrow() async throws {
+        let server = try RouterServer(upgrades: [.close(1012, "router restarting"), .close(1012, "router restarting")])
+        defer { server.listener.cancel() }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+        let waits = Waits([0, 3600])
+        session.reconnection.retries = { waits }
+
+        await session.start()
+        defer { Task { await session.close() } }
+
+        var requests = server.requests.makeAsyncIterator()
+        _ = try await requests.next()
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
+        try await waitUntil { waits.given.withLock { $0 } == [0, 3600] }
     }
 
     /// A reconnected socket's `resumed` names the newest frame, and the frames it missed follow it.
