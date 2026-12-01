@@ -217,7 +217,9 @@ final class Backend {
   /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
   /// clients built for them.
   ///
-  /// The ones the app gave with `useChat` and `useVideo` stay connected.
+  /// The ones the app gave with `useChat` and `useVideo` stay connected. One that throws while
+  /// it disconnects is reported as uncaught in the zone this was called in, as on [setUser] with
+  /// another user and on `StreamAgents.disconnect`.
   void clearUser() {
     _identity = null;
     _dropToken();

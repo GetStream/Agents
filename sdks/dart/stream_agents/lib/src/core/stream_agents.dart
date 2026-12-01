@@ -76,7 +76,9 @@ final class StreamAgents {
   /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
   /// clients built for them.
   ///
-  /// The ones the app gave with `useChat` and `useVideo` stay connected.
+  /// The ones the app gave with `useChat` and `useVideo` stay connected. One that throws while
+  /// it disconnects is reported as uncaught in the zone this was called in, which ends a plain
+  /// Dart program when that is the root zone, and the rest are disconnected all the same.
   void clearUser() => backend.clearUser();
 
   /// Holds a conversation in writing: no call is joined, nothing is transcribed or spoken.
@@ -164,7 +166,10 @@ final class StreamAgents {
   /// Disconnects the Stream Chat and Video clients built for sessions, once those a sign-out or
   /// another user let go are, and none the app handed over.
   ///
-  /// Leaving a call or closing a session disconnects nothing.
+  /// One that throws while it disconnects does not fail the returned future: it is reported as
+  /// uncaught in the zone this was called in, which ends a plain Dart program when that is the
+  /// root zone, and the rest are disconnected all the same. Leaving a call or closing a session
+  /// disconnects nothing.
   Future<void> disconnect() => backend.disconnectStream();
 
   /// Closes the HTTP client, if this created it. Sessions close on their own.
