@@ -106,7 +106,7 @@ func (e APIError) GetStatus() int { return e.Status() }
 func (e APIError) apiError() APIError { return e }
 
 // Of returns the APIError v answers with: an APIError itself, or a type embedding one
-// (moneyAnswer in internal/api); false for anything else.
+// (refusal.MoneyAnswer); false for anything else.
 func Of(v any) (APIError, bool) {
 	answer, ok := v.(interface{ apiError() APIError })
 	if !ok {

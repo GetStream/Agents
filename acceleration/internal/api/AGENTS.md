@@ -17,6 +17,7 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 - `schema/`: wire types used by more than one resource.
 - `reqctx/`: who a request is from, read from its context.
 - `apierr/`: the `APIError` type, its constructors, and shared codes and `ErrX` values.
+- `refusal/`: turns an error returned by a session, a turn or routing into the answer the caller reads.
 
 ## Controllers
 

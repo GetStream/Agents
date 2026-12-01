@@ -24,7 +24,6 @@ func (s *APIErrorDelegatesSuite) TestEveryConstructorBuildsTheFailureOfItsApierr
 	s.Equal(apierr.InvalidRequest("x"), invalidRequest("x"))
 	s.Equal(apierr.Unauthenticated("x"), unauthenticated("x"))
 	s.Equal(apierr.Forbidden("x"), forbidden("x"))
-	s.Equal(apierr.PaymentRequired("c", "x"), paymentRequired("c", "x"))
 	s.Equal(apierr.NotFound("x"), notFound("x"))
 	s.Equal(apierr.Conflict("x"), conflict("x"))
 	s.Equal(apierr.Gone("x"), gone("x"))

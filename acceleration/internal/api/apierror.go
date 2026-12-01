@@ -117,7 +117,7 @@ const (
 	codePriceChangeExists    = "price_change_exists"
 	codePriceListNotSeeded   = "price_list_not_seeded"
 	codePriceListBusy        = "price_list_busy"
-	// Admission's refusals about money (money.go).
+	// Admission's refusals about money (internal/api/refusal).
 	codeAccountSuspended    = apierr.CodeAccountSuspended
 	codeInsufficientCredits = apierr.CodeInsufficientCredits
 	codeTopUpRequired       = apierr.CodeTopUpRequired
@@ -127,7 +127,7 @@ const (
 	// Work the organization's tier limits refuse, with the limit in ErrorDetail.Limit.
 	codeTierLimitReached = "tier_limit_reached"
 	// codeSpendCheckUnavailable is billable work refused while this router cannot share what it
-	// holds with the others (money.go).
+	// holds with the others (internal/api/refusal).
 	codeSpendCheckUnavailable = apierr.CodeSpendCheckUnavailable
 	// A policy that still sends a budget, which spend limits replaced (policies.go).
 	codeBudgetMoved = "budget_moved"
@@ -144,7 +144,6 @@ func newAPIError(errorType ErrorType, message string) APIError { return apierr.N
 func invalidRequest(message string) APIError                   { return apierr.InvalidRequest(message) }
 func unauthenticated(message string) APIError                  { return apierr.Unauthenticated(message) }
 func forbidden(message string) APIError                        { return apierr.Forbidden(message) }
-func paymentRequired(code, message string) APIError            { return apierr.PaymentRequired(code, message) }
 func notFound(message string) APIError                         { return apierr.NotFound(message) }
 func unknownOr(err, missing error, unknown APIError) error {
 	return apierr.UnknownOr(err, missing, unknown)

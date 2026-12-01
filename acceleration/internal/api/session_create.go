@@ -59,54 +59,6 @@ func (s *Server) logNotConfigured(ctx context.Context, customerID string, err er
 	}
 }
 
-// errUnkept is the answer for a session that is not incognito, on a deployment whose Stream app
-// is missing or refuses its keys. The keys are the operator's, so the caller is not told which
-// of the two it is: the log says (logNotConfigured).
-var errUnkept = notConfigured("a session that is not incognito cannot be opened on this deployment: " +
-	"open the session with incognito: true")
-
-// errSessionNotConfigured is the answer for session.ErrNotConfigured, whose text names a
-// setting of the deployment: the log has it (logNotConfigured).
-var errSessionNotConfigured = notConfigured("this deployment is not set up for this session")
-
-// unkeptAnswer is the answer for a session refused because the deployment's Stream app is
-// missing or refuses its keys: a setting of the deployment rather than anything in the
-// request, so not_configured, in words of our own. False for any other error.
-func unkeptAnswer(err error) (APIError, bool) {
-	for _, refusal := range []error{session.ErrNoStreamKeys, session.ErrStreamKeysRejected} {
-		if errors.Is(err, refusal) {
-			return errUnkept, true
-		}
-	}
-	return APIError{}, false
-}
-
-// errConnectorSetupRefused is what a device is told when the agent config's connector bindings
-// refuse its session. The full reason names the app's bindings and connectors.
-var errConnectorSetupRefused = invalidRequest("This agent's setup does not allow this session. " +
-	"Your app's developer can see the reason by creating the session from the app's server.")
-
-// errConnectorAccountRefused is what a device is told when the session needs one of the end
-// user's own accounts, and that account is not connected or has to be connected again. The
-// full reason names the app's binding.
-var errConnectorAccountRefused = invalidRequest("This agent uses an account you have not connected, or one you need to connect again. " +
-	"Connect or reconnect the account, then start the session again.")
-
-// refusalFor hides the reason a connector binding refused a session from an end user's device,
-// since it names the app's bindings and connectors. A device whose own account needs connecting
-// is told to connect it. A server-side caller and every other error get err unchanged.
-func refusalFor(ctx context.Context, err error) error {
-	switch {
-	case ServerSideFrom(ctx):
-		return err
-	case errors.Is(err, session.ErrConnectorAccount):
-		return errConnectorAccountRefused
-	case errors.Is(err, session.ErrConnectorSetup):
-		return errConnectorSetupRefused
-	}
-	return err
-}
-
 // rememberTimezone stores the zone a session was opened in as its user's zone, so what a
 // task scheduled later runs at is the hour this user means. The latest explicit zone wins,
 // a session that names none says nothing, and an incognito session speaks for nobody. Nor
