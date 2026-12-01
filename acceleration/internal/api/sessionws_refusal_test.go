@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/refusal"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 )
 
@@ -17,10 +18,10 @@ func TestRefusalTextSuite(t *testing.T) {
 	suite.Run(t, new(RefusalTextSuite))
 }
 
-// A refusal with headers is a moneyAnswer, which embeds the APIError rather than being one. A match
+// A refusal with headers is a refusal.MoneyAnswer, which embeds the APIError rather than being one. A match
 // that misses it tells the caller only that something went wrong.
 func (s *RefusalTextSuite) TestRefusalTextReturnsTheMessageOfARefusalWithHeaders() {
-	s.Require().IsType(moneyAnswer{}, refusedRequest(policy.ErrSpendCheckUnavailable))
+	s.Require().IsType(refusal.MoneyAnswer{}, refusedRequest(policy.ErrSpendCheckUnavailable))
 
 	s.Equal("could not share spend with the other routers; retry shortly", refusalText(policy.ErrSpendCheckUnavailable))
 }

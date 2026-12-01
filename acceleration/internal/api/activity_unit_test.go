@@ -193,7 +193,7 @@ func TestNoteRefusalsSuite(t *testing.T) {
 }
 
 // Defect: noteRefusals matching only a plain APIError, so a refusal that carries headers
-// (moneyAnswer) is answered but counted with no code; or that refusal losing its Retry-After.
+// (refusal.MoneyAnswer) is answered but counted with no code; or that refusal losing its Retry-After.
 func (s *NoteRefusalsSuite) TestARefusalWithHeadersIsCountedWithItsCodeAndKeepsRetryAfter() {
 	router := chi.NewRouter()
 	config := huma.DefaultConfig("test", "0")
