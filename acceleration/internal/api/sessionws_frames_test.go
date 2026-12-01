@@ -24,6 +24,22 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
+func TestAnAgentOnACallJoinsOnTheCall(t *testing.T) {
+	sent, ok := frameOf(agent.Joined{At: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)})
+
+	require.True(t, ok)
+	require.Equal(t, true, sent["on_call"], "a client would take the call for over")
+}
+
+func TestAnAgentHoldingTheConversationInWritingJoinsOnNoCall(t *testing.T) {
+	// Voice stopping sends this and no left, so a client reading it as on the call holds every
+	// written reply waiting for a voice.
+	sent, ok := frameOf(agent.Joined{At: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), Text: true})
+
+	require.True(t, ok)
+	require.Equal(t, false, sent["on_call"])
+}
+
 func TestASettledTaskListsTheFilesItsCodeHandedBack(t *testing.T) {
 	render := sandbox.Attachment{Name: "teapot.png", MIME: "image/png", URL: "https://cdn.example/teapot.png", Size: 3}
 

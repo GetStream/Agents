@@ -226,7 +226,8 @@ export class Session {
    * from one. Empty for a conversation in writing, one not watched, or a router that does
    * not send `speaking`. While the agent is on the call, a reply known to be coming is held
    * at nothing heard until its voice starts, for up to `SPEECH_GRACE_MS`; `voice.stop()`,
-   * the agent leaving the call and the session ending stop that.
+   * voice stopped by another process, the agent leaving the call and the session ending stop
+   * that.
    */
   readonly speech = new Speech({ voice: () => this.voice.started });
   /**

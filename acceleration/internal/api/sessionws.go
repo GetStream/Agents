@@ -771,7 +771,7 @@ func frameOf(event session.Event) (frame, bool) {
 		return updated, true
 
 	case agent.Joined:
-		return frame{"type": "joined", "at": typed.At}, true
+		return frame{"type": "joined", "at": typed.At, "on_call": !typed.Text}, true
 
 	case agent.ParticipantJoined:
 		return frame{

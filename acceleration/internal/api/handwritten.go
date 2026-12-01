@@ -40,7 +40,9 @@ func documentHandWritten(api huma.API) {
 		Summary: "Watch the conversation and answer the model's tool calls",
 		Description: "A WebSocket, which OpenAPI cannot describe past the upgrade. Frames are JSON objects " +
 			"carrying a `type` and the fields of that event.\n" +
-			"The server sends what the conversation did: `joined`, `heard`, `responding`, " +
+			"The server sends what the conversation did: `joined` (on_call: whether the agent is on the " +
+			"session's call, false for one holding the conversation in writing; sent again each time voice " +
+			"starts or stops, and the only frame that says it did), `heard`, `responding`, " +
 			"`response_delta`, `reasoning_delta` (turn_id and text: the next piece of the model's thinking " +
 			"on a written reply, never spoken), `responded` (pending_work remains true while tools or delegated work " +
 			"are outstanding), `said` (a line the agent says as written rather than asking the model, " +
