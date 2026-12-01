@@ -196,7 +196,6 @@ final class VoiceSession {
       }
       final on = _phase.joined(generation);
       if (on == null) {
-        await joined.leave();
         return;
       }
       _phase = on;
@@ -208,11 +207,12 @@ final class VoiceSession {
       }
     } on Exception catch (exception) {
       error = exception;
-      // Stream Video leaves a call whose join failed, but not one that threw.
+    } finally {
+      // Joined but not published, because it threw, failed or lost to a leave: left again
+      // rather than kept open with its microphone on and nobody to hang it up.
       if (dialed != null && !identical(dialed, published)) {
         await dialed.leave();
       }
-    } finally {
       // A join a leave overtook reports nothing: leaving is what was asked for.
       if (_phase.failed(generation) case final idle?) {
         _phase = idle;
@@ -227,7 +227,9 @@ final class VoiceSession {
       try {
         await _setMicrophone(published, muted: _state.value.isMuted, failedShows: muted);
       } on Exception catch (exception) {
-        _state.value = _state.value._with(isMuted: muted, failure: exception);
+        if (identical(call, published)) {
+          _state.value = _state.value._with(isMuted: muted, failure: exception);
+        }
       }
     }
   }
