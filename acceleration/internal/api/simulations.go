@@ -2,13 +2,12 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
-	"time"
 
+	simulationctl "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/controller"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/danielgtaylor/huma/v2"
 )
@@ -17,20 +16,13 @@ import (
 // down only needs a database; having the conversations needs an agent to talk to and a
 // model to play the caller and judge them.
 var (
-	errNoSimulations        = notConfigured("simulations are not available: this deployment has no database")
-	errCannotRunSimulations = notConfigured("simulations cannot be run here: this deployment has no sessions or model routing")
-	errUnknownSimulation    = APIError{
-		Type: ErrorTypeNotFound, Code: codeSimulationNotFound,
-		Message: "no such simulation",
-	}
+	errNoSimulations        = simulationctl.ErrNoSimulations
+	errCannotRunSimulations = simulationctl.ErrCannotRunSimulations
+	errUnknownSimulation    = simulationctl.ErrUnknownSimulation
 	errUnknownSimulationRun = APIError{
 		Type: ErrorTypeNotFound, Code: codeSimulationRunNotFound,
 		Message: "no such simulation run",
 	}
-	errNoAudioSimulations = notConfigured("audio simulations cannot be run here: this deployment has no speech models " +
-		"to give the caller a voice")
-	errSimulationsBusy   = rateLimited("as many simulation runs as can go at once are already going: try again once one has finished")
-	errSimulationsClosed = unavailable("the router is shutting down: try the run again")
 )
 
 // listSimulations returns the calling customer's simulations, newest first.
@@ -135,39 +127,6 @@ func (s *Server) deleteSimulation(ctx context.Context, request *deleteSimulation
 	return nil, nil
 }
 
-// runSimulation has the conversations. It returns once the run is written rather than once
-// it is over.
-func (s *Server) runSimulation(ctx context.Context, request *runSimulationRequest) (*runSimulationResponse, error) {
-	customerID, ok := CustomerFrom(ctx)
-	if !ok {
-		return nil, errMissingCustomer
-	}
-	if s.store == nil {
-		return nil, errNoSimulations
-	}
-	if s.simulations == nil {
-		return nil, errCannotRunSimulations
-	}
-
-	if _, err := s.store.Simulations.Get(ctx, customerID, request.Id); err != nil {
-		return nil, unknownOr(err, store.ErrNoSimulation, errUnknownSimulation)
-	}
-	run, err := s.simulations.Start(ctx, customerID, request.Id)
-	switch {
-	case errors.Is(err, store.ErrNoAgentConfig):
-		return nil, errUnknownConfig
-	case errors.Is(err, simulation.ErrNoAudio):
-		return nil, errNoAudioSimulations
-	case errors.Is(err, simulation.ErrBusy):
-		return nil, errSimulationsBusy
-	case errors.Is(err, simulation.ErrClosed):
-		return nil, errSimulationsClosed
-	case err != nil:
-		return nil, unknownOr(err, store.ErrNoSimulation, errUnknownSimulation)
-	}
-	return &runSimulationResponse{Body: simulationRunOf(run, nil)}, nil
-}
-
 // listSimulationRuns returns what the simulations have come to, newest first.
 func (s *Server) listSimulationRuns(ctx context.Context, request *listSimulationRunsRequest) (*listSimulationRunsResponse, error) {
 	customerID, ok := CustomerFrom(ctx)
@@ -195,7 +154,7 @@ func (s *Server) listSimulationRuns(ctx context.Context, request *listSimulation
 	// transcripts, and the one being read is asked for by itself.
 	listed := make([]SimulationRun, 0, len(stored))
 	for _, run := range stored {
-		listed = append(listed, simulationRunOf(run, nil))
+		listed = append(listed, simulationctl.RunOf(run, nil))
 	}
 	return &listSimulationRunsResponse{Body: listed}, nil
 }
@@ -218,7 +177,7 @@ func (s *Server) getSimulationRun(ctx context.Context, request *getSimulationRun
 	if err != nil {
 		return nil, err
 	}
-	return &getSimulationRunResponse{Body: simulationRunOf(run, cases)}, nil
+	return &getSimulationRunResponse{Body: simulationctl.RunOf(run, cases)}, nil
 }
 
 // cancelSimulationRun stops a run, including the conversations already going.
@@ -238,7 +197,7 @@ func (s *Server) cancelSimulationRun(ctx context.Context, request *cancelSimulat
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoSimulationRun, errUnknownSimulationRun)
 	}
-	return &cancelSimulationRunResponse{Body: simulationRunOf(run, nil)}, nil
+	return &cancelSimulationRunResponse{Body: simulationctl.RunOf(run, nil)}, nil
 }
 
 // storedSimulation maps what was asked for onto what is stored. The customer comes from the
@@ -322,78 +281,6 @@ func simulationOf(simulation store.Simulation) Simulation {
 	return rendered
 }
 
-// simulationRunOf renders a run, with its conversations when they were asked for.
-func simulationRunOf(run store.SimulationRun, cases []store.SimulationCase) SimulationRun {
-	rendered := SimulationRun{
-		Id:           run.ID,
-		SimulationId: run.SimulationID,
-		State:        SimulationRunState(run.State),
-		Cases:        run.Cases,
-		Passed:       run.Passed,
-		Failed:       run.Failed,
-		ConfigId:     optional(run.ConfigID),
-		Scenario:     optional(run.Scenario),
-		Assertion:    optional(run.Assertion),
-		JudgeTarget:  optional(run.JudgeTarget),
-		Error:        optional(run.Error),
-		StartedAt:    run.StartedAt,
-		FinishedAt:   run.FinishedAt,
-	}
-	if run.Mode != "" {
-		mode := SimulationRunMode(run.Mode)
-		rendered.Mode = &mode
-	}
-	if cases != nil {
-		conversations := simulationCasesOf(cases)
-		rendered.Conversations = &conversations
-	}
-	return rendered
-}
-
-// simulationCasesOf renders a run's conversations.
-func simulationCasesOf(cases []store.SimulationCase) []SimulationCase {
-	rendered := make([]SimulationCase, 0, len(cases))
-	for _, kase := range cases {
-		one := SimulationCase{
-			Id:         kase.ID,
-			Variation:  kase.Variation,
-			Scenario:   kase.Scenario,
-			State:      SimulationCaseState(kase.State),
-			CallId:     optional(kase.CallID),
-			Turns:      kase.Turns,
-			Passed:     kase.Passed,
-			Verdict:    optional(kase.Verdict),
-			Score:      kase.Score,
-			Error:      optional(kase.Error),
-			StartedAt:  kase.StartedAt,
-			FinishedAt: kase.FinishedAt,
-		}
-		if kase.Ended != "" {
-			ended := SimulationCaseEnded(kase.Ended)
-			one.Ended = &ended
-		}
-		if len(kase.Transcript) > 0 {
-			transcript := simulationLinesOf(kase.Transcript)
-			one.Transcript = &transcript
-		}
-		rendered = append(rendered, one)
-	}
-	return rendered
-}
-
-func simulationLinesOf(lines []store.SimulationLine) []SimulationLine {
-	rendered := make([]SimulationLine, 0, len(lines))
-	for _, line := range lines {
-		rendered = append(rendered, SimulationLine{
-			Caller:   line.Caller,
-			Text:     line.Text,
-			Intended: optional(line.Intended),
-			At:       &line.At,
-		})
-	}
-	return rendered
-}
-
 // registerSimulations declares the operations served in simulations.go.
 func (s *Server) registerSimulations(api huma.API) {
 	register(api, huma.Operation{
@@ -464,23 +351,6 @@ func (s *Server) registerSimulations(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.deleteSimulation)
-	register(api, huma.Operation{
-		OperationID: "runSimulation",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/simulations/{id}/run",
-		Summary:     "Have the conversations",
-		Description: "Returns once the run is written rather than once it is over: the conversations happen " +
-			"after the answer, and the run says how far along they are. A simulation asking several " +
-			"ways has them all at once.\n" +
-			"Server-side only: it needs a server-side token, so it cannot be reached from an end " +
-			"user's device.",
-		DefaultStatus: http.StatusAccepted,
-		Responses: map[string]*huma.Response{
-			"202": {Description: "The run is going"},
-		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
-			http.StatusTooManyRequests, http.StatusServiceUnavailable},
-	}, s.runSimulation)
 	register(api, huma.Operation{
 		OperationID: "listSimulationRuns",
 		Method:      http.MethodGet,
@@ -554,14 +424,6 @@ type deleteSimulationRequest struct {
 	Id string `path:"id" doc:"The resource, as returned when it was created."`
 }
 
-type runSimulationRequest struct {
-	Id string `path:"id" doc:"The resource, as returned when it was created."`
-}
-
-type runSimulationResponse struct {
-	Body SimulationRun
-}
-
 type listSimulationRunsRequest struct {
 	SimulationId optionalParam[string]                        `query:"simulation_id"`
 	State        optionalParam[ListSimulationRunsParamsState] `query:"state" enum:"running,passed,failed,cancelled,errored"`
@@ -609,175 +471,17 @@ func (e SimulationMode) Valid() bool {
 	}
 }
 
-// SimulationCase is the SimulationCase schema.
-type SimulationCase struct {
-	CallId     *string              `json:"call_id,omitempty" doc:"The session that held it, which is what the call and transcript paths take. It is written as soon as it exists, so a conversation still going can be watched."`
-	Ended      *SimulationCaseEnded `json:"ended,omitempty" doc:"Why the conversation stopped." enum:"complete,turns,timeout,failed"`
-	Error      *string              `json:"error,omitempty"`
-	FinishedAt *time.Time           `json:"finished_at,omitempty"`
-	Id         string               `json:"id"`
-	Passed     *bool                `json:"passed,omitempty" doc:"The judge's ruling. Absent when it never got as far as ruling, which is not the same as having ruled against."`
-	Scenario   string               `json:"scenario" doc:"The wording this conversation used."`
-	Score      *int                 `json:"score,omitempty" doc:"How sure the judge was, from 1 to 5."`
-	StartedAt  time.Time            `json:"started_at"`
-	State      SimulationCaseState  `json:"state" enum:"pending,running,passed,failed,errored,cancelled"`
-	Transcript *[]SimulationLine    `json:"transcript,omitempty"`
-	Turns      int                  `json:"turns" doc:"How many times the caller spoke."`
-	Variation  int                  `json:"variation" doc:"Which way of asking this was, and the order they are listed in."`
-	Verdict    *string              `json:"verdict,omitempty" doc:"What in the conversation decided it."`
-}
-
-func (*SimulationCase) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Properties["score"].Format = ""
-	schema.Properties["turns"].Format = ""
-	schema.Properties["variation"].Format = ""
-	return schema
-}
-
-// SimulationCaseEnded is the SimulationCaseEnded schema.
-type SimulationCaseEnded string
-
-// Defines values for SimulationCaseEnded.
-const (
-	SimulationCaseEndedComplete SimulationCaseEnded = "complete"
-	SimulationCaseEndedFailed   SimulationCaseEnded = "failed"
-	SimulationCaseEndedTimeout  SimulationCaseEnded = "timeout"
-	SimulationCaseEndedTurns    SimulationCaseEnded = "turns"
+// The run's wire types live with its controller; these names keep the other simulation
+// operations, which are still in this package, reading the same types.
+type (
+	SimulationCase      = payload.SimulationCase
+	SimulationCaseEnded = payload.SimulationCaseEnded
+	SimulationCaseState = payload.SimulationCaseState
+	SimulationLine      = payload.SimulationLine
+	SimulationRun       = payload.SimulationRun
+	SimulationRunMode   = payload.SimulationRunMode
+	SimulationRunState  = payload.SimulationRunState
 )
-
-// Valid indicates whether the value is a known member of the SimulationCaseEnded enum.
-func (e SimulationCaseEnded) Valid() bool {
-	switch e {
-	case SimulationCaseEndedComplete:
-		return true
-	case SimulationCaseEndedFailed:
-		return true
-	case SimulationCaseEndedTimeout:
-		return true
-	case SimulationCaseEndedTurns:
-		return true
-	default:
-		return false
-	}
-}
-
-// SimulationCaseState is the SimulationCaseState schema.
-type SimulationCaseState string
-
-// Defines values for SimulationCaseState.
-const (
-	SimulationCaseStateCancelled SimulationCaseState = "cancelled"
-	SimulationCaseStateErrored   SimulationCaseState = "errored"
-	SimulationCaseStateFailed    SimulationCaseState = "failed"
-	SimulationCaseStatePassed    SimulationCaseState = "passed"
-	SimulationCaseStatePending   SimulationCaseState = "pending"
-	SimulationCaseStateRunning   SimulationCaseState = "running"
-)
-
-// Valid indicates whether the value is a known member of the SimulationCaseState enum.
-func (e SimulationCaseState) Valid() bool {
-	switch e {
-	case SimulationCaseStateCancelled:
-		return true
-	case SimulationCaseStateErrored:
-		return true
-	case SimulationCaseStateFailed:
-		return true
-	case SimulationCaseStatePassed:
-		return true
-	case SimulationCaseStatePending:
-		return true
-	case SimulationCaseStateRunning:
-		return true
-	default:
-		return false
-	}
-}
-
-// SimulationLine is the SimulationLine schema.
-type SimulationLine struct {
-	At       *time.Time `json:"at,omitempty"`
-	Caller   bool       `json:"caller" doc:"True when the simulated caller said it rather than the agent."`
-	Intended *string    `json:"intended,omitempty" doc:"What the agent meant to say, where that differs from what the caller heard. Only an audio simulation has both, and the difference is what running one is for."`
-	Text     string     `json:"text"`
-}
-
-// SimulationRun is the SimulationRun schema.
-type SimulationRun struct {
-	Assertion     *string            `json:"assertion,omitempty" doc:"What was asked of this run, copied when it started. Editing a simulation does not rewrite what an old run tested."`
-	Cases         int                `json:"cases" doc:"How many conversations this run is having."`
-	ConfigId      *string            `json:"config_id,omitempty"`
-	Conversations *[]SimulationCase  `json:"conversations,omitempty" doc:"The conversations this run had. Present when one run is asked for, and left out of a list so that reading the log does not mean reading every transcript."`
-	Error         *string            `json:"error,omitempty"`
-	Failed        int                `json:"failed"`
-	FinishedAt    *time.Time         `json:"finished_at,omitempty"`
-	Id            string             `json:"id"`
-	JudgeTarget   *string            `json:"judge_target,omitempty"`
-	Mode          *SimulationRunMode `json:"mode,omitempty" enum:"text,audio"`
-	Passed        int                `json:"passed"`
-	Scenario      *string            `json:"scenario,omitempty"`
-	SimulationId  string             `json:"simulation_id"`
-	StartedAt     time.Time          `json:"started_at"`
-	State         SimulationRunState `json:"state" doc:"A run passed only if every one of its conversations did. A conversation that never got as far as a ruling leaves the run errored rather than failed." enum:"running,passed,failed,cancelled,errored"`
-}
-
-func (*SimulationRun) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Properties["cases"].Format = ""
-	schema.Properties["failed"].Format = ""
-	schema.Properties["passed"].Format = ""
-	return schema
-}
-
-// SimulationRunMode is the SimulationRunMode schema.
-type SimulationRunMode string
-
-// Defines values for SimulationRunMode.
-const (
-	SimulationRunModeAudio SimulationRunMode = "audio"
-	SimulationRunModeText  SimulationRunMode = "text"
-)
-
-// Valid indicates whether the value is a known member of the SimulationRunMode enum.
-func (e SimulationRunMode) Valid() bool {
-	switch e {
-	case SimulationRunModeAudio:
-		return true
-	case SimulationRunModeText:
-		return true
-	default:
-		return false
-	}
-}
-
-// SimulationRunState is the SimulationRunState schema.
-type SimulationRunState string
-
-// Defines values for SimulationRunState.
-const (
-	SimulationRunStateCancelled SimulationRunState = "cancelled"
-	SimulationRunStateErrored   SimulationRunState = "errored"
-	SimulationRunStateFailed    SimulationRunState = "failed"
-	SimulationRunStatePassed    SimulationRunState = "passed"
-	SimulationRunStateRunning   SimulationRunState = "running"
-)
-
-// Valid indicates whether the value is a known member of the SimulationRunState enum.
-func (e SimulationRunState) Valid() bool {
-	switch e {
-	case SimulationRunStateCancelled:
-		return true
-	case SimulationRunStateErrored:
-		return true
-	case SimulationRunStateFailed:
-		return true
-	case SimulationRunStatePassed:
-		return true
-	case SimulationRunStateRunning:
-		return true
-	default:
-		return false
-	}
-}
 
 // ListSimulationRunsParamsState is the ListSimulationRunsParamsState schema.
 type ListSimulationRunsParamsState string

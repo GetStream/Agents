@@ -20,6 +20,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations"
+	simulationctl "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/apispec"
 )
 
@@ -387,6 +389,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerCampaigns(api)
 	s.registerCampaignContacts(api)
 	s.registerSimulations(api)
+	simulations.Register(api, simulationctl.Deps{Store: s.store, Runner: s.simulations})
 	s.registerCalls(api)
 	s.registerReviews(api)
 	sessions.Register(api, s.sessionDeps())
