@@ -1942,7 +1942,9 @@ void main() {
       expect(chat.failure, isNull);
     });
 
-    test('closing gives up waiting on a router that never hangs up', () async {
+    test('closing stops a session whose router never hangs up with a request', () async {
+      // The close frame may have been lost behind a proxy, leaving the agent running.
+      router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
       final chat = await agents.chat();
       final socket = await router.socket();
       socket.onClose = () async {};
@@ -1953,6 +1955,7 @@ void main() {
       expect(watch.elapsed, greaterThanOrEqualTo(const Duration(seconds: 5)));
       await socket.done;
       expect(chat.connection.value, const Disconnected());
+      expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
     });
 
     test('closing a session whose socket dropped stops it with a request', () async {

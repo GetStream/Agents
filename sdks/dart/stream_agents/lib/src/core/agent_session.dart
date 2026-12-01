@@ -516,8 +516,9 @@ final class AgentSession {
   /// Over an open socket, the router is asked to stop and given up to 5 seconds to hang up
   /// before this side closes: a socket closed straight after the frame can lose it behind a
   /// proxy, leaving the agent running with nobody on it. Any other session, one never
-  /// connected or whose socket closed, is stopped with a request instead, once an opening still
-  /// under way is over: that can take the 15 seconds a socket has to open.
+  /// connected, whose socket closed or whose router did not hang up in time, is stopped with a
+  /// request instead, once an opening still under way is over: that can take the 15 seconds a
+  /// socket has to open.
   ///
   /// Telling the router is a best effort: offline or refused, this still lets go of everything
   /// here and returns, and the router ends the session on its own timeout.
@@ -532,10 +533,10 @@ final class AgentSession {
     if (isConnected && socket != null) {
       try {
         socket.send(const CloseCommand());
-        await _connection.stream
-            .firstWhere((connection) => connection is Disconnected)
-            .timeout(_routerHangsUp, onTimeout: () => Connection.connected);
-        told = true;
+        // Only a router that hung up is known to have read the frame.
+        told = await _connection.stream
+            .any((connection) => connection is Disconnected)
+            .timeout(_routerHangsUp, onTimeout: () => false);
       } on SocketClosedException {
         // Gone before the frame left, so only a request reaches the router.
       }
