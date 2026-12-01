@@ -384,6 +384,77 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.turns.map(\.ui) == [nil])
     }
 
+    /// The router merges a patch onto the card it last completed. One still being written is not
+    /// that card, so the patch shows nothing here, and Stream Chat's merged copy shows instead.
+    @Test func aPatchIsNotMergedOntoACardStillBeingWritten() throws {
+        var conversation = Conversation()
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"$party = 2\nroot = Card([hdr])\n"}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2"}"#))
+
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t2","format":"openui","mode":"patch","content":"$party = 4"}"#))
+
+        #expect(conversation.turns[1].ui == nil)
+    }
+
+    /// A reply interrupted keeps the card it showed, but the router never merges a patch onto it:
+    /// the next patch has the card before it as its base.
+    @Test func aPatchIsMergedOntoTheCardBeforeAReplyCutOff() throws {
+        var conversation = Conversation()
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$party = 2\nroot = Card([hdr])"}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t2","format":"openui","content":"$party = 3\nroot = Card([map])"}"#))
+        conversation.apply(try event(#"{"type":"interrupted","turn_id":"t2","participant":null}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t3"}"#))
+
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch","content":"$party = 4"}"#))
+
+        #expect(conversation.turns[1].ui?.content == "$party = 3\nroot = Card([map])", "the cut-off card still shows")
+        #expect(conversation.turns[2].ui?.content == "$party = 4\nroot = Card([hdr])")
+    }
+
+    /// The router's base is the card it last completed whatever its format. One that is not
+    /// OpenUI takes no OpenUI patch, so the turn shows no UI rather than one merged onto an older
+    /// OpenUI card.
+    @Test func aPatchAfterACardInAnotherFormatShowsNoUI() throws {
+        var conversation = Conversation()
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$party = 2\nroot = Card([hdr])"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t2","format":"a2ui","version":"1.0","content":"[{\"version\":\"v1.0\"}]"}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t3"}"#))
+
+        conversation.apply(
+            try event(#"{"type":"ui_delta","turn_id":"t3","format":"openui","mode":"patch","delta":"$party = 4\n"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch","content":"$party = 4"}"#))
+
+        #expect(conversation.turns[2].ui == nil)
+    }
+
+    /// A patch's base comes before its own turn, even when its UI arrives after a later turn's
+    /// card was completed.
+    @Test func aPatchThatArrivesLateIsMergedOntoTheCardBeforeItsTurn() throws {
+        var conversation = Conversation()
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$party = 2\nroot = Card([hdr])"}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t3","format":"openui","content":"$party = 9\nroot = Card([map])"}"#))
+
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t2","format":"openui","mode":"patch","content":"$party = 4"}"#))
+
+        #expect(conversation.turns.map(\.id) == ["t1", "t2", "t3"])
+        #expect(conversation.turns[1].ui?.content == "$party = 4\nroot = Card([hdr])")
+    }
+
     @Test func aPatchDeltaThatShowsNothingNewIsStillKept() throws {
         var conversation = Conversation()
         conversation.apply(
