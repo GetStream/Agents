@@ -1,0 +1,14 @@
+# internal/api/agentconfig
+
+This package finds the agent config a request names (`Resolve`) and turns config fields from a request into what the store keeps.
+
+Every command below runs from `acceleration/`.
+
+## Rules
+
+- **This package does not import `sessions/payload`.** Code that has nothing to do with sessions, such as phone and scheduled tasks, uses it. Check it with `go list -f '{{join .Imports "\n"}}' ./internal/api/agentconfig | grep sessions`, which must print nothing.
+- **`Resolve` reads the caller's teams before it reads a config.** A failed read of the teams then answers alike for a config that exists and one that does not. `TestAFailedReadAnswersAlikeForAConfigThatExistsAndOneThatDoesNot` in `TestAgentTeamsSuite` covers this; it needs `-tags integration`, Postgres and Redis.
+
+## Tests
+
+`go test ./internal/api/agentconfig`. Testify suites, no mocks (`.claude/skills/go-testing/SKILL.md`).
