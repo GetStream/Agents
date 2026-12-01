@@ -26,8 +26,6 @@ android {
         singleVariant("release") { withSourcesJar() }
     }
     testOptions {
-        // The SDK warns through android.util.Log, which the JVM tests' android.jar only stubs.
-        unitTests.isReturnDefaultValues = true
         unitTests.all { test ->
             test.useJUnitPlatform()
             // Pointing the live tests at a router is a different test run, not an up-to-date one.
