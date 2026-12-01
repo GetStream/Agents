@@ -313,11 +313,7 @@ void main() {
         open: peers.open,
         disconnect: (_) async => throw const SocketClosedException(1006, 'gone'),
       );
-      final video = await backend.shared(
-        'video',
-        open: peers.open,
-        disconnect: peers.disconnect,
-      );
+      final video = await backend.shared('video', open: peers.open, disconnect: peers.disconnect);
       runZonedGuarded(backend.clearUser, (_, _) {});
       await backend.disconnectStream();
 
