@@ -25,6 +25,8 @@
      - It backfills `organizations` and `apps`, keeping today's rule that the organization seen in a request beats the registered one.
      - The stores read the new columns and still write the old tables, in one statement each, so a rollback loses nothing.
    - **Contract:** once every staging router runs the expand release and the snapshot is taken (Q8), a second migration re-runs the backfill (for rows the old routers wrote during the overlap), drops the old writes, and drops both tables.
+     - It also moves the raw readers that still join `app_organizations` (`store/activity.go`, `limit_grant_use.go`, `notice.go`, `policy.go`) onto `apps`.
+     - Those read only the organization a request named. On `apps` they also see registered-only apps: the same change the expand PR makes for `AppOrganizations.Get`.
    - The bullets below are the whole of both PRs:
    - Add `organizations.tier` and backfill it from `organization_tiers`. Also add `organizations.kyc_verified` (Q6).
    - Drop `organization_tiers` and `app_organizations`, and rewrite their readers (`store/organization_tier.go`, `store/app_organization.go`, `policy.go`, `activity.go`, `notice.go`, `limit_grant_use.go`; verified 2026-12-01 by grep for the two table names) to join `apps` + `organizations`.

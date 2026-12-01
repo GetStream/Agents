@@ -29,3 +29,9 @@ In progress.
 - before: Q6 assumed the router uses the gateway's `X-Stream-Organization-KYC`
 - after: number purchase is gated on the tier `unverified` (Vision-Agents#2290); the KYC header is sent by the gateway (chat#21743) and read by nothing. T1 adds and writes `organizations.kyc_verified`; switching the phone gate to read it is a separate change, not part of this factory unless decided
 - verdict: pass
+
+### 2026-12-01 18:40 UTC | finding | local | moving app membership onto `apps` changes what `AppOrganizations.Get` answers for registered-only apps | tommaso
+- command: `go test -tags integration ./internal/api/ -run TestTelnyxHookSuite` (branch vs `origin/main` b9c2c773b)
+- before: `Get` read `app_organizations` only, so an app registered under an organization but never named by a request read as in no organization. Its callers, phone legs (`phone/legs.go:74`) and the leg sweeper (`routing/sweeper.go:226`), recorded such an app's calls with no organization
+- after: `Get` reads `apps`, so those calls carry the registered organization. `OrganizationOf`, `Holds` and `Members` already counted registered apps, so this aligns `Get` with them. Tests whose intent was "a forged header does not move the app" now assert exactly that. The four raw readers still on `app_organizations` move in the contract PR
+- verdict: pass (behaviour change stated in the PR)
