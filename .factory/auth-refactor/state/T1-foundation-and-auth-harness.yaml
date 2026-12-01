@@ -3,8 +3,8 @@
 # step values: todo | in_progress | pr-open <url> | merged <url> | done | blocked <why>
 # On close add: summary: <one line>, history_full_log: <sha>
 task: T1-foundation-and-auth-harness
-status: todo
-owner: ""
+status: in_progress
+owner: tommaso
 ticket: ""
 repo: [GetStream/Vision-Agents, GetStream/chat, GetStream/localdevelopment]
 depends_on: []
