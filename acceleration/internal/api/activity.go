@@ -177,9 +177,8 @@ func noteRefusal(w http.ResponseWriter, code string) {
 	}
 }
 
-// noteReason leaves the reason the access line gives for a refusal (APIError.because) on the writer
-// withRequestLog handed down.
-func noteReason(w http.ResponseWriter, reason string) {
+// noteReason notes the reason a refusal is logged with (APIError.because), as noteRefusal notes its code.
+func noteReason(w http.ResponseWriter, reason loggedReason) {
 	if logged, ok := w.(*loggedResponse); ok {
 		logged.reason = reason
 	}

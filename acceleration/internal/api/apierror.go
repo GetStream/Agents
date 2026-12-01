@@ -187,8 +187,8 @@ type APIError struct {
 	Message string
 	// Limit is the limit a tier_limit_reached is over, empty for every other code.
 	Limit string
-	// reason is what the access line gives as error (because). The caller is not sent it.
-	reason string
+	// reason is the text the access line gives as error for this failure. The caller is not sent it.
+	reason loggedReason
 }
 
 func (e APIError) Error() string { return e.Message }
@@ -206,10 +206,14 @@ func (e APIError) Status() int {
 // GetStatus is Status, under the name Huma asks for it by.
 func (e APIError) GetStatus() int { return e.Status() }
 
+// loggedReason is text the router wrote to say why a request was refused. It is a type of its own
+// so that only a literal or a constant can be logged: err.Error() or any other string does not
+// compile as one, and those can quote what a caller or a provider sent.
+type loggedReason string
+
 // because is the failure with the reason its access line gives as error. The answer's message is
-// not logged, since it can quote what the caller or a provider sent, so reason must be text we
-// wrote that holds nothing of either.
-func (e APIError) because(reason string) APIError {
+// not logged, so a refusal is logged by its reason alone.
+func (e APIError) because(reason loggedReason) APIError {
 	e.reason = reason
 	return e
 }

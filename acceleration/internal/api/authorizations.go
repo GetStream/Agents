@@ -1102,7 +1102,7 @@ func (s *Server) attemptCookie(id, value string, expires time.Time) *http.Cookie
 
 // loggedClientRefusal is why a consent got no OAuth client, for the access line. The text of err
 // is not logged because a refused registration quotes the provider.
-func loggedClientRefusal(err error) string {
+func loggedClientRefusal(err error) loggedReason {
 	if errors.Is(err, oauth2code.ErrRegistration) {
 		return "the provider did not register an OAuth client"
 	}

@@ -1177,7 +1177,7 @@ func (s *Server) withRequestLog(routes *chi.Mux, next http.Handler) http.Handler
 		if failure.err != nil {
 			fields = append(fields, "error", core.LoggedError(failure.err))
 		} else if recorder.reason != "" {
-			fields = append(fields, "error", recorder.reason)
+			fields = append(fields, "error", string(recorder.reason))
 		}
 		if failure.trace != "" {
 			fields = append(fields, "stack", failure.trace)
@@ -1288,8 +1288,8 @@ type loggedResponse struct {
 	hijacked bool
 	// refusal is the error code the request was answered with (noteRefusal).
 	refusal string
-	// reason is why, as the access line may say it (APIError.because).
-	reason string
+	// reason is why the request was refused, as the access line says it (noteReason).
+	reason loggedReason
 }
 
 // status reports what the caller was told, filling in the two codes a handler can answer
