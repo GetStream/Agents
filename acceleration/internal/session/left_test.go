@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
@@ -114,6 +115,8 @@ func (s *SessionSuite) TestALateLeftOfTheAgentACallRefusedIsNotToldToAWatcherOnc
 	events := s.watches(created)
 	s.opens = refusedEdge{newQuietEdge()}
 	held := heldTranscript{reached: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(held.release) })
+	s.T().Cleanup(release)
 	created.transcribe = func(context.Context, Spec) Transcript { return held }
 	s.Require().Error(created.StartVoice(s.ctx, Call{}))
 	select {
@@ -125,7 +128,7 @@ func (s *SessionSuite) TestALateLeftOfTheAgentACallRefusedIsNotToldToAWatcherOnc
 	closed := make(chan error, 1)
 	go func() { closed <- created.Close() }()
 	s.Require().Eventually(created.closingNow, settleFor, time.Millisecond, "the session never began to close")
-	close(held.release)
+	release()
 	select {
 	case err := <-closed:
 		s.Require().NoError(err)
@@ -157,6 +160,8 @@ func (s *SessionSuite) TestAWatcherIsToldTheAgentLeftOnceWhenTheSessionClosesWhi
 	created := s.writes(Spec{})
 	events := s.watches(created)
 	edge := newJoiningEdge()
+	allow := sync.OnceFunc(func() { close(edge.allowed) })
+	s.T().Cleanup(allow)
 	s.opens = edge
 	started := make(chan error, 1)
 	go func() { started <- created.StartVoice(s.ctx, Call{}) }()
@@ -169,7 +174,7 @@ func (s *SessionSuite) TestAWatcherIsToldTheAgentLeftOnceWhenTheSessionClosesWhi
 	closed := make(chan error, 1)
 	go func() { closed <- created.Close() }()
 	s.Require().Eventually(created.closingNow, settleFor, time.Millisecond, "the session never began to close")
-	close(edge.allowed)
+	allow()
 	select {
 	case err := <-closed:
 		s.Require().NoError(err)
