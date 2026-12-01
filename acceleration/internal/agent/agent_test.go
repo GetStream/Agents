@@ -4576,6 +4576,62 @@ func (s *AgentSuite) TestAStopIsNotSpentOnAnUtteranceANewTranscriberHeard() {
 	})
 }
 
+// A transcriber that takes the session over mid-call numbers the caller's utterances from one
+// again too, with the caller never having left.
+func (s *AgentSuite) TestAStopIsNotSpentOnAnUtteranceTheNextTranscriberHeardAfterAFailover() {
+	s.onFakeClock(func() {
+		s.backup = newStubSTT()
+		s.logs = &logLines{}
+		s.join(true)
+		participant := stt.Participant{ID: "alice"}
+		s.model.reply = nil
+		s.speak(participant)
+		s.says(participant, "tell me a long story")
+		s.eventually(func() bool { return countOf[Responding](s.reported()) == 1 && len(s.model.requests()) == 1 }, "the reply never started")
+		s.heardSomeOf(s.model.requests()[0].ID)
+		s.replyWentOut()
+		s.stopsIn(participant, 2)
+
+		s.transcriberRefuses()
+		s.model.reply = []string{"Here it is."}
+		s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 2, Text: "Yes.",
+			Language: "en", Confidence: 1})
+
+		s.eventually(func() bool { return len(s.model.requests()) == 2 }, "what the next transcriber heard was not answered")
+		s.False(s.askedAfterAStop(1), "what the next transcriber heard was taken for the stop's words")
+		s.eventually(func() bool { return countOf[Heard](s.reported()) == 2 }, "what the next transcriber heard is no turn")
+	})
+}
+
+// stopsIn has chorus-asr rule a stop on "Stop.", said over the agent in an utterance of the
+// participant's, and waits for the agent to stop.
+func (s *AgentSuite) stopsIn(participant stt.Participant, utterance int64) {
+	s.T().Helper()
+	pauseAsker{s.agent}.Overheard(participant, audiofloor.Ruled{
+		Check: audiofloor.Check{Ruling: harness.Decided{Disposition: harness.Wait, Floor: harness.Stop}},
+		Words: "Stop.", Speaking: true, Overheard: true, AudioMs: 700, WordsMs: 100, Utterance: utterance})
+	s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the stop was not acted on")
+}
+
+// transcriberRefuses has the transcriber refuse the session and the backup take it over: it is
+// the one heard from then on.
+func (s *AgentSuite) transcriberRefuses() {
+	s.T().Helper()
+	s.ears.emitter.Send(stt.Error{Err: errors.New("401 Unauthorized"), Fatal: true})
+	s.eventually(func() bool {
+		return len(s.logs.records("the transcriber refused the session, the next model took it over")) == 1
+	}, "no other transcriber took the session over")
+	s.ears = s.backup
+}
+
+// askedAfterAStop says the reply model's request, counted from 0, was about the words the agent
+// stopped talking for.
+func (s *AgentSuite) askedAfterAStop(request int) bool {
+	return slices.ContainsFunc(s.model.requests()[request].Input, func(message llm.Message) bool {
+		return strings.Contains(message.Content, harness.StoppedNote)
+	})
+}
+
 // Words the caller says after those a stop over the agent was ruled on, in the same breath,
 // make the utterance a turn, answered on all its words: "No, Porto." stopped on "No." is
 // answered "No, Porto.", as a stop ruled on the start of a request would otherwise cut it. The
