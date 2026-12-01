@@ -1743,7 +1743,7 @@ void main() {
       await expectLater(
         keyed.sessions.get('s1'),
         throwsA(
-          isA<StateError>().having(
+          isA<GuestRenewalException>().having(
             (e) => e.message,
             'message',
             allOf(contains('guest-2'), contains('setGuest')),
@@ -1994,7 +1994,7 @@ void main() {
       test('the request the renewal was for fails', () async {
         final answered = await signOutDuringRenewal();
 
-        expect(answered, isA<StateError>());
+        expect(answered, isA<GuestRenewalException>());
         expect(router.arrived.where((r) => r.header('Authorization') == 'Bearer new'), isEmpty);
       });
 
@@ -2041,8 +2041,8 @@ void main() {
         expect(await store.read(), isNull);
       });
 
-      test('a renewal the app asked for throws a StateError', () async {
-        expect(await signOutDuringAppRenewal(), isA<StateError>());
+      test('a renewal the app asked for throws a GuestRenewalException', () async {
+        expect(await signOutDuringAppRenewal(), isA<GuestRenewalException>());
       });
 
       test('a fresh guest minted meanwhile is the one the store keeps', () async {
@@ -2051,8 +2051,8 @@ void main() {
         expect((jsonDecode((await store.read())!) as Map)['id'], 'guest-2');
       });
 
-      test('a renewal a fresh guest overtook throws a StateError', () async {
-        expect(await freshGuestDuringAppRenewal(), isA<StateError>());
+      test('a renewal a fresh guest overtook throws a GuestRenewalException', () async {
+        expect(await freshGuestDuringAppRenewal(), isA<GuestRenewalException>());
       });
 
       test('a guest asked for once signed out is remembered', () async {
@@ -2121,13 +2121,13 @@ void main() {
       test('a request whose renewal read the guest before the clear landed fails', () async {
         final answered = await refuseWhileClearing(_SlowClearStore(emptiesFirst: false));
 
-        expect(answered, isA<StateError>());
+        expect(answered, isA<GuestRenewalException>());
       });
 
       test('a request whose renewal found the store already empty fails', () async {
         final answered = await refuseWhileClearing(_SlowClearStore(emptiesFirst: true));
 
-        expect(answered, isA<StateError>());
+        expect(answered, isA<GuestRenewalException>());
       });
     });
 
@@ -2167,8 +2167,8 @@ void main() {
         expect(await store.read(), isNull);
       });
 
-      test('fails with a StateError', () async {
-        expect(await signOutBeforeRenewalStarts(), isA<StateError>());
+      test('fails with a GuestRenewalException', () async {
+        expect(await signOutBeforeRenewalStarts(), isA<GuestRenewalException>());
       });
     });
 

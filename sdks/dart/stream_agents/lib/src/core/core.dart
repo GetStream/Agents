@@ -10,7 +10,7 @@ export 'backend.dart' hide expireBackendToken, sdkVersion, streamClient, userAge
 export 'command.dart';
 export 'conversation.dart';
 export 'errors.dart' hide withoutCredentials;
-export 'guests.dart' show GuestStore, MemoryGuestStore, guestStorageKey;
+export 'guests.dart' show GuestRenewalException, GuestStore, MemoryGuestStore, guestStorageKey;
 export 'live_value.dart';
 export 'models.dart';
 export 'router.dart';

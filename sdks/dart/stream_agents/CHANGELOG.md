@@ -55,6 +55,8 @@
   picture.
 - `setUser`, `setGuest` and `clearUser` - change who one `StreamAgents` (or `Backend`) acts for
   while the app runs, such as on sign-in and sign-out. `Backend.user` is who it acts for.
+- `GuestRenewalException` - a guest's token not renewed for them, because they were signed out
+  or replaced meanwhile, or the router answered with somebody new.
 - `GuestOptions` - a new guest's name and custom data, and `fresh` to mint one whatever is
   remembered.
 - `Backend(httpClient:)` - the HTTP client the router is asked over; one passed in is the app's
@@ -87,7 +89,7 @@
 - A guest signed out with `forgetGuest`, or replaced by a fresh guest, while their token was
   being renewed was written back to the store, so the next launch signed them in again. The
   renewal now leaves the store as it is, and the request or `guestUser` call it was for throws a
-  `StateError`.
+  `GuestRenewalException`, which `VoiceSession.join` reports in `VoiceState.failure`.
 
 ## 0.7.0
 

@@ -23,6 +23,20 @@ abstract interface class GuestStore {
   Future<void> clear();
 }
 
+/// A guest's token was not renewed for them: they were signed out, or replaced by a fresh guest,
+/// while it was, or the router answered with somebody new.
+///
+/// Not a mistake in the app, but the request it was for fails. Act as whoever the store now
+/// holds, or sign in again.
+final class GuestRenewalException implements Exception {
+  const GuestRenewalException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'GuestRenewalException: $message';
+}
+
 /// The key a guest is kept under, the same one the JavaScript SDK uses.
 const guestStorageKey = 'stream-vision-agents-guest';
 

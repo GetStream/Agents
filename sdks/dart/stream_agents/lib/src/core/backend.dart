@@ -213,7 +213,8 @@ final class Backend {
   /// signing a guest out is.
   ///
   /// A renewal of their token, still running or starting after this, is not written back, and
-  /// what it was for throws a [StateError]. A guest from [store] set again afterwards keeps the
+  /// what it was for throws a [GuestRenewalException]. A guest from [store] set again afterwards
+  /// keeps the
   /// token they came with. A store that fails to clear leaves the user, and a renewal of their
   /// token, as they were.
   Future<void> forgetGuest(GuestStore store) async {
@@ -481,7 +482,7 @@ final class Backend {
       // A renewal for a refused token is for whoever the store held when it began, so it writes
       // nothing once they were signed out, even when it found the store already empty.
       if ((secret != null || refused != null) && guests.generationOf(store) != generation) {
-        throw StateError('the guest was signed out while their token was renewed');
+        throw const GuestRenewalException('the guest was signed out while their token was renewed');
       }
       if (secret == null) {
         // Somebody new: a renewal of whoever the store held, still running, writes nothing back.
@@ -521,7 +522,7 @@ final class Backend {
         since: generation,
       );
       if (renewed.id != guest.id) {
-        throw StateError(
+        throw GuestRenewalException(
           'guest ${guest.id} could not be renewed, so the router made another, ${renewed.id}, '
           'which the store now holds: pass it to setGuest',
         );
