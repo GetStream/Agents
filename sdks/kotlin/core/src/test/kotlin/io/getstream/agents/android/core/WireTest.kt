@@ -4,8 +4,11 @@ import kotlin.test.Test
 import kotlin.time.Instant
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -42,7 +45,8 @@ class WireTest {
         val event = assertNotNull(AgentEvent.decode("""{"type":"astonished","degree":11,"why":{"because":"yes"}}"""))
 
         assertEquals("astonished", event.type)
-        assertNull(event.kind)
+        assertEquals("astonished", event.kind.wire)
+        assertNotEquals(AgentEvent.Kind.Heard, event.kind)
         assertEquals(11, event["degree"].jsonPrimitive.int)
         assertEquals("yes", event["why"].jsonObject["because"]?.jsonPrimitive?.content)
     }
@@ -172,5 +176,147 @@ class WireTest {
             """{"type":"object","properties":{"order_id":{"type":"string","description":"the order number"}},"required":["order_id"]}""",
             schema.toString(),
         )
+    }
+
+    /**
+     * Every value the router documents has a constant spelled as the router spells it, read
+     * against the generated client, which is generated from the spec.
+     */
+    @Test
+    fun `every value the router documents has a constant spelled as it is`() {
+        fun documented(values: List<String>) = values.toSet() - "unknown_default_open_api"
+        val named = listOf(
+            Triple(
+                "Session.State",
+                documented(io.getstream.agents.android.core.generated.SessionState.entries.map { it.value }),
+                listOf(Session.State.Live, Session.State.Ended).map { it.wire },
+            ),
+            Triple(
+                "Session.Modality",
+                documented(io.getstream.agents.android.core.generated.SessionModality.entries.map { it.value }),
+                listOf(Session.Modality.Text, Session.Modality.Voice, Session.Modality.Video).map { it.wire },
+            ),
+            Triple(
+                "AgentResponse.Status",
+                documented(io.getstream.agents.android.core.generated.AgentResponse.Status.entries.map { it.value }),
+                listOf(
+                    AgentResponse.Status.Running,
+                    AgentResponse.Status.Completed,
+                    AgentResponse.Status.Failed,
+                    AgentResponse.Status.Cancelled,
+                    AgentResponse.Status.Refused,
+                ).map { it.wire },
+            ),
+            Triple(
+                "ResponseItem.Kind",
+                documented(io.getstream.agents.android.core.generated.AgentResponseItem.Kind.entries.map { it.value }),
+                listOf(
+                    ResponseItem.Kind.Said,
+                    ResponseItem.Kind.Thought,
+                    ResponseItem.Kind.ToolCall,
+                    ResponseItem.Kind.ToolResult,
+                    ResponseItem.Kind.Answer,
+                    ResponseItem.Kind.Blocked,
+                    ResponseItem.Kind.Error,
+                ).map { it.wire },
+            ),
+            Triple(
+                "ScheduledTask.State",
+                documented(io.getstream.agents.android.core.generated.ScheduledTask.State.entries.map { it.value }),
+                listOf(
+                    ScheduledTask.State.Active,
+                    ScheduledTask.State.Paused,
+                    ScheduledTask.State.Completed,
+                    ScheduledTask.State.Failed,
+                ).map { it.wire },
+            ),
+            Triple(
+                "ScheduledTask.CreatedBy",
+                documented(io.getstream.agents.android.core.generated.ScheduledTask.CreatedBy.entries.map { it.value }),
+                listOf(ScheduledTask.CreatedBy.Agent, ScheduledTask.CreatedBy.Api).map { it.wire },
+            ),
+            Triple(
+                "ScheduledTaskRun.Trigger",
+                documented(io.getstream.agents.android.core.generated.ScheduledTaskRun.Trigger.entries.map { it.value }),
+                listOf(ScheduledTaskRun.Trigger.Schedule, ScheduledTaskRun.Trigger.Manual).map { it.wire },
+            ),
+            Triple(
+                "ScheduledTaskRun.State",
+                documented(io.getstream.agents.android.core.generated.ScheduledTaskRun.State.entries.map { it.value }),
+                listOf(
+                    ScheduledTaskRun.State.Running,
+                    ScheduledTaskRun.State.Delivered,
+                    ScheduledTaskRun.State.Failed,
+                    ScheduledTaskRun.State.Missed,
+                ).map { it.wire },
+            ),
+        )
+
+        for ((type, values, constants) in named) {
+            assertTrue(values.isNotEmpty(), "$type was not read from the generated client")
+            assertEquals(values, constants.toSet(), "$type: the router documents $values, the SDK names $constants")
+        }
+    }
+
+    /**
+     * Every frame the router's `frameOf` writes has a constant here with the same name, so an
+     * event added there, or a constant spelled differently, fails this. A frame the router stops
+     * writing keeps its constant, since older routers still send it.
+     */
+    @Test
+    fun `every frame the router writes is a kind named here`() {
+        val repo = java.io.File("../../..").canonicalFile
+        val router = repo.resolve("acceleration/internal/api/sessionws.go").readText()
+        // `"tool_call." + phase` is written whole as each phase `tool_call_state.go` declares.
+        val phases = Regex("""ToolCallPhase = "([a-z_]+)"""")
+            .findAll(repo.resolve("acceleration/internal/session/tool_call_state.go").readText())
+            .map { "tool_call.${it.groupValues[1]}" }
+            .toSet()
+        val written = Regex(""""type":\s*"([A-Za-z0-9_.]+)"""").findAll(router).map { it.groupValues[1] }.toSet() -
+            "tool_call." + phases
+        val named = with(AgentEvent.Kind) {
+            listOf(
+                Joined, ParticipantJoined, ParticipantLeft, Hearing, Heard, Decision, Responding, ResponseDelta,
+                ReasoningDelta, Responded, UiDelta, UiCompleted, Blocked, Spoke, Turn, Delegated, TaskSettled,
+                TaskCancelled, ToolCall, ToolCancel, ToolHeld, ToolStarted, ToolUpdated, ToolRan, ToolCallStarted,
+                ToolCallProgress, ToolCallFinished, Transferred, Pressed, LookedUp, Backchannel, Interrupted,
+                OverlapDecided, ConversationCompacted, ConversationUpdated, ConnectorScopeRequired,
+                CommandAccepted, CommandStopped, ModelsChanged, Error, Left, Said, Speaking, ModelCall,
+                ToolApprovalIgnored, ToolResultIgnored, ConnectorUnavailable, Resumed,
+            ).map { it.wire }.toSet()
+        }
+
+        assertTrue(written.size > 40, "frameOf was not read: ${written.sorted()}")
+        assertEquals(3, phases.size, "tool_call_state.go's phases were not read: $phases")
+        val unnamed = written - named
+        assertTrue(unnamed.isEmpty(), "the router writes frames AgentEvent.Kind does not name: ${unnamed.sorted()}")
+    }
+
+    @Test
+    fun `a tool call status the router added later keeps its name and is not finished`() {
+        val event = assertNotNull(
+            AgentEvent.decode("""{"type":"tool_call.progress","tool_call_id":"c1","tool":"pay","status":"paused","duration_ms":0}"""),
+        )
+
+        val state = assertNotNull(event.toolCallState)
+
+        assertEquals("paused", state.status.wire)
+        assertEquals(AgentEvent.ToolCallState.Status("paused"), state.status)
+        assertFalse(state.status.isFinished)
+    }
+
+    /** Every status the router's `tool_call_state.go` declares has a constant spelled as it is. */
+    @Test
+    fun `every tool call status the router declares is named here`() {
+        val declared = Regex("""ToolCallStatus = "([a-z_]+)"""")
+            .findAll(java.io.File("../../../acceleration/internal/session/tool_call_state.go").readText())
+            .map { it.groupValues[1] }
+            .toSet()
+        val named = with(AgentEvent.ToolCallState.Status) { listOf(InProgress, Waiting, Success, Failed, Cancelled) }
+            .map { it.wire }
+            .toSet()
+
+        assertTrue(declared.size >= 5, "tool_call_state.go was not read: $declared")
+        assertEquals(declared, named)
     }
 }

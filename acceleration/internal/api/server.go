@@ -38,6 +38,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
@@ -116,7 +117,7 @@ type requestKeyContextKey struct{}
 // The default is that way round because the two mistakes do not cost the same. An
 // operation nobody thought about is refused to a browser, which arrives as a bug report;
 // under the old default it was served to one, which arrives as a breach.
-const clientAccessibleExtension = "x-client-accessible"
+const clientAccessibleExtension = humabind.ClientAccessibleExtension
 
 // Options configures a Server. The store and live client are optional; endpoints that
 // need them report the dependency as unavailable rather than panicking.
@@ -1453,7 +1454,12 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 		// The categories are what the request's usage is counted under, so a request naming
 		// ones that break the rule is refused rather than counted under fewer.
 		if errors.Is(err, auth.ErrInvalidUsageCategories) {
-			s.refuseLogged(w, r, APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidUsageCategories,
+			// The credential was good, so the access line names the app and the refusal is
+			// counted under it, which shows staff the app that keeps sending bad categories.
+			ctx := context.WithValue(r.Context(), customerContextKey{}, principal.AppID)
+			ctx = context.WithValue(ctx, organizationContextKey{}, principal.OrganizationID)
+			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
+			s.refuseLogged(w, r.WithContext(ctx), APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidUsageCategories,
 				Message: strings.TrimPrefix(err.Error(), "auth: ")})
 			return
 		}

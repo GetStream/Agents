@@ -30,6 +30,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -37,6 +38,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -84,6 +86,18 @@ class AgentSessionTest {
         val created = router.requests.single { it.method == "POST" && it.path == "/v1/agents/sessions" }
         assertEquals(setOf("agent", "start_voice"), Json.parseToJsonElement(created.body).jsonObject.keys)
         voice.close()
+    }
+
+    @Test
+    fun `a voice session is on the call and watched whatever its options say`() = runBlocking {
+        val off = SessionOptions(startVoice = false, watch = false)
+
+        val voices = listOf(agents.voice(off), agents.agent("docs").voice(off))
+
+        val created = router.requests.filter { it.method == "POST" && it.path == "/v1/agents/sessions" }
+        assertEquals(listOf(true, true), created.map { Json.parseToJsonElement(it.body).jsonObject["start_voice"]?.jsonPrimitive?.boolean })
+        assertEquals(2, router.handshakes.size, "both are watched by the time they return, so their transcript and tools reach the app")
+        voices.forEach { it.close() }
     }
 
     @Test
@@ -157,6 +171,44 @@ class AgentSessionTest {
             chat.close()
             backend.close()
         }
+    }
+
+    @Test
+    fun `a question whose connection timed out or whose TLS handshake failed is taken back`() = runBlocking {
+        val session = agents.sessions.get("s1")
+        val failures = listOf(
+            // What OkHttp throws when connecting takes longer than its connect timeout.
+            java.net.SocketTimeoutException("connect timed out"),
+            javax.net.ssl.SSLHandshakeException("PKIX path building failed"),
+            javax.net.ssl.SSLPeerUnverifiedException("Hostname router.example not verified"),
+        )
+        for (failure in failures) {
+            val failing = okhttp3.OkHttpClient.Builder().addInterceptor { throw failure }.build()
+            val backend = Backend(router.url, customerId = "acme", okHttpClient = failing)
+            val chat = AgentSession(backend, session, emptyList())
+
+            assertFailsWith<AgentsException.Transport> { chat.responses.create("Where is order 1042?") }
+
+            assertEquals(emptyList(), chat.conversation.value.turns, "$failure")
+            chat.close()
+            backend.close()
+        }
+    }
+
+    @Test
+    fun `a question whose answer timed out after it was sent is kept`() = runBlocking {
+        val session = agents.sessions.get("s1")
+        val failing = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { throw java.net.SocketTimeoutException("timeout") }
+            .build()
+        val backend = Backend(router.url, customerId = "acme", okHttpClient = failing)
+        val chat = AgentSession(backend, session, emptyList())
+
+        assertFailsWith<AgentsException.Transport> { chat.responses.create("Where is order 1042?") }
+
+        assertEquals(listOf("Where is order 1042?"), chat.conversation.value.turns.map { it.text })
+        chat.close()
+        backend.close()
     }
 
     @Test
@@ -476,6 +528,8 @@ class AgentSessionTest {
             first.cancel()
         }
         chat.on(AgentEvent.Kind.ToolCallFinished) { finished += it.string("tool_call_id") }
+        val later = CopyOnWriteArrayList<String>()
+        chat.on(AgentEvent.Kind("added_later")) { later += it.turnId }
         val call = """"tool_call_id":"c1","tool":"search_flights","turn_id":"t1","display_title":"Searching flights","started_at":"2026-11-18T12:00:00Z""""
 
         router.script.send(Script.Send("""{"type":"tool_call.started",$call,"status":"waiting","duration_ms":0}"""))
@@ -494,6 +548,8 @@ class AgentSessionTest {
         assertEquals(buildJsonObject { put("cheapest", 129) }, last.custom)
         assertEquals(last, chat.toolCall("c1").first())
 
+        // An event the router added after this SDK shipped, which a handler can still ask for.
+        router.script.send(Script.Send("""{"type":"added_later","turn_id":"t2"}"""))
         router.script.send(Script.Send("""{"type":"tool_call.started","tool_call_id":"c2","tool":"list_issues","turn_id":"t2","status":"in_progress","started_at":"2026-11-18T12:00:01Z","duration_ms":0}"""))
         router.script.send(Script.Send("""{"type":"tool_call.progress","tool_call_id":"c3","tool":"read_issues","turn_id":"t2","display_title":"Reading issues","status":"in_progress","progress":"Reading 12 issues","started_at":"2026-11-18T12:00:02Z","duration_ms":0}"""))
         until { chat.toolCalls.value.containsKey("c3") }
@@ -504,6 +560,8 @@ class AgentSessionTest {
         until { finished.isNotEmpty() }
         assertEquals(listOf("Searching for flights"), progress.toList())
         assertEquals(listOf("c1"), finished.toList())
+        until { later.isNotEmpty() }
+        assertEquals(listOf("t2"), later.toList(), "a kind this SDK has no constant for is heard too")
         chat.close()
     }
 
@@ -1304,6 +1362,33 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `sending after the router ended the session says the socket closed, not that the caller was cancelled`() = runBlocking {
+        val chat = agents.chat()
+
+        router.script.send(Script.Close(1000, "the session ended"))
+        until { !chat.isConnected.value }
+
+        assertFailsWith<AgentsException.SocketClosed> { chat.say("hello?") }
+        assertFailsWith<AgentsException.SocketClosed> { chat.interrupt() }
+        assertTrue(isActive, "the caller was not cancelled")
+        chat.close()
+    }
+
+    @Test
+    fun `a session not yet watching has not stopped, and stops once the router ends it`() = runBlocking {
+        val chat = agents.attach("s1", start = false)
+
+        val stop = async { chat.awaitStop() }
+        delay(200)
+        assertTrue(stop.isActive, "a session that never connected read as ended")
+
+        chat.start()
+        router.script.send(Script.Close(1000, "the session ended"))
+
+        assertNull(withTimeout(5_000) { stop.await() })
+    }
+
+    @Test
     fun `a frame with a timestamp it cannot read loses that time, not the conversation`() = runBlocking {
         val chat = agents.chat()
 
@@ -1500,10 +1585,28 @@ class AgentSessionTest {
 
         opening.cancelAndJoin()
 
+        // Sent in the background, since the caller went away.
+        until { router.requests.size >= 2 }
         assertEquals(
             listOf("POST /v1/agents/sessions", "POST /v1/agents/sessions/s1/stop"),
             router.requests.map { "${it.method} ${it.path}" },
         )
+    }
+
+    @Test
+    fun `a screen cancelled while its session opens is not held up by a slow stop`() = runBlocking {
+        router.holdHandshake = CompletableDeferred()
+        router.answer = {
+            if (it.path.endsWith("/stop")) Thread.sleep(3_000)
+            Reply(201, SESSION)
+        }
+        val opening = launch { agents.voice() }
+        until { router.handshakes.isNotEmpty() }
+
+        val waited = kotlin.time.measureTime { opening.cancelAndJoin() }
+
+        assertTrue(waited < 1.seconds, "the cancelled caller waited $waited for the stop")
+        until { router.requests.any { it.path == "/v1/agents/sessions/s1/stop" } }
     }
 
     @Test
@@ -1609,6 +1712,19 @@ class AgentSessionTest {
         assertNotEquals(Conversation.State.Ended, chat.conversation.value.state)
         chat.start()
         assertEquals(1, router.handshakes.size)
+    }
+
+    @Test
+    fun `a detached conversation keeps the state it had, however its socket's close lands`() = runBlocking {
+        repeat(50) {
+            val chat = agents.chat()
+            val before = chat.conversation.value.state
+
+            chat.detach()
+            delay(50)
+
+            assertEquals(before, chat.conversation.value.state, "detach $it ended the conversation")
+        }
     }
 
     @Test

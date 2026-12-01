@@ -111,6 +111,10 @@ public struct Conversation: Sendable, Hashable {
     /// `heard` with the same words is that question coming back, not somebody saying it again.
     private var unheard: Set<String> = []
 
+    /// The lines the agent said as written (`said`), by turn id, until one of their sounds is
+    /// heard: an `interrupted` before then means the caller heard none of it.
+    private var unspoken: Set<String> = []
+
     /// The skills the agent handed work to and has not heard back from, oldest first. Kept apart
     /// from `state`, which a reply or somebody talking changes while they run.
     private var delegated: [Delegation] = []
@@ -268,6 +272,17 @@ public struct Conversation: Sendable, Hashable {
             }
             state = resting
 
+        case .said:
+            // A line the agent says as written, such as a call's greeting, which a voice reports
+            // in place of `responded`, before any of it is heard. It is the whole turn, and done:
+            // nothing more is written.
+            write(event.text, to: event.turnID, at: now) { $0 = event.text }
+            amend(event.turnID) { $0.isDone = true }
+            unspoken.insert(event.turnID)
+
+        case .speaking:
+            unspoken.remove(event.turnID)
+
         case .delegated:
             delegated.append(Delegation(task: event.string("task_id"), skill: event.string("skill")))
             state = .working(delegated.map(\.skill))
@@ -285,6 +300,13 @@ public struct Conversation: Sendable, Hashable {
             state = delegated.isEmpty ? .responding : .working(delegated.map(\.skill))
 
         case .interrupted:
+            // A line said as written that was cut off before any of it was heard, as when the
+            // voice refused it, was never said: the router takes it back out of what the model
+            // was told, and the transcript does the same.
+            if unspoken.remove(event.turnID) != nil, event.string("synthesis_id").isEmpty {
+                turns.removeAll { $0.id == event.turnID && $0.speaker.isAgent }
+                return
+            }
             resumedAt[event.turnID] = nil
             amend(event.turnID) {
                 $0.settle(at: now)

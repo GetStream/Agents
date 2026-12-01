@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -306,10 +307,26 @@ class VisionAgentsTest {
     }
 
     @Test
-    fun `a modality the SDK never heard of is unknown`() = runTest {
-        router.answer = { Reply(200, sessionJson(modality = "telepathy")) }
+    fun `a state or modality the router added later keeps its name and is none of the known ones`() = runTest {
+        router.answer = { Reply(200, sessionJson(state = "archived", modality = "telepathy")) }
 
-        assertEquals(Session.Modality.Unknown, agents.sessions.get("s1").modality)
+        val session = agents.sessions.get("s1")
+
+        assertEquals("archived", session.state.wire)
+        assertNotEquals(Session.State.Live, session.state)
+        assertNotEquals(Session.State.Ended, session.state)
+        assertEquals("telepathy", session.modality.wire)
+        assertEquals(Session.Modality("telepathy"), session.modality)
+    }
+
+    @Test
+    fun `a session found by a query keeps a state the router added later`() = runTest {
+        router.answer = { Reply(200, pageJson(listOf(sessionJson(state = "archived", modality = "screen")))) }
+
+        val found = agents.sessions.query().items.single()
+
+        assertEquals(Session.State("archived"), found.state)
+        assertEquals(Session.Modality("screen"), found.modality)
     }
 
     @Test
@@ -725,16 +742,19 @@ class VisionAgentsTest {
     }
 
     @Test
-    fun `a status or kind the SDK never heard of is unknown rather than a crash`() = runTest {
+    fun `a status or kind the router added later keeps its name rather than crashing`() = runTest {
         router.answer = { arrived ->
             if (arrived.path.endsWith("/items")) Reply(200, pageJson(listOf(itemJson("r1", 0, kind = "pondered"))))
-            else Reply(200, pageJson(listOf(responseJson("r1", status = "paused"))))
+            else Reply(200, pageJson(listOf(responseJson("r1", status = "paused"), responseJson("r2", status = "refused"))))
         }
 
         val responses = agents.sessions.responses("s1")
+        val listed = responses.list().items
 
-        assertEquals(AgentResponse.Status.Unknown, responses.list().items.single().status)
-        assertEquals(ResponseItem.Kind.Unknown, responses.items().items.single().kind)
+        assertEquals("paused", listed[0].status.wire)
+        assertEquals(AgentResponse.Status("paused"), listed[0].status)
+        assertEquals(AgentResponse.Status.Refused, listed[1].status)
+        assertEquals("pondered", responses.items().items.single().kind.wire)
     }
 
     @Test

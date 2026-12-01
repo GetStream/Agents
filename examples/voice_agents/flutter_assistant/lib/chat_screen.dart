@@ -70,7 +70,12 @@ class _ChatScreenState extends State<ChatScreen> {
   );
 
   /// What the screen is built from, merged once rather than on every build.
-  late final _shown = Listenable.merge([_conversation, _chat.failure, _chat.sessionFailure]);
+  late final _shown = Listenable.merge([
+    _conversation,
+    _chat.isReading,
+    _chat.failure,
+    _chat.sessionFailure,
+  ]);
 
   /// Why the conversation could not be opened, or null.
   String? _failure;
@@ -94,7 +99,8 @@ class _ChatScreenState extends State<ChatScreen> {
         _chat.decide(call, allowed: decision == AIToolApprovalDecision.allowed),
     authorizer: AIToolAuthorizer(
       connect: (call, url) => SignIn.open(url),
-      decline: (call) async => _openSession().declineLogin(call.id),
+      // A conversation from the list shows its cards while its session opens, so this waits for it.
+      decline: (call) async => (await _chat.open()).declineLogin(call.id),
     ),
   );
 
@@ -117,11 +123,13 @@ class _ChatScreenState extends State<ChatScreen> {
         icon: const Icon(Icons.graphic_eq),
       ),
       // A reply's text gives way to its UI as the UI arrives, rather than jumping. Only then:
-      // a reply that is only text grows as it streams, which an animation would hold back.
+      // a reply that is only text grows as it streams, which an animation would hold back. And
+      // only while it is written: a reply shown again, such as in a conversation from the list,
+      // holds still as its cards fill in.
       assistantMessage: (context, props) => SmoothSize(
         duration: const Duration(milliseconds: 350),
         curve: Curves.easeInOut,
-        animates: props.message.uiDocument != null,
+        animates: props.message.uiDocument != null && props.isGenerating,
         child: AIAssistantMessageView(
           text: props.text,
           isGenerating: props.isGenerating,
@@ -155,17 +163,6 @@ class _ChatScreenState extends State<ChatScreen> {
     _chat.usedSessionId.removeListener(_usedChanged);
     unawaited(_leave(_chat));
     super.dispose();
-  }
-
-  /// The conversation's session, for answering what it asks.
-  ///
-  /// Throws a [StateError] while the conversation is not open.
-  AgentSession _openSession() {
-    final session = _chat.session;
-    if (session == null) {
-      throw StateError('The conversation is not open yet. Try again in a moment.');
-    }
-    return session;
   }
 
   /// Closes [chat], which deletes a new conversation's session that was never used.
@@ -240,8 +237,9 @@ class _ChatScreenState extends State<ChatScreen> {
         listenable: _shown,
         builder: (context, _) {
           final activity = _conversation.activity;
+          final isReading = _chat.isReading.value;
           final isWelcoming =
-              _conversation.messages.isEmpty && _conversation.pendingMessage == null;
+              _conversation.messages.isEmpty && _conversation.pendingMessage == null && !isReading;
           final takesQuestions = _chat.takesQuestions;
           return Stack(
             children: [
@@ -249,32 +247,36 @@ class _ChatScreenState extends State<ChatScreen> {
                 // The person's messages in bubbles, the agent's as their steps and then their
                 // answer. What the person asks shows at once, and Stream's copy takes its
                 // place, photos and all. Each question goes to the top as it is asked, and its
-                // reply writes itself out below it without moving what is on screen.
-                child: NotificationListener<ScrollUpdateNotification>(
-                  onNotification: (notification) {
-                    if (notification.dragDetails != null) {
-                      FocusManager.instance.primaryFocus?.unfocus();
-                    }
-                    return false;
-                  },
-                  child: AgentChatScope(
-                    chat: _chat,
-                    child: BrandThemeScope(
-                      child: AIConversationView.conversation(
-                        conversation: _conversation,
-                        ui: _chat.ui,
-                        footer: _conversation.status.isAnswering && activity?.text != null
-                            ? AITypingIndicatorView(text: activity!.text!)
-                            : null,
-                        emptyContent: Padding(
-                          padding: EdgeInsets.only(bottom: _barHeight),
-                          child: const _Welcome(),
+                // reply writes itself out below it without moving what is on screen. A
+                // conversation from the list shows once its messages are read, so the list opens
+                // at its end rather than greeting a new conversation meanwhile.
+                child: isReading
+                    ? const Center(child: CircularProgressIndicator.adaptive())
+                    : NotificationListener<ScrollUpdateNotification>(
+                        onNotification: (notification) {
+                          if (notification.dragDetails != null) {
+                            FocusManager.instance.primaryFocus?.unfocus();
+                          }
+                          return false;
+                        },
+                        child: AgentChatScope(
+                          chat: _chat,
+                          child: BrandThemeScope(
+                            child: AIConversationView.conversation(
+                              conversation: _conversation,
+                              ui: _chat.ui,
+                              footer: _conversation.status.isAnswering && activity?.text != null
+                                  ? AITypingIndicatorView(text: activity!.text!)
+                                  : null,
+                              emptyContent: Padding(
+                                padding: EdgeInsets.only(bottom: _barHeight),
+                                child: const _Welcome(),
+                              ),
+                              padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + _barHeight),
+                            ),
+                          ),
                         ),
-                        padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + _barHeight),
                       ),
-                    ),
-                  ),
-                ),
               ),
               Positioned(
                 left: 0,

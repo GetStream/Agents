@@ -50,6 +50,48 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.turns.map(\.text) == ["Sure."])
     }
 
+    /// On a call a line the agent says as written, its greeting above all, comes as `said` in
+    /// place of `responded`, and is the agent's turn like any reply.
+    @Test func aLineTheAgentSaysAsWrittenIsItsTurn() throws {
+        var conversation = Conversation()
+
+        conversation.apply(
+            try event(
+                #"{"type":"said","turn_id":"say-1764500000000000001","text":"Hi, this is the travel desk. Where to?","purpose":"greeting"}"#
+            ))
+        conversation.apply(
+            try event(#"{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"Lisbon"}"#))
+        conversation.apply(try event(#"{"type":"said","turn_id":"say-1764500000000000002","text":"One moment."}"#))
+
+        #expect(conversation.turns.map(\.text) == ["Hi, this is the travel desk. Where to?", "Lisbon", "One moment."])
+        #expect(conversation.turns.map(\.speaker.isAgent) == [true, false, true])
+        #expect(conversation.turns.first?.id == "say-1764500000000000001")
+        #expect(conversation.turns.filter(\.speaker.isAgent).map(\.isDone) == [true, true])
+    }
+
+    /// A line the voice would not say is cut off before any of it is heard, and is taken out
+    /// again, as the router takes it out of what the model was told. One cut off once it was
+    /// being heard stays, as a reply cut off does.
+    @Test func aLineNobodyHeardIsTakenBackAndOneCutOffStays() throws {
+        var conversation = Conversation()
+
+        conversation.apply(
+            try event(#"{"type":"said","turn_id":"say-1","text":"Hi, this is the travel desk.","purpose":"greeting"}"#))
+        conversation.apply(try event(#"{"type":"interrupted","turn_id":"say-1","participant":{}}"#))
+        conversation.apply(try event(#"{"type":"said","turn_id":"say-2","text":"Our hours are nine to five."}"#))
+        conversation.apply(
+            try event(
+                #"{"type":"speaking","turn_id":"say-2","synthesis_id":"s1","text":"Our hours are nine to five.","at":"2026-11-30T10:00:00Z","delay_ms":0}"#
+            ))
+        conversation.apply(
+            try event(
+                #"{"type":"interrupted","turn_id":"say-2","participant":{"id":"p1","user_id":"u1","name":"Alice"},"synthesis_id":"s1","heard_ms":800}"#
+            ))
+
+        #expect(conversation.turns.map(\.text) == ["Our hours are nine to five."])
+        #expect(conversation.turns.first?.isDone == true)
+    }
+
     @Test func whatWasHeardOnACallBecomesAParticipantTurn() throws {
         var conversation = Conversation()
 

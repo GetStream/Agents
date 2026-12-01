@@ -9,6 +9,8 @@ import io.ktor.http.HttpMethod
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.UnknownHostException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -88,7 +90,7 @@ public class Responses internal constructor(
             backend.send(
                 HttpMethod.Post,
                 path(),
-                ResponseSchema.serializer(),
+                ResponseSchema.serializer().kept,
                 body = wire.encodeToString(CreateResponseRequest.serializer(), request),
                 // Never sent again by OkHttp on a dropped connection, so a failure to connect is
                 // one that never reached the router, rather than a resend's after it did.
@@ -110,8 +112,8 @@ public class Responses internal constructor(
      * went back to.
      */
     public suspend fun list(limit: Int? = null, cursor: String? = null): Page<AgentResponse> {
-        val page = backend.get(path(), AgentResponsePage.serializer(), queryOf("limit" to limit, "cursor" to cursor))
-        return Page(page.items.map(AgentResponse::of), page.hasMore, page.nextCursor?.ifEmpty { null })
+        val page = backend.get(path(), AgentResponsePage.serializer().kept, queryOf("limit" to limit, "cursor" to cursor))
+        return Page(page.items(page.schema.items).map(AgentResponse::of), page.schema.hasMore, page.schema.nextCursor?.ifEmpty { null })
     }
 
     /**
@@ -123,10 +125,10 @@ public class Responses internal constructor(
     public suspend fun items(responseId: String? = null, limit: Int? = null, cursor: String? = null): Page<ResponseItem> {
         val page = backend.get(
             path("items"),
-            AgentResponseItemPage.serializer(),
+            AgentResponseItemPage.serializer().kept,
             queryOf("response_id" to responseId, "limit" to limit, "cursor" to cursor),
         )
-        return Page(page.items.map(ResponseItem::of), page.hasMore, page.nextCursor?.ifEmpty { null })
+        return Page(page.items(page.schema.items).map(ResponseItem::of), page.schema.hasMore, page.schema.nextCursor?.ifEmpty { null })
     }
 
     /**
@@ -178,12 +180,17 @@ public class Responses internal constructor(
  * Whether a question that failed certainly started no turn: the router refused it, or it never
  * left the device. A 5xx can come from a gateway after the router started the turn, and a
  * connection lost midway may have carried the request there.
+ *
+ * Never leaving covers a connection refused, timed out ([ConnectException], which Ktor's connect
+ * timeout is too) or never found, and a TLS handshake that failed or a certificate that did not
+ * match, since a request goes out only over a connection that is through both.
  */
 internal fun startedNothing(error: Throwable): Boolean = when (error) {
     is AgentsException.Http -> error.status in 400..499
     is AgentsException.Configuration -> true
     is AgentsException.Transport -> error.cause.let {
-        it is ConnectException || it is UnknownHostException || it is NoRouteToHostException
+        it is ConnectException || it is UnknownHostException || it is NoRouteToHostException ||
+            it is SSLHandshakeException || it is SSLPeerUnverifiedException
     }
     else -> false
 }

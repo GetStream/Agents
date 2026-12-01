@@ -1,6 +1,7 @@
 package io.getstream.agents.android.core
 
 import java.util.Collections
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -9,9 +10,15 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
 
 /** Stands in for a Stream client: something with an identity of its own, connected as a user. */
 private class Peer(val user: String) {
@@ -42,9 +49,9 @@ class StreamClientsTest {
             }
         }
 
-        assertEquals("", backend.refreshedStreamToken())
-        assertEquals("", backend.refreshedStreamToken())
-        assertEquals("token-3", backend.refreshedStreamToken())
+        assertEquals("", backend.refreshedStreamToken(refused = ""))
+        assertEquals("", backend.refreshedStreamToken(refused = ""))
+        assertEquals("token-3", backend.refreshedStreamToken(refused = ""))
     }
 
     @Test
@@ -55,7 +62,7 @@ class StreamClientsTest {
         val before = System.err
         System.setErr(java.io.PrintStream(written, true))
         try {
-            assertEquals("", backend.refreshedStreamToken())
+            assertEquals("", backend.refreshedStreamToken(refused = ""))
         } finally {
             System.setErr(before)
         }
@@ -76,6 +83,22 @@ class StreamClientsTest {
         assertEquals(StreamCredentials("key", User("john", "John"), "token-1"), first)
         assertEquals("token-1", again.token)
         assertEquals("token-2", refreshed.token)
+    }
+
+    @Test
+    fun `a Stream client refreshing a token the router already renewed gets the renewal, not another`() = runTest {
+        val asked = AtomicInteger()
+        val backend = Backend(apiKey = "key")
+        backend.setUser(User("john")) { "token-${asked.incrementAndGet()}" }
+        val chat = backend.streamCredentials().token
+
+        // A router request was refused for it, and renewed it.
+        backend.expireToken("Bearer $chat")
+        backend.headers()
+
+        assertEquals("token-2", backend.refreshedStreamToken(refused = chat))
+        assertEquals(2, asked.get(), "a guest would have been renewed twice")
+        assertEquals("token-3", backend.refreshedStreamToken(refused = "token-2"))
     }
 
     @Test
@@ -235,6 +258,65 @@ class StreamClientsTest {
         assertTrue(jane.connected)
         assertEquals(listOf("jane"), connected.toList())
         assertEquals(0, overlapped.get())
+    }
+
+    // A token fetch or a Chat connect can hang, offline or with a provider that never answers;
+    // the next user waits for the last one's client no longer than a request would.
+    @Test
+    fun `the next user's client opens when the last one's never finishes opening`() = runTest {
+        val quick = OkHttpClient.Builder()
+            .connectTimeout(50, TimeUnit.MILLISECONDS)
+            .readTimeout(50, TimeUnit.MILLISECONDS)
+            .build()
+        val backend = Backend(apiKey = "key", okHttpClient = quick).apply { setUser(User("john"), "token-for-john") }
+        val asked = CompletableDeferred<Unit>()
+        val hangs: suspend (StreamCredentials) -> Peer = {
+            if (it.user.id == "john") {
+                asked.complete(Unit)
+                awaitCancellation()
+            }
+            Peer(it.user.id)
+        }
+        val disconnect: suspend (Peer) -> Unit = { it.connected = false }
+        val john = backgroundScope.async(Dispatchers.Default) { backend.shared("chat", hangs, disconnect) }
+        withContext(Dispatchers.Default) { withTimeout(2_000) { asked.await() } }
+
+        backend.setUser(User("jane"), "token-for-jane")
+        val jane = withContext(Dispatchers.Default) {
+            withTimeout(2_000) { backend.shared("chat", hangs, disconnect) }
+        }
+        withContext(Dispatchers.Default) { withTimeout(2_000) { backend.disconnectStream() } }
+
+        assertEquals("jane", jane.user)
+        assertTrue(john.isActive, "john's client is still opening, and is disconnected whenever it opens")
+        backend.close()
+    }
+
+    @Test
+    fun `signing out goes on past a client that failed to disconnect, and says so`() = runTest {
+        val backend = signedIn("john")
+        val video = Peers()
+        val failing: suspend (Peer) -> Unit = { throw java.util.concurrent.CancellationException("the socket was already gone") }
+        val refusing: suspend (Peer) -> Unit = { throw java.io.IOException("offline") }
+        backend.shared("chat", Peers().open, failing)
+        backend.shared("feeds", Peers().open, refusing)
+        val left = backend.shared("video", video.open, video.disconnect)
+        val written = java.io.ByteArrayOutputStream()
+        val before = System.err
+        System.setErr(java.io.PrintStream(written, true))
+        try {
+            backend.clearUser()
+            backend.setUser(User("jane"), "token-for-jane")
+            withContext(Dispatchers.Default) {
+                withTimeout(2_000) { backend.shared("video", video.open, video.disconnect) }
+            }
+        } finally {
+            System.setErr(before)
+        }
+
+        assertFalse(left.connected, "a client after the one that failed was never disconnected")
+        assertTrue("the socket was already gone" in written.toString(), written.toString())
+        assertTrue("offline" in written.toString(), written.toString())
     }
 
     @Test

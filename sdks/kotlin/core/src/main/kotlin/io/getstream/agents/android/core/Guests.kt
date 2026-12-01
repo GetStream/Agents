@@ -11,8 +11,11 @@ import kotlinx.serialization.json.JsonObject
 /**
  * Somewhere to keep a guest between launches.
  *
- * Narrow on purpose, so an app can put it wherever it keeps things: DataStore, encrypted
- * preferences, or [FileGuestStore].
+ * Narrow on purpose, so an app can put it wherever it keeps things, such as [FileGuestStore] in
+ * `noBackupFilesDir`. What it holds is a guest's token and the secret that renews them, so keep
+ * it out of Android's auto backup, which restores it onto another device: DataStore, shared
+ * preferences and encrypted preferences are all backed up unless the app's backup rules leave
+ * their files out, and an encrypted file restored without its Keystore key cannot be read.
  */
 public interface GuestStore {
     /** What [write] last kept, or null when there is nothing, or it cannot be read. */

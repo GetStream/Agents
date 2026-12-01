@@ -112,10 +112,12 @@ private suspend fun connect(
     val client = ChatClient.Builder(apiKey, context.applicationContext).build()
     builtHere = client
     val unused = AtomicReference<String?>(token)
+    // The token the client holds, which asking again says was refused.
+    val holding = AtomicReference(token)
     // Stream calls this on a worker thread of its own, and waits for the answer.
     val tokens = object : TokenProvider {
         override fun loadToken(): String =
-            unused.getAndSet(null) ?: runBlocking { backend.refreshedStreamToken() }
+            unused.getAndSet(null) ?: runBlocking { backend.refreshedStreamToken(holding.get()) }.also(holding::set)
     }
     val connecting = client.connectUser(
         User(id = user.id, name = user.name, image = user.image),

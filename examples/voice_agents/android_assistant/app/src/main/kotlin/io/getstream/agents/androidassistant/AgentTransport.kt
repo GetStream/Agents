@@ -31,6 +31,7 @@ import io.getstream.agents.android.core.channelState
 import io.getstream.agents.android.core.chat
 import io.getstream.agents.android.core.overlay
 import io.getstream.agents.android.core.read
+import io.getstream.agents.android.core.shownToolCall
 import io.getstream.agents.android.core.TurnMessage
 import io.getstream.agents.android.core.turnMessages
 import kotlinx.coroutines.CoroutineScope
@@ -180,7 +181,7 @@ class AgentTransport(
     suspend fun decide(call: AIToolCallPart, allowed: Boolean) {
         val session = open()
         val messages = opened.value?.channel?.value?.messages?.value.orEmpty()
-        val shown = shownWaiting(messages, call.id, session.session.agentId, session.backend.user?.id.orEmpty())
+        val shown = session.shownToolCall(messages, call.id)
         if (shown == null) {
             check(session.approvals.value.any { it.id == call.id }) { "No reply shows the tool call ${call.id} waiting" }
             return session.decide(call.id, allowed)
