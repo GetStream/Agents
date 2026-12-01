@@ -477,6 +477,28 @@ struct CredentialMiddleware: DefaultAPIClientMiddleware {
     }
 }
 
+/// Refuses a request whose path has a segment that names nothing, before it goes out: an id or
+/// a name that was empty, `.` or `..`.
+///
+/// The generated client escapes a path parameter for a path, which leaves dots as they are, and
+/// URLSession sends them as written. A proxy that normalizes paths would then take `..` as going
+/// up, and `remove(toolNamed: "..")` would delete the session itself.
+struct SegmentMiddleware: DefaultAPIClientMiddleware {
+    func intercept(
+        _ request: Request,
+        next: (Request) async throws -> (Data, URLResponse)
+    ) async throws -> (Data, URLResponse) {
+        // Encoded, as sent: `URL.path` drops a trailing slash, which is where an empty last id is.
+        let path = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? ""
+        let segments = path.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
+        if segments.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) {
+            throw AgentsError.configuration(
+                "\(path) has a segment that names nothing: an id or a name cannot be empty, . or ..")
+        }
+        return try await next(request)
+    }
+}
+
 /// Throws every answer that is not a success as the `HTTPFailure` it reports, before the
 /// generated client reads it.
 ///
@@ -572,7 +594,8 @@ extension Backend {
         DefaultAPI(
             basePath: url.absoluteString,
             transport: transport ?? RouterTransport(urlSession: urlSession),
-            // Outermost, so a 401 is a failure only once the credentials have had their retry.
-            middlewares: [FailureMiddleware(), CredentialMiddleware(backend: self)])
+            // Outermost, so nothing is asked for a path that names nothing, and a 401 is a failure
+            // only once the credentials have had their retry.
+            middlewares: [SegmentMiddleware(), FailureMiddleware(), CredentialMiddleware(backend: self)])
     }
 }

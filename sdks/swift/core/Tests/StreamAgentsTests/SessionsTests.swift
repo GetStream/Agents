@@ -51,6 +51,31 @@ import os
         #expect(agents.backend.url == address)
     }
 
+    /// An id or a name that is empty, `.` or `..` names nothing, and in a path it says go nowhere
+    /// or go up: behind a proxy that normalizes paths, withdrawing a tool named `..` would delete
+    /// the session. Such a request is refused before it is sent.
+    @MainActor
+    @Test(arguments: ["", ".", ".."])
+    func anIDThatNamesNothingIsRefusedBeforeItIsSent(id: String) async throws {
+        let server = try SessionServer(answer: .init(status: 204, headers: [:], body: ""))
+        defer { server.listener.cancel() }
+        let backend = Backend(url: try await server.url(), customerID: "acme")
+        let session = AgentSession(backend: backend, session: Self.s1, tools: [])
+
+        do {
+            try await StreamAgents(backend: backend).sessions.delete(id)
+            Issue.record("deleting session \"\(id)\" was sent")
+        } catch AgentsError.configuration(let why) {
+            #expect(why.contains("names nothing"))
+        }
+        do {
+            try await session.remove(toolNamed: id)
+            Issue.record("withdrawing tool \"\(id)\" was sent")
+        } catch AgentsError.configuration(let why) {
+            #expect(why.contains("names nothing"))
+        }
+    }
+
     @Test func aDeleteAnsweredWithNoContentSucceeds() async throws {
         let server = try SessionServer(answer: .init(status: 204, headers: [:], body: ""))
         defer { server.listener.cancel() }
