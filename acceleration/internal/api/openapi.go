@@ -268,40 +268,14 @@ func namedEnum(registry huma.Registry, name, description string, values ...strin
 	return schema.NamedEnum(registry, name, description, values...)
 }
 
-// optionalParam is a query parameter a request may leave out. Huma takes no pointer for one,
-// and a handler still needs to tell absent from the zero value.
+// optionalParam is a query parameter a request may leave out (schema.OptionalParam), under
+// the name this package's handlers read it by.
 type optionalParam[T any] struct {
-	Value T
-	Set   bool
-}
-
-func (o optionalParam[T]) Schema(registry huma.Registry) *huma.Schema {
-	schema := huma.SchemaFromType(registry, reflect.TypeFor[T]())
-	schema.Nullable = false
-	// A Go int is documented as a plain integer, which clients have always been generated
-	// from; int64 says so itself.
-	if reflect.TypeFor[T]().Kind() == reflect.Int {
-		schema.Format = ""
-	}
-	return schema
-}
-
-func (o *optionalParam[T]) Receiver() reflect.Value {
-	return reflect.ValueOf(o).Elem().Field(0)
-}
-
-func (o *optionalParam[T]) OnParamSet(set bool, _ any) {
-	o.Set = set
+	schema.OptionalParam[T]
 }
 
 // ptr is the value when the request named one, and nil when it left it out.
-func (o optionalParam[T]) ptr() *T {
-	if !o.Set {
-		return nil
-	}
-	value := o.Value
-	return &value
-}
+func (o optionalParam[T]) ptr() *T { return o.Ptr() }
 
 // itemLimit is a length bound on the items of an array, which a struct tag can only put on
 // the array itself.
