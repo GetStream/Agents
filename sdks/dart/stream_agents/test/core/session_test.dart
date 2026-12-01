@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:http/http.dart' as http;
 import 'package:test/test.dart';
 import 'package:stream_agents/src/core/core.dart';
 
@@ -175,6 +176,34 @@ void main() {
 
       expect(chat.turns, isEmpty);
     });
+
+    test(
+      'a question whose connection opens after the time limit is never sent',
+      () async {
+        router.answer(
+          'POST /v1/agents/sessions/s1/responses',
+          Answer(202, responseJson('r1', status: 'running')),
+        );
+        final late = _LateClient(const Duration(seconds: 31));
+        final slow = StreamAgents(url: router.url, customerId: 'acme', httpClient: late);
+        addTearDown(slow.close);
+        final chat = AgentSession(
+          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          backend: slow.backend,
+          sessions: slow.sessions,
+        );
+
+        await expectLater(
+          chat.responses.create('Where is order 1042?'),
+          throwsA(isA<TransportException>()),
+        );
+        await late.connected;
+
+        expect(chat.turns, isEmpty);
+        expect(router.arrived.where((r) => r.path.endsWith('/responses')), isEmpty);
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
 
     test('a question whose token the app could not give is taken back', () async {
       final keyed = StreamAgents(
@@ -2271,4 +2300,30 @@ class _OrderLookup {
 
   final String orderId;
   final int items;
+}
+
+/// A client whose connection opens only after [delay], as one to a router far away or behind a
+/// slow network does.
+final class _LateClient extends http.BaseClient {
+  _LateClient(this.delay);
+
+  final Duration delay;
+  final _inner = http.Client();
+  final _connected = Completer<void>();
+
+  /// Completes once the late connection has been made and the request handed to it.
+  Future<void> get connected => _connected.future;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    await Future<void>.delayed(delay);
+    try {
+      return await _inner.send(request);
+    } finally {
+      _connected.complete();
+    }
+  }
+
+  @override
+  void close() => _inner.close();
 }

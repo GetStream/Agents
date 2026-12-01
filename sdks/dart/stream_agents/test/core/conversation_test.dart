@@ -103,6 +103,12 @@ void main() {
       ]);
     });
 
+    test('a question taken back leaves the conversation as it was', () {
+      final asked = const Conversation().said('what are your hours');
+
+      expect(asked.withoutTurn(asked.turns.single.id), const Conversation());
+    });
+
     test('a delegated skill is named while it runs', () {
       var conversation = const Conversation().apply(
         frame('{"type":"delegated","task_id":"k1","skill":"lookup_order"}'),

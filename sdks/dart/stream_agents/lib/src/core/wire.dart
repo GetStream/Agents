@@ -132,6 +132,7 @@ final class HttpWire implements Wire {
     } on AgentsException {
       rethrow;
     } on TimeoutException {
+      request.abandon();
       throw TransportException('$operation got no answer within ${_answering.inSeconds} seconds');
     } on Exception catch (error) {
       // Whatever else the HTTP client throws, a failed TLS handshake included.
@@ -151,6 +152,11 @@ final class _Leaving extends http.BaseRequest {
 
   final List<int> _body;
   final void Function(bool left)? _leaving;
+  var _abandoned = false;
+
+  /// Keeps a request the wire gave up on from being written when its connection opens late,
+  /// so one reported as never sent stays unsent.
+  void abandon() => _abandoned = true;
 
   @override
   http.ByteStream finalize() {
@@ -158,6 +164,12 @@ final class _Leaving extends http.BaseRequest {
     late final StreamController<List<int>> body;
     body = StreamController(
       onListen: () {
+        if (_abandoned) {
+          body
+            ..addError(const TransportException('the request was given up before it was sent'))
+            ..close();
+          return;
+        }
         _leaving?.call(true);
         body
           ..add(_body)

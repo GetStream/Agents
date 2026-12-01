@@ -410,8 +410,8 @@ final class Conversation {
 
   /// What the agent reported going wrong, or null.
   ///
-  /// Reported rather than thrown, because nobody is awaiting the socket. The next question, or
-  /// the next reply, clears it.
+  /// Reported rather than thrown, because nobody is awaiting the socket. The next question,
+  /// the next line heard or the next reply clears it.
   final String? failure;
 
   /// What each turn's UI block has written so far, unmerged, until the turn's UI is settled.
@@ -447,8 +447,8 @@ final class Conversation {
     );
   }
 
-  /// The conversation without the turn [id], such as a question the router refused. A card the
-  /// agent is still writing keeps what it has written so far.
+  /// The conversation without the turn [id], such as a question that started no turn. A card
+  /// the agent is still writing keeps what it has written so far.
   Conversation withoutTurn(String id) => _with(
     turns: [
       for (final turn in turns)
