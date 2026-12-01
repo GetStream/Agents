@@ -53,6 +53,27 @@ func (s *SessionCreateSuite) TestASessionTheDatabaseCannotCheckIsAFailureWithNoD
 	s.NotContains(string(body), "store:")
 }
 
+// A typo in the agent's name would be answered as the router's failure, or start a session that knows nothing.
+func (s *SessionCreateSuite) TestASessionNamingAnAgentTheAppDoesNotHaveIsAnsweredAsNotFound() {
+	name := "typo-" + s.utils.uuid()
+
+	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{Agent: &name})
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal("there is no agent called "+name, message)
+}
+
+// A read of the config that fails would start a session with no instructions.
+func (s *SessionCreateSuite) TestASessionWhoseNamedAgentTheDatabaseCannotReadIsAFailure() {
+	name := s.utils.uuid()
+	s.failQueries(name)
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{Agent: &name})
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.NotContains(string(body), "store:")
+}
+
 func (s *SessionCreateSuite) TestASessionIsHeldByTheIdTheBackendChose() {
 	id := s.utils.uuid()
 

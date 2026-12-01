@@ -196,10 +196,10 @@ func vendorWorkIn(setting string, modality routing.Modality, vendor, region stri
 // is not opened: that one is kept is what bills its work under the BYOK twin.
 func (s *Server) keyedIn(ctx context.Context, customerID, region string) (map[string]bool, error) {
 	keyed := map[string]bool{}
-	if s.configs == nil || customerID == "" {
+	if s.store == nil || customerID == "" {
 		return keyed, nil
 	}
-	keys, err := s.configs.ProviderKeys.SelectAll(ctx, customerID)
+	keys, err := s.store.ProviderKeys.SelectAll(ctx, customerID)
 	if err != nil {
 		return nil, err
 	}

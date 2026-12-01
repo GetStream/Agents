@@ -41,6 +41,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
@@ -165,6 +166,8 @@ type Options struct {
 	// customer: tokens, guests and the transcripts read back. Absent when the deployment
 	// has no Stream app at all, in which case those paths say so.
 	Stream *streamapp.Clients
+	// UserTeams reads the teams of end users. When it is nil, the server builds one from Store and Stream.
+	UserTeams *userteams.Resolver
 	// ProxyDeclaresKind is auth.proxy_declares_kind: the proxy in front says which kind of
 	// caller it verified. The server tokens it forwards are trusted only with it, since
 	// without it every caller passes as a backend.
@@ -360,7 +363,6 @@ type Server struct {
 	prices             *pricing.Active
 	billable           []pricing.Item
 	store              *store.Store
-	configs            *store.Store
 	activity           *activity.Recorder
 	live               *live.Client
 	phone              *phone.Service
@@ -526,7 +528,7 @@ type Server struct {
 	operations map[string]operationSummary
 	upgrader   websocket.Upgrader
 	popularity *popularity
-	teams      *heldTeams
+	userTeams  *userteams.Resolver
 	logger     *slog.Logger
 	// release is Options.Release.
 	release string
@@ -598,7 +600,6 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	configs := options.Store
 	pricer := options.Pricer
 	if pricer == nil && options.Prices != nil {
 		pricer = options.Prices
@@ -614,13 +615,15 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		}
 		pricer = list
 	}
+	if options.UserTeams == nil {
+		options.UserTeams = userteams.NewResolver(options.Store, options.Stream, logger)
+	}
 	server := &Server{
 		routers:            options.Routers,
 		pricer:             pricer,
 		prices:             options.Prices,
 		billable:           options.Billable,
 		store:              options.Store,
-		configs:            configs,
 		activity:           options.Activity,
 		live:               options.Live,
 		phone:              options.Phone,
@@ -696,7 +699,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		manageKey:          options.ManageKey,
 		activityKeys:       options.ActivityKeys,
 		popularity:         newPopularity(options.Store, logger),
-		teams:              newHeldTeams(),
+		userTeams:          options.UserTeams,
 		logger:             logger,
 		release:            options.Release,
 		draining:           make(chan struct{}),
