@@ -29,8 +29,16 @@ is new after that. The examples reach the package by path, so they build against
 ## Using them
 
 ```swift
+import StreamAgents
+import StreamChat   // for Token
+
 let agents = StreamAgents(apiKey: "your_api_key")
-agents.setUser(User(id: "jlahey")) { try await yourBackend.agentToken() }
+agents.setUser(User(id: "jlahey")) { completion in
+    Task {
+        do { completion(.success(try Token(rawValue: try await yourBackend.agentToken()))) }
+        catch { completion(.failure(error)) }
+    }
+}
 
 // In writing. No call is joined, nothing is transcribed or spoken. It opens watched: the
 // socket is open when this returns, so session.turns grows as the reply streams in, the
@@ -58,7 +66,8 @@ let channel = try await session.chat()
 `StreamAgents(apiKey:)` reaches Stream's hosted router in the nearest healthy region; pass `url:` for another router. To pin one
 region, pass `url: try Backend.regionURL("europe-west4")`. The token
 comes from a closure because your backend mints it and it expires: it is asked for once, then
-again after a 401. The key goes in the query string and the token in the `Authorization`
+again after a 401. The closure is Stream Chat's `TokenProvider`, so the one you hand
+`ChatClient.connectUser` works here as it is; naming its `Token` needs `import StreamChat`. The key goes in the query string and the token in the `Authorization`
 header, never in a URL. A router running locally with nothing in front of it is reached by
 customer id instead: `StreamAgents(url: URL(string: "http://localhost:8080")!, customerID: "acme")`.
 
@@ -109,8 +118,9 @@ reply and its id: every reply numbers its steps from `r1`. The same events contr
 
 Ask with `session.responses.create`, from `AIComposerView`'s send; its stop button is
 `session.interrupt()`. A session from `sessions.create` is watched already, so its socket runs
-this phone's tools. `agents.chat(...)` and `agents.voice(...)` open one too, without its
-socket: call `start()` on it once you are reading its `events()`.
+this phone's tools. `agents.chat(...)` opens one the same way, held in writing, and
+`agents.voice(...)` opens a `VoiceSession`, as `VoiceSession.start` does; both take the same
+`SessionOptions`.
 
 An incognito session has no channel, so `chat()` throws. Show it from its socket instead:
 `session.turnMessages` is the conversation in the same shape, one reply per question with its
@@ -228,7 +238,7 @@ let next = try await sessions.query(
 let found = try await sessions.search("pricing", filter: .projectID("a"))
 
 try await session.update(title: "Pricing questions")      // nil leaves a field as it is
-_ = try await sessions.update(page.items[0].id, title: "Old pricing")
+try await sessions.update(page.items[0].id, title: "Old pricing")
 
 try await session.pin()                                     // session.session.pinnedAt says when
 try await sessions.unpin(page.items[0].id)                  // by id, for one read back from a query
@@ -287,8 +297,8 @@ is told when it comes due, is the backend's:
 
 ```swift
 let page = try await agents.scheduledTasks.list()
-_ = try await agents.scheduledTasks.update(page.items[0].id, next: .in("PT15M"))   // snooze
-_ = try await agents.scheduledTasks.pause(page.items[0].id)
+try await agents.scheduledTasks.update(page.items[0].id, next: .in("PT15M"))   // snooze
+try await agents.scheduledTasks.pause(page.items[0].id)
 ```
 
 A task runs on the user's clock. A session is opened in the device's zone, `TimeZone.current`,

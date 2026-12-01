@@ -1,6 +1,6 @@
 import type { Call, StreamVideoClient, StreamVideoParticipant } from "@stream-io/video-client";
 
-import { ConfigurationError, reportListenerError } from "./errors.js";
+import { ConfigurationError, reportListenerError } from "./errors/index.js";
 import { CameraFrames } from "./frames.js";
 import type { Client } from "./client.js";
 import type { AgentHandle } from "./handle.js";

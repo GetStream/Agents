@@ -130,6 +130,10 @@ dispatch, and the four modality streams.
   parameter only as `jwt` or `anonymous`, only in `proxy` mode without declared kinds, and
   never over the header; the hosted proxy reads it only as `jwt`. That is what stops a
   socket opened from a browser claiming to be a backend. Never send `server` there.
+- A page's socket names the SDK as the `X-Stream-Client` query parameter (`openSocket`), since it
+  cannot send the header. The router reads that parameter on a socket route when the header is
+  absent, only to count the socket under client `sdk` rather than `api`. A socket passed in as
+  the `webSocket` option gets neither the header nor the parameter.
 - **No automatic reconnection.** `respond` and `tool_result` are not idempotent and the
   protocol has no sequence number to resume from. Replaying would duplicate turns and tool
   results. Adding reconnection means adding resume semantics to the router first.
@@ -325,7 +329,9 @@ checked.
 - `unknown` over `any`, always. There is no `any` in this package and no `// @ts-ignore`.
 - One error type per failure kind: `RouterError` (status, operation, what the router said),
   `SocketClosedError`, `ConfigurationError`, each extending `StreamAgentsError`, whose `retryable`
-  says whether the same call could work again as it is. A listener or handler that throws is
+  says whether the same call could work again as it is. Each lives in its own file under
+  `src/errors/`, kebab-cased after the class (`router-error.ts`), and modules import them from
+  `errors/index.js`; the entries name which they export. A listener or handler that throws is
   reported with `reportListenerError` (`reportError`, else the console), never thrown again
   from a microtask, which would end a Node process. A request that never arrived is `status: 0`,
   because a caller retrying a network failure and one retrying a 500 are different.

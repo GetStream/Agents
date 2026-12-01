@@ -1,6 +1,6 @@
 import type { StreamUser } from "./backend.js";
 import type { Client, Schemas } from "./client.js";
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError } from "./errors/index.js";
 
 /**
  * Where a guest is remembered between page loads. A client's guest is kept under this, then

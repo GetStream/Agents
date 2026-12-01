@@ -158,7 +158,6 @@ import Testing
         ([.pinned], [("pinned", -1)]),
         ([.pinned, .lastMessageAt()], [("pinned", -1), ("last_message_at", -1)]),
         ([.pinned, .lastMessageAt(ascending: true)], [("pinned", -1), ("last_message_at", 1)]),
-        ([.relevance], [("relevance", -1)]),
     ] as [([SessionSort], [(String, Double)])])
     func eachSortIsSentAsFieldAndDirection(sort: [SessionSort], wire: [(String, Double)]) async throws {
         let request = try await sent { _ = try await $0.sessions.query(sort: sort) }

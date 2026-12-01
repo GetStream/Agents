@@ -22,8 +22,6 @@ export { LiveUI } from "./live-ui.js";
 export {
   AgentChat,
   AgentChatStore,
-  ConversationClosedError,
-  ToolCallNotShownError,
   type AgentActivity,
   type AgentChatMessage,
   type AgentChatOptions,
@@ -33,7 +31,6 @@ export {
 } from "./agent-chat.js";
 export {
   AGENT_ACTIVITY_STATES,
-  AgentBranchError,
   agentChatTransport,
   type AgentChatTransportOptions,
   type AgentTransport,
@@ -41,3 +38,4 @@ export {
   type AgentTransportFeed,
   type AgentTransportRequest,
 } from "./agent-chat-transport.js";
+export { AgentBranchError, ConversationClosedError, ToolCallNotShownError } from "./errors/index.js";

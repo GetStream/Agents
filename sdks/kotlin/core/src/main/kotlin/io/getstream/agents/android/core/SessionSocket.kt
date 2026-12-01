@@ -11,7 +11,11 @@ import io.ktor.websocket.readText
 import java.io.IOException
 import java.net.ProtocolException
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.ClosedSendChannelException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
@@ -33,7 +37,7 @@ import okio.ByteString
  * duplicate turns and tool results. A socket that drops ends the flow with
  * [AgentsException.SocketClosed] and the caller decides.
  */
-public class SessionSocket internal constructor(
+internal class SessionSocket(
     private val backend: Backend,
     private val sessionId: String,
     private val query: List<Pair<String, String>>,
@@ -57,21 +61,19 @@ public class SessionSocket internal constructor(
      * connects included, and throws [AgentsException.SocketClosed] when the socket goes away for
      * any other reason. A socket that failed to connect can be opened again.
      */
-    public suspend fun open(): Flow<AgentEvent> {
+    suspend fun open(): Flow<AgentEvent> {
         if (!phase.compareAndSet(Phase.Idle, Phase.Connecting)) {
             throw AgentsException.Configuration("a session socket is opened once")
         }
         val ws = try {
-            val headers = backend.headers()
-            val url = backend.socketUrl("v1", "agents", "sessions", sessionId, "events", query = query)
             try {
-                backend.http.webSocketSession(url) {
-                    headers.forEach { (name, value) -> header(name, value) }
-                }
-            } catch (e: HandshakeRefused) {
-                throw e.failure
-            } catch (e: IOException) {
-                throw AgentsException.Transport(e)
+                connect()
+            } catch (e: AgentsException.Http) {
+                // Refused for its token, the likeliest reason being that it expired: dialled once
+                // more with a fresh one, as a request is. A second refusal is not the token's age,
+                // and a socket closed meanwhile is not dialled again.
+                if (e.status != 401 || phase.get() == Phase.Closed || !backend.expireToken()) throw e
+                connect()
             }
         } catch (e: Throwable) {
             // Nothing was opened, so it can be opened again, unless it was closed meanwhile.
@@ -102,29 +104,67 @@ public class SessionSocket internal constructor(
                 throw AgentsException.SocketClosed(1006, e.message.orEmpty())
             }
             val reason = ws.closeReason.await()
-            if (phase.get() != Phase.Closed && reason != null && reason.code != CloseReason.Codes.NORMAL.code) {
+            if (phase.get() != Phase.Closed && reason != null && reason.code !in normalCloses) {
                 throw AgentsException.SocketClosed(reason.code.toInt(), reason.message)
             }
         }
     }
 
-    /** Sends one command. Fails if the socket is not open. */
-    public suspend fun send(command: Command) {
+    /** Dials the socket with the headers held now, and what the router said if it refuses. */
+    private suspend fun connect(): DefaultClientWebSocketSession {
+        val headers = backend.headers()
+        val url = backend.socketUrl("v1", "agents", "sessions", sessionId, "events", query = query)
+        return try {
+            backend.http.webSocketSession(url) {
+                headers.forEach { (name, value) -> header(name, value) }
+            }
+        } catch (e: HandshakeRefused) {
+            throw e.failure
+        } catch (e: IOException) {
+            throw AgentsException.Transport(e)
+        }
+    }
+
+    /**
+     * Sends one command. Fails with [AgentsException.SocketClosed] if the socket is not open,
+     * including one the network dropped.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class) // getCompleted, read only once it has completed.
+    suspend fun send(command: Command) {
         val ws = connection ?: throw AgentsException.SocketClosed(0, "the socket is not open")
         try {
             ws.send(Frame.Text(command.encode()))
         } catch (_: ClosedSendChannelException) {
             throw AgentsException.SocketClosed(0, "the socket is closed")
+        } catch (_: CancellationException) {
+            // OkHttp's engine closes the sending side with a cancellation once the router closes
+            // the socket, even normally. One that is not the caller's own is that close, and must
+            // not look to the caller as if it had been cancelled.
+            currentCoroutineContext().ensureActive()
+            val reason = ws.closeReason.takeIf { it.isCompleted }?.getCompleted()
+            throw AgentsException.SocketClosed(reason?.code?.toInt() ?: 0, reason?.message ?: "the socket is closed")
+        } catch (e: IOException) {
+            // A connection that failed closes its sending side with what failed it, which is
+            // then what sending throws: the same drop the events end with.
+            throw AgentsException.SocketClosed(1006, e.message.orEmpty())
         }
     }
 
     /** Closes the socket with a normal closure. Safe to call more than once, and while it opens. */
-    public suspend fun close() {
+    suspend fun close() {
         if (phase.getAndSet(Phase.Closed) == Phase.Closed) return
         connection?.close(CloseReason(CloseReason.Codes.NORMAL, ""))
     }
 
     private enum class Phase { Idle, Connecting, Connected, Closed }
+
+    private companion object {
+        /**
+         * The closes that end a conversation normally: 1000, and 1005, which RFC 6455 reserves for a
+         * close frame that carried no status code at all.
+         */
+        val normalCloses = setOf(CloseReason.Codes.NORMAL.code, 1005.toShort())
+    }
 }
 
 /**

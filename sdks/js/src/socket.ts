@@ -1,5 +1,5 @@
 import type { Backend, WebSocketLike } from "./backend.js";
-import { SocketClosedError } from "./errors.js";
+import { SocketClosedError } from "./errors/index.js";
 
 /**
  * One JSON message on a router socket.

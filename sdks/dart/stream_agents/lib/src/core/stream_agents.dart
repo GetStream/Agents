@@ -98,14 +98,23 @@ final class StreamAgents {
   /// another screen, or a fork. It is also how a conversation is carried on.
   ///
   /// A session opened by somebody else is not found, because reading one is reading a
-  /// conversation.
-  Future<AgentSession> attach(String sessionId, {List<AgentTool> tools = const []}) async {
+  /// conversation. If the socket cannot open, this throws and the session is left running.
+  ///
+  /// If [start] is false, this returns before the socket opens, which can take seconds for an
+  /// ended conversation, so a screen can show the conversation's channel meanwhile. Call
+  /// [AgentSession.start] to open it; that throws if the socket cannot open.
+  Future<AgentSession> attach(
+    String sessionId, {
+    List<AgentTool> tools = const [],
+    bool start = true,
+  }) async {
     final session = AgentSession(
       await sessions.get(sessionId),
       backend: backend,
       sessions: sessions,
       tools: tools,
     );
+    if (!start) return session;
     await session.start();
     return session;
   }

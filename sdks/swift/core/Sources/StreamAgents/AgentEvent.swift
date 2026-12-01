@@ -20,8 +20,8 @@ public struct Participant: Sendable, Hashable {
 /// One event on a session's socket.
 ///
 /// The fields are kept as they arrived so that an event added to the router after this SDK
-/// shipped still reaches the caller, with `kind` nil and `type` naming it. Switching on `kind`
-/// covers what is known; reading `self["whatever"]` covers the rest.
+/// shipped still reaches the caller, its `kind` carrying the router's name for it. Switching on
+/// `kind` covers what is known; reading `self["whatever"]` covers the rest.
 public struct AgentEvent: Sendable, Hashable {
     /// The router's own name for this event, always present.
     public let type: String
@@ -29,52 +29,86 @@ public struct AgentEvent: Sendable, Hashable {
     /// The event's fields, flattened as the router sends them.
     public let fields: [String: RawJSON]
 
-    /// This event as one of the kinds the SDK knows, or nil for one it does not.
-    public var kind: Kind? { Kind(rawValue: type) }
+    /// What kind of event this is, which is one of the constants on `Kind` unless the router
+    /// added it after this SDK shipped.
+    public var kind: Kind { Kind(rawValue: type) }
 
     public init(type: String, fields: [String: RawJSON] = [:]) {
         self.type = type
         self.fields = fields
     }
 
-    /// The events the router documents. A frame outside this set is still delivered.
-    public enum Kind: String, Sendable, CaseIterable {
-        case joined
-        case participantJoined = "participant_joined"
-        case participantLeft = "participant_left"
-        case hearing
-        case heard
-        case decision
-        case responding
-        case responseDelta = "response_delta"
-        case reasoningDelta = "reasoning_delta"
-        case uiDelta = "ui_delta"
-        case uiCompleted = "ui_completed"
-        case responded
-        case spoke
-        case turn
-        case delegated
-        case taskSettled = "task_settled"
-        case taskCancelled = "task_cancelled"
-        case toolCall = "tool_call"
-        case toolCancel = "tool_cancel"
-        case toolHeld = "tool_held"
-        case toolStarted = "tool_started"
-        case toolUpdated = "tool_updated"
-        case toolRan = "tool_ran"
-        case toolCallStarted = "tool_call.started"
-        case toolCallProgress = "tool_call.progress"
-        case toolCallFinished = "tool_call.finished"
-        case transferred
-        case pressed
-        case lookedUp = "looked_up"
-        case backchannel
-        case interrupted
-        case overlapDecided = "overlap_decided"
-        case conversationCompacted = "conversation_compacted"
-        case connectorScopeRequired = "connector_scope_required"
-        case error
-        case left
+    /// The router's name for an event. The events it documents are named here, and one it added
+    /// after this SDK shipped is kept as it came, so a `switch` with a `default` covers both and
+    /// an event named here later breaks no app.
+    public struct Kind: RawRepresentable, Sendable, Hashable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        public static let joined = Kind(rawValue: "joined")
+        public static let participantJoined = Kind(rawValue: "participant_joined")
+        public static let participantLeft = Kind(rawValue: "participant_left")
+        public static let hearing = Kind(rawValue: "hearing")
+        public static let heard = Kind(rawValue: "heard")
+        public static let decision = Kind(rawValue: "decision")
+        public static let responding = Kind(rawValue: "responding")
+        public static let responseDelta = Kind(rawValue: "response_delta")
+        public static let reasoningDelta = Kind(rawValue: "reasoning_delta")
+        public static let uiDelta = Kind(rawValue: "ui_delta")
+        public static let uiCompleted = Kind(rawValue: "ui_completed")
+        public static let responded = Kind(rawValue: "responded")
+        public static let spoke = Kind(rawValue: "spoke")
+        public static let turn = Kind(rawValue: "turn")
+        public static let delegated = Kind(rawValue: "delegated")
+        public static let taskSettled = Kind(rawValue: "task_settled")
+        public static let taskCancelled = Kind(rawValue: "task_cancelled")
+        public static let toolCall = Kind(rawValue: "tool_call")
+        public static let toolCancel = Kind(rawValue: "tool_cancel")
+        public static let toolHeld = Kind(rawValue: "tool_held")
+        public static let toolStarted = Kind(rawValue: "tool_started")
+        public static let toolUpdated = Kind(rawValue: "tool_updated")
+        public static let toolRan = Kind(rawValue: "tool_ran")
+        public static let toolCallStarted = Kind(rawValue: "tool_call.started")
+        public static let toolCallProgress = Kind(rawValue: "tool_call.progress")
+        public static let toolCallFinished = Kind(rawValue: "tool_call.finished")
+        public static let transferred = Kind(rawValue: "transferred")
+        public static let pressed = Kind(rawValue: "pressed")
+        public static let lookedUp = Kind(rawValue: "looked_up")
+        public static let backchannel = Kind(rawValue: "backchannel")
+        public static let interrupted = Kind(rawValue: "interrupted")
+        public static let overlapDecided = Kind(rawValue: "overlap_decided")
+        public static let conversationCompacted = Kind(rawValue: "conversation_compacted")
+        public static let connectorScopeRequired = Kind(rawValue: "connector_scope_required")
+        public static let error = Kind(rawValue: "error")
+        public static let left = Kind(rawValue: "left")
+        /// A line the agent says as written rather than asking the model, such as its
+        /// greeting. On a call it comes in place of `responded`, the model's answer to somebody.
+        public static let said = Kind(rawValue: "said")
+        /// One of the agent's utterances started being heard on the call. It comes before its
+        /// `spoke`.
+        public static let speaking = Kind(rawValue: "speaking")
+        /// A guardrail refused the turn, saying why in `reason`.
+        public static let blocked = Kind(rawValue: "blocked")
+        /// One attempt at a provider: what for, which model, and how long it took.
+        public static let modelCall = Kind(rawValue: "model_call")
+        /// The session moved onto other models partway through a call.
+        public static let modelsChanged = Kind(rawValue: "models_changed")
+        /// A `tool_approval` no waiting call took, with the ids it named and `reason`.
+        public static let toolApprovalIgnored = Kind(rawValue: "tool_approval_ignored")
+        /// A `tool_result` no call took, with the ids it named and `reason`.
+        public static let toolResultIgnored = Kind(rawValue: "tool_result_ignored")
+        /// An optional connector the session opened without: `name`, `connector_id` and
+        /// `reason`.
+        public static let connectorUnavailable = Kind(rawValue: "connector_unavailable")
+        /// A persistent text session's message as it now is: `conversation_id` and `message`.
+        public static let conversationUpdated = Kind(rawValue: "conversation_updated")
+        /// A command the router took, with its receipt.
+        public static let commandAccepted = Kind(rawValue: "command_accepted")
+        /// A command an `interrupt` naming its request stopped, with its last receipt.
+        public static let commandStopped = Kind(rawValue: "command_stopped")
+        /// The first frame of a socket opened with `resumable=true`: the `cursor` it carries on
+        /// from, and `complete`, false when some frames after it were no longer kept.
+        public static let resumed = Kind(rawValue: "resumed")
     }
 
     public subscript(key: String) -> RawJSON {

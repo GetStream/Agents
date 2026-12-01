@@ -1,4 +1,4 @@
-import { ConfigurationError, StreamAgentsError, clipped } from "./errors.js";
+import { CallNotHeldError, ConfigurationError, clipped } from "./errors/index.js";
 import type { Schemas } from "./client.js";
 
 /** A JSON Schema object describing what a tool takes. */
@@ -147,14 +147,6 @@ export interface ToolCallUpdate {
    * It is kept once the call finishes. Left out, the data stays.
    */
   custom?: Record<string, unknown>;
-}
-
-/** What `disallowInterruptions` rejects with when the call had already been stopped. */
-export class CallNotHeldError extends StreamAgentsError {
-  constructor(id: string) {
-    super(`the call ${id} was stopped before it could be held`);
-    this.name = "CallNotHeldError";
-  }
 }
 
 /**

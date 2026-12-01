@@ -1,4 +1,4 @@
-import { reportListenerError } from "./errors.js";
+import { reportListenerError } from "./errors/index.js";
 import { messageField } from "./message-field.js";
 import { flag, number, text, type Frame } from "./socket.js";
 

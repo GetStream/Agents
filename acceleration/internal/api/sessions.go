@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
@@ -1414,40 +1415,11 @@ func mergeStored(rendered *Session, row *store.AgentSession) {
 	rendered.PinnedAt = row.PinnedAt
 }
 
-// SessionEndReason is why a session ended: a session.EndReasons value a row can keep.
-type SessionEndReason string
-
-func (SessionEndReason) Schema(registry huma.Registry) *huma.Schema {
-	var values, meanings []string
-	for _, info := range session.EndReasons {
-		// A session that never opened has no row to keep its reason on.
-		if info.Stage == session.StageStarting {
-			continue
-		}
-		values = append(values, string(info.Reason))
-		meanings = append(meanings, string(info.Reason)+", "+info.Meaning+
-			" (fault "+string(info.Fault)+", stage "+string(info.Stage)+")")
-	}
-	return namedEnum(registry, "SessionEndReason", "Why the session ended, with whose fault it was and the stage it came at: "+
-		strings.Join(meanings, "; ")+".", values...)
-}
-
-// SessionEndFault is whose doing a session's end was.
-type SessionEndFault string
-
-func (SessionEndFault) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "SessionEndFault", "Whose doing a session's end was: none, the agent or the app ended it; caller, the person on the call; router, the router itself; vendor, a model vendor; carrier, the phone carrier; customer_config, the app's configuration or its own key; customer_credit, the organization's credit or spend limits.",
-		string(session.FaultNone), string(session.FaultCaller), string(session.FaultRouter), string(session.FaultVendor),
-		string(session.FaultCarrier), string(session.FaultCustomerConfig), string(session.FaultCustomerCredit))
-}
-
-// SessionEndStage is how far a session had got when it ended.
-type SessionEndStage string
-
-func (SessionEndStage) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "SessionEndStage", "How far a session had got when it ended: ringing, before a person was on the line of a phone call; conversation, once the session was open.",
-		string(session.StageRinging), string(session.StageConversation))
-}
+type (
+	SessionEndReason = schema.SessionEndReason
+	SessionEndFault  = schema.SessionEndFault
+	SessionEndStage  = schema.SessionEndStage
+)
 
 // modelOverwritesOf reads what the caller asked to change about the models. The name is
 // longer than it wants to be because overwritesOf already means the per-provider option
@@ -2035,79 +2007,23 @@ func (*ResumeSessionRequest) TransformSchema(_ huma.Registry, schema *huma.Schem
 	return schema
 }
 
-// ModelOverwrites What to change about the models for one session, over whatever its agent config decided.
-// It is one object rather than a dozen fields at the top level because it is one idea: everything here overrides the config, and a caller reading a session back wants to see what they changed in one place rather than diffed against a config they would have to fetch. Only the safe knobs are here. Instructions and tools are not, because a caller able to rewrite those could make a session impersonate a different agent. A backend sets one session's instructions with the instructions of CreateSessionRequest instead, which a device may not send.
-type ModelOverwrites struct {
-	Llm             *string                   `json:"llm,omitempty" doc:"A provider/model or a capability shortcut, in place of the config's."`
-	MaxOutputTokens *int                      `json:"max_output_tokens,omitempty" doc:"Caps the reply, reasoning included. Omitted leaves the provider's default."`
-	Search          *string                   `json:"search,omitempty"`
-	Sts             *string                   `json:"sts,omitempty" doc:"A speech-to-speech target. Naming one here makes the session native even if the config did not, which means no transcriber, model or voice is opened."`
-	Stt             *string                   `json:"stt,omitempty"`
-	Temperature     *float64                  `json:"temperature,omitempty" doc:"How random the answer is. Omitted leaves the provider's own default, which is not the same as zero: zero is a real request for a deterministic model."`
-	Thinking        *ModelOverwritesThinking  `json:"thinking,omitempty" doc:"How hard to reason before answering. It becomes the reasoning effort on the request, which is the vocabulary the providers that support one already speak, and means nothing to a model that does not reason." enum:"none,minimal,low,medium,high"`
-	Tts             *string                   `json:"tts,omitempty"`
-	Verbosity       *ModelOverwritesVerbosity `json:"verbosity,omitempty" doc:"How much detail to give. Dropped for models that do not take it." enum:"low,medium,high"`
-}
-
-func (*ModelOverwrites) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Properties["max_output_tokens"].Format = ""
-	schema.Description = "What to change about the models for one session, over whatever its agent config decided.\nIt is one object rather than a dozen fields at the top level because it is one idea: everything here overrides the config, and a caller reading a session back wants to see what they changed in one place rather than diffed against a config they would have to fetch. Only the safe knobs are here. Instructions and tools are not, because a caller able to rewrite those could make a session impersonate a different agent. A backend sets one session's instructions with the instructions of CreateSessionRequest instead, which a device may not send."
-	return schema
-}
-
-// ModelOverwritesThinking is the ModelOverwritesThinking schema.
-type ModelOverwritesThinking string
-
-// Defines values for ModelOverwritesThinking.
-const (
-	ModelOverwritesThinkingHigh    ModelOverwritesThinking = "high"
-	ModelOverwritesThinkingLow     ModelOverwritesThinking = "low"
-	ModelOverwritesThinkingMedium  ModelOverwritesThinking = "medium"
-	ModelOverwritesThinkingMinimal ModelOverwritesThinking = "minimal"
-	ModelOverwritesThinkingNone    ModelOverwritesThinking = "none"
+type (
+	ModelOverwrites          = schema.ModelOverwrites
+	ModelOverwritesThinking  = schema.ModelOverwritesThinking
+	ModelOverwritesVerbosity = schema.ModelOverwritesVerbosity
 )
 
-// Valid indicates whether the value is a known member of the ModelOverwritesThinking enum.
-func (e ModelOverwritesThinking) Valid() bool {
-	switch e {
-	case ModelOverwritesThinkingHigh:
-		return true
-	case ModelOverwritesThinkingLow:
-		return true
-	case ModelOverwritesThinkingMedium:
-		return true
-	case ModelOverwritesThinkingMinimal:
-		return true
-	case ModelOverwritesThinkingNone:
-		return true
-	default:
-		return false
-	}
-}
-
-// ModelOverwritesVerbosity is the ModelOverwritesVerbosity schema.
-type ModelOverwritesVerbosity string
-
-// Defines values for ModelOverwritesVerbosity.
 const (
-	ModelOverwritesVerbosityHigh   ModelOverwritesVerbosity = "high"
-	ModelOverwritesVerbosityLow    ModelOverwritesVerbosity = "low"
-	ModelOverwritesVerbosityMedium ModelOverwritesVerbosity = "medium"
-)
+	ModelOverwritesThinkingHigh    = schema.ModelOverwritesThinkingHigh
+	ModelOverwritesThinkingLow     = schema.ModelOverwritesThinkingLow
+	ModelOverwritesThinkingMedium  = schema.ModelOverwritesThinkingMedium
+	ModelOverwritesThinkingMinimal = schema.ModelOverwritesThinkingMinimal
+	ModelOverwritesThinkingNone    = schema.ModelOverwritesThinkingNone
 
-// Valid indicates whether the value is a known member of the ModelOverwritesVerbosity enum.
-func (e ModelOverwritesVerbosity) Valid() bool {
-	switch e {
-	case ModelOverwritesVerbosityHigh:
-		return true
-	case ModelOverwritesVerbosityLow:
-		return true
-	case ModelOverwritesVerbosityMedium:
-		return true
-	default:
-		return false
-	}
-}
+	ModelOverwritesVerbosityHigh   = schema.ModelOverwritesVerbosityHigh
+	ModelOverwritesVerbosityLow    = schema.ModelOverwritesVerbosityLow
+	ModelOverwritesVerbosityMedium = schema.ModelOverwritesVerbosityMedium
+)
 
 // RespondRequest is the RespondRequest schema.
 type RespondRequest struct {

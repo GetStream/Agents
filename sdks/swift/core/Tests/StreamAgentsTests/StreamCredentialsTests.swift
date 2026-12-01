@@ -1,5 +1,7 @@
 import Foundation
+import StreamChat
 import Testing
+import os
 
 @testable import StreamAgents
 
@@ -7,7 +9,7 @@ import Testing
     @Test func theTokenIsAskedForOnceAndAgainOnlyOnARefresh() async throws {
         let asked = Tally()
         let backend = Backend(apiKey: "key")
-        backend.setUser(User(id: "john", name: "John")) { "token-\(await asked.add())" }
+        backend.identity.set(User(id: "john", name: "John")) { "token-\(await asked.add())" }
 
         let first = try await backend.streamCredentials()
         let again = try await backend.streamCredentials()
@@ -18,10 +20,85 @@ import Testing
         #expect(refreshed.token == "token-2")
     }
 
+    /// `setUser` takes Stream Chat's token provider, so the closure an app hands `ChatClient`
+    /// works here too: asked once for requests made together, and again once its token is
+    /// refused.
+    @Test func aChatTokenProviderIsAskedOnceAndAgainOnceItsTokenIsRefused() async throws {
+        let backend = Backend(apiKey: "key")
+        let minted = Tally()
+        backend.setUser(User(id: "jlahey")) { completion in
+            Task { completion(.success(Token.development(userId: "jlahey-\(await minted.add())"))) }
+        }
+
+        async let first = backend.headers()
+        async let second = backend.headers()
+        let sent = try await [first, second]
+        let issued = Token.development(userId: "jlahey-1").rawValue
+        #expect(sent.map { $0["Authorization"] } == ["Bearer \(issued)", "Bearer \(issued)"])
+
+        #expect(backend.expireToken(sent[0]))
+        let renewed = Token.development(userId: "jlahey-2").rawValue
+        #expect(try await backend.headers()["Authorization"] == "Bearer \(renewed)")
+    }
+
+    /// A provider that answers with a failure fails the request with it, and one that answers
+    /// twice at once is heard once rather than crashing the app.
+    @Test func aChatTokenProviderThatFailsOrAnswersTwiceIsHeardOnce() async throws {
+        struct Refused: Error {}
+        let failing = Backend(apiKey: "key")
+        failing.setUser(User(id: "jlahey")) { $0(.failure(Refused())) }
+        await #expect(throws: Refused.self) { try await failing.headers() }
+
+        let twice = Backend(apiKey: "key")
+        twice.setUser(User(id: "jlahey")) { completion in
+            DispatchQueue.concurrentPerform(iterations: 2) { index in
+                completion(.success(Token.development(userId: "answer-\(index)")))
+            }
+        }
+        let sent = try #require(try await twice.headers()["Authorization"])
+        #expect(["0", "1"].map { "Bearer \(Token.development(userId: "answer-\($0)").rawValue)" }.contains(sent))
+    }
+
+    /// A provider that returns without calling its completion, as one whose `self` is gone does,
+    /// fails the request instead of leaving every request waiting for a token that never comes.
+    @Test func aChatTokenProviderThatNeverAnswersFailsTheRequest() async throws {
+        let backend = Backend(apiKey: "key")
+        backend.setUser(User(id: "jlahey")) { _ in }
+        let outcome = OSAllocatedUnfairLock<Result<[String: String], any Error>?>(initialState: nil)
+
+        // In a task of its own, so a fetch that hangs fails the deadline rather than the run.
+        Task {
+            do {
+                let headers = try await backend.headers()
+                outcome.withLock { $0 = .success(headers) }
+            } catch {
+                outcome.withLock { $0 = .failure(error) }
+            }
+        }
+        try await waitUntil { outcome.withLock { $0 } != nil }
+
+        guard case .failure(AgentsError.configuration)? = outcome.withLock({ $0 }) else {
+            Issue.record("\(String(describing: outcome.withLock { $0 })) does not say the provider never answered")
+            return
+        }
+    }
+
+    /// Stream Chat asks its provider on the main queue, so one written for it, which may touch
+    /// the main actor's state, is asked there here too.
+    @Test func aChatTokenProviderIsAskedOnTheMainQueue() async throws {
+        let backend = Backend(apiKey: "key")
+        backend.setUser(User(id: "jlahey")) { completion in
+            struct OffTheMainQueue: Error {}
+            completion(Thread.isMainThread ? .success(Token.development(userId: "jlahey")) : .failure(OffTheMainQueue()))
+        }
+
+        #expect(try await backend.headers()["Authorization"] == "Bearer \(Token.development(userId: "jlahey").rawValue)")
+    }
+
     @Test func twoClientsRefreshingAtOnceFetchOneToken() async throws {
         let asked = Tally()
         let backend = Backend(apiKey: "key")
-        backend.setUser(User(id: "john")) {
+        backend.identity.set(User(id: "john")) {
             let count = await asked.add()
             // Long enough that the second refresh arrives while the first is still fetching.
             try await Task.sleep(for: .milliseconds(50))
@@ -40,7 +117,7 @@ import Testing
     @Test func aLateRefusalOfAnOlderTokenKeepsTheOneFetchedSince() async throws {
         let asked = Tally()
         let backend = Backend(apiKey: "key")
-        backend.setUser(User(id: "john")) { "token-\(await asked.add())" }
+        backend.identity.set(User(id: "john")) { "token-\(await asked.add())" }
 
         let first = try await backend.headers()
         #expect(backend.expireToken(first))
@@ -59,7 +136,7 @@ import Testing
         let asked = Tally()
         let gate = Gate()
         let backend = Backend(apiKey: "key")
-        backend.setUser(User(id: "john")) {
+        backend.identity.set(User(id: "john")) {
             let count = await asked.add()
             if count == 2 { await gate.pass() }
             return "token-\(count)"

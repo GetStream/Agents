@@ -10,6 +10,9 @@ import io.getstream.agents.android.core.generated.SessionQuery as QuerySchema
 import io.getstream.agents.android.core.generated.TextMatch
 import io.getstream.agents.android.core.generated.UpdateSessionRequest
 import io.ktor.http.HttpMethod
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -61,20 +64,26 @@ public class Sessions internal constructor(
             listOf("v1", "agents", "sessions"),
             CreateSessionRequest.serializer(),
             request,
-            SessionSchema.serializer(),
+            SessionSchema.serializer().kept,
         )
         val session = AgentSession(backend, Session.of(created), tools, watched = options.watch)
         if (!options.watch) return session
         try {
             session.start()
-        } catch (e: AgentsException) {
+        } catch (e: Throwable) {
             // The session is live in the router even though nothing here can watch it, so it is
-            // stopped rather than left holding a call nobody is listening to.
-            try {
-                close(created.id)
-            } catch (_: AgentsException) {
-                // What the caller needs to hear is why it could not be watched.
+            // stopped rather than left holding a call nobody is listening to, whatever the
+            // failure was. That includes a caller cancelled while the socket opened, such as a
+            // screen that went away: the stop is sent in the background then, since a caller that
+            // went away is not to be held up by it, which offline takes every timeout there is.
+            val stop: suspend () -> Unit = {
+                try {
+                    close(created.schema.id)
+                } catch (_: AgentsException) {
+                    // What the caller needs to hear is why it could not be watched.
+                }
             }
+            if (e is CancellationException) backend.background(stop) else withContext(NonCancellable) { stop() }
             throw e
         }
         return session
@@ -98,7 +107,7 @@ public class Sessions internal constructor(
     /**
      * Finds conversations by what they were called: their title, description, project and
      * agent name, best match first. It narrows and pages the way [query] does, and takes no
-     * sort. A [filter] that already holds a [SessionFilter.Text] is refused.
+     * sort.
      *
      * What was said is not searched. An empty [text] is the same as [query], so a search box
      * nobody has typed in yet shows a person their conversations rather than nothing.
@@ -115,7 +124,7 @@ public class Sessions internal constructor(
      * whose an id is.
      */
     public suspend fun get(id: String): Session =
-        Session.of(backend.get(listOf("v1", "agents", "sessions", id), SessionSchema.serializer()))
+        Session.of(backend.get(listOf("v1", "agents", "sessions", id), SessionSchema.serializer().kept))
 
     /**
      * Renames a session or relabels it, running or ended, and returns it as it now is. Null
@@ -133,7 +142,7 @@ public class Sessions internal constructor(
         val updated = backend.send(
             HttpMethod.Patch,
             listOf("v1", "agents", "sessions", id),
-            SessionSchema.serializer(),
+            SessionSchema.serializer().kept,
             body = wire.encodeToString(UpdateSessionRequest.serializer(), request),
         )!!
         return Session.of(updated)
@@ -153,7 +162,7 @@ public class Sessions internal constructor(
      * there, and returns the session on it. Starting voice that is already on does nothing.
      */
     public suspend fun startVoice(id: String): Session = Session.of(
-        backend.send(HttpMethod.Post, listOf("v1", "agents", "sessions", id, "voice"), SessionSchema.serializer())!!,
+        backend.send(HttpMethod.Post, listOf("v1", "agents", "sessions", id, "voice"), SessionSchema.serializer().kept)!!,
     )
 
     /**
@@ -161,7 +170,7 @@ public class Sessions internal constructor(
      * voice that is off does nothing.
      */
     public suspend fun stopVoice(id: String): Session = Session.of(
-        backend.send(HttpMethod.Delete, listOf("v1", "agents", "sessions", id, "voice"), SessionSchema.serializer())!!,
+        backend.send(HttpMethod.Delete, listOf("v1", "agents", "sessions", id, "voice"), SessionSchema.serializer().kept)!!,
     )
 
     /**
@@ -201,7 +210,7 @@ public class Sessions internal constructor(
             listOf("v1", "agents", "sessions", id, "fork"),
             ForkSessionRequest.serializer(),
             request,
-            SessionSchema.serializer(),
+            SessionSchema.serializer().kept,
         )
         return Session.of(forked)
     }
@@ -216,12 +225,7 @@ public class Sessions internal constructor(
      */
     private fun sent(filter: SessionFilter?, text: String): FilterSchema {
         var schema = filter?.schema() ?: FilterSchema()
-        if (text.isNotEmpty()) {
-            if (schema.text != null || schema.dollarAnd.orEmpty().any { it.text != null }) {
-                throw AgentsException.Configuration("a search sets the filter's text, so the filter cannot hold one too")
-            }
-            schema = schema.copy(text = TextMatch(text))
-        }
+        if (text.isNotEmpty()) schema = schema.copy(text = TextMatch(text))
         return if (agent.isNullOrEmpty()) schema else schema.copy(agent = Equals(agent))
     }
 
@@ -236,8 +240,8 @@ public class Sessions internal constructor(
             listOf("v1", "agents", "sessions", "query"),
             QuerySchema.serializer(),
             request,
-            SessionPage.serializer(),
+            SessionPage.serializer().kept,
         )
-        return Page(page.items.map(Session::of), page.hasMore, page.nextCursor?.ifEmpty { null })
+        return Page(page.items(page.schema.items).map(Session::of), page.schema.hasMore, page.schema.nextCursor?.ifEmpty { null })
     }
 }
