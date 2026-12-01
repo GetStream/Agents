@@ -241,6 +241,13 @@ func (c *cadence) Observe(transcript stt.Transcript) (superseded string, saying 
 	}
 	newUtterance := transcript.Utterance != 0 && current.utterance != 0 &&
 		transcript.Utterance != current.utterance
+	// The old transcriber can settle words the agent already answered while the new one is
+	// hearing the caller's next ones, and those must not become part of the new ones. Words of
+	// the old transcriber's that are queued or carried may be in that final too, so it is kept.
+	if newUtterance && transcript.Utterance < 0 && heldRevisionText == "" && current.carried == "" &&
+		c.restating(current, transcript, transcript.Text) {
+		return "", ""
+	}
 	if newUtterance && !numberedTogether(transcript.Utterance, current.utterance) {
 		// A new transcriber sends none of what the old one's utterance opened with, so the
 		// start the agent already answered would be answered again in front of its words.

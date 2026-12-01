@@ -985,3 +985,58 @@ func (s *CadenceSuite) TestQueuedWordsRestatedByANewTranscriberAreNotASecondTurn
 	s.Empty(saying)
 	s.quiet()
 }
+
+// A replaced transcriber's late final of words the agent already answered is not part of what
+// the new transcriber is hearing.
+func (s *CadenceSuite) TestALateFinalOfAnsweredWordsIsNotPartOfTheNextUtterance() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "order one two three"})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "what time"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: -1, Text: "Order 1 2 3."})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what time is it"})
+
+	s.Equal("what time is it", s.ready().Said())
+}
+
+// The caller may have gone on after the answer, in the same utterance. A late final of it has
+// words nobody answered, so it is not dropped.
+func (s *CadenceSuite) TestALateFinalOfAnAnsweredUtteranceThatWentOnIsKept() {
+	alice := s.afterAnAnswer(1, "order one two three", "order one two three and a cola")
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "what time"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: -1, Text: "Order 1 2 3 and a cola and fries."})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what time is it"})
+
+	s.Contains(s.ready().Said(), "and fries")
+}
+
+// The same when the words that went on are queued: the final takes the queued turn's place.
+func (s *CadenceSuite) TestALateFinalOfAQueuedTurnInAnAnsweredUtteranceIsKept() {
+	alice := s.afterAnAnswer(1, "order one two three", "order one two three and a cola")
+	queued := s.ready()
+	s.Require().True(s.cadence.Hold(&queued))
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "what time"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: -1, Text: "Order 1 2 3 and a cola please."})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what time is it"})
+
+	s.Contains(s.ready().Said(), "and a cola please")
+}
+
+// Only a replaced transcriber's late final is dropped: one of the transcriber still in use is
+// carried as before, whichever of its utterances it is of.
+func (s *CadenceSuite) TestALateFinalOfTheSameTranscriberIsStillCarried() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table"})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 2, Text: "what time"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "Book the table for two."})
+
+	s.Equal("what time Book the table for two.", s.ready().Text)
+}
