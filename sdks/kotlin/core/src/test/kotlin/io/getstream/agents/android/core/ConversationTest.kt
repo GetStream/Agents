@@ -211,6 +211,22 @@ class ConversationTest {
     }
 
     @Test
+    fun `skills still working when the agent leaves are let go`() {
+        val left = Conversation().after(
+            """{"type":"delegated","task_id":"k1","skill":"lookup_order","turn_id":"t1"}""",
+            """{"type":"left","at":"2026-09-02T17:05:00Z"}""",
+        )
+        assertEquals(Conversation.State.Ended, left.state)
+
+        // The agent moving between a call and writing sends `left`, and the conversation goes on.
+        val replied = left.after(
+            """{"type":"responding","turn_id":"t2"}""",
+            """{"type":"responded","turn_id":"t2","text":"Anything else?"}""",
+        )
+        assertEquals(Conversation.State.Idle, replied.state)
+    }
+
+    @Test
     fun `the conversation ends when the agent leaves`() {
         val conversation = Conversation().after("""{"type":"left","at":"2026-09-02T17:05:00Z"}""")
 

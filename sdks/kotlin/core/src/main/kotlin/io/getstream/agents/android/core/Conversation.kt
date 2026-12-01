@@ -435,7 +435,9 @@ public class Conversation private constructor(
                     .copy(failure = event.errorText, state = if (ends) State.Idle else state)
             }
 
-            AgentEvent.Kind.Left -> copy(state = State.Ended)
+            // The work handed to skills goes with the agent: none of it settles after this, and
+            // kept, it would show the agent working after every reply from then on.
+            AgentEvent.Kind.Left -> delegating(emptyList()).copy(state = State.Ended)
 
             else -> this
         }
