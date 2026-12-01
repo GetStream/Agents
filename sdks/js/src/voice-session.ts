@@ -90,11 +90,13 @@ export class VoiceSession {
    * Where this device is with the call. Ready, before it has joined, shows as connecting, and
    * so does joining; a failed join, leaving and having left show as idle. A join or a leave
    * under way is `done`, which the next one waits on, so a leave never closes the session
-   * under a join asked for after it.
+   * under a join asked for after it. A join not dialling yet also keeps the leave it waits on,
+   * `left`, which is all a leave asked for before it dials has to wait for.
    */
   private phase:
     | { readonly kind: "ready" | "joined" | "failed" | "left" }
-    | { readonly kind: "joining" | "leaving"; readonly done: Promise<void> } = { kind: "ready" };
+    | { readonly kind: "joining"; readonly done: Promise<void>; readonly left?: Promise<void> | undefined }
+    | { readonly kind: "leaving"; readonly done: Promise<void> } = { kind: "ready" };
   /**
    * Moved on each time this device leaves a call, so what the microphone or the camera finish
    * doing for that call after it was left lands nowhere: not in the snapshot, nor on a call
@@ -254,7 +256,7 @@ export class VoiceSession {
       }
       this.moved(done, { kind: "joined" });
     });
-    this.phase = { kind: "joining", done };
+    this.phase = { kind: "joining", done, left };
     return done;
   }
 
@@ -486,12 +488,16 @@ export class VoiceSession {
   }
 
   /**
-   * Leaves once the leave under way, or a join not yet dialling, is over, and is what a join
-   * asked for meanwhile waits on. A join already dialling is not waited on: it may never answer,
-   * and it hangs up whatever it lands on by itself. `failure` is why, when nobody asked.
+   * Leaves once the leave under way is over, and is what a join asked for meanwhile waits on.
+   * A join already dialling is not waited on: it may never answer, and it hangs up whatever it
+   * lands on by itself. Nor is one not dialling yet, which leaving cancels: only the leave it
+   * was waiting on is, since the stale dial it may also wait on may never answer either.
+   * `failure` is why, when nobody asked.
    */
   private hangUp(then: "close" | "stop-watching" | "keep", failure?: Error): Promise<void> {
-    const before = "done" in this.phase && this.phase.done !== this.dialling ? this.phase.done : undefined;
+    const phase = this.phase;
+    const before =
+      phase.kind === "leaving" ? phase.done : phase.kind === "joining" && phase.done !== this.dialling ? phase.left : undefined;
     const done: Promise<void> = this.leaveCall(before, then, failure).finally(() =>
       this.moved(done, { kind: "left" }),
     );

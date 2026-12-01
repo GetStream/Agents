@@ -514,6 +514,29 @@ describe("VoiceSession", () => {
     await voice.end();
   });
 
+  it("ends the session without waiting on a stalled dial, when leaving a second time after a rejoin", async () => {
+    const opening = Session.open(api, { agent: "john", start_voice: true });
+    const connection = await router.socket();
+    const voice = VoiceSession.of(await opening);
+    const stalled = gate();
+    holdJoin = stalled.wait;
+    const joining = voice.join();
+    await until(() => log.some((each) => each.startsWith("join")));
+    holdJoin = undefined;
+
+    await voice.leave();
+    const rejoining = voice.join();
+    const ending = voice.end();
+    await until(() => !voice.session.live, "the second hang-up waited on the dial that never answered");
+    await ending;
+    assert.deepEqual(await connection.next(), { type: "close" }, "the session it started is closed");
+    assert.equal(calls.length, 1, "the rejoin was never dialled");
+
+    stalled.open();
+    await Promise.all([joining, rejoining]);
+    assert.equal(voice.call, undefined);
+  });
+
   it("ends the session without waiting for a join that is still dialling", async () => {
     const [voice, connection] = await started();
     const joined = gate();

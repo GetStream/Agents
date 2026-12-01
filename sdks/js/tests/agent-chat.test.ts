@@ -720,6 +720,22 @@ describe("AgentChat", () => {
     assert.equal(chat.state.getLatestValue().usedSessionId, "new-1");
   });
 
+  it("keeps a new conversation whose earlier question timed out, when a later one is refused", async () => {
+    const { open, sessions } = opener(new ChannelV9());
+    const chat = new AgentChat<Message>({ open });
+    await chat.prepare();
+    const session = sessions[0]!;
+    session.responses.create = async (text: string) => {
+      if (text === "timed out") throw new RouterError(0, "createResponse", "no answer in time");
+      throw new RouterError(400, "createResponse", "refused");
+    };
+
+    await assert.rejects(chat.send("timed out"), /no answer in time/);
+    await assert.rejects(chat.send("refused"), /refused/);
+
+    assert.equal(session.deleted, 0, "the router may still be answering the first question");
+  });
+
   it("stops loading a carried-on conversation whose session can't open, saying why, and loads it on the next try", async () => {
     const channel = new ChannelV9();
     channel.latest = [{ id: "a" }];

@@ -210,7 +210,10 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
   /** The session `opening` resolved to, once it has: the one a reopen replaces when it drops. */
   private opened: Session | undefined;
   private asked = false;
-  /** Whether the router took a question in this conversation, which then isn't empty. */
+  /**
+   * Whether the router took a question in this conversation, or may have: one that timed out or
+   * met a router failure may still be answered. The conversation then isn't empty.
+   */
   private accepted = false;
   /** Questions on their way to the router, any of which it may yet take. */
   private sending = 0;
@@ -348,9 +351,12 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       this.accepted = true;
     } catch (error) {
       this.sending -= 1;
-      // A question that may have reached the router keeps its session: the router may be
-      // answering it, and asking again under the same request id is answered once, there.
-      if (!mayHaveReachedRouter(error)) {
+      // A question that may have reached the router keeps its session, now and after a later
+      // question is refused: the router may be answering it, and asking again under the same
+      // request id is answered once, there.
+      if (mayHaveReachedRouter(error)) {
+        this.accepted = true;
+      } else {
         await this.discardUnusedSession();
       }
       throw error;
