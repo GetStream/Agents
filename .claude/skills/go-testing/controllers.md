@@ -4,7 +4,7 @@ HTTP operations in `internal/api`, tested through the router: HTTP in, status an
 
 ## Rules
 
-- Put a test next to the controller it tests: `session_create.go` is tested in `session_create_test.go`.
+- The HTTP integration test lives in `internal/api` as `<resource>_<operation>_test.go` (`session_create_test.go` tests `sessions/controller/create_session.go`): `RouterSuite` is in `package api` and cannot be embedded from a subpackage.
 - One suite per controller: `SessionCreateSuite`, `SessionListSuite`.
 - A provider is a stub registered in its router's registry. They all live in `stubs_test.go` (`scriptedLLM`, `quietSTT`, `recordingTTS`, `silentEdge`) and are wired in `RouterSuite.routers`.
 - Every test in `internal/api` is an integration test on `RouterSuite`. There are no in-memory server tests: a controller asserted against a router with no database is a controller asserted against a deployment nobody runs.

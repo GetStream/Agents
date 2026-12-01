@@ -118,8 +118,13 @@ extending for a new controller.
 
 Never fake a `Deps` to unit-test `Handle`. Test a controller's behavior over HTTP through
 `RouterSuite` (`//go:build integration`, real Postgres and Redis), as `session_create_test.go`
-does; unit tests are for pure helpers, as in `session_create_unit_test.go`. See the
-`go-testing` skill.
+does; unit tests are for pure helpers, as in `session_create_unit_test.go`.
+
+The HTTP test lives in `internal/api` as `<resource>_<operation>_test.go`
+(`session_create_test.go` tests `sessions/controller/create_session.go`): `RouterSuite` is
+declared in `package api` (`router_suite_test.go`) and cannot be embedded from a subpackage.
+
+See the `go-testing` skill.
 
 After changing an operation, regenerate `api/openapi.yaml` and the generated clients as
 described in the repository root `AGENTS.md`.
