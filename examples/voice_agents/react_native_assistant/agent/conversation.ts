@@ -34,12 +34,13 @@ export const isAgentReply = (message: LocalMessage) => message.custom?.ai_genera
  */
 export const whenUsed = (chat: Chat, used: () => void) => {
   if (chat.id !== undefined) return () => {};
-  let listed: unknown;
+  let listed: string | undefined;
   return chat.state.subscribeWithSelector(
     ({ isUsed, session }) => ({ isUsed, session }),
     ({ isUsed, session }) => {
-      if (!isUsed || !session || session === listed) return;
-      listed = session;
+      // By id: a session reopened after a drop is a new object for the same conversation.
+      if (!isUsed || !session || session.id === listed) return;
+      listed = session.id;
       used();
     },
   );

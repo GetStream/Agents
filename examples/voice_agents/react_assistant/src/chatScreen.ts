@@ -184,8 +184,8 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
    *
    * Voice is started on the chat's own session, so the agent joins its call with everything said
    * so far, and what is said on the call is written into the same channel. The session's one
-   * socket stays open the whole time and runs this page's tools, on the call too. The
-   * conversation ending ends voice mode.
+   * socket stays open the whole time and runs this page's tools, on the call too. The agent
+   * leaving the call, or the conversation ending, ends voice mode.
    */
   async talk(): Promise<void> {
     if (this.get().isVoiceShown) return;
@@ -196,20 +196,39 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
       await session.voice.start();
       const voice = this.deps.voiceOf(session);
       this.update({ voice });
+      const stops: (() => void)[] = [];
+      this.stopVoice = () => {
+        for (const stop of stops.splice(0)) stop();
+      };
+      let over = false;
+      const end = () => {
+        if (over) return;
+        over = true;
+        this.hangUp();
+      };
+      // What is followed is let go of with voice mode, or at once when it ended while subscribing.
+      const follow = (stop: () => void) => (over ? stop() : void stops.push(stop));
       // The conversation over, the call is too. Told at once of where it is, so a session that
       // ended while voice started hangs up straight away.
-      let stop: (() => void) | undefined;
-      let over = false;
-      stop = session.state.subscribeWithSelector(connectionOf, ({ connection }) => {
-        if (connection.kind === "disconnected" && !over) {
-          over = true;
-          stop?.();
-          this.hangUp();
-        }
-      });
-      if (over) stop();
-      this.stopVoice = stop;
+      follow(
+        session.state.subscribeWithSelector(connectionOf, ({ connection }) => {
+          if (connection.kind === "disconnected") end();
+        }),
+      );
+      if (over) return;
       await voice.join();
+      // The agent leaving the call by itself ends voice mode too: the session goes on in writing,
+      // and nothing on its socket says the call lost the agent. Once somebody else was on the
+      // call, nobody left on it is the agent gone.
+      const call = voice.state.getLatestValue().call;
+      if (call && !over && this.get().voice === voice) {
+        let joined = false;
+        const participants = call.state.remoteParticipants$.subscribe((others) => {
+          if (others.length > 0) joined = true;
+          else if (joined) end();
+        });
+        follow(() => participants.unsubscribe());
+      }
     } catch (cause) {
       this.update({ voiceFailure: isDenied(cause) ? "Talking to Juno needs the microphone." : messageOf(cause) });
     }

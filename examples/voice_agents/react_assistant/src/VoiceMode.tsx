@@ -69,7 +69,9 @@ const latestUITurn = ({ turns }: SessionState) => {
  * skill's requests to look with what the camera showed, and the preview is that view.
  */
 export function VoiceMode({ screen, session }: { screen: ChatScreen; session: Session }) {
-  const chat = { session };
+  // The same object while the session is, so the glow and captions are not started afresh on
+  // every redraw, which would count what is said on this call as said before it.
+  const chat = useMemo(() => ({ session }), [session]);
   const { voice, voiceFailure, voiceOpenedAt } = useStore(screen);
   const snapshot = useStateStore(voice?.state ?? NOT_JOINED, callShown);
   // Only the parts this shows, so the reply streaming into the transcript redraws none of it.

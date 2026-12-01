@@ -41,7 +41,7 @@ it answers no browser of another origin. Tell the page the Stream key in `.env.l
 git ignores:
 
 ```bash
-(cd ../../../sdks/js && npm install && npm run build)   # the SDK, linked from this repository
+npm run sdk   # builds the SDK in sdks/js, which this app links
 echo "VITE_STREAM_API_KEY=<the router's STREAM_API_KEY>" > .env.local
 npm install
 npm run dev

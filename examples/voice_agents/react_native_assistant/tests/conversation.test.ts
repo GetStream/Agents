@@ -6,10 +6,10 @@ import { type Chat, isAgentReply, keyOf, whenUsed } from '../agent/conversation'
 const chatWith = (id?: string) =>
   ({ id, state: new StateStore<{ isUsed: boolean; session: object | undefined }>({ isUsed: false, session: undefined }) }) as unknown as Chat;
 
-/** A session, as far as telling one from another goes. */
-const s1 = {} as never;
-const s2 = {} as never;
-const s3 = {} as never;
+/** A session, as far as telling one conversation from another goes. */
+const s1 = { id: 's1' } as never;
+const s2 = { id: 's2' } as never;
+const s3 = { id: 's3' } as never;
 
 const message = (fields: Partial<LocalMessage>) => ({ id: 'm1', ...fields }) as LocalMessage;
 
@@ -44,6 +44,10 @@ describe('whenUsed', () => {
     // A first question that never reached the router is asked again in a new session.
     chat.state.partialNext({ isUsed: false, session: undefined });
     chat.state.partialNext({ isUsed: true, session: s2 });
+    expect(used).toHaveBeenCalledTimes(2);
+
+    // The same conversation reopened after a drop: a new object, the same id, already listed.
+    chat.state.partialNext({ isUsed: true, session: { id: 's2' } as never });
     expect(used).toHaveBeenCalledTimes(2);
 
     stop();

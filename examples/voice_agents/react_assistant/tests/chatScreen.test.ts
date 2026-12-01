@@ -114,6 +114,24 @@ class FakeSession {
  * A router whose sessions open when the test says (`open()`), each on `channel`, beside Stream,
  * which hands back the conversation's channel at once.
  */
+/** Who else is on a call, as the Video SDK's call state says: told at once, then of each change. */
+class Participants {
+  private readonly listeners = new Set<(value: { userId: string }[]) => void>();
+  constructor(private value: { userId: string }[] = []) {}
+  subscribe(listener: (value: { userId: string }[]) => void) {
+    this.listeners.add(listener);
+    listener(this.value);
+    return { unsubscribe: () => void this.listeners.delete(listener) };
+  }
+  next(value: { userId: string }[]) {
+    this.value = value;
+    for (const listener of [...this.listeners]) listener(value);
+  }
+}
+
+/** The call voice mode joins, whose other participant is the agent. */
+const voiceCall = { state: { remoteParticipants$: new Participants() } };
+
 function router(channel = new FakeChannel()) {
   const sessions: FakeSession[] = [];
   const asked: (string | undefined)[] = [];
@@ -130,7 +148,11 @@ function router(channel = new FakeChannel()) {
     channel: async () => channel,
     approver: () => ({ userId: "juno-owner", clientId: "test", decide: async () => undefined }),
     voiceOf: () =>
-      ({ join: async () => undefined, leave: async () => undefined }) as unknown as VoiceSession,
+      ({
+        join: async () => undefined,
+        leave: async () => undefined,
+        state: new StateStore<{ call: unknown }>({ call: voiceCall }),
+      }) as unknown as VoiceSession,
   };
   return { deps, sessions, asked, open: () => release() };
 }
@@ -249,6 +271,48 @@ describe("ChatScreen", () => {
     expect(started).toEqual(["new-1"]);
     expect(sessions[0]?.deleted).toBe(0);
     expect(sessions[0]?.voiceStarted).toBe(false);
+  });
+
+  it("closes voice mode when the conversation ends under it", async () => {
+    const { deps, sessions, open } = router();
+    const screen = new ChatScreen(undefined, deps, () => undefined);
+    open();
+    await screen.talk();
+    expect(screen.get().isVoiceShown).toBe(true);
+
+    sessions[0]!.state.partialNext({ connection: { kind: "disconnected", reason: "ended" } });
+
+    expect(screen.get().isVoiceShown).toBe(false);
+  });
+
+  it("closes voice mode at once when the conversation ended as voice started", async () => {
+    const { deps, sessions, open } = router();
+    const screen = new ChatScreen(undefined, deps, () => undefined);
+    open();
+    await screen.chat.prepare();
+    // The router ends the conversation as voice starts.
+    const session = sessions[0]!;
+    session.voice.start = async () => {
+      session.voiceStarted = true;
+      session.state.partialNext({ connection: { kind: "disconnected", reason: "ended" } });
+    };
+
+    await screen.talk();
+
+    expect(screen.get().isVoiceShown).toBe(false);
+  });
+
+  it("closes voice mode when the agent leaves the call, which the session's socket does not say", async () => {
+    const { deps, open } = router();
+    const screen = new ChatScreen(undefined, deps, () => undefined);
+    open();
+    await screen.talk();
+    voiceCall.state.remoteParticipants$.next([{ userId: "juno" }]);
+    expect(screen.get().isVoiceShown).toBe(true);
+
+    voiceCall.state.remoteParticipants$.next([]);
+
+    expect(screen.get().isVoiceShown).toBe(false);
   });
 
   it("shows a listed conversation's messages before its session is open", async () => {

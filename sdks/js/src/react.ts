@@ -22,18 +22,20 @@ type Selection = Readonly<Record<string, unknown>> | readonly unknown[];
 
 /**
  * What `selector` picks of a `StateStore`, re-rendering only when one of the values it picks
- * changed. Declare `selector` outside the component, or memoise it, and have it return the
- * state's own fields rather than something made from them: a new object or array made on each
- * call would read as changed every time.
+ * changed. Have it return the state's own fields rather than something made from them: a new
+ * object or array made on each call would read as changed every time. It may be written inline:
+ * the latest one is used, and the store is subscribed to once, not on every render.
  */
 export function useStateStore<T extends Record<string, unknown>, O extends Selection>(
   store: StateStore<T>,
   selector: (value: T) => O,
 ): O {
+  const latest = useRef(selector);
+  latest.current = selector;
   const subscribe = useCallback(
     (changed: () => void) => {
       let told = false;
-      return store.subscribeWithSelector(selector, () => {
+      return store.subscribeWithSelector((value) => latest.current(value), () => {
         // The store tells a new handler at once of the value React has already read.
         if (told) {
           changed();
@@ -41,19 +43,19 @@ export function useStateStore<T extends Record<string, unknown>, O extends Selec
         told = true;
       });
     },
-    [store, selector],
+    [store],
   );
   const read = useMemo(() => {
     let held: O | undefined;
     return (): O => {
-      const picked = selector(store.getLatestValue());
+      const picked = latest.current(store.getLatestValue());
       // The same object until a value in it changed, as `useSyncExternalStore` needs.
       if (held === undefined || !sameSelection(held, picked)) {
         held = picked;
       }
       return held;
     };
-  }, [store, selector]);
+  }, [store]);
   return useSyncExternalStore(subscribe, read, read);
 }
 
@@ -124,17 +126,19 @@ export function useAgentChatSessionState<M extends AgentChatMessage, O extends S
   chat: AgentChat<M>,
   selector: (state: SessionState) => O,
 ): O | undefined {
+  const latest = useRef(selector);
+  latest.current = selector;
   const subscribe = useCallback(
     (changed: () => void) => {
       // The session's own changes, and the conversation moving to another session or to none.
-      const stopSession = chat.subscribeToSession(selector, changed);
+      const stopSession = chat.subscribeToSession((state) => latest.current(state), changed);
       const stopChat = chat.state.subscribeWithSelector(({ session }) => ({ session }), changed);
       return () => {
         stopSession();
         stopChat();
       };
     },
-    [chat, selector],
+    [chat],
   );
   const read = useMemo(() => {
     let held: { session: Session; picked: O } | undefined;
@@ -144,14 +148,14 @@ export function useAgentChatSessionState<M extends AgentChatMessage, O extends S
         held = undefined;
         return undefined;
       }
-      const picked = selector(session.state.getLatestValue());
+      const picked = latest.current(session.state.getLatestValue());
       // The same object until the session or a value in what was picked changed.
       if (held?.session !== session || !sameSelection(held.picked, picked)) {
         held = { session, picked };
       }
       return held.picked;
     };
-  }, [chat, selector]);
+  }, [chat]);
   return useSyncExternalStore(subscribe, read, read);
 }
 

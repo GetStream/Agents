@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "sdk": "npm --prefix ../../../sdks/js install && npm --prefix ../../../sdks/js run build",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",

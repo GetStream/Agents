@@ -17,9 +17,9 @@ jest.mock('../agent/agents', () => ({ crewBackend: jest.fn() }));
 const chatWith = (id?: string) =>
   ({ id, state: new StateStore<{ isUsed: boolean; session: object | undefined }>({ isUsed: false, session: undefined }) }) as unknown as Chat;
 
-/** A session, as far as telling one from another goes. */
-const s1 = {} as never;
-const s2 = {} as never;
+/** A session, as far as telling one conversation from another goes. */
+const s1 = { id: 's1' } as never;
+const s2 = { id: 's2' } as never;
 
 const message = (fields: Partial<LocalMessage>) => ({ id: 'm1', ...fields }) as LocalMessage;
 
@@ -76,6 +76,9 @@ describe('whenUsed', () => {
     whenUsed(fresh, used);
     fresh.state.partialNext({ isUsed: true, session: s1 });
     fresh.state.partialNext({ isUsed: true, session: s1 });
+    expect(used).toHaveBeenCalledTimes(1);
+    // The same conversation reopened after a drop: a new object, the same id, already listed.
+    fresh.state.partialNext({ isUsed: true, session: { id: 's1' } as never });
     expect(used).toHaveBeenCalledTimes(1);
 
     const carriedOn = chatWith('s2');

@@ -4,6 +4,7 @@
   "private": true,
   "main": "expo-router/entry",
   "scripts": {
+    "sdk": "npm --prefix ../../../../sdks/js install && npm --prefix ../../../../sdks/js run build",
     "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",

@@ -760,8 +760,9 @@ function Transcript({ session }: { session: Session }) {
 }
 ```
 
-Declare a selector outside the component and have it return the state's own fields: each field
-is the same object until it changes, so a selector that returns them as they are stays quiet.
+Have a selector return the state's own fields: each field is the same object until it changes,
+so a selector that returns them as they are stays quiet. It may be written inline; the hooks
+subscribe once per store and use the latest one.
 `useAgentChatState`, `useVoiceState` and `useDispatchState` do the same for the other stores,
 `useAgentChatSessionState` for the session an `AgentChat` is held in,
 and `useToolCall(session, id)` and `useTurnToolCalls(session, turnId)` read one call or one

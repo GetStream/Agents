@@ -371,8 +371,10 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
     }
     return session.state.subscribeWithSelector(activityOf, ({ activity }, before) => {
       setAgentState(activity);
-      // The router titles a conversation as it goes.
-      if (before && activity.kind === 'idle') setConversationsVersion((version) => version + 1);
+      // The router titles a conversation as it answers: once a reply is over, not each time the
+      // person has been heard, which is idle too.
+      const answered = before?.activity.kind === 'responding' || before?.activity.kind === 'working';
+      if (answered && activity.kind === 'idle') setConversationsVersion((version) => version + 1);
     });
   }, [session]);
 

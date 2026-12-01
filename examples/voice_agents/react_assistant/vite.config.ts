@@ -1,5 +1,12 @@
+import { existsSync } from "node:fs";
+
 import react from "@vitejs/plugin-react";
 import { defineConfig, searchForWorkspaceRoot } from "vite";
+
+// @stream-io/stream-agents is linked from sdks/js, whose build is not checked in.
+if (!existsSync(new URL("../../../sdks/js/dist/index.js", import.meta.url))) {
+  throw new Error("@stream-io/stream-agents is linked from sdks/js, which is not built: run npm run sdk");
+}
 
 export default defineConfig({
   plugins: [react()],
