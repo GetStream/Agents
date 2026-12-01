@@ -517,8 +517,9 @@ final class AgentSession {
   /// before this side closes: a socket closed straight after the frame can lose it behind a
   /// proxy, leaving the agent running with nobody on it. Any other session, one never
   /// connected, whose socket closed or whose router did not hang up in time, is stopped with a
-  /// request instead, once an opening still under way is over: that can take the 15 seconds a
-  /// socket has to open.
+  /// request instead, once an opening still under way is over. The opening is waited for up to
+  /// 15 seconds and the request up to 30, the app's token provider included, so a provider that
+  /// never answers cannot keep this from returning.
   ///
   /// Telling the router is a best effort: offline or refused, this still lets go of everything
   /// here and returns, and the router ends the session on its own timeout.
@@ -548,9 +549,10 @@ final class AgentSession {
       return;
     }
     // An opening still under way is over before the stop, so it cannot start the conversation
-    // again after it.
-    await _starting?.then((_) {}, onError: (_) {});
-    await _stopQuietly();
+    // again after it. An opening still waiting for its token when closed opens nothing, and
+    // one past it gives up on the socket within these 15 seconds.
+    await _starting?.then((_) {}, onError: (_) {}).timeout(_opening, onTimeout: () {});
+    await _stopQuietly().timeout(_stopping, onTimeout: () {});
   }
 
   /// Closes this device's socket and leaves the session running on the router.
@@ -859,6 +861,14 @@ const _cameraTool = 'get_video_frames';
 
 /// How long [AgentSession.close] waits for the router to hang up after asking it to stop.
 const _routerHangsUp = Duration(seconds: 5);
+
+/// How long [AgentSession.close] waits for an opening under way: as long as a socket has to
+/// open.
+const _opening = Duration(seconds: 15);
+
+/// How long [AgentSession.close] waits for a stop request, its token included: as long as a
+/// request has to be answered.
+const _stopping = Duration(seconds: 30);
 
 /// The most pictures one request for frames is answered with.
 const _mostPictures = 8;

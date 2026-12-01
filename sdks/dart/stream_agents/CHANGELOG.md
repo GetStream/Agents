@@ -14,10 +14,12 @@
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with
   `startVoice` false and true.
 - `voice` follows the session and declares its tools whatever `SessionOptions.watch` says.
-- `session.close()` never throws: it lets go of everything here, then tells the router as a best
-  effort. A session whose socket did not carry the close, one the router ended included, is
-  stopped with a request once an opening under way is over, which can take the 15 seconds a
-  socket has to open. Closing a deleted session sends nothing.
+- `session.close()` no longer throws when the router is out of reach or refuses: it lets go of
+  everything here, then tells the router as a best effort. A session whose socket did not carry
+  the close, one the router ended or that did not hang up within 5 seconds included, is stopped
+  with a request once an opening under way is over. It waits at most 15 seconds for the opening
+  and 30 for the request, a token provider that never answers included. Closing a deleted
+  session sends nothing.
 - `sessions.create`, `chat` and `voice` stop the session when its socket cannot open for any
   reason, such as the token provider throwing, not only when the router refuses it.
 - `RouterException.isServerSideOnly` is true only for a 403 with code `server_side_only`; a

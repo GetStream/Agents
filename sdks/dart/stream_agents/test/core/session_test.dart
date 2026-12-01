@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:test/test.dart';
 import 'package:stream_agents/src/core/backend.dart' show streamClient;
 import 'package:stream_agents/src/core/core.dart';
@@ -1992,6 +1993,29 @@ void main() {
       await chat.close();
 
       expect(router.last('POST /v1/agents/sessions/s1/stop').method, 'POST');
+    });
+
+    test('closing returns although the token provider never answers', () {
+      fakeAsync((time) {
+        final hanging = StreamAgents(
+          url: router.url,
+          apiKey: 'key',
+          token: () => Completer<String>().future,
+        );
+        final chat = AgentSession(
+          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          backend: hanging.backend,
+          sessions: hanging.sessions,
+        );
+        chat.start().ignore();
+        var closed = false;
+        chat.close().then((_) => closed = true);
+
+        time.elapse(const Duration(seconds: 45));
+
+        expect(closed, isTrue);
+        hanging.close();
+      });
     });
 
     test('closing with the router out of reach still ends the conversation here', () async {
