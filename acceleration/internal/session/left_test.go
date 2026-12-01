@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // leaves closes created and counts each Left its watcher was sent: before the close, and from
@@ -107,6 +108,8 @@ func (s *SessionSuite) TestALateLeftOfTheAgentACallRefusedIsNotToldToAWatcherOnc
 	// session read it after Close began: the watcher is told the agent left twice, and the
 	// first one reads as the conversation over, though it was still going.
 	s.manages()
+	logs := make(chan store.AgentLog, 64)
+	s.manager.logs = &logRecorder{queue: logs, store: &store.Store{}}
 	created := s.writes(Spec{})
 	events := s.watches(created)
 	s.opens = refusedEdge{newQuietEdge()}
@@ -137,6 +140,13 @@ func (s *SessionSuite) TestALateLeftOfTheAgentACallRefusedIsNotToldToAWatcherOnc
 		}
 	}
 	s.Equal(1, lefts, "a watcher was told the agent left more than once")
+	logged := 0
+	for len(logs) > 0 {
+		if row := <-logs; row.EventType == "left" {
+			logged++
+		}
+	}
+	s.Equal(2, logged, "the Left of the agent the call refused was not logged")
 }
 
 func (s *SessionSuite) TestAWatcherIsToldTheAgentLeftOnceWhenTheSessionClosesWhileVoiceStartsJoining() {
