@@ -7,7 +7,7 @@ Every command below runs from `acceleration/`.
 ## Rules
 
 - **This package imports only `apierr` from `internal/api`.** Check it with `go list -f '{{join .Imports "\n"}}' ./internal/api/callapp | grep internal/api`, which must print one line, the path of `apierr`. A call's type and id are plain strings, so phone code can pass its own.
-- **`PinApp` does not see running sessions.** A call that a session is running can be in another app than the one `PinApp` answers. Call `App` for the app a live call is in. `TestTheAppOfACallASessionIsRunningIsTheSessions` in `TestCallAppSuite` covers this; it needs `-tags integration`, Postgres and Redis.
+- **`PinApp` does not see running sessions.** A call that a session is running can be in another app than the one `PinApp` answers. Call `App` for the app a live call is in. `TestTheAppOfACallASessionIsRunningIsTheSessions` in the `TestCallAppSuite` of `internal/api` covers this; it needs `-tags integration`, Postgres and Redis.
 
 ## Tests
 
