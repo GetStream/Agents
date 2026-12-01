@@ -605,6 +605,20 @@ void main() {
       await _until(() => !chat.connected && !video.connected);
     });
 
+    test('signing back in as the same user opens a new client', () async {
+      final peers = _Peers();
+      final backend = _signedIn('john');
+      final before = await backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
+
+      backend
+        ..clearUser()
+        ..setUser(const StreamUser(id: 'john'), token: () async => 'token-for-john');
+      final after = await backend.shared('chat', open: peers.open, disconnect: peers.disconnect);
+
+      expect(after, isNot(same(before)));
+      expect([before.connected, after.connected], [false, true]);
+    });
+
     test('forgetting the guest disconnects what was built', () async {
       final peers = _Peers();
       final agents = StreamAgents.withBackend(_signedIn('john'));
