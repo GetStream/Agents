@@ -166,7 +166,7 @@ final class _Leaving extends http.BaseRequest {
       onListen: () {
         if (_abandoned) {
           body
-            ..addError(const TransportException('the request was given up before it was sent'))
+            ..addError(http.RequestAbortedException(url))
             ..close();
           return;
         }

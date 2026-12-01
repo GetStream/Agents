@@ -184,8 +184,8 @@ void main() {
           'POST /v1/agents/sessions/s1/responses',
           Answer(202, responseJson('r1', status: 'running')),
         );
-        final late = _LateClient(const Duration(seconds: 31));
-        final slow = StreamAgents(url: router.url, customerId: 'acme', httpClient: late);
+        final slowNetwork = _LateClient(const Duration(seconds: 31));
+        final slow = StreamAgents(url: router.url, customerId: 'acme', httpClient: slowNetwork);
         addTearDown(slow.close);
         final chat = AgentSession(
           Session(id: 's1', createdAt: DateTime.utc(2026)),
@@ -197,7 +197,7 @@ void main() {
           chat.responses.create('Where is order 1042?'),
           throwsA(isA<TransportException>()),
         );
-        await late.connected;
+        await slowNetwork.connected;
 
         expect(chat.turns, isEmpty);
         expect(router.arrived.where((r) => r.path.endsWith('/responses')), isEmpty);
