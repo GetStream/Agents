@@ -92,14 +92,9 @@ func (r *CreateWidgetRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) [
 	return problems(nameErr, windowErr, labelErr)
 }
 
-// Register via register() (not huma.Register) so serverside:"true" fields are
-// enforced automatically before the handler runs.
-func (s *Server) registerWidgets(api huma.API) {
-	register(api, huma.Operation{
-		OperationID: "createWidget",
-		Method:      http.MethodPost,
-		Path:        "/v1/projects/{project_id}/widgets",
-		Extensions:  map[string]any{"x-client-accessible": true},
-	}, s.createWidget)
+// New operations are controllers registered through humabind.
+// See acceleration/internal/api/AGENTS.md for the full contract.
+func Register(api *humabind.API, deps controller.Deps) {
+	humabind.Post(api, "/v1/projects/{project_id}/widgets", controller.CreateWidget{Deps: deps})
 }
 ```
