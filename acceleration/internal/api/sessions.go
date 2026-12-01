@@ -7,8 +7,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
@@ -21,58 +23,14 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/danielgtaylor/huma/v2"
 )
 
 var errNoSessions = apierr.ErrNoSessions
 
-// configFor resolves whichever way the caller addressed the agent.
-//
-// A name is the one a person actually knows the agent by, so it is worth supporting even
-// though it costs a lookup. Both at once is refused rather than picking one: there is no
-// sensible answer when they disagree, and quietly preferring the id would leave a caller
-// wondering why the name they wrote had no effect.
+// configFor finds the config a caller named (agentconfig.Resolve), under customerID.
 func (s *Server) configFor(ctx context.Context, customerID string, configID, name *string) (*store.AgentConfig, error) {
-	id, named := value(configID), value(name)
-	switch {
-	case id == "" && named == "":
-		return nil, nil
-	case id != "" && named != "":
-		return nil, invalidRequest("name an agent by config_id or by agent, not both")
-	case s.store == nil:
-		return nil, errNoConfigs
-	}
-
-	teams, err := s.teamsGateFor(ctx, customerID)
-	if err != nil {
-		return nil, err
-	}
-	if id != "" {
-		found, err := s.store.AgentConfigs.Get(ctx, customerID, id)
-		if err != nil {
-			return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
-		}
-		if teams.refuses(ctx, found) {
-			return nil, errUnknownConfig
-		}
-		return &found, nil
-	}
-
-	found, err := s.store.AgentConfigs.GetByName(ctx, customerID, named)
-	if errors.Is(err, store.ErrNoAgentConfig) {
-		// Refused rather than started unconfigured. A typo in a name would otherwise get a
-		// working session with default instructions, which is far harder to notice than an
-		// error: the agent answers, just not as the agent that was asked for.
-		return nil, notFound("there is no agent called " + named)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if teams.refuses(ctx, found) {
-		return nil, notFound("there is no agent called " + named)
-	}
-	return &found, nil
+	return agentconfig.Resolve(ctx, s.store, s.teamsGateFor, customerID, configID, name)
 }
 
 // resumeSession carries a conversation on with what the caller says about its tools.
@@ -1241,10 +1199,7 @@ func toolOf(tool SessionTool) harness.Tool {
 
 // sessionStateOf maps internal session lifecycle states onto the two-value API enum.
 func sessionStateOf(state session.State) SessionState {
-	if state == session.Ended {
-		return Ended
-	}
-	return Live
+	return controller.SessionStateOf(state)
 }
 
 // sessionOf renders a session for the wire. Its instructions go only to a backend: they are
@@ -1302,36 +1257,7 @@ func sessionOf(ctx context.Context, found *session.Session) Session {
 // either side of the wire, so a caller reads back what they asked for rather than having to
 // remember it.
 func describe(rendered *Session, spec session.Spec) {
-	if spec.AgentName != "" {
-		rendered.Agent = &spec.AgentName
-	}
-	if spec.ConfigID != "" {
-		rendered.ConfigId = &spec.ConfigID
-	}
-	if spec.Incognito {
-		rendered.Incognito = &spec.Incognito
-	}
-	if spec.Title != "" {
-		rendered.Title = &spec.Title
-	}
-	if spec.Description != "" {
-		rendered.Description = &spec.Description
-	}
-	if spec.Project != "" {
-		rendered.ProjectId = &spec.Project
-	}
-	if team := usage.Team(spec.Attribution.UsageCategories); team != "" {
-		rendered.Team = &team
-	}
-	if len(spec.Custom) > 0 {
-		rendered.Custom = &spec.Custom
-	}
-	if spec.ForkedFrom != "" {
-		rendered.ForkedFrom = &spec.ForkedFrom
-	}
-	if !spec.ModelOverwrites.Empty() {
-		rendered.ModelOverwrites = modelOverwritesFor(spec.ModelOverwrites)
-	}
+	controller.Describe(rendered, spec)
 }
 
 // storedSessionOf renders a session that ended, from the row that outlived it and its latest
@@ -1433,33 +1359,7 @@ func modelOverwritesOf(sent ModelOverwrites) store.ModelOverwrites {
 
 // modelOverwritesFor renders them back, so a caller reads what they asked for.
 func modelOverwritesFor(held store.ModelOverwrites) *ModelOverwrites {
-	rendered := &ModelOverwrites{
-		Temperature: held.Temperature, MaxOutputTokens: held.MaxOutputTokens,
-	}
-	if held.LLM != "" {
-		rendered.Llm = &held.LLM
-	}
-	if held.STT != "" {
-		rendered.Stt = &held.STT
-	}
-	if held.TTS != "" {
-		rendered.Tts = &held.TTS
-	}
-	if held.STS != "" {
-		rendered.Sts = &held.STS
-	}
-	if held.Search != "" {
-		rendered.Search = &held.Search
-	}
-	if held.Thinking != "" {
-		thinking := ModelOverwritesThinking(held.Thinking)
-		rendered.Thinking = &thinking
-	}
-	if held.Verbosity != "" {
-		verbosity := ModelOverwritesVerbosity(held.Verbosity)
-		rendered.Verbosity = &verbosity
-	}
-	return rendered
+	return controller.ModelOverwritesFor(held)
 }
 
 // forkSpec is the parent's spec with the fork's request written over it.
@@ -1671,20 +1571,13 @@ func (s *Server) forkedDocuments(ctx context.Context, parent session.Found, unti
 
 // value reads an optional field, which the generated types carry as pointers.
 func value[T any](pointer *T) T {
-	if pointer == nil {
-		var zero T
-		return zero
-	}
-	return *pointer
+	return schema.Value(pointer)
 }
 
 // override prefers what the request said over what the config did. An omitted field is
 // the config's to decide, which is the whole point of naming one.
 func override[T any](base T, requested *T) T {
-	if requested == nil {
-		return base
-	}
-	return *requested
+	return schema.Override(base, requested)
 }
 
 // Persistent personal sessions use the same caller binding as their Chat channel.

@@ -234,6 +234,108 @@ func (s *StreamAppSuite) TestASettledRefusalIsKept() {
 	s.Equal(int32(1), source.asked.Load())
 }
 
+// A router with no Stream app at all has nil clients, which must read as no app and not panic.
+func (s *StreamAppSuite) TestNilClientsHaveNoAppForACustomer() {
+	var clients *Clients
+
+	bound, ok, err := clients.OptionalFor(context.Background(), "acme")
+
+	s.NoError(err)
+	s.False(ok)
+	s.Equal(Bound{}, bound)
+}
+
+// A customer with no Stream app is no failure: answered as one, it would fail work that needs none.
+func (s *StreamAppSuite) TestACustomerWithNoIdentityHasNoAppAndNoError() {
+	clients := NewClients(NewStatic(nil, nil), ClientsOptions{})
+
+	bound, ok, err := clients.OptionalFor(context.Background(), "acme")
+
+	s.NoError(err)
+	s.False(ok)
+	s.Equal(Bound{}, bound)
+}
+
+// stopping fails a resolution whose context has ended, as a source that reads a database does.
+type stopping struct {
+	Source
+}
+
+func (c *stopping) For(ctx context.Context, customer string) (Identity, error) {
+	if err := ctx.Err(); err != nil {
+		return Identity{}, err
+	}
+	return c.Source.For(ctx, customer)
+}
+
+// A source asked with another context than the request's would keep on working for a caller that left.
+func (s *StreamAppSuite) TestACustomersAppIsResolvedWithTheContextOfTheRequest() {
+	clients := NewClients(&stopping{Source: deployment()}, ClientsOptions{})
+	ended, end := context.WithCancel(context.Background())
+	end()
+
+	_, ok, err := clients.OptionalFor(ended, "acme")
+
+	s.ErrorIs(err, context.Canceled)
+	s.False(ok)
+}
+
+// A resolution that failed is not a customer with no app: read as one, it would skip work that needs the app.
+func (s *StreamAppSuite) TestAFailedResolutionIsNotACustomerWithNoApp() {
+	clients := NewClients(&failingOnce{Source: deployment(), err: context.Canceled}, ClientsOptions{})
+
+	bound, ok, err := clients.OptionalFor(context.Background(), "acme")
+
+	s.ErrorIs(err, context.Canceled)
+	s.False(ok)
+	s.Equal(Bound{}, bound)
+}
+
+// An app resolved for another customer, or reported as none, would do the work in the wrong app or nowhere.
+func (s *StreamAppSuite) TestACustomersAppIsResolvedWithItsClient() {
+	clients := NewClients(NewStatic(map[string]Identity{
+		"acme":   {StreamApp: 7, APIKey: "acme-key", Secret: NewSecret("acme-secret")},
+		"globex": {StreamApp: 8, APIKey: "globex-key", Secret: NewSecret("globex-secret")},
+	}, nil), ClientsOptions{})
+
+	bound, ok, err := clients.OptionalFor(context.Background(), "globex")
+
+	s.Require().NoError(err)
+	s.True(ok)
+	s.Equal(int64(8), bound.Identity.StreamApp)
+	s.Equal("globex-key", bound.Client.ApiKey())
+}
+
+// Nil clients know no deployment app, so only the app a customer's id names is its own.
+func (s *StreamAppSuite) TestNilClientsStillTellACustomersOwnApp() {
+	var clients *Clients
+
+	s.True(clients.OwnsApp("4242", 4242))
+	s.False(clients.OwnsApp("4242", 7))
+	s.False(clients.OwnsApp("4242", 0))
+}
+
+// While the deployment app's id is not known, no customer may be taken for its owner.
+func (s *StreamAppSuite) TestNoCustomerOwnsADeploymentAppThatIsNotKnown() {
+	clients := NewClients(deployment(), ClientsOptions{})
+
+	s.False(clients.OwnsApp("4242", 0))
+	s.False(clients.OwnsApp("0", 0))
+	s.True(clients.OwnsApp("4242", 4242))
+}
+
+// The deployment app, whose pin is zero, is its own customer's. Nobody else may act as its owner.
+func (s *StreamAppSuite) TestTheDeploymentAppIsOwnedByItsOwnCustomerOnly() {
+	clients := NewClients(NewDeployment(DeploymentOptions{
+		APIKey: "deploy-key", Secret: "deploy-secret", App: 4242,
+	}), ClientsOptions{})
+
+	s.True(clients.OwnsApp("4242", 0))
+	s.False(clients.OwnsApp("4242", 7))
+	s.False(clients.OwnsApp("acme", 0))
+	s.False(clients.OwnsApp("acme", 4242))
+}
+
 func (s *StreamAppSuite) TestConcurrentFirstUseSharesOneClient() {
 	clients := NewClients(deployment(), ClientsOptions{})
 	got := make([]*getstream.Stream, 32)

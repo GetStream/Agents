@@ -232,11 +232,7 @@ func (s *Server) refuseCallOutside(ctx context.Context, customerID string, call 
 
 // ownApp reports whether app is the customer's own Stream app (streamapp.Own).
 func (s *Server) ownApp(customerID string, app int64) bool {
-	var deployment int64
-	if s.stream != nil {
-		deployment = s.stream.DeploymentApp()
-	}
-	return streamapp.Own(customerID, app, deployment)
+	return s.stream.OwnsApp(customerID, app)
 }
 
 // callAgentID is the call id a voice session is keyed under as its agent id, when it names no
