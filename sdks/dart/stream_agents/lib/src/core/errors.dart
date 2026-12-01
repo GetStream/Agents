@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 /// What went wrong talking to the router.
 ///
 /// Sealed so a caller can switch over every case. Four kinds, kept apart on purpose: a request
@@ -110,9 +112,16 @@ final class RouterException extends AgentsException {
 
 /// The request never got an answer.
 final class TransportException extends AgentsException {
-  const TransportException(this.cause);
+  const TransportException(this.cause, {this.sent = true});
 
   final Object cause;
+
+  /// Whether the request had started going out when it failed, so the router may have acted
+  /// on it.
+  ///
+  /// False for one that never left: no connection, or a failed TLS handshake.
+  @internal
+  final bool sent;
 
   @override
   String toString() =>

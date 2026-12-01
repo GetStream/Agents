@@ -142,6 +142,38 @@ void main() {
       await chat.close();
     });
 
+    test('a question whose answer cannot be read stays for its answer', () async {
+      router.answer('POST /v1/agents/sessions/s1/responses', const Answer(202, '{"id":'));
+      final chat = await agents.chat();
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<UnreadableException>()),
+      );
+
+      expect(chat.turns.map((turn) => turn.text), ['Where is order 1042?']);
+      await chat.close();
+    });
+
+    test(
+      'a question that got no answer in time once it was sent stays for its answer',
+      () async {
+        final never = Completer<void>();
+        addTearDown(never.complete);
+        router.hold('POST /v1/agents/sessions/s1/responses', never.future);
+        final chat = await agents.chat();
+
+        await expectLater(
+          chat.responses.create('Where is order 1042?'),
+          throwsA(isA<TransportException>()),
+        );
+
+        expect(chat.turns.map((turn) => turn.text), ['Where is order 1042?']);
+        await chat.close();
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
+
     test('a question with nothing listening for it is taken back', () async {
       final unreachable = StreamAgents(url: Uri.parse('http://127.0.0.1:1'), customerId: 'acme');
       addTearDown(unreachable.close);

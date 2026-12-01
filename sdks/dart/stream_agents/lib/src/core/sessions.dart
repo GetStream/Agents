@@ -7,7 +7,6 @@ import 'errors.dart';
 import 'generated/api.dart' as api;
 import 'models.dart';
 import 'tools.dart';
-import 'wire.dart';
 
 /// How many items are read per request while unwinding.
 const _itemPage = 200;
@@ -18,12 +17,9 @@ const _itemPage = 200;
 /// because reading a conversation back is not holding one and most of these are over.
 /// `StreamAgents.attach` follows one that is still running.
 final class Sessions {
-  Sessions(this._operations, this._wire, this._backend, {this.agent});
+  Sessions(this._operations, this._backend, {this.agent});
 
   final api.Operations _operations;
-
-  /// What a question is asked over, which says whether it left this device.
-  final Wire _wire;
 
   /// Where sessions opened here are followed, and who is asking, which is whose memories a
   /// session reads.
@@ -163,7 +159,7 @@ final class Sessions {
       sessionOf(await _operations.forkSession(id: id, body: forkRequestOf(options)));
 
   /// A conversation's turns, whether or not this process is holding it.
-  Responses responses(String id) => Responses._(_operations, _wire, id);
+  Responses responses(String id) => Responses._(_operations, id);
 
   Future<AgentSession> _open(SessionOptions options, {required bool voice}) async {
     // Taken before the request, so what is declared is what is answered here.
@@ -286,14 +282,13 @@ Responses heldResponses(
   Sessions sessions,
   String id, {
   required void Function() Function(String text) asking,
-}) => Responses._(sessions._operations, sessions._wire, id, asking: asking);
+}) => Responses._(sessions._operations, id, asking: asking);
 
 /// A conversation's turns, and what each was made of.
 final class Responses {
-  Responses._(this._operations, this._wire, this.sessionId, {this._asking});
+  Responses._(this._operations, this.sessionId, {this._asking});
 
   final api.Operations _operations;
-  final Wire _wire;
   final String sessionId;
   final void Function() Function(String text)? _asking;
 
@@ -330,26 +325,22 @@ final class Responses {
     Map<String, Object?>? uiAction,
   }) async {
     final takeBack = _asking?.call(text);
-    // Whether the question may have reached the router.
-    var left = false;
     try {
-      final created = await _wire.send(
-        'POST',
-        '/v1/agents/sessions/${Uri.encodeComponent(sessionId)}/responses',
-        operation: 'createResponse',
-        body: api.CreateResponseRequest(
-          text: text,
-          images: imagesOf(images),
-          maxOutputTokens: maxOutputTokens,
-          reasoningEffort: reasoningEffort,
-          requestId: _requestId(),
-          uiAction: uiAction == null || uiAction.isEmpty ? null : uiAction,
-        ).toJson(),
-        leaving: (sent) => left = sent,
+      return responseOf(
+        await _operations.createResponse(
+          id: sessionId,
+          body: api.CreateResponseRequest(
+            text: text,
+            images: imagesOf(images),
+            maxOutputTokens: maxOutputTokens,
+            reasoningEffort: reasoningEffort,
+            requestId: _requestId(),
+            uiAction: uiAction == null || uiAction.isEmpty ? null : uiAction,
+          ),
+        ),
       );
-      return responseOf(api.AgentResponse.fromJson(created));
     } on Object catch (error) {
-      if (!left || _refused(error)) takeBack?.call();
+      if (_startedNothing(error)) takeBack?.call();
       rethrow;
     }
   }
@@ -441,11 +432,18 @@ Future<void> removeSessionTool(Sessions sessions, String id, String name) =>
 /// A name left empty, which means the same as leaving it out.
 String? _named(String? name) => name == null || name.isEmpty ? null : name;
 
-/// Whether the router refused a question (a 4xx), which then started no turn.
+/// Whether a question that failed certainly started no turn.
 ///
-/// A 5xx can come from a gateway after the turn started.
-bool _refused(Object error) =>
-    error is RouterException && error.status >= 400 && error.status < 500;
+/// A 5xx can come from a gateway after the turn started, a connection lost once the question
+/// was on its way may have delivered it, and an answer that could not be read came from a turn
+/// that started.
+bool _startedNothing(Object error) => switch (error) {
+  RouterException(:final status) => status >= 400 && status < 500,
+  TransportException(:final sent) => !sent,
+  AgentsException() => false,
+  // The app's token provider, or an argument refused before anything was sent.
+  _ => true,
+};
 
 /// A fresh request id: 32 hex digits, within what the router accepts.
 String _requestId() =>

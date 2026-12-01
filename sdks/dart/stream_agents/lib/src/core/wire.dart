@@ -16,18 +16,12 @@ abstract interface class Wire {
   /// Sends one request and returns its decoded JSON body, or null for a response with none.
   ///
   /// A query value that is null is left out rather than sent as the word.
-  ///
-  /// [leaving] hears `true` once the request may be on its way: its token is in hand and the
-  /// client has started reading its body, which the default client outside a browser does only
-  /// once the connection is open. It hears `false` when the router refused it for its token and
-  /// it is sent again, since the router did nothing with the refused one.
   Future<Object?> send(
     String method,
     String path, {
     required String operation,
     Map<String, String?> query,
     Object? body,
-    void Function(bool left)? leaving,
   });
 }
 
@@ -45,7 +39,6 @@ final class HttpWire implements Wire {
     required String operation,
     Map<String, String?> query = const {},
     Object? body,
-    void Function(bool left)? leaving,
   }) async {
     final anonymously = operation == 'createGuestUser' && backend.anonymous;
     final encoded = body == null ? null : jsonEncode(body);
@@ -56,7 +49,6 @@ final class HttpWire implements Wire {
       query: query,
       body: encoded,
       anonymously: anonymously,
-      leaving: leaving,
     );
     if (anonymously && response.statusCode == 401) {
       throw StateError(_anonymousGuestRefused);
@@ -64,7 +56,6 @@ final class HttpWire implements Wire {
     if (!anonymously &&
         response.statusCode == 401 &&
         expireBackendToken(backend, response.request!.headers)) {
-      leaving?.call(false);
       response = await _attempt(
         method,
         path,
@@ -72,7 +63,6 @@ final class HttpWire implements Wire {
         query: query,
         body: encoded,
         anonymously: false,
-        leaving: leaving,
       );
     }
     if (response.statusCode < 200 || response.statusCode > 299) {
@@ -95,16 +85,10 @@ final class HttpWire implements Wire {
     required Map<String, String?> query,
     required String? body,
     required bool anonymously,
-    required void Function(bool left)? leaving,
   }) async {
     // A redirect is answered as the refusal it is rather than followed, so the credential
     // never goes to another origin.
-    final request = _Leaving(
-      method,
-      backend.requestUri(path, query),
-      body == null ? const [] : utf8.encode(body),
-      leaving,
-    )..followRedirects = false;
+    final request = _Watched(method, backend.requestUri(path, query))..followRedirects = false;
     request.headers.addAll(
       anonymously
           ? const {
@@ -115,7 +99,8 @@ final class HttpWire implements Wire {
           : await backend.headers(),
     );
     if (body != null) {
-      request.headers['Content-Type'] = 'application/json; charset=utf-8';
+      request.headers['Content-Type'] = 'application/json';
+      request.body = body;
     }
     try {
       return await () async {
@@ -130,28 +115,32 @@ final class HttpWire implements Wire {
       }().timeout(_answering);
     } on AgentsException {
       rethrow;
+    } on http.ClientException catch (error) {
+      throw TransportException(error, sent: request.sent);
     } on TimeoutException {
       request.abandon();
-      throw TransportException('$operation got no answer within ${_answering.inSeconds} seconds');
+      throw TransportException(
+        '$operation got no answer within ${_answering.inSeconds} seconds',
+        sent: request.sent,
+      );
     } on Exception catch (error) {
-      // Whatever else the HTTP client throws, a failed TLS handshake included.
-      throw TransportException(error);
+      // A failed TLS handshake, which the HTTP client does not wrap.
+      throw TransportException(error, sent: request.sent);
     }
   }
 }
 
-/// A request that says when the client starts reading its body.
+/// A request that knows whether the HTTP client started writing it.
 ///
-/// The default client outside a browser reads it only once the connection is open, its TLS
-/// handshake included, so a failure before then is one the router never saw. A client that
-/// reads it before connecting, as a browser does, reports every request as on its way.
-final class _Leaving extends http.BaseRequest {
-  _Leaving(super.method, super.url, this._body, this._leaving) {
-    contentLength = _body.length;
-  }
+/// The default client outside a browser writes it only once the connection is open, its TLS
+/// handshake included, so one that failed before then never reached the router. A client that
+/// reads it before connecting, as a browser does, has always started.
+final class _Watched extends http.Request {
+  _Watched(super.method, super.url);
 
-  final List<int> _body;
-  final void Function(bool left)? _leaving;
+  /// Whether the HTTP client started writing this request.
+  bool sent = false;
+
   var _abandoned = false;
 
   /// Keeps a request the wire gave up on from being written when its connection opens late,
@@ -160,23 +149,19 @@ final class _Leaving extends http.BaseRequest {
 
   @override
   http.ByteStream finalize() {
-    super.finalize();
-    late final StreamController<List<int>> body;
-    body = StreamController(
-      onListen: () {
+    final body = super.finalize();
+    return http.ByteStream(
+      Stream.multi((out) {
         if (_abandoned) {
-          body
+          out
             ..addError(http.RequestAbortedException(url))
             ..close();
           return;
         }
-        _leaving?.call(true);
-        body
-          ..add(_body)
-          ..close();
-      },
+        sent = true;
+        out.addStream(body).whenComplete(out.close);
+      }),
     );
-    return http.ByteStream(body.stream);
   }
 }
 
