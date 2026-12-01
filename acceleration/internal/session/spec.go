@@ -773,6 +773,14 @@ func (s *Spec) KeepProject(row store.AgentSession) {
 	s.Project, s.ProjectTag = row.Project, row.TaggedProject()
 }
 
+// SetCustom sets a caller-defined custom field on the spec.
+func (s *Spec) SetCustom(key string, value any) {
+	if s.Custom == nil {
+		s.Custom = map[string]any{}
+	}
+	s.Custom[key] = value
+}
+
 // Written is the spec once voice is stopped: on no call, and on one model, as Normalize
 // leaves a session held in writing.
 func (s Spec) Written() Spec {

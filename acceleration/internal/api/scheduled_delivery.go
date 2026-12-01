@@ -34,6 +34,13 @@ import (
 // node.Forwarded(ctx) attests.
 const scheduledPeerPath = "/internal/scheduled-tasks/deliver"
 
+// Custom fields marking a session a scheduled occurrence opened or carried on,
+// so it can be told from one the user opened.
+const (
+	scheduledTaskIDField = "scheduled_task_id"
+	scheduledRunIDField  = "scheduled_run_id"
+)
+
 // scheduledWindow bounds one delivery: waiting out a call, waiting for a
 // busy conversation to free up, waiting for a peer's directory entry to
 // lapse, holding a call the task placed. The scheduler retries after it, so
@@ -1053,7 +1060,8 @@ func (s *Server) openTaskSession(ctx context.Context, delivery scheduledDelivery
 	spec.CallerKind = auth.Kind(delivery.CallerKind)
 	spec.Attribution = delivery.attribution()
 	spec.Timezone = delivery.Timezone
-	tagScheduled(&spec.Custom, delivery)
+	spec.SetCustom(scheduledTaskIDField, delivery.TaskID)
+	spec.SetCustom(scheduledRunIDField, delivery.RunID)
 	created, err := s.sessions.Create(ctx, spec)
 	if err != nil {
 		return nil, err
@@ -1182,7 +1190,8 @@ func callSpec(config store.AgentConfig, delivery scheduledDelivery, caller routi
 	spec.Phone = &session.PhoneSpec{
 		Number: from, To: to, VendorCallID: placed.VendorCallID,
 	}
-	tagScheduled(&spec.Custom, delivery)
+	spec.SetCustom(scheduledTaskIDField, delivery.TaskID)
+	spec.SetCustom(scheduledRunIDField, delivery.RunID)
 	return spec
 }
 
@@ -1341,16 +1350,6 @@ func (s *Server) followUpWithin(ctx context.Context, found *session.Session, del
 			return err
 		}
 	}
-}
-
-// tagScheduled marks a spec a scheduled occurrence opened or carried on, so
-// the session it makes can be told from one the user opened.
-func tagScheduled(custom *map[string]any, delivery scheduledDelivery) {
-	if *custom == nil {
-		*custom = map[string]any{}
-	}
-	(*custom)["scheduled_task_id"] = delivery.TaskID
-	(*custom)["scheduled_run_id"] = delivery.RunID
 }
 
 // scheduledOwnerContext is a delivery's context as its task's owner: the
