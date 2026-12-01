@@ -9,6 +9,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
@@ -21,7 +22,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/danielgtaylor/huma/v2"
 )
 
@@ -1241,10 +1241,7 @@ func toolOf(tool SessionTool) harness.Tool {
 
 // sessionStateOf maps internal session lifecycle states onto the two-value API enum.
 func sessionStateOf(state session.State) SessionState {
-	if state == session.Ended {
-		return Ended
-	}
-	return Live
+	return controller.SessionStateOf(state)
 }
 
 // sessionOf renders a session for the wire. Its instructions go only to a backend: they are
@@ -1302,36 +1299,7 @@ func sessionOf(ctx context.Context, found *session.Session) Session {
 // either side of the wire, so a caller reads back what they asked for rather than having to
 // remember it.
 func describe(rendered *Session, spec session.Spec) {
-	if spec.AgentName != "" {
-		rendered.Agent = &spec.AgentName
-	}
-	if spec.ConfigID != "" {
-		rendered.ConfigId = &spec.ConfigID
-	}
-	if spec.Incognito {
-		rendered.Incognito = &spec.Incognito
-	}
-	if spec.Title != "" {
-		rendered.Title = &spec.Title
-	}
-	if spec.Description != "" {
-		rendered.Description = &spec.Description
-	}
-	if spec.Project != "" {
-		rendered.ProjectId = &spec.Project
-	}
-	if team := usage.Team(spec.Attribution.UsageCategories); team != "" {
-		rendered.Team = &team
-	}
-	if len(spec.Custom) > 0 {
-		rendered.Custom = &spec.Custom
-	}
-	if spec.ForkedFrom != "" {
-		rendered.ForkedFrom = &spec.ForkedFrom
-	}
-	if !spec.ModelOverwrites.Empty() {
-		rendered.ModelOverwrites = modelOverwritesFor(spec.ModelOverwrites)
-	}
+	controller.Describe(rendered, spec)
 }
 
 // storedSessionOf renders a session that ended, from the row that outlived it and its latest
@@ -1433,33 +1401,7 @@ func modelOverwritesOf(sent ModelOverwrites) store.ModelOverwrites {
 
 // modelOverwritesFor renders them back, so a caller reads what they asked for.
 func modelOverwritesFor(held store.ModelOverwrites) *ModelOverwrites {
-	rendered := &ModelOverwrites{
-		Temperature: held.Temperature, MaxOutputTokens: held.MaxOutputTokens,
-	}
-	if held.LLM != "" {
-		rendered.Llm = &held.LLM
-	}
-	if held.STT != "" {
-		rendered.Stt = &held.STT
-	}
-	if held.TTS != "" {
-		rendered.Tts = &held.TTS
-	}
-	if held.STS != "" {
-		rendered.Sts = &held.STS
-	}
-	if held.Search != "" {
-		rendered.Search = &held.Search
-	}
-	if held.Thinking != "" {
-		thinking := ModelOverwritesThinking(held.Thinking)
-		rendered.Thinking = &thinking
-	}
-	if held.Verbosity != "" {
-		verbosity := ModelOverwritesVerbosity(held.Verbosity)
-		rendered.Verbosity = &verbosity
-	}
-	return rendered
+	return controller.ModelOverwritesFor(held)
 }
 
 // forkSpec is the parent's spec with the fork's request written over it.
