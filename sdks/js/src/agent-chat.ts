@@ -337,9 +337,9 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
    */
   async decide(toolCallId: string, answer: { allowed: boolean; summary?: string }): Promise<void> {
     const session = await this.session();
-    const { session: described, approvals } = session.state.getLatestValue();
-    const shown = callShown(this.state.getLatestValue().messages, toolCallId, described.agent_id);
-    if (!shown.call && !approvals.some((request) => request.id === toolCallId)) {
+    const shown = callShown(this.state.getLatestValue().messages, toolCallId, session.state.getLatestValue().session.agent_id);
+    // Whether the session asks is read off the session as it is, not its published state.
+    if (!shown.call && !session.asks(toolCallId)) {
       throw new ToolCallNotShownError(toolCallId);
     }
     session.decide(toolCallId, { ...answer, ...shown });

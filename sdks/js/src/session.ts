@@ -246,14 +246,16 @@ export class Session {
   /**
    * How much of each of the agent's replies has been heard on the call, by turn: what a
    * page reveals a reply's Chat message by, as it is said rather than as it is written.
-   * `heard` moves with the clock, so a page animating a reply asks it each frame; where the
-   * voice last was, and whether a reply is still to be said, are in `state`. Nothing is heard
+   * `heard` moves with the clock, so a page animating a reply asks it each frame, and
+   * `subscribe` says when it changed otherwise: a reply's voice started, was measured or cut
+   * off, or a reply began or stopped being held for it. Where the voice last was, and whether a
+   * reply is still to be said, are in `state`. Nothing is heard
    * for a conversation in writing, one not watched, or a router that does not send `speaking`.
    * While the agent is on the call, a reply known to be coming is held at nothing heard until
    * its voice starts, for up to `SPEECH_GRACE_MS`; `voice.stop()`, the agent leaving the call
    * and the session ending stop that.
    */
-  readonly speech: Pick<Speech, "heard">;
+  readonly speech: Pick<Speech, "heard" | "subscribe">;
   /** @internal What says the device lost and regained its network. Tests give their own. */
   network: Network = deviceNetwork;
   /** @internal The shortest healthcheck interval taken at the router's word. Tests lower it. */
@@ -322,6 +324,14 @@ export class Session {
   private readonly unfollowUser: () => void;
   /** Let go of because the person it was opened as signed out. */
   private signedOut = false;
+  /** What the client tells who is signed in: held here, so it lives as long as the session. */
+  private readonly userFollower = {
+    followUser: (userId: string): void => {
+      if (userId !== this.openedAs) {
+        this.signOut();
+      }
+    },
+  };
   /** The channel once it has opened, which a regenerate, an edit or an activation prunes. */
   private chatOpened: SessionChat | undefined;
   /** Channels shown from elsewhere, such as one an `AgentChat` was handed, pruned as the session's own is. */
@@ -409,11 +419,8 @@ export class Session {
     );
     this.voice = new Voice(client, created.id, (described) => this.described(described));
     this.openedAs = client.backend.userId;
-    this.unfollowUser = client.onUser((userId) => {
-      if (this.openedAs && userId !== this.openedAs) {
-        this.signOut();
-      }
-    });
+    // Only a session opened as somebody has anybody to sign out, and the client holds it weakly.
+    this.unfollowUser = this.openedAs ? client.onUser(this.userFollower) : () => undefined;
     this.finished = socket ? this.watch() : Promise.resolve();
   }
 
@@ -593,6 +600,14 @@ export class Session {
         void this.runTool({ type: "tool_call", id, name: call.name, arguments: call.arguments, ...ids });
       }
     }
+  }
+
+  /**
+   * @internal Whether the call `id` waits for the person on this session's socket, as it is now:
+   * not the published `approvals`, which lag behind while a socket that came back catches up.
+   */
+  asks(id: string): boolean {
+    return this.asking.has(id);
   }
 
   /**

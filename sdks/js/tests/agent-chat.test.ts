@@ -58,6 +58,11 @@ class FakeSession {
     return () => void this.pruned.delete(channel);
   }
 
+  /** Whether the session asks the person about the call `id`, as a real one reads its working data. */
+  asks(id: string) {
+    return this.state.getLatestValue().approvals.some((request) => request.id === id);
+  }
+
   /** What the agent is doing now. */
   does(kind: SessionState["activity"]["kind"], skills: readonly string[] = []) {
     this.state.partialNext({ activity: { kind, skills } });

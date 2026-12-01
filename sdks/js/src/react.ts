@@ -11,7 +11,7 @@
 import type { StateStore } from "@stream-io/state-store";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
-import type { AgentChatMessage } from "./agent-chat.js";
+import type { AgentChat, AgentChatMessage } from "./agent-chat.js";
 import type { Dispatch } from "./dispatch.js";
 import type { Session, SessionEvent } from "./session.js";
 import type { AgentChatState, DispatchState, SessionState, ToolCall, VoiceState } from "./state-types.js";
@@ -107,6 +107,52 @@ export function useAgentChatState<M extends AgentChatMessage, O extends Selectio
   selector: (state: AgentChatState<M>) => O,
 ): O {
   return useStateStore(chat.state, selector);
+}
+
+/**
+ * What `selector` picks of the state of the session a written conversation is held in,
+ * re-rendering only when that changed, or undefined while it has none. It moves to the next
+ * session when the conversation does, as after a drop the first did not come back from: for a
+ * connection banner beside the AI components.
+ *
+ * ```tsx
+ * const connected = ({ connection }: SessionState) => ({ connection });
+ * const shown = useAgentChatSessionState(chat, connected);
+ * ```
+ */
+export function useAgentChatSessionState<M extends AgentChatMessage, O extends Selection>(
+  chat: AgentChat<M>,
+  selector: (state: SessionState) => O,
+): O | undefined {
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      // The session's own changes, and the conversation moving to another session or to none.
+      const stopSession = chat.subscribeToSession(selector, changed);
+      const stopChat = chat.state.subscribeWithSelector(({ session }) => ({ session }), changed);
+      return () => {
+        stopSession();
+        stopChat();
+      };
+    },
+    [chat, selector],
+  );
+  const read = useMemo(() => {
+    let held: { session: Session; picked: O } | undefined;
+    return (): O | undefined => {
+      const { session } = chat.state.getLatestValue();
+      if (!session) {
+        held = undefined;
+        return undefined;
+      }
+      const picked = selector(session.state.getLatestValue());
+      // The same object until the session or a value in what was picked changed.
+      if (held?.session !== session || !sameSelection(held.picked, picked)) {
+        held = { session, picked };
+      }
+      return held.picked;
+    };
+  }, [chat, selector]);
+  return useSyncExternalStore(subscribe, read, read);
 }
 
 /** One tool call as it was last reported, or undefined before the session said anything of it. */

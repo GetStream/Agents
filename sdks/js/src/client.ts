@@ -168,8 +168,14 @@ export class Client {
    * ```
    */
   readonly state: StateStore<ClientState>;
-  /** What is told whose client this is now, each time that changes: the sessions opened on it. */
-  private readonly followers = new Set<(userId: string) => void>();
+  /**
+   * What is told whose client this is now, each time that changes: the sessions opened on it.
+   * Held weakly, so a session nobody else holds, such as one never watched or closed, is not
+   * kept alive by the client it was opened on.
+   */
+  private readonly followers = new Set<WeakRef<UserFollower>>();
+  /** How many followers there may be before the ones gone are swept out. */
+  private sweepAt = 64;
 
   constructor(backend: Backend | BackendOptions = {}) {
     this.backend = backend instanceof Backend ? backend : new Backend(backend);
@@ -259,13 +265,23 @@ export class Client {
   }
 
   /**
-   * @internal Calls `follower` with the id of whoever is signed in, the empty string for nobody,
-   * each time `setUser` or `clearUser` is called, until the returned function is called.
+   * @internal Tells `follower` the id of whoever is signed in, the empty string for nobody, each
+   * time `setUser` or `clearUser` is called, until the returned function is called or nothing
+   * else holds `follower`.
    */
-  onUser(follower: (userId: string) => void): () => void {
-    this.followers.add(follower);
+  onUser(follower: UserFollower): () => void {
+    if (this.followers.size >= this.sweepAt) {
+      for (const each of this.followers) {
+        if (!each.deref()) {
+          this.followers.delete(each);
+        }
+      }
+      this.sweepAt = Math.max(64, this.followers.size * 2);
+    }
+    const held = new WeakRef(follower);
+    this.followers.add(held);
     return () => {
-      this.followers.delete(follower);
+      this.followers.delete(held);
     };
   }
 
@@ -277,8 +293,13 @@ export class Client {
       this.state.next(Object.freeze({ user }));
     }
     this.peers.followUser();
-    for (const follower of [...this.followers]) {
-      follower(this.backend.userId);
+    for (const held of [...this.followers]) {
+      const follower = held.deref();
+      if (follower) {
+        follower.followUser(this.backend.userId);
+      } else {
+        this.followers.delete(held);
+      }
     }
   }
 
@@ -651,6 +672,11 @@ function fill(template: string, path: Record<string, string | number> | undefine
     }
     return encodeURIComponent(segment);
   });
+}
+
+/** @internal What a client tells whose client it is now: `followUser` with their id, or the empty string. */
+export interface UserFollower {
+  followUser(userId: string): void;
 }
 
 /**

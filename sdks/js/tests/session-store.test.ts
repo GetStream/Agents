@@ -270,6 +270,27 @@ describe("session.state", () => {
     assert.deepEqual(await connection.next(), { type: "close" }, "nothing was sent for the call");
   });
 
+  it("tells whoever paces a reply by its voice when a held reply is let go of, though the state is the same", async () => {
+    router.serve("POST", "/v1/agents/sessions", { status: 201, body: { ...WRITTEN, call_id: "sess_1" } });
+    const [session, connection] = await opened();
+    // Two replies known to be coming on the call, each held for its voice.
+    connection.send({ type: "response_delta", turn_id: "t1", text: "Hi" });
+    connection.send({ type: "response_delta", turn_id: "t2", text: "Yo" });
+    await until(() => session.state.getLatestValue().isAwaitingSpeech);
+    let told = 0;
+    session.speech.subscribe(() => told++);
+    const state = values(session);
+
+    // The first turns out to say nothing, and is let go of; the second is still held.
+    connection.send({ type: "responded", turn_id: "t1", text: "" });
+    await until(() => session.speech.heard("t1") === undefined, "the reply was never let go of");
+
+    assert.equal(session.state.getLatestValue().isAwaitingSpeech, true);
+    assert.ok(told > 0, "a page showing the reply as nothing heard yet would never show it");
+    assert.ok(state.every((each) => each.speech === undefined), "nothing in the state says so");
+    await session.close();
+  });
+
   describe("when who is signed in changes", () => {
     async function openedAs(user: string): Promise<[Client, Session, Connection]> {
       const page = new Client({ url: router.url, customerId: "local", maxRetries: 0 });

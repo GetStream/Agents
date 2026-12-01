@@ -286,6 +286,17 @@ describe("SessionFold", () => {
       assert.equal(state.toolCalls.get("c1")?.summary, "");
     });
 
+    it("times a call it ended on this device's clock, not across the router's and this one's", () => {
+      const into = fold();
+      // The router's clock is a day behind this device's.
+      into.apply({ type: "frame", frame: { type: "tool_started", tool_call_id: "c1", tool: "weather", turn_id: "t1", started_at: "2026-11-30T12:00:00Z" } }, Date.parse("2026-12-01T12:00:00Z"));
+      into.apply({ type: "frame", frame: { type: "tool_ran", tool_call_id: "c1", turn_id: "t1", error: "" } }, Date.parse("2026-12-01T12:00:00.400Z"));
+
+      const call = into.state.toolCalls.get("c1");
+      assert.equal(call?.duration_ms, 400);
+      assert.equal(call?.started_at, "2026-11-30T12:00:00Z", "the router's own word on when it began is kept");
+    });
+
     it("leaves a call the router described as the router left it when its result arrives", () => {
       // `tool_ran` goes out just before `tool_call.finished`, and for a call answered with a
       // question goes out with no finish at all: ending the call on it would show a call that

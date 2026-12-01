@@ -23,7 +23,7 @@ import {
   Watchdog,
   type Network,
 } from "../src/reconnect.js";
-import { useDispatchState, useSessionState } from "../src/react.js";
+import { useAgentChatSessionState, useDispatchState, useSessionState } from "../src/react.js";
 import { TestRouter, type Connection } from "./router.js";
 import { until } from "./stream-chat.js";
 
@@ -844,6 +844,57 @@ describe("AgentChat reconnecting", () => {
 
   afterEach(async () => {
     await router.stop();
+  });
+
+  it("answers a call that arrived in what a socket that came back missed, before that shows", async () => {
+    let opened: Session | undefined;
+    const tools = new Tools().register({
+      name: "refund",
+      description: "Refund an order",
+      approval: { title: "Refund it?" },
+      run: () => "refunded",
+    });
+    const chat = new AgentChat({
+      open: async () => (opened = await Session.open(api, {}, { reconnect: QUICK, tools })),
+    });
+    const preparing = chat.prepare();
+    const first = await router.socket();
+    await preparing;
+    first.send({ type: "resumed", cursor: "e1.0", complete: true });
+    first.send({ type: "responding", turn_id: "t1", cursor: "e1.1" });
+    await until(() => opened!.state.getLatestValue().activity.kind === "responding");
+    first.socket.terminate();
+    const second = await router.socket();
+    await until(() => opened!.state.getLatestValue().connection.kind === "connected");
+
+    // What it missed is still arriving, so none of it shows yet.
+    second.send({ type: "resumed", cursor: "e1.9", complete: true });
+    second.send({ type: "tool_call", id: "call_1", name: "refund", arguments: "{}", turn_id: "t1", cursor: "e1.2" });
+    await until(() => opened!.asks("call_1"));
+    assert.deepEqual(opened!.state.getLatestValue().approvals, []);
+
+    await chat.decide("call_1", { allowed: true });
+    assert.deepEqual(
+      [await second.next()].map((frame) => [frame["type"], frame["tool_call_id"], frame["allowed"]]),
+      [["tool_approval", "call_1", true]],
+    );
+    await chat.close();
+  });
+
+  it("reads the session's state through the conversation in React, and nothing before it opens", async () => {
+    const chat = new AgentChat({ open: () => Session.open(api, {}, { reconnect: QUICK }) });
+    const connected = ({ connection }: { connection: ConnectionState }) => ({ connection });
+    function Banner() {
+      const shown = useAgentChatSessionState(chat, connected);
+      return createElement("p", null, shown?.connection.kind ?? "no session");
+    }
+    assert.equal(renderToString(createElement(Banner)), "<p>no session</p>");
+
+    const preparing = chat.prepare();
+    await router.socket();
+    await preparing;
+    assert.equal(renderToString(createElement(Banner)), "<p>connected</p>");
+    await chat.close();
   });
 
   it("says where the session's socket is, for a banner", async () => {

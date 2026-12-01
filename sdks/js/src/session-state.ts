@@ -99,6 +99,11 @@ export class SessionFold {
   private readonly unconfirmed = new Set<string>();
   /** The calls the router has described with a `tool_call.*` frame, which then has the last word. */
   private readonly described = new Set<string>();
+  /**
+   * When each call this side heard begin arrived, on this device's clock: what a call ended by
+   * `tool_ran` is timed from. The router's `started_at` is another machine's clock.
+   */
+  private readonly calledAt = new Map<string, number>();
   /** The skills thinking, by the task each was given. */
   private tasks: readonly Task[] = [];
   /** Somebody is talking and being transcribed. */
@@ -276,6 +281,9 @@ export class SessionFold {
           return;
         }
         const turnId = text(frame, "turn_id");
+        if (!this.calledAt.has(id)) {
+          this.calledAt.set(id, now);
+        }
         if (!this.current.toolCalls.has(id)) {
           this.call(
             Object.freeze({
@@ -307,6 +315,8 @@ export class SessionFold {
         // `tool_call.finished`, and a call that was answered with a question is still waiting.
         const id = text(frame, "tool_call_id");
         const known = this.current.toolCalls.get(id);
+        const began = this.calledAt.get(id);
+        this.calledAt.delete(id);
         if (known && !this.described.has(id) && known.status === "in_progress") {
           const failed = text(frame, "error");
           this.call(
@@ -314,7 +324,7 @@ export class SessionFold {
               ...known,
               type: "tool_call.finished",
               status: failed ? "failed" : "success",
-              duration_ms: Math.max(0, now - Date.parse(known.started_at)) || 0,
+              duration_ms: Math.max(0, now - (began ?? now)),
               ...(failed ? { error: failed } : {}),
             }),
           );

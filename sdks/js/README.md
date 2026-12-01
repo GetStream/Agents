@@ -763,6 +763,7 @@ function Transcript({ session }: { session: Session }) {
 Declare a selector outside the component and have it return the state's own fields: each field
 is the same object until it changes, so a selector that returns them as they are stays quiet.
 `useAgentChatState`, `useVoiceState` and `useDispatchState` do the same for the other stores,
+`useAgentChatSessionState` for the session an `AgentChat` is held in,
 and `useToolCall(session, id)` and `useTurnToolCalls(session, turnId)` read one call or one
 turn's.
 
@@ -814,12 +815,12 @@ A failed join, mute or camera rejects and is kept as `failure` in `voice.state` 
 | `session.toolCalls.forTurn(id)` | `useTurnToolCalls`, or filter `toolCalls` by `turn_id` |
 | `session.connection.get()` | `session.state` → `connection` |
 | `session.speech.get()`, `session.speech.awaiting` | `session.state` → `speech`, `isAwaitingSpeech` |
-| `session.speech.heard(message, now)` | unchanged |
+| `session.speech.heard(message, now)`, `session.speech.subscribe` | unchanged |
 | `session.created` | `session.state` → `session` |
 | `session.voice.started` | `session.state` → `isOnCall` |
 | `session.cameraFrames = frames` | `session.provideCameraFrames(frames)`, which returns what lets go |
 | `session.events()`, `session.on(kind)`, `session.wait()` | unchanged |
-| `chat.state.connection` | `chat.subscribeToSession(({ connection }) => ({ connection }), handler)` |
+| `chat.state.connection` | `useAgentChatSessionState(chat, selector)`, or `chat.subscribeToSession(selector, handler)` outside React: both follow the session the conversation moves to |
 | `chat.state.usedSessionId` | `chat.state` → `isUsed`, with `chat.id` |
 | `chat.state.reasoningVersion`, `reasoningMessageId` | `chat.state` → `reasoning`, by message id and step id |
 | `chat.reasoning.get(messageId, stepId)` | `chat.reasoningText(messageId, stepId)` |
@@ -978,10 +979,8 @@ function shownText(message: LocalMessage, now = performance.now()) {
   return heard ? Array.from(text).slice(0, heard.chars).join("") : text;
 }
 
-session.state.subscribeWithSelector(
-  ({ speech, isAwaitingSpeech }) => ({ speech, isAwaitingSpeech }),
-  () => requestAnimationFrame(render),
-);
+// Told when a reply's voice starts, is measured or cut off, or a reply is held or let go of.
+session.speech.subscribe(() => requestAnimationFrame(render));
 ```
 
 Every message the agent said carries the `turn_id` the session socket's `speaking`, `spoke`
@@ -1175,7 +1174,8 @@ function ConnectionBanner({ session }: { session: Session }) {
 
 Outside React, `session.state.subscribeWithSelector(connected, handler)` does the same. An
 `AgentChat` can move to another session, after a drop the first did not come back from, so follow
-its session's through it: `chat.subscribeToSession(connected, handler)`.
+its session's through it: `useAgentChatSessionState(chat, connected)` in React, which is undefined
+until a session opens, and `chat.subscribeToSession(connected, handler)` outside it.
 
 While the socket is away:
 
