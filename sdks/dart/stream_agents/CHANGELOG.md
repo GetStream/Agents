@@ -30,8 +30,8 @@
 - `VoiceSession.join` once its session has ended joins nothing, and sets `VoiceState.failure` to
   a `StateError` saying so. It joined the call before.
 - A `VoiceSession` whose session socket dropped while the call is joined keeps the call, since
-  the agent may still be on it, and `VoiceState.failure` is the session's failure. A mute or
-  camera change that works keeps it.
+  the agent may still be on it, and `VoiceState.failure` is the session's failure. A join, mute
+  or camera change that works keeps it.
 - `sessions.create` opens the session and follows it, as `chat` and `voice` do: it returns an
   `AgentSession` once the socket is open, and answers the device's tools. It returned a `Session`
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with

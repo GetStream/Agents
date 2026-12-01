@@ -39,8 +39,8 @@ final class VoiceState {
   final bool isCameraEnabled;
 
   /// Why the last join or change failed, or why the session stopped under the joined call, or
-  /// null once a join or change has worked. A change that worked keeps a dropped socket's
-  /// failure, which is still true.
+  /// null once a join or change has worked. A join or change that worked keeps a dropped
+  /// socket's failure, which is still true.
   ///
   /// Kept rather than thrown, so a join that nobody awaits still reports why it failed. A
   /// session that ended normally while the call was joined leaves the call, and this is a
@@ -204,7 +204,11 @@ final class VoiceSession {
         return;
       }
       _phase = on;
-      _state.value = _state.value._with(call: joined, isCameraEnabled: camera, failure: null);
+      _state.value = _state.value._with(
+        call: joined,
+        isCameraEnabled: camera,
+        failure: session.failure,
+      );
       _following = session.connection.stream.listen(_hangUpWhenEnded);
       published = joined;
       if (camera) {
