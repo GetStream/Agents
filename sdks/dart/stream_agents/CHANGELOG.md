@@ -7,8 +7,6 @@
   image:), token:)` names the user, `setGuest(guest)` acts as a guest and `clearUser()` signs
   out. `withUser` and `withGuest` are removed. `StreamCredentials.userId` is now `user.id`, and
   `Backend.userId` is `backend.user?.id`.
-- `forgetGuest` also clears the user, so signing a guest out is one call. It also disconnects the
-  Stream Chat and Video clients the SDK connected for them.
 - The HTTP client is the `Backend`'s: `Backend(httpClient:)` takes it, `StreamAgents(httpClient:)`
   hands it on, and `StreamAgents.withBackend(backend)` no longer takes one. `close()` closes it
   when the SDK made it.
@@ -40,7 +38,8 @@
 
 🔄 Changed
 
-- `forgetGuest` also clears the user, so signing a guest out is one call.
+- `forgetGuest` also clears the user, so signing a guest out is one call. It also disconnects the
+  Stream Chat and Video clients the SDK connected for them.
 - `StreamCredentials` and `Guest` never print their token: `toString()` shows who they are and
   `[redacted]`.
 - `Guest` equality also compares `name`, `custom` and `expiresAt`, not only `id` and `token`.
