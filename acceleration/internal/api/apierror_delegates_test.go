@@ -53,8 +53,6 @@ func (s *APIErrorDelegatesSuite) TestEverySharedFailureIsTheApierrValueOfItsName
 	s.Equal(apierr.ErrNoSessions, errNoSessions)
 	s.Equal(apierr.ErrUnknownSession, errUnknownSession)
 	s.Equal(apierr.ErrTeamsUnreadable, errTeamsUnreadable)
-	s.Equal(apierr.ErrNoChorusASR, errNoChorusASR)
-	s.Equal(apierr.ErrEndOfTurn, errEndOfTurn)
 	s.Equal(apierr.ErrCallWithoutVoice, errCallWithoutVoice)
 	s.Equal(apierr.ErrCallWithPhone, errCallWithPhone)
 	s.Equal(apierr.ErrProviderKeyUnavailable, errProviderKeyUnavailable)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -190,7 +191,7 @@ func (s *FloorControlSuite) TestAFloorControlNamingNothingKnownIsRefused() {
 		s.Equal(http.StatusBadRequest, status, "%v", c.fields)
 		s.Equal(c.code, code, "%v: %s", c.fields, message)
 		if _, sent := c.fields["end_of_turn"]; sent {
-			s.Equal(errEndOfTurn.Message, message)
+			s.Equal(apierr.ErrEndOfTurn.Message, message)
 		}
 	}
 	_, message := s.serverClient.failure(http.MethodPost, "/v1/agents/sync", map[string]any{"name": "refused", "hash": "v1",
@@ -372,7 +373,7 @@ func (s *SocketSessionSuite) TestASocketSessionThatAsksChorusASRWithoutAServerIs
 	_, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", sent)
 	var created ErrorResponse
 	s.Require().NoError(json.Unmarshal(body, &created))
-	s.Equal(errNoChorusASR.Message, created.Error.Message)
+	s.Equal(apierr.ErrNoChorusASR.Message, created.Error.Message)
 
 	connection := s.serverClient.opens("/v1/agents/socket")
 	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "sample_rate": 24_000, "session": sent}))
@@ -395,7 +396,7 @@ func (s *SocketSessionSuite) TestASocketSessionIsRefusedTheFloorControlTheSchema
 		says    string
 	}{
 		{map[string]any{"floor_control": map[string]any{"max_wait_ms": 1100}}, "floor_control.model is required"},
-		{map[string]any{"end_of_turn": map[string]any{"max_wait_ms": 1100}}, errEndOfTurn.Message},
+		{map[string]any{"end_of_turn": map[string]any{"max_wait_ms": 1100}}, apierr.ErrEndOfTurn.Message},
 		{map[string]any{"floor_control": "stream/chorus-asr"}, "the first frame must be a start frame naming the session"},
 	} {
 		connection := s.serverClient.opens("/v1/agents/socket")

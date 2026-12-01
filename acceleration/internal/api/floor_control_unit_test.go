@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -65,7 +66,7 @@ func TestAFloorControlThatAsksIsRefusedWithoutAServer(t *testing.T) {
 	} {
 		failure, refused := without.floorControlRefusal(sent, nil)
 		require.True(t, refused, name)
-		require.Equal(t, errNoChorusASR, failure, name)
+		require.Equal(t, apierr.ErrNoChorusASR, failure, name)
 		require.Equal(t, codeNotConfigured, failure.Code, name)
 	}
 	for name, sent := range map[string]*FloorControl{"empty": {}, "left out": nil, "opt-out": {Model: new("flow-controller")}} {
@@ -99,7 +100,7 @@ func TestAFloorControlTheSchemaRefusesIsRefusedWithoutIt(t *testing.T) {
 	for _, endOfTurn := range []any{map[string]any{"max_wait_ms": 800.0}, map[string]any{}, "fast"} {
 		failure, refused := s.floorControlRefusal(nil, endOfTurn)
 		require.True(t, refused, "%v", endOfTurn)
-		require.Equal(t, errEndOfTurn, failure)
+		require.Equal(t, apierr.ErrEndOfTurn, failure)
 		require.Contains(t, failure.Message, "floor_control")
 	}
 }
@@ -186,7 +187,7 @@ func TestASessionsFloorControlIsItsRequestsOverItsConfigs(t *testing.T) {
 
 	failure, refused := serverAsking(nil).sessionFloorRefusal(context.Background(), CreateSessionRequest{FloorControl: &FloorControl{Model: new("stream/chorus-asr")}})
 	require.True(t, refused)
-	require.Equal(t, errNoChorusASR, failure)
+	require.Equal(t, apierr.ErrNoChorusASR, failure)
 
 	client, asked := chorusASRServer(t, chorusASRInfo)
 	s := serverAsking(client)
@@ -198,7 +199,7 @@ func TestASessionsFloorControlIsItsRequestsOverItsConfigs(t *testing.T) {
 	require.Contains(t, failure.Message, "floor_control.max_wait_ms is 500, under every wait")
 	failure, refused = s.sessionFloorRefusal(context.Background(), CreateSessionRequest{EndOfTurn: map[string]any{"preset": "fast"}})
 	require.True(t, refused)
-	require.Equal(t, errEndOfTurn, failure)
+	require.Equal(t, apierr.ErrEndOfTurn, failure)
 }
 
 // Only the app's backend chooses what controls a session's floor.
