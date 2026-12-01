@@ -1075,6 +1075,8 @@ describe("Session", () => {
       authorizationId: "auth_1",
       launchUrl: "http://localhost:8080/v1/agents/connectors/oauth/launch/auth_1",
       handoffToken: "hand",
+      // A native app's sheet hands the launch page its token in the fragment, which no server sees.
+      authorizationUrl: "http://localhost:8080/v1/agents/connectors/oauth/launch/auth_1#handoff_token=hand",
       expiresAt: new Date("2026-11-02T10:00:00Z"),
     });
     assert.equal(connectorScopeRequiredOf({ ...event, kind: "heard" }), undefined);
@@ -2537,6 +2539,21 @@ describe("Session", () => {
     await assert.rejects(responses.create("Plan a weekend in Lisbon"), RouterError);
 
     assert.deepEqual(shown, []);
+  });
+
+  it("takes a typed question back out when the TLS handshake failed, since nothing went over it", async () => {
+    // https to a router serving plain http: the handshake fails before any request is written.
+    const secure = router.url.replace(/^http:/, "https:");
+    const shown: string[] = [];
+    const responses = new Responses(new Client({ url: secure, customerId: "local", maxRetries: 0 }), "sess_1", (text) => {
+      shown.push(text);
+      return () => shown.splice(shown.indexOf(text), 1);
+    });
+
+    await assert.rejects(responses.create("Plan a weekend in Lisbon"), RouterError);
+
+    assert.deepEqual(shown, []);
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses").length, 0);
   });
 
   it("asks again under the same request id, so a retry is answered once", async () => {

@@ -775,7 +775,8 @@ is the same object until it changes, so a selector that returns them as they are
 `useAgentChatState`, `useVoiceState` and `useDispatchState` do the same for the other stores,
 `useAgentChatSessionState` for the session an `AgentChat` is held in,
 and `useToolCall(session, id)` and `useTurnToolCalls(session, turnId)` read one call or one
-turn's.
+turn's. Outside React, `turnToolCalls(state, turn)` is a turn's calls in the order it called
+them, each as last reported.
 
 A session's state is fed from its socket beside `events()`, so it takes nothing from a loop
 reading them. One frame is one new value: a reply beginning is its turn and the agent
@@ -871,7 +872,10 @@ Chat channel is `awaiting_authorization`, with the router's sign-in page and a h
 A page opens it in a popup from a page of the session's `return_url` origin and posts it the
 token; Not now is `session.declineLogin(toolCallId)`, and the router ends the call and tells
 the agent. A `connector_scope_required` event, the step-up a call needs, reads as
-`connectorScopeRequiredOf(event)`.
+`connectorScopeRequiredOf(event)`. A page finishes it as a sign-in, with its `launchUrl` and
+`handoffToken`; a React Native app whose session was opened with a `return_url` in its own scheme
+opens `authorizationUrl` (the launch page with the token in its fragment) in its web
+authentication session instead.
 
 ## A written conversation in Stream's AI components
 

@@ -654,7 +654,19 @@ const NEVER_CONNECTED: ReadonlySet<string> = new Set([
   "ENETUNREACH",
   "EHOSTUNREACH",
   "UND_ERR_CONNECT_TIMEOUT",
+  // A certificate that did not verify: the handshake ended before anything was sent over it.
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "CERT_REVOKED",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
 ]);
+
+/** The prefixes of Node's codes for a TLS handshake that failed, before any request went over it. */
+const HANDSHAKE_FAILED = ["ERR_SSL_", "ERR_TLS_"];
 
 /** Whether a failed fetch never opened its connection, so the router cannot have seen it. */
 function neverConnected(cause: unknown): boolean {
@@ -663,7 +675,7 @@ function neverConnected(cause: unknown): boolean {
   }
   for (let at: unknown = cause; at instanceof Object; at = (at as { cause?: unknown }).cause) {
     const code = (at as { code?: unknown }).code;
-    if (typeof code === "string" && NEVER_CONNECTED.has(code)) {
+    if (typeof code === "string" && (NEVER_CONNECTED.has(code) || HANDSHAKE_FAILED.some((prefix) => code.startsWith(prefix)))) {
       return true;
     }
     if (at === (at as { cause?: unknown }).cause) {

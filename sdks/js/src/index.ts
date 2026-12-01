@@ -168,7 +168,7 @@ export {
   type ReconnectOptions,
   type Resumption,
 } from "./reconnect.js";
-export { toolCallTitle, type ToolCallStatus } from "./tool-calls.js";
+export { toolCallTitle, turnToolCalls, type ToolCallStatus } from "./tool-calls.js";
 export {
   mergeOpenUIStatements,
   type ReasoningStep,

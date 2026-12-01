@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 
-import { Client, Session, toolCallTitle, type Schemas, type SessionEvent, type SessionState } from "../src/index.js";
+import { Client, Session, toolCallTitle, turnToolCalls, type Schemas, type SessionEvent, type SessionState } from "../src/index.js";
 import { useSessionState, useToolCall, useTurnToolCalls } from "../src/react.js";
 import { SessionFold } from "../src/session-state.js";
 import { TestRouter, type Connection } from "./router.js";
@@ -30,6 +30,31 @@ function callsAfter(...frames: Record<string, unknown>[]): SessionState["toolCal
 }
 
 describe("a session's tool calls", () => {
+  it("reads one turn's calls in the order it called them, as last reported, without React", () => {
+    const fold = new SessionFold({ session: { id: "s1" } as Schemas["Session"], connection: { kind: "connected" } });
+    for (const frame of [
+      { type: "responding", turn_id: "t1" },
+      { ...started, turn_id: "t1", tool_call_id: "b", tool: "search_flights", status: "in_progress" },
+      { type: "responding", turn_id: "t2" },
+      { ...started, turn_id: "t2", tool_call_id: "elsewhere", status: "in_progress" },
+      { ...started, turn_id: "t1", tool_call_id: "a", status: "in_progress" },
+      { ...started, type: "tool_call.finished", turn_id: "t1", tool_call_id: "b", tool: "search_flights", status: "success" },
+    ]) {
+      fold.apply({ type: "frame", frame });
+    }
+    const { state } = fold;
+    const [reply, other] = state.turns;
+
+    assert.deepEqual(
+      turnToolCalls(state, reply!).map((call) => [call.tool_call_id, call.status]),
+      [
+        ["b", "success"],
+        ["a", "in_progress"],
+      ],
+    );
+    assert.deepEqual(turnToolCalls(state, other!).map((call) => call.tool_call_id), ["elsewhere"]);
+  });
+
   it("keeps the last state of each call, in the order they started", () => {
     const calls = callsAfter(
       started,

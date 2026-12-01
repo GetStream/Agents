@@ -164,8 +164,8 @@ function reasoningStep(id: string, step: ReasoningStep): Record<string, unknown>
   };
 }
 
-/** A call's status as a kept reply's step says it. */
-const STEP_STATUS: Record<ToolCall["status"], string> = {
+/** A call's status as a kept reply's step says it. One a newer router added is passed on as it came. */
+const STEP_STATUS: Partial<Record<string, string>> = {
   in_progress: "running",
   waiting: "running",
   success: "completed",
@@ -173,13 +173,31 @@ const STEP_STATUS: Record<ToolCall["status"], string> = {
   cancelled: "cancelled",
 };
 
+/** The statuses a call ends in. */
+const FINISHED: ReadonlySet<string> = new Set(["success", "failed", "cancelled"]);
+
+/**
+ * What a call's step says of it: what whoever runs it last said while it runs, words to be said
+ * as written left out as Stream Chat leaves them out, then the router's own progress; once it
+ * ended, only the reason the person gave for declining it.
+ */
+function summaryOf(call: ToolCall, finished: boolean): { summary?: string } {
+  if (!finished) {
+    const going = call.summary || call.progress;
+    return going ? { summary: going } : {};
+  }
+  return call.status === "cancelled" && call.rejected_at && call.error ? { summary: call.error } : {};
+}
+
 function toolStep(
   call: ToolCall,
   waiting: ToolApprovalRequest | undefined,
   userId: string,
 ): Record<string, unknown> {
-  const status = STEP_STATUS[call.status] ?? "running";
-  const asking = waiting !== undefined && status === "running";
+  const status = STEP_STATUS[call.status] ?? call.status;
+  // A status this SDK does not know is still going on, as Stream's views read it.
+  const finished = FINISHED.has(call.status);
+  const asking = waiting !== undefined && !finished;
   const { approval } = waiting ?? {};
   return {
     type: "ai_tool_call",
@@ -189,8 +207,10 @@ function toolStep(
     // without it, Stream's view falls back to the tool's name.
     ...(call.display_title ? { display_title: call.display_title } : {}),
     status: asking ? "awaiting_approval" : status,
-    ...(call.summary ? { summary: call.summary } : {}),
-    ...(status === "running" ? {} : { duration_ms: call.duration_ms }),
+    // As the router keeps the step in Stream Chat: how the call is going while it runs, nothing
+    // once it ended, and why the person declined one they declined.
+    ...summaryOf(call, finished),
+    ...(finished ? { duration_ms: call.duration_ms } : {}),
     ...(asking && approval
       ? {
           target_user_id: userId,

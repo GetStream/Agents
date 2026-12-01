@@ -2176,7 +2176,11 @@ function argumentsOf(frame: Frame): Frame {
  * until the step-up succeeds, and the same call works afterwards in the same session.
  *
  * A page finishes it as it does any consent: it opens `launchUrl` in a popup from a page of the
- * session's `return_url` origin and posts it `handoffToken`.
+ * session's `return_url` origin and posts it `handoffToken`. A native app, such as one in React
+ * Native, whose session was opened with a `return_url` in its own scheme opens `authorizationUrl`
+ * in its web authentication session with that scheme as the callback instead, and the router
+ * carries the consent back to the app. In a session opened with no `return_url`, the launch page
+ * waits for a page of the dashboard to hand it the token, so neither can finish it.
  */
 export interface ConnectorScopeRequired {
   /** The binding's alias. */
@@ -2188,6 +2192,11 @@ export interface ConnectorScopeRequired {
   readonly authorizationId: string;
   readonly launchUrl: string;
   readonly handoffToken: string;
+  /**
+   * What a native app opens to grant it: `launchUrl` with `handoffToken` in its fragment, which no
+   * server and no Referer sees. Empty when the event named no launch page.
+   */
+  readonly authorizationUrl: string;
   /** When the consent stops being offered, if the router said. */
   readonly expiresAt?: Date;
 }
@@ -2202,14 +2211,17 @@ export function connectorScopeRequiredOf(event: SessionEvent): ConnectorScopeReq
     ? frame["scopes"].filter((scope): scope is string => typeof scope === "string")
     : [];
   const expires = Date.parse(text(frame, "expires_at"));
+  const launchUrl = text(frame, "launch_url");
+  const handoffToken = text(frame, "handoff_token");
   return {
     name: text(frame, "name"),
     connectorId: text(frame, "connector_id"),
     connectionId: text(frame, "connection_id"),
     scopes,
     authorizationId: text(frame, "authorization_id"),
-    launchUrl: text(frame, "launch_url"),
-    handoffToken: text(frame, "handoff_token"),
+    launchUrl,
+    handoffToken,
+    authorizationUrl: launchUrl && handoffToken ? `${launchUrl}#handoff_token=${handoffToken}` : "",
     ...(Number.isFinite(expires) ? { expiresAt: new Date(expires) } : {}),
   };
 }

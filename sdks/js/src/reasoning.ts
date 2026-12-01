@@ -65,7 +65,17 @@ export function reasoningWindowOf(message: object): ReasoningWindow | undefined 
     return undefined;
   }
   const { id, offset, text } = window as Record<string, unknown>;
-  return typeof id === "string" && typeof offset === "number" && typeof text === "string" ? { id, offset, text } : undefined;
+  // Any member of the channel can write a message's extra data, so an offset that counts no
+  // code point (a fraction, a negative one) or reaches past what a round of thinking can hold is
+  // ignored: one far past the end would make every later window look old, and freeze the thinking.
+  return typeof id === "string" && isOffset(offset) && typeof text === "string" ? { id, offset, text } : undefined;
+}
+
+/** The furthest a window may start: as far as a 32-bit count of code points reaches. */
+const MAX_OFFSET = 2 ** 31 - 1;
+
+function isOffset(offset: unknown): offset is number {
+  return typeof offset === "number" && Number.isInteger(offset) && offset >= 0 && offset <= MAX_OFFSET;
 }
 
 /**
