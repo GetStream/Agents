@@ -1040,3 +1040,44 @@ func (s *CadenceSuite) TestALateFinalOfTheSameTranscriberIsStillCarried() {
 
 	s.Equal("what time Book the table for two.", s.ready().Text)
 }
+
+// A late final that grew past what was answered has words nobody answered.
+func (s *CadenceSuite) TestALateFinalThatGrewPastTheAnswerIsKept() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "order a pizza"})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "what time"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: -1, Text: "order a pizza and a cola"})
+
+	s.Contains(s.ready().Said(), "and a cola")
+}
+
+// Dropping the late final leaves the new transcriber's words in hand.
+func (s *CadenceSuite) TestADroppedLateFinalLeavesTheNewWordsInHand() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "order one two three"})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "what time"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: -1, Text: "Order 1 2 3."})
+
+	s.Equal("what time", s.ready().Said())
+}
+
+// Dropping the late final leaves the decision about the new transcriber's words standing.
+func (s *CadenceSuite) TestADroppedLateFinalLeavesTheNewWordsDecision() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "order one two three"})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "what time"})
+	asked := s.ready()
+	superseded, _ := s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: -1, Text: "Order 1 2 3."})
+
+	s.Empty(superseded)
+	s.True(s.cadence.Resolve(asked.ID, false))
+}
