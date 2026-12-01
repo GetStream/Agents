@@ -65,8 +65,8 @@ func Resolve(
 	return &found, nil
 }
 
-// TeamsAnswer gives teams that could not be read the answer the API has for them, since any other
-// error would reach the caller as a 500.
+// TeamsAnswer turns ErrUnreadable into the API's own error, because any other error would reach
+// the caller as a 500.
 func TeamsAnswer(teams userteams.Scope, err error) (userteams.Scope, error) {
 	if errors.Is(err, userteams.ErrUnreadable) {
 		return userteams.Scope{}, apierr.ErrTeamsUnreadable

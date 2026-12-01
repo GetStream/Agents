@@ -42,8 +42,8 @@ var errSharedStream = errors.New("userteams: the customer has no Stream app of i
 // Option adjusts a Resolver as NewResolver makes it.
 type Option func(*Resolver)
 
-// WithClock has the resolver tell the age of the teams it holds by now, so that a test can let
-// them lapse without waiting.
+// WithClock sets the clock the resolver uses to age the teams it holds, so that a test can let
+// them expire without waiting.
 func WithClock(now func() time.Time) Option {
 	return func(r *Resolver) {
 		if now != nil {
@@ -61,8 +61,8 @@ type Resolver struct {
 	held   *heldTeams
 }
 
-// NewResolver is a Resolver that holds no teams yet. stream is nil in a deployment with no Stream
-// app, where the teams of no user can be read.
+// NewResolver returns a Resolver that holds no teams yet. stream is nil when the deployment has
+// no Stream app, and then no user's teams can be read.
 func NewResolver(st *store.Store, stream *streamapp.Clients, logger *slog.Logger, opts ...Option) *Resolver {
 	r := &Resolver{store: st, stream: stream, logger: logger, held: newHeldTeams()}
 	for _, opt := range opts {
@@ -71,8 +71,8 @@ func NewResolver(st *store.Store, stream *streamapp.Clients, logger *slog.Logger
 	return r
 }
 
-// For is the Scope of whoever makes a request: caller, or the app's backend when the request is
-// serverSide, which teams do not limit.
+// For returns the Scope of whoever makes a request. A server-side request comes from the app's
+// backend, which teams do not limit, so it gets a Scope that refuses nothing.
 func (r *Resolver) For(ctx context.Context, appID string, caller routing.Caller, serverSide bool) (Scope, error) {
 	if serverSide {
 		return Scope{}, nil

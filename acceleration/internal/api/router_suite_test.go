@@ -2187,7 +2187,8 @@ func (s *RouterSuite) unstartedNode() *httptest.Server {
 	return listener
 }
 
-// newNode is NewServer for one of the suite's nodes, on shard's relay.
+// newNode is NewServer for one of the suite's nodes, on shard's relay. A node whose options carry
+// no UserTeams gets a resolver on a clock the suite moves (teamClocks).
 //
 // The node subscribes to its relay as it is made, each subscription on a Redis connection of
 // its own that rueidis gives 5 s to open, which a loaded machine can overrun. The node is then
@@ -2196,8 +2197,11 @@ func (s *RouterSuite) unstartedNode() *httptest.Server {
 // as cmd/router closes it, which ends its subscriptions: they would otherwise hold the node,
 // and everything it was made with, to the end of the package.
 func (s *RouterSuite) newNode(shard string, logger *slog.Logger, options Options) *Server {
-	clock := &teamClock{}
-	options.UserTeams = userteams.NewResolver(options.Store, options.Stream, logger, userteams.WithClock(clock.now))
+	var clock *teamClock
+	if options.UserTeams == nil {
+		clock = &teamClock{}
+		options.UserTeams = userteams.NewResolver(options.Store, options.Stream, logger, userteams.WithClock(clock.now))
+	}
 	server, err := redisready.Retry(s.shardRedisAddr, func() (*Server, error) {
 		redis, err := redisready.NewClient(rueidis.ClientOption{InitAddress: []string{s.shardRedisAddr}, DisableCache: true})
 		if err != nil {
@@ -2223,10 +2227,12 @@ func (s *RouterSuite) newNode(shard string, logger *slog.Logger, options Options
 		s.NoError(server.Close(ctx), "the node's background work did not end")
 		delete(s.teamClocks, server)
 	})
-	if s.teamClocks == nil {
-		s.teamClocks = map[*Server]*teamClock{}
+	if clock != nil {
+		if s.teamClocks == nil {
+			s.teamClocks = map[*Server]*teamClock{}
+		}
+		s.teamClocks[server] = clock
 	}
-	s.teamClocks[server] = clock
 	return server
 }
 

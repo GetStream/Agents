@@ -3,6 +3,7 @@ package userteams
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -228,6 +229,83 @@ func (s *UserTeamsSuite) TestARouterHoldsTheTeamsOfAtMostMaxHeldTeamsUsers() {
 	}
 
 	s.LessOrEqual(len(held.read), maxHeld)
+	_, ok := held.of(strconv.Itoa(maxHeld))
+	s.True(ok, "a full cache takes no one")
+}
+
+// A failed ask that renewed the teams it leaves standing would keep a user in a team they were
+// taken out of for as long as Stream fails.
+func (s *UserTeamsSuite) TestAFailedAskDoesNotHoldTeamsForLonger() {
+	now := time.Now()
+	held := newHeldTeams()
+	held.now = func() time.Time { return now }
+	held.keep("anya", []string{"red"})
+	now = now.Add(29 * time.Second)
+
+	_, _, err := held.again(s.T().Context(), "anya", func(context.Context) ([]string, error) {
+		return nil, errors.New("stream is down")
+	})
+
+	s.Require().Error(err)
+	now = now.Add(time.Second)
+	_, ok := held.of("anya")
+	s.False(ok)
+}
+
+// Teams Stream just told again are as fresh as a first read, so they are held for TTL from then.
+func (s *UserTeamsSuite) TestTeamsToldAgainAreHeldForTTLFromThen() {
+	now := time.Now()
+	held := newHeldTeams()
+	held.now = func() time.Time { return now }
+	held.keep("anya", []string{"blue"})
+	now = now.Add(29 * time.Second)
+
+	_, _, err := held.again(s.T().Context(), "anya", func(context.Context) ([]string, error) {
+		return []string{"red"}, nil
+	})
+
+	s.Require().NoError(err)
+	now = now.Add(29 * time.Second)
+	teams, ok := held.of("anya")
+	s.True(ok)
+	s.Equal([]string{"red"}, teams)
+}
+
+// Teams that lapsed while Stream failed, taken as held, are no teams, which open the configs of no
+// team to a user who is in one.
+func (s *UserTeamsSuite) TestTeamsThatLapseWhileStreamFailsAreNotHeld() {
+	now := time.Now()
+	held := newHeldTeams()
+	held.now = func() time.Time { return now }
+	held.keep("anya", []string{"blue"})
+
+	_, ok, err := held.again(s.T().Context(), "anya", func(context.Context) ([]string, error) {
+		now = now.Add(30 * time.Second)
+		return nil, errors.New("stream is down")
+	})
+
+	s.Require().Error(err)
+	s.False(ok)
+}
+
+// Two customers whose Stream apps share a URL and key but are different customers must not share
+// held teams: what one customer's backend set for a user would otherwise decide what another's
+// user may open.
+func (s *UserTeamsSuite) TestTeamsHeldForOneCustomerAreNotLentToAnother() {
+	chat := chattest.NewServer(s.T())
+	app := streamapp.Identity{StreamApp: 1, APIKey: streamKey, Secret: streamapp.NewSecret("secret"), BaseURL: chat.URL, Registered: true}
+	stream := streamapp.NewClients(streamapp.NewStatic(map[string]streamapp.Identity{"17": app, "18": app}, nil), streamapp.ClientsOptions{})
+	r := NewResolver(&store.Store{}, stream, slog.Default())
+	anya := routing.Caller{UserID: "anya", Verified: true}
+	s.put(chat, anya, "red")
+	_, err := r.callerTeams(s.T().Context(), "17", anya)
+	s.Require().NoError(err)
+	s.put(chat, anya, "blue")
+
+	scope, err := r.callerTeams(s.T().Context(), "18", anya)
+
+	s.Require().NoError(err)
+	s.True(scope.Refuses(s.T().Context(), s.configOf("red")), "customer 18 was lent the teams held for customer 17")
 }
 
 // Refusals of one user's held teams made while Stream is asked again wait for that one read and
