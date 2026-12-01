@@ -28,25 +28,35 @@ export class LiveUI {
 
   /**
    * @internal Folds the current `session.conversation` turns in and reports whether what it
-   * overlays changed.
+   * overlays changed. A turn whose UI went, such as a reply the prompt injection screen refused,
+   * or that is no longer there, loses its card here too: it would otherwise still show over the
+   * reply, and be held for as long as this is.
    */
   observeTurns(turns: readonly Turn[] | undefined): boolean {
-    if (!turns || turns.length === 0) {
+    if (!turns) {
       return false;
     }
     let changed = false;
+    const shown = new Set<string>();
     for (const turn of turns) {
       if (turn.speaker !== "agent" || !turn.ui) {
         continue;
       }
+      shown.add(turn.id);
       const previous = this.byTurn.get(turn.id);
       if (previous !== turn.ui) {
         this.byTurn.set(turn.id, turn.ui);
         changed = true;
       }
     }
-    const newest = turns[turns.length - 1]!;
-    const latest = newest.speaker === "agent" ? newest.ui : undefined;
+    for (const turnId of this.byTurn.keys()) {
+      if (!shown.has(turnId)) {
+        this.byTurn.delete(turnId);
+        changed = true;
+      }
+    }
+    const newest = turns[turns.length - 1];
+    const latest = newest?.speaker === "agent" ? newest.ui : undefined;
     if (latest !== this.latestUI) {
       this.latestUI = latest;
       changed = true;

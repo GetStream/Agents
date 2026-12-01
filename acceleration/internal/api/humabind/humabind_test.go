@@ -249,3 +249,18 @@ func (s *HumabindSuite) TestNonBodyControllerReceivesPathParametersDirectly() {
 	s.Require().NoError(json.Unmarshal(rec.Body.Bytes(), &got))
 	s.Equal(sampleResponse{ID: "abc-123", Name: "found"}, got)
 }
+
+func (s *HumabindSuite) TestGroupPrefixAppliesThroughWrappedAPI() {
+	grouped := humabind.New(huma.NewGroup(s.api.API, "/v1"))
+	humabind.Get(grouped, "/items/{id}", pathLookupController{})
+
+	s.Require().NotNil(s.api.OpenAPI().Paths["/v1/items/{id}"])
+	req := httptest.NewRequest(http.MethodGet, "/v1/items/abc-123", nil)
+	rec := httptest.NewRecorder()
+	s.router.ServeHTTP(rec, req)
+
+	s.Equal(http.StatusOK, rec.Code)
+	var got sampleResponse
+	s.Require().NoError(json.Unmarshal(rec.Body.Bytes(), &got))
+	s.Equal(sampleResponse{ID: "abc-123", Name: "found"}, got)
+}

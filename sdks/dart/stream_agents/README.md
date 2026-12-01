@@ -256,7 +256,7 @@ time a session joins, and reuses it for that user's calls on the same `StreamAge
 - `StreamAgents` - the client: `agent(name)`, `sessions`, `guestUser`, `withUser`, `useChat`,
   `useVideo`, `disconnect`
 - `AgentSession` - one conversation: `responses`, `conversation`, `events()`, `decide`,
-  `addTools`, `removeTool`, `rewind`, `fork`, `update`, `chat`, `close`, `delete`
+  `addTools`, `removeTool`, `fork`, `update`, `chat`, `close`, `delete`
 - `Conversation`, `Turn`, `ConversationState` - the transcript and what the agent is doing
 - `LiveValue<T>` - a current value and a stream of its changes, with no state-management package
 - `AgentTool`, `ToolOutput` - tools the agent can call on the device

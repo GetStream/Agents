@@ -53,7 +53,7 @@ const (
 	// defaultTimeout is short because the search happens while somebody is waiting on the
 	// phone. An answer that has not arrived by now is worth less than the pause it costs.
 	defaultTimeout = 6 * time.Second
-	// crawlTimeoutMs is how long Exa may spend fetching a page it has no fresh copy of.
+	// crawlTimeoutMs is how long Exa may spend fetching a page live.
 	// Reading a URL is not on anybody's conversation, so it can wait for the crawl that a
 	// search could not.
 	crawlTimeoutMs = 12_000
@@ -270,6 +270,8 @@ type contentsRequest struct {
 	URLs             []string `json:"urls"`
 	Text             bool     `json:"text"`
 	LivecrawlTimeout int      `json:"livecrawlTimeout"`
+	// Zero fetches the page live.
+	MaxAgeHours int `json:"maxAgeHours"`
 }
 
 type contentsResponse struct {
@@ -302,6 +304,7 @@ func (p *Provider) Read(ctx context.Context, url string) (search.Page, error) {
 		URLs:             []string{url},
 		Text:             true,
 		LivecrawlTimeout: crawlTimeoutMs,
+		MaxAgeHours:      0,
 	}, &decoded)
 	if err != nil {
 		return search.Page{}, err

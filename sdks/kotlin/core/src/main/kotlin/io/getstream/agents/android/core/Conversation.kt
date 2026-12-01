@@ -5,8 +5,10 @@ import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Instant
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 
 /** One line of a conversation. */
 public data class Turn(
@@ -173,6 +175,11 @@ public class Conversation private constructor(
      */
     private val unheard: Set<String>,
     /**
+     * The tasks the agent handed to skills and has not heard back from, oldest first. Kept apart
+     * from [state], which a reply or somebody talking changes while they run.
+     */
+    private val delegated: List<Delegation>,
+    /**
      * The lines the agent said as written (`said`), by turn id, until any of them is heard: one
      * interrupted before then was heard by nobody.
      */
@@ -183,14 +190,14 @@ public class Conversation private constructor(
         turns: List<Turn> = emptyList(),
         state: State = State.Idle,
         failure: AgentsException? = null,
-    ) : this(turns, state, failure, emptyMap(), emptyMap(), emptySet(), emptySet(), emptySet())
+    ) : this(turns, state, failure, emptyMap(), emptyMap(), emptySet(), emptySet(), emptyList(), emptySet())
 
     /** This conversation with the given parts changed, and the UI being written kept. */
     public fun copy(
         turns: List<Turn> = this.turns,
         state: State = this.state,
         failure: AgentsException? = this.failure,
-    ): Conversation = Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, unspoken)
+    ): Conversation = Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken)
 
     public operator fun component1(): List<Turn> = turns
 
@@ -208,22 +215,30 @@ public class Conversation private constructor(
             resumedAt == other.resumedAt &&
             cut == other.cut &&
             unheard == other.unheard &&
+            delegated == other.delegated &&
             unspoken == other.unspoken
 
-    override fun hashCode(): Int = listOf(turns, state, failure, uiWritten, resumedAt, cut, unheard, unspoken).hashCode()
+    override fun hashCode(): Int = listOf(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken).hashCode()
 
     override fun toString(): String = "Conversation(turns=$turns, state=$state, failure=$failure)"
 
     private fun writing(uiWritten: Map<String, UiWritten>): Conversation =
-        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, unspoken)
+        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken)
 
     /** This conversation with [unspoken] as the lines said as written that nobody has heard yet. */
     private fun unspoken(unspoken: Set<String>): Conversation =
-        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, unspoken)
+        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken)
 
     /** This conversation with agent turn [turnId] taken up again [at], or done with for null. */
     private fun resumed(turnId: String, at: Instant?): Conversation =
-        Conversation(turns, state, failure, uiWritten, if (at == null) resumedAt - turnId else resumedAt + (turnId to at), cut, unheard, unspoken)
+        Conversation(turns, state, failure, uiWritten, if (at == null) resumedAt - turnId else resumedAt + (turnId to at), cut, unheard, delegated, unspoken)
+
+    /** This conversation with [delegated] as the tasks handed to skills still running. */
+    private fun delegating(delegated: List<Delegation>): Conversation =
+        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken)
+
+    /** A task the agent handed to a skill, by the id the router gave it. */
+    private data class Delegation(val task: String, val skill: String)
 
     /** What a turn's UI block wrote, and how. */
     private data class UiWritten(val format: String, val version: String?, val mode: String, val text: String) {
@@ -256,11 +271,11 @@ public class Conversation private constructor(
 
     /** Shows what the caller asked as turn [id], so it can be taken back if the router never took it. */
     internal fun asked(id: String, text: String, at: Instant = Clock.System.now()): Conversation =
-        Conversation(turns + Turn(id, Turn.Speaker.Person(null), text, at), state, failure, uiWritten, resumedAt, cut, unheard + id, unspoken)
+        Conversation(turns + Turn(id, Turn.Speaker.Person(null), text, at), state, failure, uiWritten, resumedAt, cut, unheard + id, delegated, unspoken)
 
     /** Takes back the question shown as turn [id], which started no turn. */
     internal fun takenBack(id: String): Conversation =
-        Conversation(turns.filterNot { !it.isAgent && it.id == id }, state, failure, uiWritten, resumedAt, cut, unheard - id, unspoken)
+        Conversation(turns.filterNot { !it.isAgent && it.id == id }, state, failure, uiWritten, resumedAt, cut, unheard - id, delegated, unspoken)
 
     /**
      * Folds one event into the conversation.
@@ -279,10 +294,10 @@ public class Conversation private constructor(
             AgentEvent.Kind.Heard -> {
                 val last = turns.lastOrNull()
                 if (last != null && last.id in unheard && last.text == event.text) {
-                    Conversation(turns, State.Idle, failure, uiWritten, resumedAt, cut, unheard - last.id, unspoken)
+                    Conversation(turns, resting, failure, uiWritten, resumedAt, cut, unheard - last.id, delegated, unspoken)
                 } else {
                     val heard = Turn(UUID.randomUUID().toString(), Turn.Speaker.Person(event.participant), event.text, at)
-                    copy(turns = turns + heard, state = State.Idle)
+                    copy(turns = turns + heard, state = resting)
                 }
             }
 
@@ -366,7 +381,7 @@ public class Conversation private constructor(
                     .let { if (event.text.isEmpty()) it else it.write(event.turnId, event.text, at) { event.text } }
                     .resumed(event.turnId, null)
                     .amend(event.turnId) { turn -> turn.settled(at).let { if (done) it.copy(isDone = true) else it } }
-                    .copy(state = State.Idle)
+                    .copy(state = resting)
             }
 
             // A line the agent says as written, such as a call's greeting, which a voice reports
@@ -379,11 +394,20 @@ public class Conversation private constructor(
 
             AgentEvent.Kind.Speaking -> if (event.turnId in unspoken) unspoken(unspoken - event.turnId) else this
 
-            AgentEvent.Kind.Delegated -> copy(state = State.Working(working + event.string("skill")))
+            AgentEvent.Kind.Delegated -> {
+                val handed = delegated + Delegation(event.string("task_id"), event.string("skill"))
+                delegating(handed).copy(state = State.Working(handed.map { it.skill }))
+            }
 
+            // By its task, so one of two runs of a skill settles alone. One with no task is a
+            // request refused before it was handed over, which settles nothing handed over with a
+            // task. The last one settled, the agent answers with what they found.
             AgentEvent.Kind.TaskSettled, AgentEvent.Kind.TaskCancelled -> {
-                val left = working - event.string("skill")
-                copy(state = if (left.isEmpty()) State.Responding else State.Working(left))
+                val task = event.string("task_id")
+                val skill = event.string("skill")
+                val index = delegated.indexOfFirst { it.task == task && (task.isNotEmpty() || it.skill == skill) }
+                val left = if (index < 0) delegated else delegated.filterIndexed { i, _ -> i != index }
+                delegating(left).copy(state = if (left.isEmpty()) State.Responding else State.Working(left.map { it.skill }))
             }
 
             // A line said as written that was cut off before any of it was heard, as when the
@@ -393,17 +417,17 @@ public class Conversation private constructor(
                 if (event.turnId in unspoken && event.string("synthesis_id").isEmpty()) {
                     Conversation(
                         turns.filterNot { it.id == event.turnId && it.isAgent },
-                        state, failure, uiWritten, resumedAt, cut, unheard, unspoken - event.turnId,
+                        state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken - event.turnId,
                     )
                 } else {
-                    unspoken(unspoken - event.turnId).ended(event.turnId, at).cutOff(event.turnId).copy(state = State.Idle)
+                    unspoken(unspoken - event.turnId).ended(event.turnId, at).cutOff(event.turnId).copy(state = resting)
                 }
 
             // The model writing the reply failing is the end of that reply, which may never be
             // reported as responded, so it is done as an interrupted one is, and the router no
             // more takes its UI as the base of a patch than an interrupted one's. Its error may
             // not say which turn it ended, which is then the agent's latest one still going.
-            // Anything else that fails, a tool, the voice or the transcriber, leaves the reply
+            // Work handed to skills goes on, and settles as usual. Anything else that fails, a tool, the voice or the transcriber, leaves the reply
             // going, and the agent doing what it was doing.
             AgentEvent.Kind.Error -> {
                 val turnId = event.turnId.ifEmpty { turns.lastOrNull { it.isAgent && !it.isDone }?.id.orEmpty() }
@@ -412,11 +436,29 @@ public class Conversation private constructor(
                     .let { if (ends && turnId.isNotEmpty()) it.ended(turnId, at).cutOff(turnId) else it }
                     .copy(
                         failure = AgentsException.Reported(event.string("code"), event.string("context"), event.errorText),
-                        state = if (ends) State.Idle else state,
+                        state = if (ends) resting else state,
                     )
             }
 
-            AgentEvent.Kind.Left -> copy(state = State.Ended)
+            // The work handed to skills goes with the agent: none of it settles after this, and
+            // kept, it would show the agent working after every reply from then on.
+            AgentEvent.Kind.Left -> delegating(emptyList()).copy(state = State.Ended)
+
+            // A socket carrying on after it dropped, which missed some of what was said meanwhile:
+            // the end of the reply in flight may have been in it. The receipt of the question
+            // waited on says whether that is over, and without one there is nothing to wait for.
+            // One the router is still answering carries on in the frames that follow.
+            AgentEvent.Kind.Resumed -> {
+                val asked = ((event["command"] as? JsonObject)?.get("state") as? JsonPrimitive)?.contentOrNull
+                if (!event.missedSome || asked != null && asked !in settledCommands) {
+                    this
+                } else {
+                    // A router that restarted settles none of the work it had handed off either.
+                    turns.filter { it.isAgent && !it.isDone }
+                        .fold(delegating(emptyList())) { conversation, turn -> conversation.ended(turn.id, at) }
+                        .copy(state = State.Idle)
+                }
+            }
 
             else -> this
         }
@@ -430,8 +472,12 @@ public class Conversation private constructor(
             .resumed(turnId, null)
             .amend(turnId) { it.settled(at).copy(isDone = true) }
 
-    private val working: List<String>
-        get() = (state as? State.Working)?.skills.orEmpty()
+    /**
+     * What the agent is doing between replies: working on what it handed to skills, or waiting to
+     * be spoken to.
+     */
+    private val resting: State
+        get() = if (delegated.isEmpty()) State.Idle else State.Working(delegated.map { it.skill })
 
     /**
      * Whether an error ends the agent's turn in flight: it is the reply model's, and there is one,
@@ -450,6 +496,9 @@ public class Conversation private constructor(
 
         /** The `code` of an error for a reply the prompt injection screen refused. */
         const val PROMPT_INJECTION = "prompt_injection"
+
+        /** The states of a command's receipt that say its question will be answered no further. */
+        val settledCommands = setOf("completed", "failed", "cancelled", "interrupted")
 
         /** The events that show the agent works again, so whatever it last reported is over. */
         val recovered = setOf(AgentEvent.Kind.Heard, AgentEvent.Kind.Responding, AgentEvent.Kind.Spoke)
@@ -515,7 +564,7 @@ public class Conversation private constructor(
         if (turns.none { it.id == turnId && it.isAgent && it.ui != null }) {
             this
         } else {
-            Conversation(turns, state, failure, uiWritten, resumedAt, cut + turnId, unheard, unspoken)
+            Conversation(turns, state, failure, uiWritten, resumedAt, cut + turnId, unheard, delegated, unspoken)
         }
 
     /**
@@ -726,3 +775,10 @@ public data class TurnUI(
 /** Whether a field is JSON `true`, which is all a flag the router may leave out can be. */
 private val JsonElement.isTrue: Boolean
     get() = (this as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
+
+/**
+ * Whether a `resumed` says the socket missed frames it can no longer be sent (`complete` false):
+ * the router restarted, the conversation was reopened, or too many went by.
+ */
+internal val AgentEvent.missedSome: Boolean
+    get() = (this["complete"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == false

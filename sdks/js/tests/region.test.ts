@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { Client, ConfigurationError, DEFAULT_URL, regionUrl, type BackendOptions } from "../src/index.js";
+import { Client, ConfigurationError, DEFAULT_URL, type BackendOptions } from "../src/index.js";
 import { TestRouter, type Received } from "./router.js";
+import { regionUrl } from "../src/backend.js";
 
 const DEFAULT_HOST = "accelerate.gcp.stream-io-api.com";
 const REGIONAL_HOST = "accelerate-us-east4.gcp.stream-io-api.com";
