@@ -1111,30 +1111,6 @@ void main() {
       expect(call.turnId, 't1');
     });
 
-    test('a tool call marked run false is not this device\'s to run', () {
-      final call = frame(
-        '{"type":"tool_call","id":"c1","name":"lookup_order","arguments":"{}","run":false}',
-      ).toolCall!;
-
-      expect(call.run, isFalse);
-    });
-
-    test('a tool call marked run true is this device\'s to run', () {
-      final call = frame(
-        '{"type":"tool_call","id":"c1","name":"lookup_order","arguments":"{}","run":true}',
-      ).toolCall!;
-
-      expect(call.run, isTrue);
-    });
-
-    test('a tool call with no run flag is this device\'s to run', () {
-      final call = frame(
-        '{"type":"tool_call","id":"c1","name":"lookup_order","arguments":"{}"}',
-      ).toolCall!;
-
-      expect(call.run, isTrue);
-    });
-
     test('a step-up frame reads as the step-up', () {
       final asked = frame(
         '{"type":"connector_scope_required","name":"crm","connector_id":"custom_crm",'

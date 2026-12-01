@@ -576,6 +576,65 @@ void main() {
       },
     );
 
+    test('a call the router says this device runs is run and answered', () async {
+      final chat = await agents.chat(
+        SessionOptions(
+          tools: [
+            AgentTool(
+              name: 'lookup_order',
+              description: 'Look up an order.',
+              run: (_) async => 'found',
+            ),
+          ],
+        ),
+      );
+      final socket = await router.socket();
+
+      socket.send(
+        '{"type":"tool_call","id":"here","name":"lookup_order","arguments":"{}","run":true}',
+      );
+
+      final result = await socket.next();
+      expect(result['tool_call_id'], 'here');
+      expect(result['output'], 'found');
+      await chat.close();
+    });
+
+    test('a call with no run flag, as an older router sends it, is run and answered', () async {
+      final chat = await agents.chat(
+        SessionOptions(
+          tools: [
+            AgentTool(
+              name: 'lookup_order',
+              description: 'Look up an order.',
+              run: (_) async => 'found',
+            ),
+          ],
+        ),
+      );
+      final socket = await router.socket();
+
+      socket.send('{"type":"tool_call","id":"here","name":"lookup_order","arguments":"{}"}');
+
+      final result = await socket.next();
+      expect(result['tool_call_id'], 'here');
+      expect(result['output'], 'found');
+      await chat.close();
+    });
+
+    test('the events show a call meant for another watcher as not this device\'s to run', () async {
+      final chat = await agents.chat();
+      final socket = await router.socket();
+      final seen = chat.events().firstWhere((event) => event.kind == AgentEventKind.toolCall);
+
+      socket.send(
+        '{"type":"tool_call","id":"elsewhere","name":"lookup_order","arguments":"{}","run":false}',
+      );
+
+      expect((await seen).toolCall!.run, isFalse);
+      await chat.close();
+    });
+
     test('keeps each tool call\'s last state, and a handler hears its kind until cancelled', () async {
       final chat = await agents.chat();
       final socket = await router.socket();
