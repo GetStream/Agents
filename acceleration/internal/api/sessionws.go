@@ -476,8 +476,10 @@ var errApprovalNeedsTurn = errors.New("tool_approval reached no call: the call o
 	"needs the turn_id of its tool_call with the request_id")
 
 // errDeviceSay answers a say sent by an end user's device.
-var errDeviceSay = errors.New("say is server-side only: an end user's device cannot have the agent " +
-	"say words the model did not choose")
+var errDeviceSay = APIError{
+	Type: ErrorTypePermission, Code: codeServerSideOnly,
+	Message: "say is server-side only: an end user's device cannot have the agent say words the model did not choose",
+}
 
 // errToolResultNeedsCall answers a tool_result that names no call.
 var errToolResultNeedsCall = invalidRequest("tool_result needs tool_call_id: the id of the tool_call it answers")
