@@ -16,6 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
@@ -1211,8 +1212,8 @@ func refusalText(err error) string {
 	if _, refused := errors.AsType[startRefused](err); refused || errors.Is(err, harness.ErrCorrectable) {
 		return err.Error()
 	}
-	if answer, refused := refusedRequest(err).(interface{ apiError() APIError }); refused {
-		return answer.apiError().Message
+	if answer, refused := apierr.Of(refusedRequest(err)); refused {
+		return answer.Message
 	}
 	if errors.Is(err, policy.ErrScreenImages) {
 		return policy.ErrScreenImages.Error()

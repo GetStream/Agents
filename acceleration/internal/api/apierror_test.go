@@ -88,19 +88,32 @@ func TestABodyThatIsNotJSONIsAnInvalidRequest(t *testing.T) {
 	require.Equal(t, ErrorTypeInvalidRequest, answered(t, response.Body.Bytes()).Type)
 }
 
-func TestEveryErrorTypeIsAnsweredWithItsOwnStatus(t *testing.T) {
-	statuses := map[int]ErrorType{}
-	for _, known := range errorTypes {
-		failure := newAPIError(known.errorType, "x")
-		require.Equal(t, known.status, failure.Status(), known.errorType)
-		require.NotContains(t, statuses, failure.Status(), "two types answer %d", failure.Status())
-		statuses[failure.Status()] = known.errorType
+// A constant set to another type's apierr constant would answer a failure as that other type.
+func TestEveryErrorTypeIsSentUnderItsOwnName(t *testing.T) {
+	for name, errorType := range map[string]ErrorType{
+		"invalid_request":        ErrorTypeInvalidRequest,
+		"authentication":         ErrorTypeAuthentication,
+		"permission":             ErrorTypePermission,
+		"payment_required":       ErrorTypePaymentRequired,
+		"not_found":              ErrorTypeNotFound,
+		"method_not_allowed":     ErrorTypeMethodNotAllowed,
+		"not_acceptable":         ErrorTypeNotAcceptable,
+		"conflict":               ErrorTypeConflict,
+		"gone":                   ErrorTypeGone,
+		"payload_too_large":      ErrorTypePayloadTooLarge,
+		"unsupported_media_type": ErrorTypeUnsupportedMediaType,
+		"rate_limited":           ErrorTypeRateLimited,
+		"internal":               ErrorTypeInternal,
+		"unavailable":            ErrorTypeUnavailable,
+		"timeout":                ErrorTypeTimeout,
+	} {
+		require.Equal(t, name, string(errorType))
 	}
-	require.Equal(t, http.StatusInternalServerError, APIError{Type: "made_up"}.Status())
 }
 
 func TestAStatusHumaChoseIsAnsweredAsTheTypeOfThatStatus(t *testing.T) {
 	require.Equal(t, ErrorTypeUnsupportedMediaType, statusError(http.StatusUnsupportedMediaType, "x").Type)
+	require.Equal(t, "x", statusError(http.StatusUnsupportedMediaType, "x").Message)
 	require.Equal(t, ErrorTypeInvalidRequest, statusError(http.StatusTeapot, "x").Type, "a 4xx no type names")
 	require.Equal(t, internalError(), statusError(http.StatusBadGateway, "dial tcp 10.0.0.7"),
 		"a 5xx says nothing of what failed")

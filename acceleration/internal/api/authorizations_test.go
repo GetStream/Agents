@@ -1191,7 +1191,7 @@ func (s *AuthorizationsSuite) TestAConsentWithoutAClientNamesEveryWayToGiveSlack
 		"and the refresh token of an app configuration token a workspace admin generates in Slack's app settings", failure.Message)
 	s.Equal(codeNoOAuthClient, failure.Code)
 	s.Equal(ErrorType(ErrorTypeInvalidRequest), failure.Type)
-	s.Equal(errorDocs+codeNoOAuthClient, failure.DocURL)
+	s.Equal("https://getstream.io/agents/docs/api/errors/#no_oauth_client", failure.DocURL)
 }
 
 // TestAConsentWithoutAClientNamesOnlyTheWaysItsConnectorLists (AI-1357): a connector that
