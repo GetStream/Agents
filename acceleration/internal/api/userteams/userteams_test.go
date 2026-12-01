@@ -1,6 +1,7 @@
 package userteams
 
 import (
+	"bytes"
 	"context"
 	"testing"
 
@@ -12,6 +13,8 @@ import (
 
 type UserTeamsSuite struct {
 	suite.Suite
+	// logged is what the resolver of inDeploymentApp logged.
+	logged *bytes.Buffer
 }
 
 func TestUserTeamsSuite(t *testing.T) {
@@ -38,7 +41,7 @@ func (s *UserTeamsSuite) TestTheZeroScopeRefusesNothing() {
 
 // A checked user in no team read as unchecked would open every team's agents.
 func (s *UserTeamsSuite) TestAUserInNoTeamIsChecked() {
-	scope := NewScope(nil, nil)
+	scope := newScope(nil, nil)
 
 	s.True(scope.Checked())
 	s.True(scope.Refuses(s.T().Context(), s.configOf("red")))
@@ -46,17 +49,17 @@ func (s *UserTeamsSuite) TestAUserInNoTeamIsChecked() {
 
 // A user in no team refused a config of no team could open no agent at all.
 func (s *UserTeamsSuite) TestAUserInNoTeamOpensAConfigOfNoTeam() {
-	s.False(NewScope(nil, nil).Refuses(s.T().Context(), store.AgentConfig{}))
+	s.False(newScope(nil, nil).Refuses(s.T().Context(), store.AgentConfig{}))
 }
 
 // Chat's shared-team rule keeps what has no team from a user who is in one.
 func (s *UserTeamsSuite) TestAUserInATeamIsRefusedAConfigOfNoTeam() {
-	s.True(NewScope([]string{"red"}, nil).Refuses(s.T().Context(), store.AgentConfig{}))
+	s.True(newScope([]string{"red"}, nil).Refuses(s.T().Context(), store.AgentConfig{}))
 }
 
 // A check of only the first team would refuse a user the configs of their other teams.
 func (s *UserTeamsSuite) TestAUserOpensAConfigOfAnyOfTheirTeamsAndNoOther() {
-	scope := NewScope([]string{"red", "blue"}, nil)
+	scope := newScope([]string{"red", "blue"}, nil)
 
 	s.False(scope.Refuses(s.T().Context(), s.configOf("red")))
 	s.False(scope.Refuses(s.T().Context(), s.configOf("blue")))
@@ -66,31 +69,31 @@ func (s *UserTeamsSuite) TestAUserOpensAConfigOfAnyOfTheirTeamsAndNoOther() {
 // A team compared with its spaces would refuse the team's own users, and one of spaces only would
 // be a team nobody is in.
 func (s *UserTeamsSuite) TestTheSpacesAroundAConfigsTeamAreNotPartOfIt() {
-	s.False(NewScope([]string{"red"}, nil).Refuses(s.T().Context(), s.configOf(" red ")))
-	s.False(NewScope(nil, nil).Refuses(s.T().Context(), s.configOf("  ")))
+	s.False(newScope([]string{"red"}, nil).Refuses(s.T().Context(), s.configOf(" red ")))
+	s.False(newScope(nil, nil).Refuses(s.T().Context(), s.configOf("  ")))
 }
 
 // A refusal by held teams that is not asked again would keep a user out of a team they were added
 // to until the held teams lapse.
 func (s *UserTeamsSuite) TestHeldTeamsThatRefuseLetInAUserAddedToTheTeamSince() {
-	s.False(NewScope([]string{"blue"}, s.told("blue", "red")).Refuses(s.T().Context(), s.configOf("red")))
+	s.False(newScope([]string{"blue"}, s.told("blue", "red")).Refuses(s.T().Context(), s.configOf("red")))
 }
 
 // Asking again must not be enough to be let in: the new teams decide.
 func (s *UserTeamsSuite) TestHeldTeamsThatStillRefuseOnceAskedAgainStand() {
-	s.True(NewScope([]string{"blue"}, s.told("blue")).Refuses(s.T().Context(), s.configOf("red")))
+	s.True(newScope([]string{"blue"}, s.told("blue")).Refuses(s.T().Context(), s.configOf("red")))
 }
 
 // Held teams that let a user in are taken on trust, so they are not asked again.
 func (s *UserTeamsSuite) TestHeldTeamsThatLetAUserInStand() {
-	s.False(NewScope([]string{"red"}, s.told("blue")).Refuses(s.T().Context(), s.configOf("red")))
+	s.False(newScope([]string{"red"}, s.told("blue")).Refuses(s.T().Context(), s.configOf("red")))
 }
 
 // A question to Stream that does not end with the request it is asked for would outlive its caller.
 func (s *UserTeamsSuite) TestStreamIsAskedAgainWithTheContextOfTheRequest() {
 	ended, end := context.WithCancel(s.T().Context())
 	end()
-	scope := NewScope([]string{"blue"}, func(ctx context.Context) ([]string, bool) {
+	scope := newScope([]string{"blue"}, func(ctx context.Context) ([]string, bool) {
 		return []string{"red"}, ctx.Err() == nil
 	})
 
