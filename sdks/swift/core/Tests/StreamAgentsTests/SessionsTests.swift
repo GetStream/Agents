@@ -397,7 +397,7 @@ import os
             agentId: "a1", callId: "", callType: "agent", createdAt: Date(), id: "s1",
             modality: .text, state: .live, text: true, userId: "jlahey"))
 
-    /// `s1` with the agent on its call, whose socket is not resumed.
+    /// `s1` with the agent on its call.
     private static let onCall = Session(
         .init(
             agentId: "a1", callId: "s1", callType: "agent", createdAt: Date(), id: "s1",
@@ -436,11 +436,11 @@ import os
         #expect(next.path == "/v1/agents/sessions/s1", "no socket is opened once the session is closed")
     }
 
-    /// A call's socket that dropped carries no close command, so closing the session stops it over
-    /// HTTP: an agent on a call is held until somebody stops it.
+    /// A call's socket the router took down with it carries no close command, so closing the
+    /// session stops it over HTTP: an agent on a call is held until somebody stops it.
     @MainActor
-    @Test func closingAfterTheSocketDroppedStopsTheSession() async throws {
-        let server = try RouterServer(upgrades: [.drop])
+    @Test func closingAfterTheSocketStoppedForGoodStopsTheSession() async throws {
+        let server = try RouterServer(upgrades: [.close(1012, "router restarting")])
         defer { server.listener.cancel() }
         let session = AgentSession(
             backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.onCall, tools: [])
@@ -456,12 +456,12 @@ import os
         #expect(stopped.path == "/v1/agents/sessions/s1/stop")
     }
 
-    /// The router closes a socket with 1000 once its session ends, which is no failure. Any other
-    /// close of a call's socket, which is not resumed, is one, and says what the router said
-    /// rather than what URLSession made of it.
+    /// The router closes a socket with 1000 once its session ends, which is no failure. The close
+    /// that ends a call's socket for good, the router's on its way down, is one, and says what the
+    /// router said rather than what URLSession made of it.
     @MainActor
     @Test func theRouterEndingTheSessionIsNoFailureAndAnyOtherCloseSaysWhy() async throws {
-        for (code, reason) in [(UInt16(1000), "the session ended"), (1011, "the relay to the session ended")] {
+        for (code, reason) in [(UInt16(1000), "the session ended"), (1012, "router restarting")] {
             let server = try RouterServer(upgrades: [.close(code, reason)])
             defer { server.listener.cancel() }
             let session = AgentSession(
@@ -474,28 +474,11 @@ import os
             if code == 1000 {
                 #expect(session.failure == nil, "\(String(describing: session.failure))")
             } else if case .socketClosed(let closed, let said)? = session.failure {
-                #expect(closed == 1011)
-                #expect(said == "the relay to the session ended")
+                #expect(closed == 1012)
+                #expect(said == "router restarting")
             } else {
                 Issue.record("\(String(describing: session.failure)) is not the router's close")
             }
-        }
-    }
-
-    /// A call's socket that dropped with no close at all is still a failure.
-    @MainActor
-    @Test func aSocketThatDroppedIsAFailure() async throws {
-        let server = try RouterServer(upgrades: [.drop])
-        defer { server.listener.cancel() }
-        let session = AgentSession(
-            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.onCall, tools: [])
-
-        await session.start()
-        try await waitUntil { session.state == .ended }
-
-        guard case .socketClosed? = session.failure else {
-            Issue.record("\(String(describing: session.failure)) is not a socket that closed")
-            return
         }
     }
 
@@ -590,11 +573,11 @@ import os
         #expect(next.path == "/v1/agents/sessions/s1")
     }
 
-    /// A call's socket that dropped stops this device's tools still running, as detaching does:
-    /// nothing could send what they return.
+    /// A call's socket the router took down with it stops this device's tools still running, as
+    /// detaching does: nothing could send what they return.
     @MainActor
-    @Test func aToolStillRunningWhenTheSocketDropsIsStopped() async throws {
-        let server = try RouterServer(upgrades: [.drop])
+    @Test func aToolStillRunningWhenTheSocketStopsForGoodIsStopped() async throws {
+        let server = try RouterServer(upgrades: [.close(1012, "router restarting")])
         defer { server.listener.cancel() }
         let stopped = OSAllocatedUnfairLock(initialState: false)
         let lookup = AgentTool(name: "local_lookup", description: "Read local state") { _ in
@@ -703,10 +686,12 @@ import os
         #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/stop", "no socket was opened again")
     }
 
-    /// A call's socket is not resumed: it opens without asking to be, and one the router closes on
-    /// its way down is not opened again, since the call ends with the router.
+    /// A router going down takes a call with it: the agent leaves the call, and a watch on the next
+    /// router would carry the conversation on in writing. So a call's socket the router closes on
+    /// its way down is not opened again (`theRouterEndingTheSessionIsNoFailureAndAnyOtherCloseSaysWhy`
+    /// reads the failure it leaves).
     @MainActor
-    @Test func aCallsSocketIsNeitherResumableNorReconnected() async throws {
+    @Test func aCallsSocketTheRouterClosesOnItsWayDownIsNotOpenedAgain() async throws {
         let server = try RouterServer(upgrades: [.close(1012, "router restarting")])
         defer { server.listener.cancel() }
         let session = AgentSession(
@@ -714,17 +699,61 @@ import os
 
         await session.start()
         try await waitUntil { session.state == .ended }
-        guard case .socketClosed(let code, let reason)? = session.failure else {
-            Issue.record("\(String(describing: session.failure)) is not the router's close")
-            return
-        }
-        // URLSession has no name for 1012 and reports it as 1005, no code at all.
-        #expect(code == 1012)
-        #expect(reason == "router restarting")
         await session.close()
 
         var requests = server.requests.makeAsyncIterator()
-        #expect(try await requests.next()?.query["resumable"] == nil)
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/stop", "no socket was opened again")
+    }
+
+    /// A call goes on over Stream Video when its socket drops, as when the network changes or a
+    /// node in between closes it, so the socket is opened again, asking for what it missed, and
+    /// the transcript and the phone's tools carry on. It asks for the router's healthchecks too,
+    /// without which one that went away without a close would never be read as gone.
+    @MainActor
+    @Test(arguments: [RouterServer.Upgrade.drop, .close(1011, "relay ended")])
+    func aCallsSocketThatDropsIsOpenedAgain(dropped: RouterServer.Upgrade) async throws {
+        let server = try RouterServer(upgrades: [dropped])
+        defer { server.listener.cancel() }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.onCall, tools: [])
+
+        await session.start()
+        defer { Task { await session.close() } }
+
+        var requests = server.requests.makeAsyncIterator()
+        let first = try #require(try await requests.next())
+        #expect(first.path == "/v1/agents/sessions/s1/events")
+        #expect(first.query["resumable"] == "true")
+        #expect(first.query["healthcheck"] == "true")
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1", "the call is looked up first")
+        let carried = try #require(try await requests.next())
+        #expect(carried.path == "/v1/agents/sessions/s1/events")
+        #expect(carried.query["resumable"] == "true")
+        #expect(carried.query["healthcheck"] == "true")
+        try await waitUntil { session.isConnected }
+        #expect(session.failure == nil)
+        #expect(session.state != .ended)
+    }
+
+    /// A call that ended while its socket was away, as when the agent left it, is not opened
+    /// again: watching it would carry the conversation on in writing. It ends as one the router
+    /// closed normally does, with no failure.
+    @MainActor
+    @Test func aCallThatEndedWhileItsSocketWasAwayIsNotCarriedOn() async throws {
+        let server = try RouterServer(upgrades: [.drop], state: "ended")
+        defer { server.listener.cancel() }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.onCall, tools: [])
+
+        await session.start()
+        try await waitUntil { session.state == .ended }
+        #expect(session.failure == nil)
+        await session.close()
+
+        var requests = server.requests.makeAsyncIterator()
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1")
         #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/stop", "no socket was opened again")
     }
 
@@ -1728,8 +1757,8 @@ struct RouterServer {
     private let addresses: AsyncThrowingStream<URL, any Error>
 
     /// A server answering the socket's upgrades with `upgrades`, in order, and taking every one
-    /// after them.
-    init(upgrades: [Upgrade] = []) throws {
+    /// after them, and reading the session back in `state`.
+    init(upgrades: [Upgrade] = [], state: String = "live") throws {
         let queue = DispatchQueue(label: "router-server")
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
@@ -1763,7 +1792,7 @@ struct RouterServer {
         }
         listener.newConnectionHandler = { connection in
             connection.start(queue: queue)
-            Self.read(connection, Data(), nextUpgrade, request, command, close)
+            Self.read(connection, Data(), state, nextUpgrade, request, command, close)
         }
         queue.asyncAfter(deadline: .now() + 30) {
             let error = AgentsError.unreadable("test server timed out")
@@ -1780,7 +1809,7 @@ struct RouterServer {
     }
 
     private static func read(
-        _ connection: NWConnection, _ buffer: Data,
+        _ connection: NWConnection, _ buffer: Data, _ state: String,
         _ nextUpgrade: @escaping @Sendable () -> Upgrade,
         _ request: AsyncThrowingStream<Request, any Error>.Continuation,
         _ command: AsyncThrowingStream<Data, any Error>.Continuation,
@@ -1790,7 +1819,7 @@ struct RouterServer {
             var buffer = buffer
             if let data { buffer.append(data) }
             guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else {
-                if error == nil, !done { read(connection, buffer, nextUpgrade, request, command, close) }
+                if error == nil, !done { read(connection, buffer, state, nextUpgrade, request, command, close) }
                 return
             }
             let head = String(decoding: buffer[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
@@ -1803,7 +1832,7 @@ struct RouterServer {
             let length = Int(headers["content-length"] ?? "") ?? 0
             let body = Data(buffer[end.upperBound...])
             guard body.count >= length else {
-                if error == nil, !done { read(connection, buffer, nextUpgrade, request, command, close) }
+                if error == nil, !done { read(connection, buffer, state, nextUpgrade, request, command, close) }
                 return
             }
             let line = head[0].split(separator: " ").map(String.init)
@@ -1816,7 +1845,7 @@ struct RouterServer {
                     method: line[0], path: path, query: query, headers: headers,
                     body: (try? JSONDecoder().decode([String: RawJSON].self, from: body)) ?? [:]))
             guard let key = headers["sec-websocket-key"] else {
-                return respond(connection, method: line[0], path: path)
+                return respond(connection, method: line[0], path: path, state: state)
             }
             switch nextUpgrade() {
             case .accept:
@@ -1845,10 +1874,10 @@ struct RouterServer {
     }
 
     /// Answers a request that is not the socket's: the session `s1` once it is created and when it
-    /// is read, a question asked of it as taken, and no content otherwise.
-    private static func respond(_ connection: NWConnection, method: String, path: String) {
+    /// is read, in `state`, a question asked of it as taken, and no content otherwise.
+    private static func respond(_ connection: NWConnection, method: String, path: String, state: String) {
         let session =
-            #"{"id":"s1","agent_id":"a1","call_id":"","call_type":"agent","created_at":"2026-10-02T17:00:00Z","modality":"text","state":"live","user_id":"jlahey"}"#
+            #"{"id":"s1","agent_id":"a1","call_id":"","call_type":"agent","created_at":"2026-10-02T17:00:00Z","modality":"text","state":"\#(state)","user_id":"jlahey"}"#
         let head: String
         let body: String
         switch (method, path) {

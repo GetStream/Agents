@@ -127,12 +127,12 @@ public final class AgentSession: ObservableObject {
         case connecting(attempt: UUID, done: Task<Void, Never>)
         /// The router took the socket and sends the conversation here.
         case connected(attempt: UUID, pump: Task<Void, Never>)
-        /// A text session's socket dropped without the session ending, and is being opened
-        /// again after the last frame read. `retrying` waits between attempts and makes them.
+        /// The socket dropped without the session ending, and is being opened again after the
+        /// last frame read. `retrying` waits between attempts and makes them.
         case reconnecting(attempt: UUID, retrying: Task<Void, Never>)
         /// The socket stopped after it opened and is not opened again, which the error says
         /// why: the session ended, which is no error, the router refused it back, or it was a
-        /// call's, which is not resumed.
+        /// call's that the router took down with it on its way down.
         case dropped(AgentsError?)
         /// `close()`, `detach()` or `delete()` ran: nothing here follows the conversation again.
         case closed
@@ -173,9 +173,10 @@ public final class AgentSession: ObservableObject {
     /// so does doing it on a session opened with `watch: false`.
     ///
     /// A socket that never opened, such as one the router refused, is tried again. One that
-    /// drops once open is opened again by itself while the session is a text one, carrying on
-    /// after the last frame it read, until the router refuses it back. A call's socket, or one
-    /// whose session ended, is not: attach to the session again instead.
+    /// drops once open is opened again by itself, carrying on after the last frame it read,
+    /// until the router refuses it back: a call's too, whose audio a dropped socket never
+    /// touches, unless the router went down and took the call with it, or the call ended
+    /// meanwhile. One whose session ended is not: attach to the session again instead.
     public func start() async {
         switch lifecycle {
         case .unwatched, .connected, .reconnecting, .dropped, .closed:
@@ -192,13 +193,16 @@ public final class AgentSession: ObservableObject {
     }
 
     private func connect(_ attempt: UUID) async {
-        // A text session outlives its socket, so its socket can be resumed. A call's cannot:
-        // the call is the router's, and ends with it. Decided here once: a text session moved
-        // onto a call is still resumed, as its conversation outlives the call.
-        let resumable = session.callID.isEmpty
+        // A text session outlives its socket, and so does a call, whose audio is Stream Video's:
+        // both are opened again after a drop. But a router going down takes a call with it, the
+        // agent leaving it, and a watch on the next router would carry the conversation on in
+        // writing, so a call's socket the router closes on its way down is the call's end.
+        // Decided here once: a text session moved onto a call is still a text one, as its
+        // conversation outlives the call.
+        let onCall = !session.callID.isEmpty
         // Watched from before the socket opens, so the app going to the background meanwhile
         // is not missed.
-        if resumable, recovery == nil {
+        if recovery == nil {
             let reconnection = reconnection
             recovery = Recovery(network: reconnection.network(), app: reconnection.app()) { [weak self] reason, inBackground in
                 self?.lost(reason, inBackground: inBackground)
@@ -212,7 +216,7 @@ public final class AgentSession: ObservableObject {
         }
         // Closed while the token was fetched: nothing is opened.
         guard isCurrent(attempt) else { return }
-        let stream = await socket.open(headers: headers, query: resumable ? Self.resuming : [])
+        let stream = await socket.open(headers: headers, query: Self.resuming)
         let opened = await socket.isOpen
         let opening = await socket.openings
         guard isCurrent(attempt) else { return await socket.close() }
@@ -227,17 +231,20 @@ public final class AgentSession: ObservableObject {
             return
         }
         lifecycle = .connected(
-            attempt: attempt, pump: follow(stream, attempt, resumable: resumable, reconnected: false))
+            attempt: attempt, pump: follow(stream, attempt, onCall: onCall, reconnected: false))
         self.opening = opening
         openedAt = ProcessInfo.processInfo.systemUptime
         letGoIfAway()
     }
 
-    /// What a text session's socket asks for: to be resumable, and the router's healthchecks,
-    /// without which a connection that went away without a close is never read as gone.
+    /// What every socket asks for: to be resumable, and the router's healthchecks, without which
+    /// a connection that went away without a close is never read as gone.
     private static let resuming = [
         URLQueryItem(name: "resumable", value: "true"), URLQueryItem(name: "healthcheck", value: "true"),
     ]
+
+    /// The code the router closes a resumable socket with when it goes down.
+    private static let routerRestarting = 1012
 
     /// The socket can carry nothing more, as `Recovery` says, so it is let go, and opened again
     /// once it can be. A session on a call keeps it through the app's time in the background:
@@ -264,12 +271,13 @@ public final class AgentSession: ObservableObject {
         return !recovery.isOffline && (!recovery.isAway || !session.callID.isEmpty)
     }
 
-    /// Reads `attempt`'s socket until it ends. One that can be resumed keeps `cursor` at its
-    /// last frame, and is opened again after it if it drops without the session ending. The
-    /// `resumed` a first socket starts with only says where its frames start, so it is not
-    /// handed on; a reconnected one's says what the socket missed.
+    /// Reads `attempt`'s socket until it ends, keeping `cursor` at its last frame, and opens it
+    /// again after it if it drops without the session ending: a call's not once the router closes
+    /// it on its way down, which took the call with it. The `resumed` a first socket starts with
+    /// only says where its frames start, so it is not handed on; a reconnected one's says what the
+    /// socket missed.
     private func follow(
-        _ stream: AsyncThrowingStream<AgentEvent, any Error>, _ attempt: UUID, resumable: Bool, reconnected: Bool
+        _ stream: AsyncThrowingStream<AgentEvent, any Error>, _ attempt: UUID, onCall: Bool, reconnected: Bool
     ) -> Task<Void, Never> {
         Task { [weak self] in
             do {
@@ -294,8 +302,8 @@ public final class AgentSession: ObservableObject {
                 }
                 // The router closed it normally, which is how it says the session ended.
                 self?.stopped(attempt, nil)
-            } catch AgentsError.socketClosed where resumable {
-                self?.reconnect(attempt)
+            } catch AgentsError.socketClosed(let code, _) where !(onCall && code == Self.routerRestarting) {
+                self?.reconnect(attempt, onCall: onCall)
             } catch {
                 self?.stopped(attempt, error)
             }
@@ -310,7 +318,7 @@ public final class AgentSession: ObservableObject {
     /// in the background: the first after either comes back is at once. Meanwhile nothing is let
     /// go: readers of `events()` keep reading, calls waiting for the person keep waiting, and
     /// tools running keep running, what they return sent once the socket is back.
-    private func reconnect(_ dropped: UUID) {
+    private func reconnect(_ dropped: UUID, onCall: Bool) {
         guard isCurrent(dropped) else { return }
         // A socket that stayed open a while was working, so this reconnect starts over from no
         // failures, at once. One dropped soon after it opened is one more failure.
@@ -332,7 +340,7 @@ public final class AgentSession: ObservableObject {
                 }
                 // Weakly between attempts, so a session nobody holds any more stops trying.
                 guard let self, self.isCurrent(attempt) else { return }
-                if await self.reopen(attempt, renewed: &renewed) { return }
+                if await self.reopen(attempt, onCall: onCall, renewed: &renewed) { return }
             }
         }
         lifecycle = .reconnecting(attempt: attempt, retrying: retrying)
@@ -343,7 +351,26 @@ public final class AgentSession: ObservableObject {
     /// router refused it for good, which stops following the conversation, or the session was
     /// closed. A refusal of a token that expired is tried once more with a fresh one, and a
     /// rate limit, a 5xx or no answer at all are tried again after a wait.
-    private func reopen(_ attempt: UUID, renewed: inout Bool) async -> Bool {
+    private func reopen(_ attempt: UUID, onCall: Bool, renewed: inout Bool) async -> Bool {
+        if onCall {
+            // A call that ended while its socket was away, as when the agent left it, is followed
+            // no further: a watch would carry the conversation on in writing.
+            let now: Session
+            do {
+                now = try await StreamAgents(backend: backend).sessions.get(session.id)
+            } catch AgentsError.http(let failure) where (400..<500).contains(failure.status) && failure.status != 429 {
+                // Who is asking or what the session is, which the router would say again.
+                if isCurrent(attempt) { stopped(attempt, AgentsError.http(failure)) }
+                return true
+            } catch {
+                return !isCurrent(attempt)
+            }
+            guard isCurrent(attempt) else { return true }
+            guard now.state != .ended else {
+                stopped(attempt, nil)
+                return true
+            }
+        }
         let headers: [String: String]
         do {
             headers = try await backend.headers()
@@ -372,7 +399,7 @@ public final class AgentSession: ObservableObject {
         }
         if opened {
             lifecycle = .connected(
-                attempt: attempt, pump: follow(stream, attempt, resumable: true, reconnected: true))
+                attempt: attempt, pump: follow(stream, attempt, onCall: onCall, reconnected: true))
             self.opening = opening
             openedAt = ProcessInfo.processInfo.systemUptime
             letGoIfAway()

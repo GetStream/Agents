@@ -147,8 +147,8 @@ control frames yourself.
   messages, and do not send JSON `"ping"`.
 - The task never says when a ping came, and never notices a connection that went away without a
   close (out of a network's range, a node lost): `receive()` waits on, and the request timeout
-  does not apply once the socket is open. So a text session's socket asks for the router's
-  healthchecks (`healthcheck=true`), and once one has come, three of its intervals going by with
+  does not apply once the socket is open. So every session's socket asks for the router's
+  healthchecks (`healthcheck=true`), a call's too, and once one has come, three of its intervals going by with
   nothing read is a lost connection (`SessionSocket.watch`). Nothing is timed before the first
   healthcheck: a router from before them sends none, and its quiet socket is not a dead one. A
   healthcheck never reaches `events()`.
@@ -168,10 +168,14 @@ control frames yourself.
   close payload as `closeReason`, its first two bytes the code. `SessionSocket.closing` reads it
   back; without that, a router restart reads as the session ending.
 
-**A text session's socket is resumed** (`AgentSession.reconnect`), as the [sdk](../sdk/SKILL.md)
-skill's paragraph on resuming `watchSession` describes; a call's is not, since the call ends with
-the router. That is decided when the socket first opens: a text session moved onto a call
-(`startVoice()`) is still resumed, as its conversation outlives the call. It opens with `resumable=true`, keeps the last `cursor` a frame carried (not every
+**Every session's socket is resumed** (`AgentSession.reconnect`), as the [sdk](../sdk/SKILL.md)
+skill's paragraph on resuming `watchSession` describes, a call's too: its audio is Stream Video's,
+which a dropped socket never touches, as JavaScript's does (`2026-11-30-session-socket-resume.md`).
+But a router going down takes a call with it (the agent leaves it, and a watch on the next router
+reopens the conversation in writing), so a call's socket the router closes with 1012 is the call's
+end, and a call's socket looks its session up (`sessions.get`) before each attempt and stops once
+it ended. That is decided when the socket first opens: a text session moved onto a call
+(`startVoice()`) is still a text one, as its conversation outlives the call. It opens with `resumable=true`, keeps the last `cursor` a frame carried (not every
 frame carries one, and a reconnected socket's `resumed` names the newest frame before the missed
 ones follow, so its cursor is taken only when `complete` is false), and skips the `resumed` its
 first socket starts with. On any close but 1000
@@ -197,7 +201,7 @@ every accepted upgrade, a router that takes the socket and closes it at once wou
 with no wait, for good. Its count lives in a class every copy shares, so reset it rather than
 trust a copy to start from none.
 `Recovery` (`Reconnection.swift`) watches `InternetConnection` and `IOSBackgroundTaskScheduler`
-for as long as a text session is followed, as StreamCore's `DefaultConnectionRecoveryHandler` does
+for as long as a session is followed, as StreamCore's `DefaultConnectionRecoveryHandler` does
 for Stream Chat: the network going lets the socket go at once; no attempt is made while the
 network is gone or the app is in the background, and the first after either comes back is at once.
 Only a change to no network counts, to let the socket go or to hold an attempt back: a first
@@ -219,7 +223,7 @@ its time runs out, or at once when iOS gives none; it is resumed when the app co
 opens while the app is in the background with no time left, as when the app went while it was
 opening, is let go at once, so `Recovery` is made before the first socket opens. Letting go when
 the time runs out is best effort: StreamCore ends the task before it calls the expiration handler,
-so iOS may suspend the app first, and the socket is let go when the app comes back. A session moved onto a call (`startVoice()`) keeps it: the call
+so iOS may suspend the app first, and the socket is let go when the app comes back. A session on a call, opened on one or moved onto one (`startVoice()`), keeps it: the call
 keeps the app running and its tools are still called, as Video exempts a call in progress. The
 background task is ended on every way out (foreground, `close()`, `detach()`, the socket stopping,
 the session released): one left running past its time gets the app killed.

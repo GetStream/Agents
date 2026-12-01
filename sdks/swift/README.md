@@ -122,16 +122,16 @@ this phone's tools. `agents.chat(...)` opens one the same way, held in writing, 
 `agents.voice(...)` opens a `VoiceSession`, as `VoiceSession.start` does; both take the same
 `SessionOptions`.
 
-A text session's socket that drops is opened again by itself and carries on after the last event
-it read: `isConnected` is false meanwhile, and `events()` reads on. That covers the router
+A session's socket that drops is opened again by itself and carries on after the last event
+it read, a call's too: `isConnected` is false meanwhile, and `events()` reads on. That covers the router
 restarting, a connection that went quiet (the router's healthchecks stopped coming), and the network
 going, where it waits for the network to come back. In the background the socket is kept for as
 long as iOS gives the app to finish what it was doing, then let go, and opened again when the app
-comes back; a session moved onto a call keeps it. A question the router stopped
+comes back; a session on a call keeps it. A question the router stopped
 answering on its way down is asked once more, which a conversation kept in Stream Chat shows as
 the person's message a second time. It stops when the session ends, or for good when the router
-refuses it back, which `failure` says. A call's socket is not reopened; attach to the session
-again.
+refuses it back, which `failure` says. A call's socket also stops when the router goes down,
+which takes the call with it, or once the call ended while the socket was away.
 
 An incognito session has no channel, so `chat()` throws. Show it from its socket instead:
 `session.turnMessages` is the conversation in the same shape, one reply per question with its
