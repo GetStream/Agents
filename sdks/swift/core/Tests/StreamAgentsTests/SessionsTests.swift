@@ -36,6 +36,21 @@ import os
         #expect(request.body == ["description": .string("Billing"), "custom": .dictionary(custom)])
     }
 
+    /// A router's address is often written with a trailing slash. The generated client joins each
+    /// path onto it as text, and the router has no route for `//v1/...`, so it is dropped.
+    @Test(arguments: ["/", "//"])
+    func aRouterAddressEndingInASlashReachesTheSamePaths(slash: String) async throws {
+        let server = try SessionServer()
+        defer { server.listener.cancel() }
+        let address = try await server.url()
+        let agents = StreamAgents(url: try #require(URL(string: address.absoluteString + slash)), customerID: "acme")
+
+        _ = try await agents.sessions.get("s1")
+
+        #expect(try await server.request().path == "/v1/agents/sessions/s1")
+        #expect(agents.backend.url == address)
+    }
+
     @Test func aDeleteAnsweredWithNoContentSucceeds() async throws {
         let server = try SessionServer(answer: .init(status: 204, headers: [:], body: ""))
         defer { server.listener.cancel() }
