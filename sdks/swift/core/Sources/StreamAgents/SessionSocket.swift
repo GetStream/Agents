@@ -184,12 +184,7 @@ actor SessionSocket {
                 } else if let refused = task.response as? HTTPURLResponse, refused.statusCode != 101 {
                     // URLSession hands over a refused upgrade's status and headers, never its
                     // body, so the router's envelope cannot be read here.
-                    continuation.finish(
-                        throwing: AgentsError.http(
-                            HTTPFailure(
-                                status: refused.statusCode,
-                                requestID: refused.value(forHTTPHeaderField: "X-Request-Id") ?? "",
-                                body: Data())))
+                    continuation.finish(throwing: AgentsError.http(HTTPFailure(refused, body: Data())))
                 } else if case let closed = Self.closing(task), closed.code != 1000, closed.code != 1005 {
                     // What the router said, where it said anything, rather than what URLSession
                     // made of the connection going.

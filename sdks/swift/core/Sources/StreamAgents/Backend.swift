@@ -490,11 +490,7 @@ struct FailureMiddleware: DefaultAPIClientMiddleware {
     ) async throws -> (Data, URLResponse) {
         let (data, response) = try await next(request)
         if let response = response as? HTTPURLResponse, !(200..<300).contains(response.statusCode) {
-            throw AgentsError.http(
-                HTTPFailure(
-                    status: response.statusCode,
-                    requestID: response.value(forHTTPHeaderField: "X-Request-Id") ?? "",
-                    body: data.prefix(maximumFailureBody)))
+            throw AgentsError.http(HTTPFailure(response, body: data.prefix(maximumFailureBody)))
         }
         // The generated client decodes every success, an operation answering nothing included,
         // so a 204 with no body reads as the empty object.

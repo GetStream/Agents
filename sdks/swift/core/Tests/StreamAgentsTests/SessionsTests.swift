@@ -525,6 +525,27 @@ import os
         }
     }
 
+    /// A refused upgrade carries the router's headers but never its body: how long it asked to be
+    /// given before the socket is tried again is read with the request id.
+    @MainActor
+    @Test func aRefusedSocketSaysHowLongToWait() async throws {
+        let server = try RouterServer(upgrades: [.refuseFor(429, retryAfter: 12)])
+        defer { server.listener.cancel() }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+
+        await session.start()
+        defer { Task { await session.close() } }
+
+        guard case .http(let refused)? = session.failure else {
+            Issue.record("\(String(describing: session.failure)) is not the refusal")
+            return
+        }
+        #expect(refused.status == 429)
+        #expect(refused.retryAfter == 12)
+        #expect(refused.requestID == "req-9")
+    }
+
     /// A refused socket never reads as connected, says why, and starting again follows the
     /// conversation, to a reader that was waiting for it too.
     @MainActor
@@ -1786,6 +1807,8 @@ struct RouterServer {
         case accept
         /// Refused with this status, as the router refuses a token it does not take.
         case refuse(Int)
+        /// Refused with this status, saying how many seconds to wait in `Retry-After`.
+        case refuseFor(Int, retryAfter: Int)
         /// Taken, and the connection dropped once the call is sent, as a network that went away.
         case drop
         /// Taken, and closed with this code and reason once the call is sent, as the router closes
@@ -1922,6 +1945,11 @@ struct RouterServer {
                 let head =
                     "HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))\r\n"
                     + "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            case .refuseFor(let status, let wait):
+                let head =
+                    "HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))\r\n"
+                    + "Retry-After: \(wait)\r\nX-Request-Id: req-9\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in connection.cancel() })
             case .drop:
                 upgrade(connection, key: key, command, close, dropping: true)
