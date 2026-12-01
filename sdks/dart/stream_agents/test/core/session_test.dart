@@ -2053,14 +2053,18 @@ void main() {
     test('a session whose socket could not get a token is stopped, not left running', () async {
       // The token server goes away for a moment: a request refused for the first token cannot
       // get a second, and nor can the socket, but the stop after it can.
-      var asked = 0;
+      var issuing = 'tok';
+      var down = false;
+      var refuseNext = false;
       final keyed = StreamAgents(
         url: router.url,
         apiKey: 'key',
-        token: () async => switch (++asked) {
-          1 => 'tok',
-          2 || 3 => throw StateError('the token server is unreachable'),
-          _ => 'tok-2',
+        token: () async {
+          if (down || refuseNext) {
+            refuseNext = false;
+            throw StateError('the token server is unreachable');
+          }
+          return issuing;
         },
       );
       addTearDown(keyed.close);
@@ -2074,7 +2078,12 @@ void main() {
         ..answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
       final opening = keyed.chat();
       await until(() => router.arrived.any((seen) => seen.path == '/v1/agents/sessions'));
+      // The 401 drops the token held, and with the server down no other is held after it.
+      down = true;
       await expectLater(keyed.sessions.get('s2'), throwsStateError);
+      down = false;
+      issuing = 'tok-2';
+      refuseNext = true;
 
       created.complete();
 
