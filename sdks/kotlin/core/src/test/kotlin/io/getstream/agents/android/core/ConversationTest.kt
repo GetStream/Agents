@@ -346,14 +346,28 @@ class ConversationTest {
     }
 
     @Test
-    fun `the model failing while skills work ends the turn`() {
+    fun `the model failing while skills work ends the turn and leaves them working`() {
         val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
             """{"type":"delegated","task_id":"k1","skill":"lookup_order","turn_id":"t1"}""",
             """{"type":"error","context":"llm","error":"the model is overloaded"}""",
         )
 
-        assertEquals(Conversation.State.Idle, conversation.state)
+        assertEquals(Conversation.State.Working(listOf("lookup_order")), conversation.state)
+        assertEquals(true, conversation.turns.single().isDone)
         assertEquals("the model is overloaded", conversation.failure)
+        val settled = conversation.after("""{"type":"task_settled","task_id":"k1","skill":"lookup_order","text":"done","error":""}""")
+        assertEquals(Conversation.State.Responding, settled.state)
+    }
+
+    @Test
+    fun `the model failing with no skills working leaves the agent waiting`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"error","context":"llm","error":"the model is overloaded"}""",
+        )
+
+        assertEquals(Conversation.State.Idle, conversation.state)
     }
 
     @Test

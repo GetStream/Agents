@@ -425,14 +425,14 @@ public class Conversation private constructor(
             // reported as responded, so it is done as an interrupted one is, and the router no
             // more takes its UI as the base of a patch than an interrupted one's. Its error may
             // not say which turn it ended, which is then the agent's latest one still going.
-            // Anything else that fails, a tool, the voice or the transcriber, leaves the reply
+            // Work handed to skills goes on, and settles as usual. Anything else that fails, a tool, the voice or the transcriber, leaves the reply
             // going, and the agent doing what it was doing.
             AgentEvent.Kind.Error -> {
                 val turnId = event.turnId.ifEmpty { turns.lastOrNull { it.isAgent && !it.isDone }?.id.orEmpty() }
                 val ends = endsTurn(event, turnId)
                 (if (event.string("code") == PROMPT_INJECTION) refused() else this)
                     .let { if (ends && turnId.isNotEmpty()) it.ended(turnId, at).cutOff(turnId) else it }
-                    .copy(failure = event.errorText, state = if (ends) State.Idle else state)
+                    .copy(failure = event.errorText, state = if (ends) resting else state)
             }
 
             // The work handed to skills goes with the agent: none of it settles after this, and
