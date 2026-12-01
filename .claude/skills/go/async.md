@@ -117,6 +117,25 @@ internal/<domain>/
 Keep `<domain>/tasks` free of import cycles by defining narrow dependency interfaces in
 `tasks/` and wiring them in `cmd/router` via `domaintasks.Register(reg, deps)`.
 
+### Task Dependencies
+
+A task and its handler get what they need in different ways:
+
+- The task struct carries only IDs and small values. It travels through Redis.
+- The handler gets its dependencies once, at startup, through `<domain>/tasks.Deps`.
+  `registerAsyncTasks` in `cmd/router/async_worker.go` builds them and calls
+  `domaintasks.Register(reg, domaintasks.Deps{...})`.
+- Each field of `Deps` is a narrow interface declared in `tasks/`, with only the methods the
+  handler calls (`Executor`, `Processor`, `Closer`). Wire it with the domain service that owns
+  the work. The handler holds no business logic and does not reach past that service into
+  `*store.Store`.
+- The code that publishes the task never sees the handler's dependencies. It holds an
+  `async.Manager` and nothing else.
+
+`internal/async/task_deps_integration_test.go` shows the whole path against Postgres: a
+handler is registered with what it writes through, a task is published through
+`async.Manager`, and the row it wrote is read back.
+
 ### Defining a Task (`internal/omnichannel/tasks/tasks.go`)
 
 ```go
@@ -167,13 +186,18 @@ func Register(reg *async.Registry, deps Deps) {
     async.Register(reg, &SummarizeEpisodeHandler{Closer: deps.Closer})
 }
 
-// In caller F():
-_, err := async.Enqueue(ctx, c.dispatcher, omnitasks.SummarizeEpisode{
+// In caller F(), which holds an async.Manager:
+_, err := c.tasks.Publish(ctx, omnitasks.SummarizeEpisode{
     Episode:     episode,
     Author:      author,
     Attribution: routing.AttributionFrom(ctx),
 }, async.WithTaskID("omnichannel:summarize:"+episode.ID))
 ```
+
+New code publishes through `async.Manager` (`async.NewManager(dispatcher)`). Code that still
+holds an `async.Dispatcher` calls `async.Enqueue`, which `Publish` wraps. `internal/async`
+does not import asynq: the Redis backend and `Runtime` live in `internal/async/asynqbackend`,
+which only `cmd/router` and tests build.
 
 ---
 

@@ -147,8 +147,9 @@ Never return `errors.New` for a client error, and never import `internal/api`.
   does. When the task sits inside business logic (a condition, an error path, a transaction,
   undoing a write when the publish fails), the domain service publishes it, and the controller
   passes the `Manager` on to that service: `simulations/controller.RunSimulation` passes it to
-  `simulation.Runner.Start`. The task, its handler and `Register` live in `<domain>/tasks/`
-  (see `.claude/skills/go/async.md`).
+  `simulation.Runner.Start`. The task, its handler and `Register` live in `<domain>/tasks/`;
+  the handler's dependencies are its `tasks.Deps`, never the controller's (see
+  `.claude/skills/go/async.md`, «Task Dependencies»).
 
 ## Validation
 
