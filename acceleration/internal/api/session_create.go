@@ -10,6 +10,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
@@ -97,17 +98,8 @@ var errAnonymousMemory = forbidden("memory needs a signed-in user: an anonymous 
 	"nobody checked, so the memories kept under it could be anyone's")
 
 // keyDeviceAgent gives an end user's device's voice session an agent id nobody chose.
-//
-// Why: a voice session that names no agent id is keyed under its call id, which is its session
-// id, and a device picks that. The agent id is the Chat user the conversation is created by
-// and written as, which a device may not choose (errDeviceAgentID). A text session is given a
-// fresh one already. One that carries on a conversation is left as it is: opening that
-// conversation refuses an agent id other than the one it was kept under.
 func keyDeviceAgent(ctx context.Context, spec *session.Spec) {
-	if ServerSideFrom(ctx) || spec.Text || spec.AgentID != "" || spec.ConversationID != "" {
-		return
-	}
-	spec.AgentID = session.NewAgentID()
+	controller.KeyDeviceAgent(ServerSideFrom(ctx), spec)
 }
 
 // errDeviceAgentUser refuses an end user's device naming the user the agent joins and writes as.
