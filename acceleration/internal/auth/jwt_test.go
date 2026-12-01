@@ -54,6 +54,7 @@ func (s *JWTSuite) validClaims() JWTClaims {
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute)),
 		},
+		Kind:       string(KindAuthenticated),
 		CustomerID: "org-1",
 		AppID:      "app-1",
 		UserID:     "user-1",
@@ -100,7 +101,7 @@ func (s *JWTSuite) TestValidBearerTokenAuthenticatesClient() {
 
 func (s *JWTSuite) TestValidBearerTokenAuthenticatesServer() {
 	claims := s.validClaims()
-	claims.AuthType = AuthTypeServer
+	claims.Kind = string(KindServer)
 	claims.UserID = ""
 
 	r := httptest.NewRequest(http.MethodPost, "/v1/sessions?api_key=pub-key", nil)
@@ -347,24 +348,40 @@ func (s *JWTSuite) TestReservedTeamPrefixInUsageCategoriesIsRefused() {
 	s.Require().ErrorIs(err, ErrInvalidUsageCategories)
 }
 
-func (s *JWTSuite) TestGuestAndAnonymousAuthTypesMapToKind() {
+func (s *JWTSuite) TestGuestAndAnonymousKindsMapAndEnforceUserID() {
 	guestClaims := s.validClaims()
-	guestClaims.AuthType = string(KindGuest)
+	guestClaims.Kind = string(KindGuest)
 	r := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	r.Header.Set("Authorization", "Bearer "+s.sign(s.privateKey, guestClaims))
 
 	principal, err := s.auth.Authenticate(s.T().Context(), r)
 	s.Require().NoError(err)
 	s.Equal(KindGuest, principal.Kind)
+	s.Equal("user-1", principal.UserID)
 	s.False(principal.ServerSide)
 
 	anonClaims := s.validClaims()
-	anonClaims.AuthType = AuthTypeAnonymous
+	anonClaims.Kind = string(KindAnonymous)
 	r2 := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	r2.Header.Set("Authorization", "Bearer "+s.sign(s.privateKey, anonClaims))
 
 	principal, err = s.auth.Authenticate(s.T().Context(), r2)
 	s.Require().NoError(err)
 	s.Equal(KindAnonymous, principal.Kind)
+	s.Empty(principal.UserID)
 	s.False(principal.ServerSide)
+
+	invalidKind := s.validClaims()
+	invalidKind.Kind = "unknown"
+	r3 := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+	r3.Header.Set("Authorization", "Bearer "+s.sign(s.privateKey, invalidKind))
+	_, err = s.auth.Authenticate(s.T().Context(), r3)
+	s.Require().ErrorIs(err, ErrUnauthenticated)
+
+	missingUser := s.validClaims()
+	missingUser.UserID = ""
+	r4 := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+	r4.Header.Set("Authorization", "Bearer "+s.sign(s.privateKey, missingUser))
+	_, err = s.auth.Authenticate(s.T().Context(), r4)
+	s.Require().ErrorIs(err, ErrUnauthenticated)
 }

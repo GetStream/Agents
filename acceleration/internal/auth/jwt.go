@@ -22,10 +22,10 @@ import (
 // customer_id and app_id directly and signature verification is skipped.
 type JWTClaims struct {
 	jwt.RegisteredClaims
+	Kind            string   `json:"kind,omitempty"`
+	UserID          string   `json:"user_id,omitempty"`
 	CustomerID      string   `json:"customer_id,omitempty"`
 	AppID           string   `json:"app_id,omitempty"`
-	UserID          string   `json:"user_id,omitempty"`
-	AuthType        string   `json:"auth_type,omitempty"`
 	UsageCategories []string `json:"usage_categories,omitempty"`
 	Team            string   `json:"team,omitempty"`
 }
@@ -173,18 +173,28 @@ func principalFromClaims(customerID, appID, apiKey string, claims JWTClaims) (Pr
 	}
 
 	userID := strings.TrimSpace(claims.UserID)
-	authType := strings.TrimSpace(claims.AuthType)
-
-	kind := KindAuthenticated
+	var kind Kind
 	serverSide := false
-	switch {
-	case strings.EqualFold(authType, AuthTypeServer):
+	switch strings.ToLower(strings.TrimSpace(claims.Kind)) {
+	case string(KindServer):
 		kind = KindServer
 		serverSide = true
-	case strings.EqualFold(authType, AuthTypeAnonymous), userID == "":
-		kind = KindAnonymous
-	case strings.EqualFold(authType, string(KindGuest)):
+		userID = ""
+	case string(KindAuthenticated):
+		if userID == "" {
+			return Principal{}, ErrUnauthenticated
+		}
+		kind = KindAuthenticated
+	case string(KindGuest):
+		if userID == "" {
+			return Principal{}, ErrUnauthenticated
+		}
 		kind = KindGuest
+	case string(KindAnonymous):
+		kind = KindAnonymous
+		userID = ""
+	default:
+		return Principal{}, ErrUnauthenticated
 	}
 
 	return Principal{
