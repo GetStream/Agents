@@ -94,12 +94,18 @@ void main() {
 
     test('ignores a window at an offset no thinking could reach', () {
       // Any member of the channel can write their own message's extra data.
-      for (final offset in [double.infinity, -5, 2.5, 1e12]) {
+      for (final offset in [double.infinity, -5, 2.5, 0x80000000, 1e12]) {
         window('nonsense', offset);
       }
       window('The order was delivered.', 0);
 
       expect(reasoning[(message: 'reply', step: 'r1')], 'The order was delivered.');
+    });
+
+    test('reads a window at the furthest offset thinking could reach', () {
+      window('Much later.', 0x7fffffff);
+
+      expect(reasoning[(message: 'reply', step: 'r1')], 'Much later.');
     });
 
     test('a repeat of recent thinking adds only what is new', () {

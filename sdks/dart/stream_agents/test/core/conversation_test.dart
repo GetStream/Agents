@@ -1106,6 +1106,10 @@ void main() {
       }
     });
 
+    test('reads the longest tool call duration a Duration holds', () {
+      expect(durationOf('9223372036854774'), const Duration(milliseconds: 9223372036854774));
+    });
+
     test('reads a tool call duration in part milliseconds as whole ones', () {
       expect(durationOf('12.9'), const Duration(milliseconds: 12));
     });
