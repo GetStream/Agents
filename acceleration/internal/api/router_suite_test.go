@@ -50,6 +50,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -100,6 +101,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation"
+	simtasks "github.com/GetStream/Vision-Agents/acceleration/internal/simulation/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
@@ -297,6 +299,10 @@ type RouterSuite struct {
 	// privateModels lets the suite's custom models sit on a private address, as a self-hosted
 	// router's models.private_endpoints does; a suite sets it before it starts the harness.
 	privateModels bool
+	// simulationTasks, when a suite sets it before SetupSuite runs, is the queue the suite's
+	// simulation runner puts its runs on, as cmd/router's runner puts them on the async
+	// runtime. Nil has the runner hold them in the process.
+	simulationTasks *asynctest.Runner
 	// owned are the apps the suite made or used, whose rows must all name a key.
 	ownedMu sync.Mutex
 	owned   []string
@@ -1887,12 +1893,19 @@ func (s *RouterSuite) telephonySealedBy(sealer *auth.Sealer, apps phone.Apps, lo
 }
 
 func (s *RouterSuite) simulations(sessions *session.Manager, streams *Streams, logger *slog.Logger) *simulation.Runner {
-	runner, err := simulation.New(simulation.Options{
+	options := simulation.Options{
 		Store: s.store, Sessions: sessions, LLM: streams.LLM,
 		TTS: streams.TTS, STT: streams.STT, Logger: logger,
-	})
+	}
+	if s.simulationTasks != nil {
+		options.Dispatcher = s.simulationTasks
+	}
+	runner, err := simulation.New(options)
 	s.Require().NoError(err)
 	s.T().Cleanup(runner.Close)
+	if s.simulationTasks != nil {
+		simtasks.Register(s.simulationTasks.Registry(), simtasks.Deps{Executor: runner})
+	}
 	return runner
 }
 

@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
 )
 
 // SimulationsSuite covers writing down a conversation to put an agent through, running it,
@@ -26,6 +29,46 @@ type SimulationsShutDownSuite struct {
 
 func TestSimulationsShutDownSuite(t *testing.T) {
 	runSuite(t, new(SimulationsShutDownSuite))
+}
+
+// SimulationsQueuedSuite covers a run put on the task queue, as cmd/router's runner puts it,
+// rather than held in the process. It is a suite of its own because the queue is the
+// runner's for the whole suite.
+type SimulationsQueuedSuite struct {
+	RouterSuite
+}
+
+func TestSimulationsQueuedSuite(t *testing.T) {
+	runSuite(t, new(SimulationsQueuedSuite))
+}
+
+func (s *SimulationsQueuedSuite) SetupSuite() {
+	s.simulationTasks = asynctest.New(s.T(), asynctest.Manual())
+	s.RouterSuite.SetupSuite()
+}
+
+func (s *SimulationsQueuedSuite) TestARunWaitsOnTheQueueAndIsHadWhenItsTaskRuns() {
+	s.useApp(s.data.createApp())
+	var created Simulation
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/simulations", SimulationRequest{
+		Name: "orders-" + s.utils.uuid(), ConfigId: s.data.createAgentConfig().Id,
+		Scenario: "order a pizza", Assertion: "was one ordered?",
+	}, &created))
+
+	var started SimulationRun
+	s.Require().Equal(http.StatusAccepted, s.serverClient.do(
+		http.MethodPost, "/v1/agents/simulations/"+created.Id+"/run", nil, &started))
+	s.Equal(payload.SimulationRunStateRunning, started.State)
+	s.Equal(1, s.simulationTasks.PendingCount(), "the run waits on the queue, not in a goroutine of the request")
+
+	s.Require().NoError(s.simulationTasks.Drain(s.T().Context()))
+
+	var read SimulationRun
+	s.Require().Equal(http.StatusOK, s.serverClient.do(
+		http.MethodGet, "/v1/agents/simulation-runs/"+started.Id, nil, &read))
+	s.NotEqual(payload.SimulationRunStateRunning, read.State, "the queued task is what had the conversations")
+	s.Require().NotNil(read.Conversations)
+	s.Len(*read.Conversations, 1)
 }
 
 func (s *SimulationsShutDownSuite) TestARunAskedOfARouterThatIsShuttingDownIsUnavailable() {
