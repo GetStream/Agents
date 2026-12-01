@@ -46,6 +46,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
@@ -229,6 +230,8 @@ type RouterSuite struct {
 	suite.Suite
 
 	store *store.Store
+	// teamClocks is the clock of each node newNode made, until the test that made it ends.
+	teamClocks map[*Server]*teamClock
 	// otherStore is the store of otherNode, on the same databases, named for its shard.
 	otherStore *store.Store
 	// otherShardApart keeps otherStore's shard rows in a database of their own, as a shard in
@@ -2193,6 +2196,8 @@ func (s *RouterSuite) unstartedNode() *httptest.Server {
 // as cmd/router closes it, which ends its subscriptions: they would otherwise hold the node,
 // and everything it was made with, to the end of the package.
 func (s *RouterSuite) newNode(shard string, logger *slog.Logger, options Options) *Server {
+	clock := &teamClock{}
+	options.UserTeams = userteams.NewResolver(options.Store, options.Stream, logger, userteams.WithClock(clock.now))
 	server, err := redisready.Retry(s.shardRedisAddr, func() (*Server, error) {
 		redis, err := redisready.NewClient(rueidis.ClientOption{InitAddress: []string{s.shardRedisAddr}, DisableCache: true})
 		if err != nil {
@@ -2216,8 +2221,30 @@ func (s *RouterSuite) newNode(shard string, logger *slog.Logger, options Options
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		s.NoError(server.Close(ctx), "the node's background work did not end")
+		delete(s.teamClocks, server)
 	})
+	if s.teamClocks == nil {
+		s.teamClocks = map[*Server]*teamClock{}
+	}
+	s.teamClocks[server] = clock
 	return server
+}
+
+// teamClock is the clock a node tells its held teams' age by: the wall clock, or the time it was
+// frozen at, moved on by offset.
+type teamClock struct {
+	mu     sync.Mutex
+	frozen *time.Time
+	offset time.Duration
+}
+
+func (c *teamClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.frozen != nil {
+		return c.frozen.Add(c.offset)
+	}
+	return time.Now().Add(c.offset)
 }
 
 // workBus is one node's end of the bus its workers take work on, which every shard shares.

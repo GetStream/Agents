@@ -17,14 +17,14 @@ type Scope struct {
 	checked bool
 	teams   []string
 	// again asks Stream for the teams once more when they are the ones held rather than read for
-	// this request, so that what they refuse is asked again before it stands (api's heldTeams.again).
+	// this request, so that what they refuse is asked again before it stands (heldTeams.again).
 	// nil when they were read for it.
 	again func(context.Context) ([]string, bool)
 }
 
-// NewScope is the Scope of an end user in teams, who is checked. again is nil when teams were
+// newScope is the Scope of an end user in teams, who is checked. again is nil when teams were
 // read for this request.
-func NewScope(teams []string, again func(context.Context) ([]string, bool)) Scope {
+func newScope(teams []string, again func(context.Context) ([]string, bool)) Scope {
 	return Scope{checked: true, teams: teams, again: again}
 }
 
