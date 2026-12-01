@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
@@ -16,6 +17,8 @@ func (s *SessionSuite) TestClosingWhileVoiceStartsJoiningTakesTheNewAgentOffTheC
 	created := s.writes(Spec{})
 	events := s.watches(created)
 	edge := newJoiningEdge()
+	allow := sync.OnceFunc(func() { close(edge.allowed) })
+	s.T().Cleanup(allow)
 	s.opens = edge
 	started := make(chan error, 1)
 	go func() { started <- created.StartVoice(s.ctx, Call{}) }()
@@ -38,7 +41,7 @@ func (s *SessionSuite) TestClosingWhileVoiceStartsJoiningTakesTheNewAgentOffTheC
 			s.FailNow("the agent in writing never left")
 		}
 	}
-	close(edge.allowed)
+	allow()
 
 	select {
 	case err := <-closed:
