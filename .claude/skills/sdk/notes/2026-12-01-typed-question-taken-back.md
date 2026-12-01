@@ -2,7 +2,7 @@
 
 Swift, Kotlin and Dart remember a typed question as unheard by its turn id. Only the router's echo of it is skipped; any other `heard`, the same words included, is a line of its own, so "yes" said twice on a call shows twice.
 
-In Swift and Dart a new question clears `failure`, as the next reply and the next line heard do. Kotlin's `Conversation.asked` (`Conversation.kt:269`) keeps it, so one turn's error stays on screen while the next question is asked.
+In Swift and Dart a new question clears `failure`, as the next reply does (and in Dart the next line heard). Kotlin's `Conversation.asked` (`Conversation.kt:269`) keeps it, so one turn's error stays on screen while the next question is asked.
 
 Swift (`Responses.swift`, `startedNothing`) decides by error type alone. It keeps a question whose token provider threw (wrapped as `.transport`, not a `URLError`) and one whose TLS handshake failed (`.secureConnectionFailed` and `.serverCertificateUntrusted` are not on its list), though neither left the device.
 

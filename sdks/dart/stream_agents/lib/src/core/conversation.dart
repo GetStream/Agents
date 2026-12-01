@@ -434,7 +434,8 @@ final class Conversation {
 
   /// Whatever the caller typed, shown before the router has confirmed hearing it.
   ///
-  /// A new question clears [failure].
+  /// The router's echo of it is not shown again, but the same words heard after the echo are a
+  /// line of their own. A new question clears [failure].
   Conversation said(String text, {DateTime? at}) {
     final id = _localId();
     return _with(

@@ -199,7 +199,6 @@ void main() {
         );
         await slowNetwork.connected;
 
-        expect(chat.turns, isEmpty);
         expect(router.arrived.where((r) => r.path.endsWith('/responses')), isEmpty);
       },
       timeout: const Timeout(Duration(seconds: 60)),

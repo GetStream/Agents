@@ -23,7 +23,10 @@
 - A line heard on a call that repeats the one before it is shown, so "yes" said twice shows
   twice. Only the echo of a question typed here is skipped.
 - `Conversation.said` clears `failure`, as the next reply and the next line heard already did.
-- A TLS handshake that fails throws `TransportException`, not `dart:io`'s `HandshakeException`.
+- Whatever the HTTP client throws, a failed TLS handshake or an app-supplied client's own
+  exception included, is a `TransportException` with it as `cause`. Only a `ClientException` or
+  a timeout was before; the rest reached the caller as they were.
+- A request that got no answer within 30 seconds is never sent if its connection opens later.
 
 ✅ Added
 

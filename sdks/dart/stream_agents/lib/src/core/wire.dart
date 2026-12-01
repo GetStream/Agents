@@ -19,9 +19,8 @@ abstract interface class Wire {
   ///
   /// [leaving] hears `true` once the request is on its way: its token is in hand and the
   /// client has started writing it, which outside a browser is once its connection is open, so
-  /// the router may act on it.
-  /// It hears `false` when the router refused it for its token and it is sent again, since the
-  /// router acted on the refused one no more than on one never sent.
+  /// the router may act on it. It hears `false` when the router refused it for its token and it
+  /// is sent again, since the router acted on the refused one no more than on one never sent.
   Future<Object?> send(
     String method,
     String path, {
