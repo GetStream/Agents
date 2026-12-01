@@ -17,10 +17,10 @@ abstract interface class Wire {
   ///
   /// A query value that is null is left out rather than sent as the word.
   ///
-  /// [leaving] hears `true` once the request is on its way: its token is in hand and the
-  /// client has started writing it, which outside a browser is once its connection is open, so
-  /// the router may act on it. It hears `false` when the router refused it for its token and it
-  /// is sent again, since the router acted on the refused one no more than on one never sent.
+  /// [leaving] hears `true` once the request may be on its way: its token is in hand and the
+  /// client has started reading its body, which the default client outside a browser does only
+  /// once the connection is open. It hears `false` when the router refused it for its token and
+  /// it is sent again, since the router did nothing with the refused one.
   Future<Object?> send(
     String method,
     String path, {
@@ -140,10 +140,11 @@ final class HttpWire implements Wire {
   }
 }
 
-/// A request that says when the client starts writing it.
+/// A request that says when the client starts reading its body.
 ///
-/// A client reads the body only once the connection is open, its TLS handshake included, so
-/// a failure before then is one the router never saw.
+/// The default client outside a browser reads it only once the connection is open, its TLS
+/// handshake included, so a failure before then is one the router never saw. A client that
+/// reads it before connecting, as a browser does, reports every request as on its way.
 final class _Leaving extends http.BaseRequest {
   _Leaving(super.method, super.url, this._body, this._leaving) {
     contentLength = _body.length;

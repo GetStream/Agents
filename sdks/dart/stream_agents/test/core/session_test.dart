@@ -185,6 +185,7 @@ void main() {
           Answer(202, responseJson('r1', status: 'running')),
         );
         final slowNetwork = _LateClient(const Duration(seconds: 31));
+        addTearDown(slowNetwork.close);
         final slow = StreamAgents(url: router.url, customerId: 'acme', httpClient: slowNetwork);
         addTearDown(slow.close);
         final chat = AgentSession(
