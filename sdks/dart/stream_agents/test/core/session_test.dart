@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:test/test.dart';
 import 'package:stream_agents/src/core/core.dart';
+import 'package:stream_agents/src/core/generated/api.dart' as api;
+import 'package:stream_agents/src/core/wire.dart';
 
 import 'support/fixtures.dart';
 import 'support/router.dart';
@@ -155,24 +158,28 @@ void main() {
       await chat.close();
     });
 
-    test(
-      'a question that got no answer in time once it was sent stays for its answer',
-      () async {
-        final never = Completer<void>();
-        addTearDown(never.complete);
-        router.hold('POST /v1/agents/sessions/s1/responses', never.future);
-        final chat = await agents.chat();
+    test('a question that got no answer in time once it was sent stays for its answer', () async {
+      final never = Completer<void>();
+      addTearDown(never.complete);
+      router.hold('POST /v1/agents/sessions/s1/responses', never.future);
+      final client = http.Client();
+      addTearDown(client.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: agents.backend,
+        sessions: Sessions(
+          api.Operations(HttpWire(agents.backend, client, answering: _shortLimit)),
+          agents.backend,
+        ),
+      );
 
-        await expectLater(
-          chat.responses.create('Where is order 1042?'),
-          throwsA(isA<TransportException>()),
-        );
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
 
-        expect(chat.turns.map((turn) => turn.text), ['Where is order 1042?']);
-        await chat.close();
-      },
-      timeout: const Timeout(Duration(seconds: 60)),
-    );
+      expect(chat.turns.map((turn) => turn.text), ['Where is order 1042?']);
+    });
 
     test('a question with nothing listening for it is taken back', () async {
       final unreachable = StreamAgents(url: Uri.parse('http://127.0.0.1:1'), customerId: 'acme');
@@ -209,33 +216,60 @@ void main() {
       expect(chat.turns, isEmpty);
     });
 
-    test(
-      'a question whose connection opens after the time limit is never sent',
-      () async {
-        router.answer(
-          'POST /v1/agents/sessions/s1/responses',
-          Answer(202, responseJson('r1', status: 'running')),
-        );
-        final slowNetwork = _LateClient(const Duration(seconds: 31));
-        addTearDown(slowNetwork.close);
-        final slow = StreamAgents(url: router.url, customerId: 'acme', httpClient: slowNetwork);
-        addTearDown(slow.close);
-        final chat = AgentSession(
-          Session(id: 's1', createdAt: DateTime.utc(2026)),
-          backend: slow.backend,
-          sessions: slow.sessions,
-        );
+    test('a question whose TLS handshake stalls past the time limit is taken back', () async {
+      // Takes the connection and never answers the handshake.
+      final silent = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(silent.close);
+      final accepted = <Socket>[];
+      silent.listen(accepted.add);
+      addTearDown(() => Future.wait([for (final socket in accepted) socket.close()]));
+      final client = http.Client();
+      addTearDown(client.close);
+      final stalled = Backend(
+        url: Uri.parse('https://127.0.0.1:${silent.port}'),
+        customerId: 'acme',
+      );
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: stalled,
+        sessions: Sessions(
+          api.Operations(HttpWire(stalled, client, answering: _shortLimit)),
+          stalled,
+        ),
+      );
 
-        await expectLater(
-          chat.responses.create('Where is order 1042?'),
-          throwsA(isA<TransportException>()),
-        );
-        await slowNetwork.connected;
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
 
-        expect(router.arrived.where((r) => r.path.endsWith('/responses')), isEmpty);
-      },
-      timeout: const Timeout(Duration(seconds: 60)),
-    );
+      expect(chat.turns, isEmpty);
+    });
+
+    test('a question whose connection opens after the time limit is never sent', () async {
+      router.answer(
+        'POST /v1/agents/sessions/s1/responses',
+        Answer(202, responseJson('r1', status: 'running')),
+      );
+      final slowNetwork = _LateClient();
+      addTearDown(slowNetwork.close);
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: agents.backend,
+        sessions: Sessions(
+          api.Operations(HttpWire(agents.backend, slowNetwork, answering: _shortLimit)),
+          agents.backend,
+        ),
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<TransportException>()),
+      );
+      await slowNetwork.open();
+
+      expect(router.arrived.where((r) => r.path.endsWith('/responses')), isEmpty);
+    });
 
     test('a question whose token the app could not give is taken back', () async {
       final keyed = StreamAgents(
@@ -2406,21 +2440,22 @@ class _OrderLookup {
   final int items;
 }
 
-/// A client whose connection opens only after [delay], as one to a router far away or behind a
-/// slow network does.
+/// A client whose connection opens only when [open] is called, as one to a router far away or
+/// behind a slow network does.
 final class _LateClient extends http.BaseClient {
-  _LateClient(this.delay);
-
-  final Duration delay;
   final _inner = http.Client();
+  final _opening = Completer<void>();
   final _connected = Completer<void>();
 
-  /// Completes once the late connection has been made and the request handed to it.
-  Future<void> get connected => _connected.future;
+  /// Opens the late connection, and completes once the request was handed to it.
+  Future<void> open() {
+    _opening.complete();
+    return _connected.future;
+  }
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
-    await Future<void>.delayed(delay);
+    await _opening.future;
     try {
       return await _inner.send(request);
     } finally {
@@ -2450,3 +2485,6 @@ final class _CopyingClient extends http.BaseClient {
   @override
   void close() => _inner.close();
 }
+
+/// A time limit short enough that a test waiting it out stays quick.
+const _shortLimit = Duration(milliseconds: 200);

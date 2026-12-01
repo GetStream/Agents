@@ -27,10 +27,13 @@ abstract interface class Wire {
 
 /// The wire over `package:http`.
 final class HttpWire implements Wire {
-  HttpWire(this.backend, this.client);
+  HttpWire(this.backend, this.client, {this.answering = const Duration(seconds: 30)});
 
   final Backend backend;
   final http.Client client;
+
+  /// How long a request has to be answered, body included.
+  final Duration answering;
 
   @override
   Future<Object?> send(
@@ -117,7 +120,7 @@ final class HttpWire implements Wire {
           reasonPhrase: streamed.reasonPhrase,
           request: request,
         );
-      }().timeout(_answering);
+      }().timeout(answering);
     } on AgentsException {
       rethrow;
     } on http.ClientException catch (error) {
@@ -125,7 +128,7 @@ final class HttpWire implements Wire {
     } on TimeoutException {
       request.abandon();
       throw TransportException.internal(
-        '$operation got no answer within ${_answering.inSeconds} seconds',
+        '$operation got no answer within ${answering.inSeconds} seconds',
         sent: request.sent,
       );
     } on Exception catch (error) {
@@ -173,9 +176,6 @@ final class _Watched extends http.Request {
     );
   }
 }
-
-/// How long a request has to be answered, body included.
-const _answering = Duration(seconds: 30);
 
 /// The largest body read, far past anything the router answers.
 const _largestBody = 16 * 1024 * 1024;
