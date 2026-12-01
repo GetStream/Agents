@@ -3,14 +3,13 @@ package api
 import (
 	"context"
 	"errors"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -23,69 +22,42 @@ var errTeamsUnreadable = apierr.ErrTeamsUnreadable
 // errSharedStream is a customer acting in the deployment's shared Stream app, which is not its own.
 var errSharedStream = errors.New("api: the customer has no Stream app of its own to read teams from")
 
-// teamsGate is what keeps an app's configs of one team to its users: the teams of the end
-// user asking, when the app has AgentTeams on and the caller is not its backend, which Chat
-// does not limit by teams either. The zero gate refuses nothing.
-type teamsGate struct {
-	checked bool
-	teams   []string
-	// again asks Stream for the teams once more when they are the ones held rather than read for
-	// this request, so that what they refuse is asked again before it stands (heldTeams.again).
-	// nil when they were read for it.
-	again func(context.Context) ([]string, bool)
-}
-
 // teamsGateFor reads the settings and the caller's teams before any config is looked up, so
 // that a failed read answers alike for a config that exists and one that does not.
-func (s *Server) teamsGateFor(ctx context.Context, customerID string) (teamsGate, error) {
+func (s *Server) teamsGateFor(ctx context.Context, customerID string) (userteams.Scope, error) {
 	if ServerSideFrom(ctx) {
-		return teamsGate{}, nil
+		return userteams.Scope{}, nil
 	}
 	return s.userTeamsGate(ctx, customerID, CallerFrom(ctx))
 }
 
 // userTeamsGate is the gate of an end user, named outright where no request of theirs says
 // who is asking.
-func (s *Server) userTeamsGate(ctx context.Context, customerID string, user routing.Caller) (teamsGate, error) {
-	settings, err := s.configs.Apps.GetSettings(ctx, customerID)
+func (s *Server) userTeamsGate(ctx context.Context, customerID string, user routing.Caller) (userteams.Scope, error) {
+	settings, err := s.store.Apps.GetSettings(ctx, customerID)
 	if err != nil {
-		return teamsGate{}, err
+		return userteams.Scope{}, err
 	}
 	if !settings.AgentTeamsChecked() {
-		return teamsGate{}, nil
+		return userteams.Scope{}, nil
 	}
 	return s.callerTeams(ctx, customerID, user)
-}
-
-// refuses reports whether config is of a team the end user asking is not in, which the caller
-// is told as it is of a config that does not exist. Held teams that refuse are asked of Stream
-// again first, so a user added to the team since is let in.
-func (g teamsGate) refuses(ctx context.Context, config store.AgentConfig) bool {
-	team := strings.TrimSpace(config.Tags[session.TeamTag])
-	if !g.checked || hasCommonTeam(g.teams, team) {
-		return false
-	}
-	if g.again == nil {
-		return true
-	}
-	teams, held := g.again(ctx)
-	return !held || !hasCommonTeam(teams, team)
 }
 
 // configOpenedWith is the config a session was opened with, as it is now, for a fork or a
 // reopen that names none: nil when it was deleted since. To an end user the gate checks, a
 // config of another team is unknown, as configFor answers, and so is a deleted one, which
 // leaves no team to check.
-func (s *Server) configOpenedWith(ctx context.Context, customerID, id string, teams teamsGate) (*store.AgentConfig, error) {
+func (s *Server) configOpenedWith(ctx context.Context, customerID, id string, teams userteams.Scope) (*store.AgentConfig, error) {
 	read, err := s.store.AgentConfigs.Get(ctx, customerID, id)
 	switch {
-	case errors.Is(err, store.ErrNoAgentConfig) && !teams.checked:
+	case errors.Is(err, store.ErrNoAgentConfig) && !teams.Checked():
 		return nil, nil
 	case errors.Is(err, store.ErrNoAgentConfig):
 		return nil, errUnknownConfig
 	case err != nil:
 		return nil, err
-	case teams.refuses(ctx, read):
+	case teams.Refuses(ctx, read):
 		return nil, errUnknownConfig
 	}
 	return &read, nil
@@ -99,7 +71,7 @@ func (s *Server) refuseOutsideTeam(ctx context.Context, customerID, configID str
 		return nil
 	}
 	teams, err := s.teamsGateFor(ctx, customerID)
-	if err != nil || !teams.checked {
+	if err != nil || !teams.Checked() {
 		return err
 	}
 	_, err = s.configOpenedWith(ctx, customerID, configID, teams)
@@ -116,7 +88,7 @@ func (s *Server) refuseOwnerOutsideTeam(ctx context.Context, owner session.Owner
 	teams, err := s.userTeamsGate(ctx, owner.CustomerID, routing.Caller{
 		UserID: owner.UserID, Verified: owner.UserID != "" && owner.Kind.Verified(),
 	})
-	if err != nil || !teams.checked {
+	if err != nil || !teams.Checked() {
 		return err
 	}
 	_, err = s.configOpenedWith(ctx, owner.CustomerID, configID, teams)
@@ -130,9 +102,9 @@ func (s *Server) refuseOwnerOutsideTeam(ctx context.Context, owner session.Owner
 // app writes their teams. A caller with no token is in none: the user id it goes by is a claim
 // nobody checked, and reading that user's teams would let anybody borrow them. What Stream
 // tells is held for teamsFor (heldTeams), and held teams that refuse ask it again.
-func (s *Server) callerTeams(ctx context.Context, customerID string, caller routing.Caller) (teamsGate, error) {
+func (s *Server) callerTeams(ctx context.Context, customerID string, caller routing.Caller) (userteams.Scope, error) {
 	if !caller.Verified {
-		return teamsGate{checked: true}, nil
+		return userteams.NewScope(nil, nil), nil
 	}
 	bound, ok, err := s.streamFor(ctx, customerID)
 	switch {
@@ -155,16 +127,16 @@ func (s *Server) callerTeams(ctx context.Context, customerID string, caller rout
 				}
 				return teams, held
 			}
-			return teamsGate{checked: true, teams: teams, again: again}, nil
+			return userteams.NewScope(teams, again), nil
 		}
 		var teams []string
 		if teams, err = read(ctx); err == nil {
 			s.teams.keep(key, teams)
-			return teamsGate{checked: true, teams: teams}, nil
+			return userteams.NewScope(teams, nil), nil
 		}
 	}
 	s.logger.Error("could not read a user's teams from Stream", "user", caller.UserID, "error", err)
-	return teamsGate{}, errTeamsUnreadable
+	return userteams.Scope{}, errTeamsUnreadable
 }
 
 // teamsFor is how long a user's teams read from Stream are taken on trust. Every message and
@@ -280,13 +252,4 @@ func (h *heldTeams) again(ctx context.Context, key string, read func(context.Con
 		return teams, held, err
 	}
 	return fresh, true, nil
-}
-
-// hasCommonTeam is Chat's shared-team rule for a config, which is in one team or none: a
-// config of no team is open to a user in no team, and one of a team to the users in it.
-func hasCommonTeam(teams []string, team string) bool {
-	if team == "" {
-		return len(teams) == 0
-	}
-	return slices.Contains(teams, team)
 }

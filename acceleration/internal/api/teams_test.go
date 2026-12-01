@@ -181,16 +181,6 @@ func (s *AgentTeamsSuite) TestARefusalOfHeldTeamsStandsWhileStreamCannotBeAskedA
 	s.Equal(asked+1, s.teamReads(), "a failed read counts as the one ask of teamsRecheck")
 }
 
-// A gate whose held teams are gone by the time Stream would be asked again keeps its refusal: no
-// teams to go by is not a user in no team, whom a config of no team would let in.
-func (s *AgentTeamsSuite) TestARefusalWhoseHeldTeamsAreGoneStands() {
-	gate := teamsGate{checked: true, teams: []string{"blue"}, again: func(context.Context) ([]string, bool) {
-		return nil, false
-	}}
-
-	s.True(gate.refuses(s.T().Context(), store.AgentConfig{}))
-}
-
 // Refusals of one user's held teams made while Stream is asked again wait for that one read and
 // take what it told, rather than asking it each or standing on the teams held before.
 func (s *AgentTeamsSuite) TestRefusalsWhileStreamIsAskedAgainWaitForItsOneAnswer() {

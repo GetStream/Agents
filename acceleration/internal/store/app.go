@@ -42,7 +42,7 @@ type AppSettings struct {
 	// it, so an app cannot set it on itself. Nil is no.
 	InternalConnectors *bool `json:"internal_connectors,omitempty"`
 	// AgentTeams is whether an end user opens only the agent configs of a team they are in,
-	// by Chat's shared-team rule (api.teamsGate). Stream sets it, as it does
+	// by Chat's shared-team rule (userteams.Scope). Stream sets it, as it does
 	// InternalConnectors. Nil is no: an app that never asked keeps every config open to
 	// every user, as before the setting existed.
 	AgentTeams *bool `json:"agent_teams,omitempty"`

@@ -276,8 +276,8 @@ func (s *Server) getAccount(ctx context.Context, _ *struct{}) (*accountResponse,
 	if source == "" {
 		source = warningFromTier
 	}
-	if s.configs != nil {
-		own, err := s.configs.Policies.Get(ctx, store.ScopeOrganization, organization)
+	if s.store != nil {
+		own, err := s.store.Policies.Get(ctx, store.ScopeOrganization, organization)
 		if err != nil {
 			return nil, err
 		}
