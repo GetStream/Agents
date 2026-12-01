@@ -6,6 +6,7 @@ import { Client } from "./client.js";
 import { ConfigurationError, HostingRefusedError, SocketClosedError } from "./errors/index.js";
 import { callOf, messageOf, type InboundCall, type InboundMessage } from "./inbound.js";
 import { type ConnectionState, reconnectDelay, wait } from "./reconnect.js";
+import { publishChanged } from "./publish.js";
 import { createResponse, type AgentResponse } from "./responses.js";
 import type { Session } from "./session.js";
 import { isLive } from "./session-state.js";
@@ -654,16 +655,7 @@ export class Dispatch {
 
   /** Publishes the worker's state with `patch` applied, unless nothing in it moved. */
   private change(patch: Partial<DispatchState>): void {
-    const current = this.state.getLatestValue();
-    const next = { ...current, ...patch };
-    if (
-      next.connection === current.connection &&
-      next.workerId === current.workerId &&
-      next.activeCount === current.activeCount
-    ) {
-      return;
-    }
-    this.state.next(Object.freeze(next));
+    publishChanged(this.state, { ...this.state.getLatestValue(), ...patch });
   }
 
   /**

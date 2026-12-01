@@ -5,6 +5,7 @@ import { ConfigurationError } from "./errors/index.js";
 import { CameraFrames } from "./frames.js";
 import type { Client } from "./client.js";
 import type { AgentHandle } from "./handle.js";
+import { publishChanged } from "./publish.js";
 import { Session } from "./session.js";
 import { isLive } from "./session-state.js";
 import type { SessionState, VoiceState } from "./state-types.js";
@@ -590,20 +591,8 @@ export class VoiceSession {
 
   /** Applies `patch` and works `status` out again, publishing only if anything moved. */
   private change(patch: Partial<Omit<VoiceState, "status">>): void {
-    const current = this.state.getLatestValue();
-    const merged = { ...current, ...patch };
-    const next: VoiceState = { ...merged, status: this.status(merged.call !== undefined) };
-    if (
-      next.call === current.call &&
-      next.client === current.client &&
-      next.isMuted === current.isMuted &&
-      next.isCameraEnabled === current.isCameraEnabled &&
-      next.status === current.status &&
-      next.failure === current.failure
-    ) {
-      return;
-    }
-    this.state.next(Object.freeze(next));
+    const merged = { ...this.state.getLatestValue(), ...patch };
+    publishChanged(this.state, { ...merged, status: this.status(merged.call !== undefined) });
   }
 }
 

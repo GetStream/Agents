@@ -28,7 +28,7 @@ import {
 } from "./reconnect.js";
 import { Responses } from "./responses.js";
 import { Socket, type Frame, flag, nested, number, text } from "./socket.js";
-import { SessionFold, type SessionInput } from "./session-state.js";
+import { SessionFold, isLive, type SessionInput } from "./session-state.js";
 import { Speech } from "./speech.js";
 import type { SessionState } from "./state-types.js";
 import type { ChatClient, VideoClient } from "./stream.js";
@@ -325,8 +325,6 @@ export class Session {
   private readonly openedAs: string;
   /** Stops hearing who is signed in. */
   private readonly unfollowUser: () => void;
-  /** Let go of because the person it was opened as signed out. */
-  private signedOut = false;
   /** What the client tells who is signed in: held here, so it lives as long as the session. */
   private readonly userFollower = {
     followUser: (userId: string): void => {
@@ -373,10 +371,20 @@ export class Session {
   /** Calls allowed from the conversation without their arguments, run once the router sends them. */
   private readonly allowedShown = new Set<string>();
   private readonly finished: Promise<void>;
-  private ended = false;
-  private stopped = false;
-  /** Let go of with `detach`, which ends nothing but this client's socket. */
-  private wasDetached = false;
+  /**
+   * How this side let go of the session, which its socket ending then says: `detached`, by
+   * `detach`, which ends nothing but this client's socket; `signed_out`, the person it was
+   * opened as signed out; `closed`, by a `close` the router took, which ended it for everyone.
+   * Whether it is over is its `connection`, in the fold.
+   */
+  private letGo: "detached" | "signed_out" | "closed" | undefined;
+  /**
+   * Whether the session is over here: its connection, as folded, will not come back. Read off
+   * the working state rather than kept beside it. One never watched is over only once closed.
+   */
+  private get ended(): boolean {
+    return !isLive(this.fold.state);
+  }
   /** The stop under way, or done, which a second `close()` waits for rather than sending again. */
   private closing: Promise<void> | undefined;
 
@@ -954,7 +962,7 @@ export class Session {
    * of Stream Chat's composers calls, also interrupts the reply, as `interrupt()` does.
    */
   chat(): Promise<SessionChat> {
-    if (this.signedOut) {
+    if (this.letGo === "signed_out") {
       return Promise.reject(this.noLongerTheirs());
     }
     if (!this.chatPeer) {
@@ -980,7 +988,7 @@ export class Session {
    * asking for one says so.
    */
   video(): Promise<SessionVideo> {
-    if (this.signedOut) {
+    if (this.letGo === "signed_out") {
       return Promise.reject(this.noLongerTheirs());
     }
     if (!this.videoPeer) {
@@ -1030,7 +1038,7 @@ export class Session {
    * twice.
    */
   async detach(): Promise<void> {
-    this.wasDetached = true;
+    this.letGo ??= "detached";
     // Stops the dialling too: a socket that is away must not come back after the page let go.
     this.unwatching.abort();
     this.unfollowRewinds?.();
@@ -1046,10 +1054,10 @@ export class Session {
    * of their conversation, as `detach` does, and no longer hands out their channel or call.
    */
   private signOut(): void {
-    if (this.signedOut || this.ended) {
+    if (this.letGo || this.ended) {
       return;
     }
-    this.signedOut = true;
+    this.letGo = "signed_out";
     this.unwatching.abort();
     this.unfollowRewinds?.();
     this.unfollowRewinds = undefined;
@@ -1099,7 +1107,7 @@ export class Session {
   }
 
   private async shut(): Promise<void> {
-    if (this.stopped) {
+    if (this.letGo === "closed") {
       return;
     }
     // A socket that went quiet may be gone without a word, and a close written into it would
@@ -1119,7 +1127,7 @@ export class Session {
         }
       }
     }
-    this.stopped = true;
+    this.letGo = "closed";
     this.unwatching.abort();
     this.unfollowRewinds?.();
     this.unfollowRewinds = undefined;
@@ -1163,7 +1171,7 @@ export class Session {
         }
         clearTimeout(this.steady);
         const dropped = socket.closedBy;
-        if (this.unwatching.signal.aborted || this.stopped) {
+        if (this.unwatching.signal.aborted || this.letGo === "closed") {
           ended = { kind: "disconnected", reason: "closed" };
           break;
         }
@@ -1667,7 +1675,7 @@ export class Session {
     return (
       dropped !== undefined &&
       this.redialing !== undefined &&
-      !this.stopped &&
+      this.letGo !== "closed" &&
       !this.unwatching.signal.aborted &&
       code !== 4009 &&
       !(code === 1012 && this.fold.state.isOnCall)
@@ -1679,7 +1687,6 @@ export class Session {
    * connection, everything in flight settled and nothing waiting for the person, all at once.
    */
   private end(ended: Disconnected): void {
-    this.ended = true;
     clearTimeout(this.steady);
     this.answers.clear();
     // The button goes back to whatever it did before, rather than trying a socket that is gone.
@@ -1687,10 +1694,8 @@ export class Session {
     this.detachStop = undefined;
     this.asking.clear();
     this.unfollowUser();
-    // This client letting go ends nothing but its own socket, and says so, and why.
-    const letGo = this.signedOut ? "signed_out" : this.wasDetached ? "detached" : undefined;
-    const connection: Disconnected =
-      ended.reason === "closed" && letGo && !this.stopped ? { ...ended, reason: letGo } : ended;
+    // A socket this side closed says how it let go: of its own socket only, or for everyone.
+    const connection: Disconnected = ended.reason === "closed" && this.letGo ? { ...ended, reason: this.letGo } : ended;
     this.holding += 1;
     try {
       this.speechClock.close();
@@ -1901,7 +1906,7 @@ export class Session {
     // A rewind another device made, or this one, hides messages this client already holds.
     // Not followed for a session closed while the channel opened: nothing would stop it.
     // Nor is its stop button attached, which would interrupt a session that has ended.
-    if (!this.stopped) {
+    if (this.letGo !== "closed") {
       this.unfollowRewinds?.();
       this.unfollowRewinds = followRewinds(connected, opened.channel, channel);
       this.detachStop?.();

@@ -109,7 +109,16 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
   private channel: unknown;
   private rawMessages: readonly M[] = [];
   private readonly stops: (() => void)[] = [];
-  private stopFollowingSession: (() => void) | undefined;
+  private readonly stopFollowingSession: () => void;
+  /** The session followed for what the agent is doing, and what is read of it per session. */
+  private following:
+    | {
+        readonly session: Session;
+        readonly since: number;
+        readonly unkept: TurnMessages | undefined;
+        connection: SessionState["connection"];
+      }
+    | undefined;
   private opening: Promise<Session> | undefined;
   /** The session `opening` resolved to, once it has: the one a reopen replaces when it drops. */
   private opened: Session | undefined;
@@ -137,6 +146,8 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       activity: undefined,
       isUsed: false,
     });
+    // Whichever session the conversation is held in, from when it is given one.
+    this.stopFollowingSession = this.subscribeToSession(followed, () => this.sessionChanged());
   }
 
   /** The conversation's session id: the one it was opened with, or the one asking created. */
@@ -375,7 +386,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     }
     this.closed = true;
     this.reader?.stop();
-    this.stopFollowingSession?.();
+    this.stopFollowingSession();
     for (const stop of this.stops.splice(0)) {
       stop();
     }
@@ -404,8 +415,6 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     this.asked = false;
     this.opening = undefined;
     this.opened = undefined;
-    this.stopFollowingSession?.();
-    this.stopFollowingSession = undefined;
     // The next question creates another conversation, in a channel of its own.
     this.reader?.stop();
     this.reader = undefined;
@@ -494,7 +503,6 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       await (opened === undefined ? session.delete() : session.detach()).catch(() => undefined);
       throw new ConversationClosedError();
     }
-    this.followSession(session);
     // What a regenerate, an edit or an activation hides leaves the channel shown here as the
     // request is answered, whoever opened it. Let go of with the session.
     if (this.channel !== undefined) {
@@ -506,50 +514,60 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
   }
 
   /** Follows what the agent is doing, from the session's state. */
-  private followSession(session: Session): void {
-    this.stopFollowingSession?.();
-    const opened = session.state.getLatestValue();
-    // A failure reported before this session was followed belongs to an earlier one.
-    const since = opened.failure?.at ?? 0;
-    const unkept = session.conversationId
-      ? undefined
-      : new TurnMessages(opened.session.user_id, (message) => void this.think(message));
-    let connection = opened.connection;
-    const update = (state: SessionState) => {
-      const current = this.state.getLatestValue();
-      const activity = activityOf(state, since);
-      const activityChanged = !sameActivity(activity, current.activity);
-      let shown: readonly M[] | undefined;
-      if (unkept) {
-        shown = unkept.messages(state) as unknown as readonly M[];
-      } else {
-        const uiChanged = this.liveUI.observeTurns(state.turns);
-        shown = uiChanged && this.rawMessages.length > 0 ? this.liveUI.overlay(this.rawMessages) : undefined;
-      }
-      const messages = shown && !sameMessages(shown, current.messages) ? shown : undefined;
-      // An incognito reply's thinking is read out of its turns as its message is made.
-      const thought = this.thought !== current.reasoning;
-      if (activityChanged || messages || thought) {
-        this.state.partialNext({
-          ...(activityChanged ? { activity } : {}),
-          ...(messages ? { messages } : {}),
-          ...(thought ? { reasoning: this.thought } : {}),
-        });
-      }
-      const moved = state.connection !== connection;
-      connection = state.connection;
-      // Back without all it missed: what the channel's own socket did not bring is read again.
-      if (moved && connection.kind === "connected" && connection.resumed?.complete === false) {
-        this.reader?.readLatest().catch((error: unknown) => {
-          if (!this.closed) {
-            this.state.partialNext({ failure: failureOf("load", error) });
-          }
-        });
-      }
-    };
-    // Told at once of where the session is, then of each change to what is read of it.
-    this.stopFollowingSession = session.state.subscribeWithSelector(followed, () => update(session.state.getLatestValue()));
+  /**
+   * Follows what the agent is doing in the session the conversation is held in, whichever that
+   * is now: told by `subscribeToSession` of the session there is, and of each change to it.
+   */
+  private sessionChanged(): void {
+    const session = this.state.getLatestValue().session;
+    if (!session) {
+      return;
+    }
+    const state = session.state.getLatestValue();
+    if (this.following?.session !== session) {
+      this.following = {
+        session,
+        // A failure reported before this session was followed belongs to an earlier one.
+        since: state.failure?.at ?? 0,
+        unkept: session.conversationId
+          ? undefined
+          : new TurnMessages(state.session.user_id, (message) => void this.think(message)),
+        connection: state.connection,
+      };
+    }
+    const following = this.following;
+    const current = this.state.getLatestValue();
+    const activity = activityOf(state, following.since);
+    const activityChanged = !sameActivity(activity, current.activity);
+    let shown: readonly M[] | undefined;
+    if (following.unkept) {
+      shown = following.unkept.messages(state) as unknown as readonly M[];
+    } else {
+      const uiChanged = this.liveUI.observeTurns(state.turns);
+      shown = uiChanged && this.rawMessages.length > 0 ? this.liveUI.overlay(this.rawMessages) : undefined;
+    }
+    const messages = shown && !sameMessages(shown, current.messages) ? shown : undefined;
+    // An incognito reply's thinking is read out of its turns as its message is made.
+    const thought = this.thought !== current.reasoning;
+    if (activityChanged || messages || thought) {
+      this.state.partialNext({
+        ...(activityChanged ? { activity } : {}),
+        ...(messages ? { messages } : {}),
+        ...(thought ? { reasoning: this.thought } : {}),
+      });
+    }
+    const moved = state.connection !== following.connection;
+    following.connection = state.connection;
+    // Back without all it missed: what the channel's own socket did not bring is read again.
+    if (moved && state.connection.kind === "connected" && state.connection.resumed?.complete === false) {
+      this.reader?.readLatest().catch((error: unknown) => {
+        if (!this.closed) {
+          this.state.partialNext({ failure: failureOf("load", error) });
+        }
+      });
+    }
   }
+
 }
 
 /** Which session a conversation is held in. */
