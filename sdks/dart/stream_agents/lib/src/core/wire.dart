@@ -99,9 +99,9 @@ final class HttpWire implements Wire {
               }
             : await backend.headers(),
       );
-    } on TransportException catch (error) {
+    } on TransportException catch (error, stack) {
       // The token's own request failed, so this one never left.
-      throw TransportException.internal(error.cause, sent: false);
+      Error.throwWithStackTrace(TransportException.internal(error.cause, sent: false), stack);
     }
     if (body != null) {
       request.headers['Content-Type'] = 'application/json';
@@ -140,7 +140,7 @@ final class HttpWire implements Wire {
 ///
 /// The default client outside a browser writes it only once the connection is open, its TLS
 /// handshake included, so one that failed before then never reached the router. A client that
-/// reads it before connecting, as a browser does, has always started.
+/// reads it before connecting, as a browser does, or sends a copy of it, counts as started.
 final class _Watched extends http.Request {
   _Watched(super.method, super.url);
 

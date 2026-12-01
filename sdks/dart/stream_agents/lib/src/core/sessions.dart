@@ -316,7 +316,8 @@ final class Responses {
   /// token provider throwing, or no connection to be had), the question is taken back out. A
   /// 5xx, or a connection lost once the question was on its way, may come after the turn
   /// started, so then it stays for its answer. In a browser, or with an `httpClient` that
-  /// reads the question before connecting, every network failure keeps it.
+  /// reads the question before connecting or sends a copy of it, every network failure keeps
+  /// it.
   Future<AgentResponse> create(
     String text, {
     List<AgentImage> images = const [],
