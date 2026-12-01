@@ -100,8 +100,8 @@ The Go structs are the source of truth: `acceleration/api/openapi.yaml` is rende
 is never edited by hand.
 
 - A new operation is a controller: read `acceleration/internal/api/AGENTS.md`. The operations
-  still in `package api` are declared with `register` (`internal/api/validate.go`, not
-  `huma.Register`), as `internal/api/policies.go` is; do not add new ones that way.
+  still in `package api` use `register` (the function in `internal/api/validate.go`, not
+  `huma.Register`), as `internal/api/policies.go` does; do not add new ones that way.
 - Describe fields with `doc:` tags and constrain them with `minimum:`, `enum:`, `readOnly:` and
   the rest, so what validates a request is also what documents it. A type's own description goes
   in a `TransformSchema` method, and a named string enum in a `Schema` method using `namedEnum`.
