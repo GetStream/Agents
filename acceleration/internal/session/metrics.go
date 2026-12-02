@@ -122,8 +122,8 @@ func (s *Session) fault() Fault {
 	return fault
 }
 
-// createFailure is the reason a session Create gave up on, by whose fault err is. A mistake the
-// caller made (CallerMistake) is the customer's configuration.
+// createFailure returns why a session Create gave up, judged by whose fault err is. A mistake in
+// the request (CallerMistake) counts as the customer's configuration.
 func createFailure(err error) EndReason {
 	if errors.Is(err, agent.ErrNoVideo) {
 		return EndCreateNoVideo

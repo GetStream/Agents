@@ -38,9 +38,9 @@ const (
 	// EndCreateVendorFailed is a session Create gave up on because no vendor would start a model
 	// it needs.
 	EndCreateVendorFailed EndReason = "create_vendor_failed"
-	// EndCreateConfigRefused is a session Create gave up on because a vendor refused a setting it
-	// was asked for, the customer's policies allow none of its models, or the request itself was
-	// wrong (CallerMistake).
+	// EndCreateConfigRefused is a session Create that gave up because the request itself was wrong
+	// (CallerMistake). It also ends this way when a vendor refused a setting it was asked for, or the
+	// customer's policies allow none of its models.
 	EndCreateConfigRefused EndReason = "create_config_refused"
 	// EndCreateNoCredit is a session Create gave up on because the customer's credit or spend
 	// limits refused the work.

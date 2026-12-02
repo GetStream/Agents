@@ -13,11 +13,11 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
-// callerMistakes are the errors a session, a turn or routing refuses a request with that are
-// the caller's to correct. Their messages say what to change and name nothing of the router's.
-// The list lives here because the API answers them as 400 invalid_request (refusal.RefusedRequest)
-// and the end of a Create they refuse counts as the customer's (createFailure), and the API
-// package imports this one, not the other way round.
+// callerMistakes are the errors a request is refused with when the caller has to fix something.
+// Their messages say what to change and do not mention the router's internals. The list lives here
+// because the API turns them into a 400 invalid_request (refusal.RefusedRequest), createFailure
+// counts a Create refused with one as the customer's, and the API package imports this one, not
+// the other way round.
 var callerMistakes = []error{
 	ErrInvalid, persistent.ErrInvalid, agent.ErrInvalid, harness.ErrInvalid,
 	routing.ErrRequest, routing.ErrModelNotAllowed,
