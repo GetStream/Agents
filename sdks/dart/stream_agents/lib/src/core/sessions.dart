@@ -373,7 +373,7 @@ final class Responses {
   /// An empty [responseId], the id of a turn the router named none for, throws an
   /// [ArgumentError] before anything is sent, rather than reading every turn as that one's.
   Future<ListPage<ResponseItem>> items({String? responseId, int? limit, String? cursor}) async {
-    if (responseId == '') {
+    if (responseId?.isEmpty == true) {
       throw ArgumentError.value(responseId, 'responseId', _unnamedTurn);
     }
     final page = await _operations.listResponseItems(
