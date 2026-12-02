@@ -665,6 +665,34 @@ describe("Agent", () => {
         assert.equal("image" in bare, false, "a bare image: says nothing, as in Go and Python");
       });
 
+      it("sends agent.yaml's tool groups as written, an empty list that removes them included", async () => {
+        const grouped = await syncedFrom(
+          [
+            "name: jean",
+            "tools:",
+            "  - name: crew",
+            "    loading: full",
+            "    tools: [get_my_schedule, find_coverage]",
+            "  - name: orders",
+            "    tools: [lookup_order]",
+            "    output_retention: 12h",
+            "",
+          ].join("\n"),
+        );
+        const regrouped = await syncedFrom("name: jean\ntools:\n  - name: crew\n    tools: [get_my_schedule]\n");
+        const emptied = await syncedFrom("name: jean\ntools: []\n");
+        const unsaid = await syncedFrom("name: jean\n");
+
+        assert.deepEqual(grouped["tools"], [
+          { name: "crew", loading: "full", tools: ["get_my_schedule", "find_coverage"] },
+          { name: "orders", tools: ["lookup_order"], output_retention: "12h" },
+        ]);
+        assert.deepEqual(emptied["tools"], [], "an empty list is how a file removes the stored groups");
+        assert.equal("tools" in unsaid, false, "a file that names none leaves the stored groups");
+        assert.notEqual(grouped["hash"], regrouped["hash"], "a changed group would not sync again");
+        assert.notEqual(emptied["hash"], unsaid["hash"], "removing the groups would not sync");
+      });
+
       it("sends sandbox and require_approval from agent.yaml on each binding that sets them", async () => {
         router.serve("GET", "/v1/agents/connections", { body: { items: [connection("conn-1", "company")], has_more: false } });
 

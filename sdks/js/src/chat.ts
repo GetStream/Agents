@@ -21,13 +21,14 @@ registerChat(installed.StreamChat, installed.version);
 export { LiveUI } from "./live-ui.js";
 export {
   AgentChat,
-  AgentChatStore,
   type AgentActivity,
+  type AgentChatFailure,
   type AgentChatMessage,
   type AgentChatOptions,
   type AgentChatSendOptions,
   type AgentChatState,
   type OpenAgentSession,
+  type ReasoningText,
 } from "./agent-chat.js";
 export {
   AGENT_ACTIVITY_STATES,

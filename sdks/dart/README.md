@@ -159,8 +159,11 @@ session.declineLogin(toolCallId);
 
 `memory` has the agent recall what it learned about the user in earlier sessions and keep what
 it learns in this one. It is always the user `setUser` named: a device recalls nobody else's,
-and a client with no user set remembers nothing. `filter` narrows what is
-recalled. `timezone` is the IANA zone the agent reads dates in; Dart's `DateTime.timeZoneName`
+and a client with no user set remembers nothing. `filter` narrows what is recalled, and
+`appId` narrows it to one of your apps sharing a memory account. Both only narrow: a device may
+set them or leave them out, so neither keeps the user's other memories out of reach. Memories a
+user must not reach across groups, such as workspaces, need a user id per group, which your
+backend names. `timezone` is the IANA zone the agent reads dates in; Dart's `DateTime.timeZoneName`
 is an abbreviation, so read the zone with a plugin such as `flutter_timezone`.
 
 ```dart

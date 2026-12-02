@@ -4,12 +4,15 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/getsentry/sentry-go"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -552,7 +555,7 @@ func (s *Server) rescheduleTask(ctx context.Context, task *store.ScheduledTask, 
 	parsed, err := scheduling.Parse(scheduling.Input{
 		At: at, In: value(written.In),
 		Repeat: value(written.Repeat), Until: value(written.Until),
-		Timezone: zone,
+		Timezone: zone, StoredRepeat: task.RRule,
 	}, now)
 	if err != nil {
 		return scheduleFailure(err)
@@ -704,6 +707,23 @@ func (s *Server) runScheduledTask(ctx context.Context, request *runScheduledTask
 // delivery too late to make, such as a call that would ring long after the
 // run was asked for, is missed, as a scheduled occurrence's is.
 func (s *Server) deliverManualRun(ctx context.Context, task store.ScheduledTask, run store.ScheduledTaskRun) {
+	defer func() {
+		// Unrecovered, a panic in the delivery ends the process: record the run failed. A run
+		// whose outcome was written before the panic is no longer running, and keeps it.
+		recovered := recover()
+		if recovered == nil {
+			return
+		}
+		s.logger.Error("a scheduled task run by hand panicked",
+			"task", task.ID, "run", run.ID, "app_id", task.CustomerID,
+			"panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
+		sentry.CurrentHub().Recover(recovered)
+		if err := s.store.ScheduledTaskRuns.FinishManual(ctx, run.CustomerID, run.ID,
+			store.ScheduledTaskRunFailed, "", "", scheduling.ReasonFailed); err != nil {
+			s.logger.Error("could not record a scheduled task run by hand",
+				"task", task.ID, "run", run.ID, "error", err)
+		}
+	}()
 	deliveredTo, sessionID, err := s.DeliverScheduledTask(ctx, store.ClaimedScheduledTask{Task: task, Run: run})
 	state := store.ScheduledTaskRunDelivered
 	failure := ""

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,6 +64,28 @@ func (s *SessionResumeSuite) TestASocketThatComesBackIsSentWhatItMissed() {
 
 	s.Equal(true, s.await(again, "resumed")["complete"])
 	s.NotEmpty(s.await(again, "responded")["cursor"], "the answer given while nobody watched is sent again")
+}
+
+// The replay keeps an approval that reached nothing with only the start of its long ids.
+func (s *SessionResumeSuite) TestTheReplayKeepsNoMoreThanTheStartOfALongIDAWatcherSent() {
+	opened := s.inWriting()
+	watching := s.serverClient.opens(s.events(opened.Id, "resumable=true"))
+	last := s.await(watching, "resumed")["cursor"].(string)
+	s.Require().NoError(watching.Close())
+	sender := s.serverClient.opens(s.events(opened.Id, ""))
+	long := strings.Repeat("x", 1<<20)
+	s.Require().NoError(sender.WriteJSON(map[string]any{
+		"type": "tool_approval", "allowed": true, "tool_call_id": long, "request_id": long, "turn_id": long,
+	}))
+	s.await(sender, "tool_approval_ignored")
+
+	again := s.serverClient.opens(s.events(opened.Id, "cursor="+url.QueryEscape(last)))
+
+	s.Equal(true, s.await(again, "resumed")["complete"])
+	replayed := s.await(again, "tool_approval_ignored")
+	s.Equal(strings.Repeat("x", 128), replayed["tool_call_id"])
+	s.Equal(strings.Repeat("x", 128), replayed["request_id"])
+	s.Equal(strings.Repeat("x", 128), replayed["turn_id"])
 }
 
 func (s *SessionResumeSuite) TestACursorNoRouterHandedOutIsRefused() {
