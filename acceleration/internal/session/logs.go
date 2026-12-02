@@ -58,7 +58,12 @@ func (r *logRecorder) close() {
 		<-r.done
 	})
 }
-func (s *Session) recordLog(event Event) {
+
+// logPublisher writes the events the agent log keeps as rows on the manager's recorder.
+type logPublisher struct{ s *Session }
+
+func (p logPublisher) Publish(event Event) {
+	s := p.s
 	if s.logs == nil {
 		return
 	}

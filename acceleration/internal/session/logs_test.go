@@ -18,7 +18,7 @@ func (s *SessionSuite) joinedRowFor(sfu agent.SFU) store.AgentLog {
 		logs: &logRecorder{queue: queue, store: &store.Store{}},
 		spec: Spec{CustomerID: "customer-1"},
 	}
-	sess.recordLog(agent.Joined{At: time.Now(), SFU: sfu})
+	logPublisher{sess}.Publish(agent.Joined{At: time.Now(), SFU: sfu})
 	return <-queue
 }
 
@@ -36,20 +36,47 @@ func (s *SessionSuite) TestAJoinedRowWithoutAnSFUHasNoSFUKeys() {
 	s.Empty(row.Details)
 }
 
+// A session given its publishers as newSession gives them writes each event to the agent
+// log and sends it to its watchers.
+func (s *SessionSuite) TestASessionEventReachesTheAgentLogAndItsWatchers() {
+	sess, queue := s.logged()
+	sess.state = Live
+	sess.watchers = map[uint64]*watcher{}
+	events, detach := sess.Watch()
+	defer detach()
+
+	sess.events.Publish(agent.Joined{At: time.Now()})
+
+	select {
+	case row := <-queue:
+		s.Equal("joined", row.EventType)
+	case <-time.After(time.Second):
+		s.Fail("no agent log row")
+	}
+	select {
+	case got := <-events:
+		s.IsType(agent.Joined{}, got)
+	case <-time.After(time.Second):
+		s.Fail("the watcher got nothing")
+	}
+}
+
 // logged is a session that writes its agent log rows to the returned queue.
 func (s *SessionSuite) logged() (*Session, chan store.AgentLog) {
 	queue := make(chan store.AgentLog, 1)
-	return &Session{
+	sess := &Session{
 		logs:   &logRecorder{queue: queue, store: &store.Store{}},
 		spec:   Spec{CustomerID: "customer-1"},
 		logger: slog.New(slog.DiscardHandler),
-	}, queue
+	}
+	sess.usePublishers()
+	return sess, queue
 }
 
 func (s *SessionSuite) TestAFailedTaskRowSaysOnlyThatTheToolFailed() {
 	sess, queue := s.logged()
 
-	sess.recordLog(agent.TaskSettled{TaskID: "task-1", Skill: "think",
+	logPublisher{sess}.Publish(agent.TaskSettled{TaskID: "task-1", Skill: "think",
 		Err: errors.New(`http 400: {"error":"no model at https://vendor.example/v1"}`)})
 
 	row := <-queue

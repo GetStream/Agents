@@ -393,6 +393,7 @@ func (m *Manager) newSession(ctx context.Context, spec Spec, conv *persistent.Co
 		skills:        skills,
 		moving:        make(chan struct{}, 1),
 	}
+	created.usePublishers()
 	if spec.Text {
 		created.modality = store.ModalityText
 		created.runtimeMode = store.ModalityText
@@ -835,7 +836,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		runner = connectors
 		connectors.askIn(conv, created.chose)
 		connectors.approvals.changed = created.trackToolCall
-		connectors.stepUps = newStepUps(m.options.Connectors.Consents, created.broadcast, m.logger)
+		connectors.stepUps = newStepUps(m.options.Connectors.Consents, created.events.Publish, m.logger)
 		created.connectors = connectors
 		created.closers = append(created.closers, connectors.Close, connectors.closeLogins)
 	}
@@ -1068,7 +1069,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		created.said = earlier[:min(len(earlier), reviewLimit)]
 	}
 	if conv != nil {
-		conv.Attach(func(update persistent.Updated) { created.broadcast(update) })
+		conv.Attach(func(update persistent.Updated) { created.events.Publish(update) })
 		created.closers = append(created.closers, conv.Release)
 		// A title the conversation opened with is a placeholder: what was said names it,
 		// until somebody renames it.
