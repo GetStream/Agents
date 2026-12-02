@@ -638,9 +638,9 @@ public final class AgentSession: ObservableObject {
     /// call that is not waiting is left alone, so answering twice does nothing; one the
     /// conversation shows waiting that this session was never asked is answered with a
     /// `ShownToolCall`. If the answer cannot be sent, the call waits again, unless the router
-    /// cancelled it meanwhile or the session closed. Closing the session while the answer is
-    /// being written can cut it off, and then this throws `AgentsError.transport`; the call is
-    /// not run either way.
+    /// cancelled it meanwhile or the session closed or ended. Closing the session while the
+    /// answer is being written can cut it off, and then this throws `AgentsError.transport`; the
+    /// call is not run either way.
     public func decide(_ toolCallID: String, allowed: Bool, summary: String = "") async throws {
         _ = try await decideHeld(toolCallID, allowed: allowed, summary: summary, on: try held())
     }
@@ -712,7 +712,8 @@ public final class AgentSession: ObservableObject {
 
     /// Answers the call if it is waiting in `approvals`, and says whether it was. It is claimed
     /// in `answered` before the answer is sent; if the answer cannot be sent, the claim is let go
-    /// and the call waits again, unless the router cancelled it meanwhile or the session closed.
+    /// and the call waits again, unless the router cancelled it meanwhile or the session closed or
+    /// ended.
     private func decideHeld(
         _ toolCallID: String, allowed: Bool, summary: String, on socket: SessionSocket
     ) async throws -> Bool {
@@ -727,8 +728,9 @@ public final class AgentSession: ObservableObject {
                     turnID: call.turnID))
         } catch {
             answered.remove(call.id)
-            // A closed session has emptied `approvals`, and nothing could answer the call again.
-            if !cancelled.contains(call.id), !isClosed {
+            // Do not put the call back once the session closed or ended: that emptied `approvals`,
+            // and a call put back there could never be answered.
+            if !cancelled.contains(call.id), isFollowing {
                 approvals.insert(request, at: min(index, approvals.count))
             }
             throw error
@@ -864,11 +866,6 @@ public final class AgentSession: ObservableObject {
             current == attempt
         default: false
         }
-    }
-
-    /// Whether `close()`, `detach()` or `delete()` ran.
-    private var isClosed: Bool {
-        if case .closed = lifecycle { true } else { false }
     }
 
     /// Whether the conversation is followed here: its socket is open, or being opened again.

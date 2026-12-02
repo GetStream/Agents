@@ -1154,6 +1154,41 @@ import os
         #expect(try await requests.next()?.query["cursor"] == cursor)
     }
 
+    /// An answer cut off by the router ending the session does not put its call back: the ended
+    /// session emptied `approvals`, and nothing could answer the call there.
+    @available(iOS 26, *)
+    @MainActor
+    @Test func aCallAnsweredAsTheRouterEndsTheSessionDoesNotWaitAgain() async throws {
+        let server = try RouterServer(upgrades: [
+            .frames(
+                [
+                    #"{"type":"tool_call","id":"c7","name":"issue_refund","arguments":"{}","request_id":"m1","turn_id":"t1"}"#,
+                    #"{"type":"marker"}"#,
+                ],
+                then: .close(1000, "ended"))
+        ])
+        defer { server.listener.cancel() }
+        let refund = AgentTool(
+            name: "issue_refund", description: "Refund an order", approval: .init(title: "Refund the order?")
+        ) { (_: [String: RawJSON]) -> String in "Refunded" }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [refund])
+        // The answer goes out after the router's last frame, so the close usually cuts it off.
+        let deciding = OSAllocatedUnfairLock<Task<Void, any Error>?>(initialState: nil)
+        let watching = session.on(AgentEvent.Kind(rawValue: "marker")) { _ in
+            let decided = Task.immediate { try await session.decide("c7", allowed: true) }
+            deciding.withLock { $0 = decided }
+        }
+        defer { watching.cancel() }
+
+        await session.start()
+        try await waitUntil { deciding.withLock { $0 } != nil }
+        _ = try? await deciding.withLock { $0 }?.value
+        try await waitUntil { session.state == .ended }
+
+        #expect(session.approvals.isEmpty, "the ended session shows a call waiting")
+    }
+
     /// A reconnected socket that missed frames may be talking to a router that restarted and has
     /// none of the calls waiting for the person, so they stop waiting here, and the ones it still
     /// waits on it asks about again. One that missed nothing keeps them waiting.

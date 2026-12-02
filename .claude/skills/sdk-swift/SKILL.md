@@ -113,7 +113,7 @@ only.
   the call is answered with an error (declined), since the router wants a `tool_result` either
   way. A `tool_cancel` drops a waiting call, stops a running one (its task is cancelled, and
 nothing is sent for it), and keeps an answer on its way from running it. A failed send puts the call back, so the person can
-  answer again, unless the session closed: a close can cut an answer off, and then `decide` throws
+  answer again, unless the session closed or ended: a close can cut an answer off, and then `decide` throws
   `.transport` and the call stays out of `approvals`. A call the conversation shows waiting that
   the socket never asked, one the router
   holds itself (a connector's `require_approval`, the agent's scheduling tools for a repeating
