@@ -802,10 +802,7 @@ void main() {
                   SessionFilter.projectId('a'),
                   SessionFilter.projectId('b'),
                 ]),
-                sort: const [
-                  SessionSort(field: 'pinned'),
-                  SessionSort(field: 'last_message_at'),
-                ],
+                sort: const [SessionSort.pinned, SessionSort.lastMessageAt()],
                 limit: 20,
                 cursor: null,
               );
@@ -949,19 +946,16 @@ void main() {
 
       test('sends each order a device may ask for', () async {
         final sorts = <List<SessionSort>, List<Map<String, Object?>>>{
-          const [SessionSort(field: 'last_message_at')]: [
+          const [SessionSort.lastMessageAt()]: [
             {'direction': -1, 'field': 'last_message_at'},
           ],
-          const [SessionSort(field: 'last_message_at', direction: 1)]: [
+          const [SessionSort.lastMessageAt(ascending: true)]: [
             {'direction': 1, 'field': 'last_message_at'},
           ],
-          const [SessionSort(field: 'pinned')]: [
+          const [SessionSort.pinned]: [
             {'direction': -1, 'field': 'pinned'},
           ],
-          const [
-            SessionSort(field: 'pinned'),
-            SessionSort(field: 'last_message_at', direction: 1),
-          ]: [
+          const [SessionSort.pinned, SessionSort.lastMessageAt(ascending: true)]: [
             {'direction': -1, 'field': 'pinned'},
             {'direction': 1, 'field': 'last_message_at'},
           ],
@@ -978,7 +972,7 @@ void main() {
           Answer(200, pageJson([sessionJson()], nextCursor: 'c2')),
           Answer(200, pageJson([sessionJson(id: 's2')])),
         ]);
-        const sort = [SessionSort(field: 'pinned')];
+        const sort = [SessionSort.pinned];
 
         final first = await agents.sessions.query(sort: sort, limit: 1);
         final second = await agents.sessions.query(sort: sort, limit: 1, cursor: first.nextCursor);
@@ -996,14 +990,6 @@ void main() {
         expect(second.items.single.id, 's2');
         expect(second.hasMore, isFalse);
         expect(second.nextCursor, isNull);
-      });
-
-      test('refuses ordering by review score, before sending anything', () async {
-        expect(
-          () => agents.sessions.query(sort: const [SessionSort(field: 'review_score')]),
-          throwsArgumentError,
-        );
-        expect(router.arrived, isEmpty);
       });
     });
 
@@ -1043,7 +1029,7 @@ void main() {
         ),
       );
 
-      final page = await agents.sessions.query(sort: const [SessionSort(field: 'pinned')]);
+      final page = await agents.sessions.query(sort: const [SessionSort.pinned]);
 
       expect(page.items.first.pinnedAt, DateTime.utc(2026, 11, 11, 10));
       expect(page.items.last.pinnedAt, isNull);

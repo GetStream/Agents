@@ -103,7 +103,12 @@
   `filter: SessionFilter.or([SessionFilter.projectId('a'), SessionFilter.projectId('b')])`.
   `SessionFilter` has `projectId`, `projectIdIn`, `agent`, `and` and `or`. Search words with
   `search(text, filter:)`, which sets the text beside the filter: a filter can no longer hold
-  `text`, so a `relevance` sort, which only sorted a query with text, has no use.
+  `text`.
+- `SessionSort` is built from `SessionSort.lastMessageAt({ascending})` and `SessionSort.pinned`
+  rather than a field name: `SessionSort(field: 'pinned')` is `SessionSort.pinned`, and
+  `SessionSort(field: 'last_message_at', direction: 1)` is
+  `SessionSort.lastMessageAt(ascending: true)`. Its `field` and `direction` are `@internal`, and
+  a sort the router refuses, such as `review_score`, can no longer be written.
 - `TokenProvider` is no longer exported: `setUser(user, token:)` takes a
   `Future<String> Function()`, written as a closure as before. `stream_video` exports a
   `TokenProvider` class, which an app naming the type had to hide.

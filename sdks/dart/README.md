@@ -228,12 +228,12 @@ const billingOrReturns = SessionFilter.or([
 ]);
 final pinnedFirst = await support.query(
   filter: billingOrReturns,
-  sort: const [SessionSort(field: 'pinned'), SessionSort(field: 'last_message_at')],
+  sort: const [SessionSort.pinned, SessionSort.lastMessageAt()],
   limit: 20,
 );
 final more = await support.query(
   filter: billingOrReturns,
-  sort: const [SessionSort(field: 'pinned'), SessionSort(field: 'last_message_at')],
+  sort: const [SessionSort.pinned, SessionSort.lastMessageAt()],
   limit: 20,
   cursor: pinnedFirst.nextCursor,
 );
@@ -259,11 +259,10 @@ token, which it does a day after minting, so a long-running app keeps working. L
 at a time: ask again with the page's `nextCursor`, which is null on the last one.
 
 A query is ordered by when the agent last answered, newest first, unless `sort` says otherwise:
-`last_message_at` either way, or `pinned` to list the pinned conversations first (alone, or
-followed by `last_message_at`). A cursor only continues the filter and sort it came from. A
-`SessionFilter` is `projectId`, `projectIdIn` or `agent`, put together with `and` and `or`;
-words are searched for with `search`. Sorting by `review_score` is a backend's: here it throws
-an `ArgumentError` before anything is sent.
+`SessionSort.lastMessageAt(ascending: true)` for oldest first, or `SessionSort.pinned` to list
+the pinned conversations first (alone, or followed by `lastMessageAt`). A cursor only continues
+the filter and sort it came from. A `SessionFilter` is `projectId`, `projectIdIn` or `agent`,
+put together with `and` and `or`; words are searched for with `search`.
 
 ## What is deliberately not here
 

@@ -52,8 +52,7 @@ final class Sessions {
   /// [filter] narrows it; see [SessionFilter]. On an agent's own [Sessions] the list is that
   /// agent's, whatever agent the top of [filter] names.
   ///
-  /// [sort] left out is most recently answered first. Otherwise it is `last_message_at` either
-  /// way, or `pinned` alone or followed by `last_message_at`; see [SessionSort].
+  /// [sort] left out is most recently answered first; see [SessionSort].
   ///
   /// [limit] is up to 200 and 25 when left out. [cursor] is the [ListPage.nextCursor] of the
   /// page before, asked with the same filter and sort, since a cursor only continues the order
@@ -236,12 +235,8 @@ final class Sessions {
   }
 }
 
-api.SessionSort _sortOf(SessionSort sort) {
-  if (sort.field == 'review_score') {
-    throw ArgumentError.value(sort.field, 'sort', 'an order only a backend may ask for');
-  }
-  return api.SessionSort(field: sort.field, direction: sort.direction);
-}
+api.SessionSort _sortOf(SessionSort sort) =>
+    api.SessionSort(field: sort.field, direction: sort.direction);
 
 /// The turns of a session being held here, which show each question in [asking] as it is
 /// asked.

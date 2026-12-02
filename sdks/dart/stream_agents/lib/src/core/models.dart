@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import 'tools.dart';
 
 /// Whether the agent is still in the conversation.
@@ -667,19 +669,30 @@ bool _sameList<T>(List<T> a, List<T> b) {
   return true;
 }
 
-/// One key to order conversations by.
+/// One step of the order a query lists conversations in.
 ///
-/// [field] is the router's own name for it: `last_message_at`, when the agent last answered;
-/// or `pinned`, the pinned ones first, which comes first and may be followed by
-/// `last_message_at`. Ordering by review score is a backend's, not a device's, and is refused
-/// before anything is sent.
+/// Leaving the sort out is `[SessionSort.lastMessageAt()]`. `[SessionSort.pinned]` or
+/// `[SessionSort.pinned, SessionSort.lastMessageAt()]` lists the pinned ones first. A device
+/// cannot sort by review score, and there is no sort by relevance: a search, `Sessions.search`,
+/// is in order of how well it matched and takes no sort.
 final class SessionSort {
-  const SessionSort({required this.field, this.direction = -1});
+  const SessionSort._(this.field, this.direction);
 
-  /// `last_message_at` or `pinned`.
+  /// By when the agent last answered, or when the session began if it has not: most recent
+  /// first, or oldest first when [ascending].
+  const SessionSort.lastMessageAt({bool ascending = false})
+    : field = 'last_message_at',
+      direction = ascending ? 1 : -1;
+
+  /// The pinned conversations first. It comes first in a sort, and [lastMessageAt] may follow.
+  static const pinned = SessionSort._('pinned', -1);
+
+  /// The router's name for the field: `last_message_at` or `pinned`.
+  @internal
   final String field;
 
-  /// -1 is descending and 1 ascending. `pinned` only sorts descending.
+  /// -1 is descending and 1 ascending.
+  @internal
   final int direction;
 
   @override
