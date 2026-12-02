@@ -33,7 +33,7 @@ import (
 )
 
 // campaignRegistry is Telnyx's 10DLC API as far as the router uses it. Every brand is
-// verified at once, every campaign waits until a test provisions it, and the numbers
+// verified at once, unless a test refused its app's (refuseBrand), every campaign waits until a test provisions it, and the numbers
 // assigned to each are kept for a test to read back. Ids are fresh UUIDs, as Postgres keeps
 // the campaigns of every run before.
 type campaignRegistry struct {
@@ -59,6 +59,8 @@ type campaignRegistry struct {
 	holdPath, holdApp string
 	hold              chan struct{}
 	holds, holdFirst  int
+	// refusedBrands are the status each app's brand is answered with in place of verified.
+	refusedBrands map[string]string
 }
 
 // listedCampaign is a campaign as a list of its brand's names it.
@@ -92,9 +94,9 @@ func (r *campaignRegistry) ServeHTTP(w http.ResponseWriter, request *http.Reques
 		}
 		r.brands[app] = uuid.NewString()
 		r.owners[r.brands[app]] = app
-		fmt.Fprintf(w, `{"brandId":%q,"status":"OK","identityStatus":"VERIFIED"}`, r.brands[app])
+		r.writeBrand(w, r.brands[app])
 	case request.Method == http.MethodGet && strings.HasPrefix(path, "/v2/10dlc/brand/"):
-		fmt.Fprintf(w, `{"brandId":%q,"status":"OK","identityStatus":"VERIFIED"}`, strings.TrimPrefix(path, "/v2/10dlc/brand/"))
+		r.writeBrand(w, strings.TrimPrefix(path, "/v2/10dlc/brand/"))
 	case request.Method == http.MethodPost && path == "/v2/10dlc/campaignBuilder":
 		app := r.owners[body["brandId"]]
 		r.campaignsAsked[app]++
@@ -132,6 +134,22 @@ func (r *campaignRegistry) ServeHTTP(w http.ResponseWriter, request *http.Reques
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+// writeBrand answers with a brand: verified, or with the status its app's brand is refused with.
+func (r *campaignRegistry) writeBrand(w io.Writer, brandID string) {
+	if status, refused := r.refusedBrands[r.owners[brandID]]; refused {
+		fmt.Fprintf(w, `{"brandId":%q,"status":%q}`, brandID, status)
+		return
+	}
+	fmt.Fprintf(w, `{"brandId":%q,"status":"OK","identityStatus":"VERIFIED"}`, brandID)
+}
+
+// refuseBrand has app's brand answered with status, as Telnyx answers a brand it refused.
+func (r *campaignRegistry) refuseBrand(app, status string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refusedBrands[app] = status
 }
 
 // held is the hold a request to route about brand waits on, nil when it waits on none. A brand's
@@ -265,7 +283,7 @@ func (s *dlcRegistration) SetupSuite() {
 	s.registry = &campaignRegistry{campaigns: map[string]string{}, assigned: map[string]string{},
 		brandAnswers: map[string][]int{}, campaignAnswers: map[string][]int{}, brandsAsked: map[string]int{},
 		campaignsAsked: map[string]int{}, brands: map[string]string{}, owners: map[string]string{},
-		listAnswers: map[string][]int{}}
+		listAnswers: map[string][]int{}, refusedBrands: map[string]string{}}
 	fake := httptest.NewServer(s.registry)
 	s.T().Cleanup(fake.Close)
 	public, private, err := ed25519.GenerateKey(rand.Reader)
@@ -652,6 +670,105 @@ func (s *DLCSuite) TestALostCampaignSettledWhileARouterWaitedIsNotSettledAgain()
 	s.Equal(1, s.registrations(sent.Id))
 }
 
+// A router that read a lost campaign before it was asked for again, and settles after, leaves
+// the new request alone: it neither records nor logs a campaign for it. Catches a settle that
+// does not compare the request time it read with the one it finds once it holds the lock.
+func (s *DLCSuite) TestALostCampaignAskedForAgainWhileARouterWaitedIsNotSettled() {
+	s.registry.answer(s.contactEmail(), nil, []int{http.StatusInternalServerError})
+	sent := s.submitted()
+	status, _ := s.review(sent.Id, dlc.Approve, "")
+	s.Require().Equal(http.StatusOK, status)
+	s.backdate("dlc_use_cases", "campaign_requested_at", "id", sent.Id)
+	// The refresh is held at Telnyx between reading the use case and settling it.
+	arrived, release := s.registry.holdAt("/v2/10dlc/brand/", s.contactEmail(), 1)
+	report := `{"brandId":"` + s.registry.brandOf(s.contactEmail()) + `"}`
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		status, err := s.sendReport(report, s.signing)
+		s.NoError(err)
+		s.Equal(http.StatusNoContent, status)
+	})
+	s.Require().Eventually(func() bool { return arrived() == 1 }, settleFor, 5*time.Millisecond)
+
+	_, err := s.store.GlobalDB().NewUpdate().Model((*store.UseCase)(nil)).
+		Set("campaign_requested_at = now() - interval '30 minutes'").Where("id = ?", sent.Id).Exec(context.Background())
+	s.Require().NoError(err)
+	release()
+	wg.Wait()
+
+	s.Nil(s.useCase(sent.Id).VendorCampaignId)
+	s.Zero(s.registrations(sent.Id))
+}
+
+// A lost campaign whose app holds every lock slot of this router is left to the next poll with
+// a warning, and the poll goes on. Catches a settle that waits for a slot until its context
+// ends, which stops the poll, and a busy slot logged as a failure.
+func (s *DLCSuite) TestALostCampaignWhoseAppsLockSlotsAreBusyIsLeftToTheNextPoll() {
+	s.registry.answer(s.contactEmail(), nil, []int{http.StatusInternalServerError})
+	sent := s.submitted()
+	status, _ := s.review(sent.Id, dlc.Approve, "")
+	s.Require().Equal(http.StatusOK, status)
+	s.backdate("dlc_use_cases", "campaign_requested_at", "id", sent.Id)
+
+	polled := make(chan struct{})
+	// The store's lockConnsPerCustomer.
+	s.holdLockSlots(4, func() {
+		go func() {
+			defer close(polled)
+			s.registrar10DLC.Poll(context.Background())
+		}()
+		select {
+		case <-polled:
+		case <-time.After(10 * time.Second):
+			s.Fail("the poll waited for a lock slot")
+		}
+	})
+	<-polled
+
+	s.Contains(s.loggedLine("left a lost campaign to the next poll", sent.Id), "level=WARN")
+	s.Empty(s.loggedLines("could not refresh a use case", sent.Id))
+	s.Nil(s.useCase(sent.Id).VendorCampaignId)
+	s.registrar10DLC.Poll(context.Background())
+	s.NotNil(s.useCase(sent.Id).VendorCampaignId, "the next poll did not settle it")
+}
+
+// A lost campaign whose app's lock slots are busy only for a moment is settled by this poll,
+// with no warning. Catches a slot wait so short that a settle gives up on a brief hold.
+func (s *DLCSuite) TestALostCampaignWhoseAppsLockSlotsFreeUpSoonIsSettledThisPoll() {
+	s.registry.answer(s.contactEmail(), nil, []int{http.StatusInternalServerError})
+	sent := s.submitted()
+	status, _ := s.review(sent.Id, dlc.Approve, "")
+	s.Require().Equal(http.StatusOK, status)
+	s.backdate("dlc_use_cases", "campaign_requested_at", "id", sent.Id)
+
+	polled := make(chan struct{})
+	s.holdLockSlots(4, func() {
+		go func() {
+			defer close(polled)
+			s.registrar10DLC.Poll(context.Background())
+		}()
+		// The slots stay busy for this long while the poll waits for one.
+		time.Sleep(500 * time.Millisecond)
+	})
+	<-polled
+
+	s.Empty(s.loggedLines("left a lost campaign to the next poll", sent.Id))
+	s.NotNil(s.useCase(sent.Id).VendorCampaignId, "the poll gave up on a slot that was free soon")
+}
+
+// holdLockSlots runs fn while n settles of the app's other use cases hold n of its lock slots.
+func (s *dlcRegistration) holdLockSlots(n int, fn func()) {
+	if n == 0 {
+		fn()
+		return
+	}
+	useCase := store.UseCase{ID: fmt.Sprintf("held-%d", n), CustomerID: s.customerID()}
+	s.Require().NoError(s.store.UseCases.WithSettleLock(context.Background(), useCase, func() error {
+		s.holdLockSlots(n-1, fn)
+		return nil
+	}))
+}
+
 // A lost campaign whose settle failed at Telnyx is billed from the month it was asked for, when
 // Telnyx registered and charged it, however late it is settled. Catches a settle that bills its
 // first months from any later time, which never bills the month Telnyx charged.
@@ -975,6 +1092,231 @@ func (s *DLCSuite) TestACampaignStillPendingOrProvisionedIsNotCounted() {
 	s.Equal(0.0, campaignsFailed()-before)
 }
 
+// brandsFailed and campaignsSuspended are the counts a monitor reads for brands Telnyx refused
+// and approved campaigns it suspended. Only DLCSuite raises them, one test at a time.
+func brandsFailed() float64 { return accountEvents("telnyx", "10dlc.brand_failed", "warn") }
+
+func campaignsSuspended() float64 {
+	return accountEvents("telnyx", "10dlc.campaign_suspended", "page")
+}
+
+// loggedSince is each line logged since offset whose message is message.
+func (s *dlcRegistration) loggedSince(offset int, message string) []string {
+	var found []string
+	for line := range strings.Lines(s.logged.String()[offset:]) {
+		if strings.Contains(line, `msg="`+message+`"`) {
+			found = append(found, line)
+		}
+	}
+	return found
+}
+
+// A brand Telnyx refused leaves the use case nothing to register a campaign under, so it is
+// counted once, when the use case moves to vendor_rejected, with one line naming Telnyx's
+// status; Telnyx reporting the brand again, and the poller, move and count nothing. Catches the
+// count missing, counted at another level or as a campaign, logged without the status, or
+// counted again on a repeated report.
+func (s *DLCSuite) TestABrandTheVendorRefusedIsCountedOnce() {
+	since := len(s.logged.String())
+	s.registry.refuseBrand(s.contactEmail(), "REGISTRATION_FAILED")
+	before, campaigns := brandsFailed(), campaignsFailed()
+	sent := s.submitted()
+
+	status, reviewed := s.review(sent.Id, dlc.Approve, "")
+	s.Require().Equal(http.StatusOK, status)
+	s.Equal(UseCaseStatus(dlc.VendorRejected), reviewed.Status)
+	brand := s.registry.brandOf(s.contactEmail())
+	s.Require().NotEmpty(brand)
+	s.Equal(http.StatusNoContent, s.report(`{"brandId":"`+brand+`"}`, s.signing))
+	s.Equal(http.StatusNoContent, s.report(`{"brandId":"`+brand+`"}`, s.signing))
+	s.registrar10DLC.Poll(context.Background())
+
+	s.Equal(UseCaseStatus(dlc.VendorRejected), s.useCase(sent.Id).Status)
+	s.Equal(1.0, brandsFailed()-before)
+	s.Equal(0.0, campaignsFailed()-campaigns)
+	lines := s.loggedSince(since, "a vendor refused a 10DLC brand")
+	s.Require().Len(lines, 1)
+	s.Contains(lines[0], "level=WARN ")
+	s.Contains(lines[0], "vendor=telnyx event=10dlc.brand_failed event_level=warn use_case="+sent.Id+
+		" vendor_status=REGISTRATION_FAILED")
+}
+
+// A refusal whose move was not stored left the use case waiting on the vendor, so it is not
+// counted then: the poll that moves it is. Catches a count made whether or not the move landed.
+func (s *DLCSuite) TestABrandRefusalIsCountedWhenItsMoveIsStored() {
+	s.registry.refuseBrand(s.contactEmail(), "REGISTRATION_FAILED")
+	before := brandsFailed()
+	sent := s.submitted()
+	s.failFirstQueries(`SET "status" = 'vendor_rejected'`, 1)
+
+	status, reviewed := s.review(sent.Id, dlc.Approve, "")
+	s.Require().Equal(http.StatusOK, status)
+	s.Equal(UseCaseStatus(dlc.VendorPending), reviewed.Status)
+	s.Equal(0.0, brandsFailed()-before)
+
+	s.registrar10DLC.Poll(context.Background())
+	s.Equal(UseCaseStatus(dlc.VendorRejected), s.useCase(sent.Id).Status)
+	s.Equal(1.0, brandsFailed()-before)
+}
+
+// approvedWithTheVendor is a use case Telnyx provisioned, sending A2P texts, and its campaign.
+func (s *dlcRegistration) approvedWithTheVendor() (string, string) {
+	id, campaign := s.pendingWithTheVendor()
+	s.registry.set(campaign, "MNO_PROVISIONED")
+	s.Require().Equal(http.StatusNoContent, s.report(`{"campaignId":"`+campaign+`"}`, s.signing))
+	s.Require().Equal(UseCaseStatus(dlc.Approved), s.useCase(id).Status)
+	return id, campaign
+}
+
+// sandboxed is whether the app is held to the sandbox.
+func (s *dlcRegistration) sandboxed() bool {
+	var sandbox PhoneSandbox
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/phone/sandbox", nil, &sandbox))
+	return sandbox.Sandboxed
+}
+
+// An approved campaign Telnyx suspends has stopped texts that were sending: the use case keeps
+// its status, so the app is not held to the sandbox, and stores Telnyx's status; it is counted
+// once at page level, with one line naming that status, for a person to act on. Catches a
+// suspension dropped because the use case was approved, the use case moved off approved, the
+// status not stored, counted at warn or as a campaign that never sent, or counted again on a
+// repeated report.
+func (s *DLCSuite) TestAnApprovedCampaignTheVendorSuspendedIsRecordedAndCountedOnce() {
+	id, campaign := s.approvedWithTheVendor()
+	s.Require().False(s.sandboxed())
+	since := len(s.logged.String())
+	before, failed := campaignsSuspended(), campaignsFailed()
+	s.registry.set(campaign, "TCR_SUSPENDED")
+
+	s.Equal(http.StatusNoContent, s.report(`{"campaignId":"`+campaign+`"}`, s.signing))
+	s.Equal(http.StatusNoContent, s.report(`{"campaignId":"`+campaign+`"}`, s.signing))
+	s.registrar10DLC.Poll(context.Background())
+
+	suspended := s.useCase(id)
+	s.Equal(UseCaseStatus(dlc.Approved), suspended.Status)
+	s.Require().NotNil(suspended.VendorStatus)
+	s.Equal("TCR_SUSPENDED", *suspended.VendorStatus)
+	s.False(s.sandboxed())
+	s.Equal(1.0, campaignsSuspended()-before)
+	s.Equal(0.0, campaignsFailed()-failed)
+	lines := s.loggedSince(since, "a vendor suspended an approved 10DLC campaign")
+	s.Require().Len(lines, 1)
+	s.Contains(lines[0], "level=WARN ")
+	s.Contains(lines[0], "vendor=telnyx event=10dlc.campaign_suspended event_level=page use_case="+id+
+		" vendor_status=TCR_SUSPENDED")
+	s.suspensionInTimeline(id, campaign, "TCR_SUSPENDED")
+}
+
+// suspensionInTimeline checks that the app's review timeline ends with one vendor row for the
+// suspension of id's campaign: approved to approved, its notes naming status, and Telnyx's
+// report kept as it came. Catches the row missing, written twice, without the status or
+// without the report.
+func (s *dlcRegistration) suspensionInTimeline(id, campaign, status string) {
+	var history ReviewPage
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/phone/use-cases/"+id+"/reviews", nil, &history))
+	var suspensions []UseCaseReview
+	for _, item := range history.Items {
+		if item.FromStatus == UseCaseStatus(dlc.Approved) {
+			suspensions = append(suspensions, item)
+		}
+	}
+	s.Require().Len(suspensions, 1)
+	last := history.Items[len(history.Items)-1]
+	s.Equal(suspensions[0], last)
+	s.Equal(ReviewActor(dlc.ActorVendor), last.Actor)
+	s.Equal(UseCaseStatus(dlc.Approved), last.ToStatus)
+	s.Require().NotNil(last.Notes)
+	s.Contains(*last.Notes, status)
+	s.Equal(campaign, last.VendorPayload["campaignId"], "the vendor's report is kept as it came")
+}
+
+// A suspended campaign Telnyx reinstates stores the new status and counts nothing; a second
+// suspension is counted again. Catches a reinstatement left unstored, so the second suspension
+// reads as the first one repeated and is lost, or a reinstatement counted as a suspension.
+func (s *DLCSuite) TestASuspendedCampaignReinstatedAndSuspendedAgainIsCountedTwice() {
+	id, campaign := s.approvedWithTheVendor()
+	before := campaignsSuspended()
+
+	s.registry.set(campaign, "TCR_SUSPENDED")
+	s.Require().Equal(http.StatusNoContent, s.report(`{"campaignId":"`+campaign+`"}`, s.signing))
+	s.Equal(1.0, campaignsSuspended()-before)
+
+	s.registry.set(campaign, "MNO_PROVISIONED")
+	s.Require().Equal(http.StatusNoContent, s.report(`{"campaignId":"`+campaign+`"}`, s.signing))
+	reinstated := s.useCase(id)
+	s.Equal(UseCaseStatus(dlc.Approved), reinstated.Status)
+	s.Require().NotNil(reinstated.VendorStatus)
+	s.Equal("MNO_PROVISIONED", *reinstated.VendorStatus)
+	s.Equal(1.0, campaignsSuspended()-before)
+
+	s.registry.set(campaign, "TCR_SUSPENDED")
+	s.Require().Equal(http.StatusNoContent, s.report(`{"campaignId":"`+campaign+`"}`, s.signing))
+	s.Equal("TCR_SUSPENDED", *s.useCase(id).VendorStatus)
+	s.Equal(2.0, campaignsSuspended()-before)
+}
+
+// Every failed status after approval is a suspension, not only TCR_SUSPENDED. Catches a check
+// tied to one status rather than to the outcome.
+func (s *DLCSuite) TestAnApprovedCampaignCarriersRejectedIsCountedSuspended() {
+	id, campaign := s.approvedWithTheVendor()
+	before := campaignsSuspended()
+	s.registry.set(campaign, "MNO_REJECTED")
+
+	s.Equal(http.StatusNoContent, s.report(`{"campaignId":"`+campaign+`"}`, s.signing))
+
+	rejected := s.useCase(id)
+	s.Equal(UseCaseStatus(dlc.Approved), rejected.Status)
+	s.Require().NotNil(rejected.VendorStatus)
+	s.Equal("MNO_REJECTED", *rejected.VendorStatus)
+	s.Equal(1.0, campaignsSuspended()-before)
+	s.suspensionInTimeline(id, campaign, "MNO_REJECTED")
+}
+
+// A report on an approved campaign Telnyx still provisions, or one on its way back to that,
+// moves and counts nothing. Catches an approved use case moved, or counted, on every report.
+func (s *DLCSuite) TestAnApprovedCampaignStillProvisionedIsNeitherMovedNorCounted() {
+	brands := brandsFailed()
+	id, campaign := s.approvedWithTheVendor()
+	before := campaignsSuspended()
+
+	s.Equal(http.StatusNoContent, s.report(`{"campaignId":"`+campaign+`"}`, s.signing))
+	s.registry.set(campaign, "TCR_ACCEPTED")
+	s.Equal(http.StatusNoContent, s.report(`{"campaignId":"`+campaign+`"}`, s.signing))
+
+	s.Equal(UseCaseStatus(dlc.Approved), s.useCase(id).Status)
+	s.Equal(0.0, campaignsSuspended()-before)
+	s.Equal(0.0, brandsFailed()-brands, "a verified brand is no refusal")
+}
+
+// A report on an approved campaign Telnyx cannot be asked about fails, so Telnyx sends it again,
+// and moves nothing. Catches the read's failure taken as "nothing to do".
+func (s *DLCSuite) TestAReportOnAnApprovedCampaignTheVendorCannotAnswerFails() {
+	id, campaign := s.approvedWithTheVendor()
+	s.registry.set(campaign, campaignRegistryFails)
+
+	s.GreaterOrEqual(s.report(`{"campaignId":"`+campaign+`"}`, s.signing), http.StatusInternalServerError)
+
+	s.Equal(UseCaseStatus(dlc.Approved), s.useCase(id).Status)
+}
+
+// A suspension whose status was not stored fails, so Telnyx sends it again, and is not counted:
+// the report that stores it is. Catches a count made whether or not the write landed.
+func (s *DLCSuite) TestASuspensionNotStoredIsNotCounted() {
+	id, campaign := s.approvedWithTheVendor()
+	before := campaignsSuspended()
+	s.registry.set(campaign, "TCR_SUSPENDED")
+	s.failFirstQueries(`"vendor_status" = 'TCR_SUSPENDED'`, 1)
+
+	s.GreaterOrEqual(s.report(`{"campaignId":"`+campaign+`"}`, s.signing), http.StatusInternalServerError)
+	s.Require().NotNil(s.useCase(id).VendorStatus)
+	s.Equal("MNO_PROVISIONED", *s.useCase(id).VendorStatus)
+	s.Equal(0.0, campaignsSuspended()-before)
+
+	s.Equal(http.StatusNoContent, s.report(`{"campaignId":"`+campaign+`"}`, s.signing))
+	s.Equal("TCR_SUSPENDED", *s.useCase(id).VendorStatus)
+	s.Equal(1.0, campaignsSuspended()-before)
+}
+
 // The report only names the campaign: what it claims is asked of Telnyx, so a forged one
 // moves nothing even before the signature is checked.
 func (s *DLCSuite) TestAReportNotSignedByTheVendorIsRefused() {
@@ -1220,10 +1562,23 @@ func (s *DLCSuite) TestThirtyMinutesOfCallsInADayRefuseTheNextDial() {
 	s.Equal(int64(30*60), sandbox.AudioSecondsToday)
 }
 
+// DLCBillingSuite runs the monthly campaign job in a database of its own: the job bills every
+// campaign in its database, and a poll settles every app's lost campaign, so another test's
+// campaign whose months are still on their way to Postgres would be counted as the test's.
+type DLCBillingSuite struct {
+	dlcRegistration
+}
+
+func TestDLCBillingSuite(t *testing.T) {
+	billing := new(DLCBillingSuite)
+	billing.database = "dlc_billing"
+	runSuite(t, billing)
+}
+
 // Registering costs a brand fee once, a review per campaign, and the campaign's first three
 // months at once; asking the vendor again, or the monthly job running in one of those months,
 // bills none of it again.
-func (s *DLCSuite) TestARegisteredBrandAndCampaignAreBilledOnce() {
+func (s *DLCBillingSuite) TestARegisteredBrandAndCampaignAreBilledOnce() {
 	sent := s.submitted()
 	status, reviewed := s.review(sent.Id, dlc.Approve, "")
 	s.Require().Equal(http.StatusOK, status)
@@ -1243,6 +1598,18 @@ func (s *DLCSuite) TestARegisteredBrandAndCampaignAreBilledOnce() {
 		read()
 		return len(fees[dlc.ModelCampaignMonth]) == dlc.UpfrontMonths
 	}, settleFor, 50*time.Millisecond, "the campaign's first months were not billed")
+	now := time.Now().UTC()
+	registeredMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	var upfront []uuid.UUID
+	for k := range dlc.UpfrontMonths {
+		month := registeredMonth.AddDate(0, k, 0)
+		upfront = append(upfront, routing.UsageID("dlc_campaign", "telnyx", *reviewed.VendorCampaignId, month.Format("2006-01")))
+	}
+	var billedUpfront []uuid.UUID
+	for _, month := range fees[dlc.ModelCampaignMonth] {
+		billedUpfront = append(billedUpfront, month.UsageID)
+	}
+	s.ElementsMatch(upfront, billedUpfront, "the registered month and the next two, each under its own usage id")
 
 	s.registrar10DLC.Poll(context.Background())
 	billed, err := s.registrar10DLC.BillCampaigns(context.Background(), time.Now().AddDate(0, -2, 0))

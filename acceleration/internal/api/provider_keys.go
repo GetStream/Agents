@@ -10,6 +10,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/providerkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -21,6 +22,8 @@ var errNoProviderKeys = notConfigured("provider keys are not available: no datab
 // errNoProviderKeySealer is a provider key put on a deployment that could only store it in the
 // clear.
 var errNoProviderKeySealer = notConfigured("a provider key cannot be stored: no key encryption key configured")
+
+var errProviderKeyUnavailable = apierr.ErrProviderKeyUnavailable
 
 // errUnknownProviderKey is a delete of a key the customer does not keep.
 var errUnknownProviderKey = APIError{
@@ -35,7 +38,7 @@ func (s *Server) listProviderKeys(ctx context.Context, request *listProviderKeys
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoProviderKeys
 	}
 	after, err := decodeCursor[store.ProviderKeyPosition](request.Cursor.ptr())
@@ -66,13 +69,10 @@ func (s *Server) putProviderKey(ctx context.Context, request *putProviderKeyRequ
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoProviderKeys
 	}
 	sent := request.Body
-	if sent == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	region := value(sent.Region)
 	if region == "" {
 		region = pricing.DefaultRegion
@@ -89,11 +89,11 @@ func (s *Server) putProviderKey(ctx context.Context, request *putProviderKeyRequ
 	if s.secrets == nil {
 		return nil, errNoProviderKeySealer
 	}
-	sealed, err := providerkeys.Seal(s.secrets, customerID, sent.Provider, region, sent.ApiKey)
+	sealed, err := providerkeys.Seal(ctx, s.secrets, s.dataKeys, customerID, sent.Provider, region, sent.ApiKey)
 	if err != nil {
 		return nil, err
 	}
-	was, replaced, err := s.configs.ProviderKeys.Upsert(ctx, &sealed)
+	was, replaced, err := s.store.ProviderKeys.Upsert(ctx, &sealed)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +117,7 @@ func (s *Server) deleteProviderKey(ctx context.Context, request *deleteProviderK
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoProviderKeys
 	}
 	region := value(request.Region.ptr())
@@ -127,7 +127,7 @@ func (s *Server) deleteProviderKey(ctx context.Context, request *deleteProviderK
 	if !pricing.ValidRegion(region) {
 		return nil, invalidRequest("region is a letter and up to 31 of a-z, 0-9 and hyphens, such as us or eu")
 	}
-	deleted, err := s.configs.ProviderKeys.Delete(ctx, customerID, request.Provider, region)
+	deleted, err := s.store.ProviderKeys.Delete(ctx, customerID, request.Provider, region)
 	if errors.Is(err, store.ErrNoProviderKey) {
 		return nil, errUnknownProviderKey
 	}
@@ -198,7 +198,7 @@ func providerKeyOf(key store.ProviderKey) ProviderKey {
 
 // registerProviderKeys declares the operations served in provider_keys.go.
 func (s *Server) registerProviderKeys(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listProviderKeys",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/provider-keys",
@@ -211,7 +211,7 @@ func (s *Server) registerProviderKeys(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listProviderKeys)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "putProviderKey",
 		Method:      http.MethodPut,
 		Path:        "/v1/agents/provider-keys",
@@ -232,7 +232,7 @@ func (s *Server) registerProviderKeys(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.putProviderKey)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "deleteProviderKey",
 		Method:      http.MethodDelete,
 		Path:        "/v1/agents/provider-keys/{provider}",
@@ -259,7 +259,7 @@ type listProviderKeysResponse struct {
 }
 
 type putProviderKeyRequest struct {
-	Body *ProviderKeyRequest `required:"true"`
+	Body ProviderKeyRequest
 }
 
 type putProviderKeyResponse struct {

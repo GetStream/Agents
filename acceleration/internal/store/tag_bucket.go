@@ -10,7 +10,7 @@ import (
 )
 
 // TagBucket is what the requests carrying one label cost in one time bucket, as Select reads
-// it from the request rows and the rollup writes it to stats_tags_hourly or stats_tags_daily.
+// it from the request rows.
 type TagBucket struct {
 	Modality               string    `bun:"modality"`
 	CustomerID             string    `bun:"customer_id"`
@@ -40,8 +40,7 @@ type TagBucketFilter struct {
 	From, To    time.Time
 }
 
-// TagBuckets are each shard's requests broken down by cost label: read from the request rows,
-// and rolled up by Rollup into stats_tags_hourly and stats_tags_daily.
+// TagBuckets are each shard's requests broken down by cost label, read from the request rows.
 type TagBuckets struct {
 	store *Store
 }
@@ -79,46 +78,6 @@ FROM r
 CROSS JOIN LATERAL jsonb_each_text(r.tags) AS tag(key, value)
 GROUP BY r.modality, r.customer_id, tag.key, tag.value, bucket`,
 		granularity.truncateUnit(), measured("r."), wholeBuckets(granularity, "started_at"))
-}
-
-// rollup aggregates the same window as Buckets.Rollup by cost tag. Each request is unrolled
-// into one row per label it carries, so a request tagged with a project and an environment
-// counts towards both breakdowns.
-func (r *TagBuckets) rollup(ctx context.Context, granularity Granularity, from, to time.Time) (int64, error) {
-	query := fmt.Sprintf(`
-INSERT INTO %[1]s (
-    modality, customer_id, tag_key, tag_value, bucket,
-    audio_ms_total, characters_total,
-    input_tokens_total, cached_input_tokens_total, output_tokens_total,
-    images_total,
-    cost_micros_total,
-    request_count, error_count,
-    latency_p50_ms, latency_p95_ms
-)%[2]s
-ON CONFLICT (modality, customer_id, tag_key, tag_value, bucket) DO UPDATE SET
-    audio_ms_total = EXCLUDED.audio_ms_total,
-    characters_total = EXCLUDED.characters_total,
-    input_tokens_total = EXCLUDED.input_tokens_total,
-    cached_input_tokens_total = EXCLUDED.cached_input_tokens_total,
-    output_tokens_total = EXCLUDED.output_tokens_total,
-    images_total = EXCLUDED.images_total,
-    cost_micros_total = EXCLUDED.cost_micros_total,
-    request_count = EXCLUDED.request_count,
-    error_count = EXCLUDED.error_count,
-    latency_p50_ms = EXCLUDED.latency_p50_ms,
-    latency_p95_ms = EXCLUDED.latency_p95_ms`,
-		granularity.tagTable(), tagRollupSelect(granularity))
-
-	result, err := r.store.shard.ExecContext(ctx, query, from, to)
-	if err != nil {
-		return 0, stack.Wrap(fmt.Errorf("store: rollup %s tags: %w", granularity, err))
-	}
-
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, stack.Wrap(fmt.Errorf("store: rollup %s tags: %w", granularity, err))
-	}
-	return affected, nil
 }
 
 // Select returns what each value of one tag key cost, oldest bucket first. It is the "what

@@ -154,7 +154,9 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 			}
 			return next, found, nil
 		}
-		return nil, search.Result{}, stack.Wrap(errors.Join(append(failures, errors.New("searchrouter: no fallback provider available"))...))
+		// The last line is no candidate's error, so it stays out of the join that decides
+		// whether the candidates refused the request or failed it.
+		return nil, search.Result{}, stack.Wrap(errors.Join(routing.Join(failures...), errors.New("searchrouter: no fallback provider available")))
 	}
 	return session, nil
 }

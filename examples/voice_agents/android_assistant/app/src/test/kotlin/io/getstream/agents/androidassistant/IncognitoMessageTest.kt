@@ -21,7 +21,10 @@ class IncognitoMessageTest {
             """{"type":"responding","turn_id":"t1"}""",
             """{"type":"reasoning_delta","turn_id":"t1","text":"They want Lisbon's weather."}""",
             """{"type":"tool_started","tool_call_id":"call_1","tool":"weather","turn_id":"t1","started_at":"2026-11-19T10:00:01Z"}""",
+            """{"type":"tool_call.started","tool_call_id":"call_1","tool":"weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:01Z","duration_ms":0,"display_title":"Checking the weather"}""",
+            """{"type":"tool_call.progress","tool_call_id":"call_1","tool":"weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:01Z","duration_ms":200,"display_title":"Checking the weather","progress":"Reading the forecast"}""",
             """{"type":"tool_ran","tool_call_id":"call_1","turn_id":"t1","tool":"weather","error":""}""",
+            """{"type":"tool_call.finished","tool_call_id":"call_1","tool":"weather","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:01Z","duration_ms":400,"display_title":"Checking the weather","progress":"Reading the forecast"}""",
             """{"pending_work":true,"type":"responded","turn_id":"t1","text":""}""",
             """{"type":"responding","turn_id":"t2"}""",
             """{"type":"reasoning_delta","turn_id":"t2","text":"Sunny, 24."}""",
@@ -39,6 +42,8 @@ class IncognitoMessageTest {
         assertEquals(listOf("r1", "call_1", "r2"), reply.parts.map { it.id })
         assertEquals("weather", reply.parts[1].toolCall?.name)
         assertEquals(AIToolCallPart.Status.Completed, reply.parts[1].toolCall?.status)
+        assertEquals("Checking the weather", reply.parts[1].toolCall?.displayTitle)
+        assertEquals(null, reply.parts[1].toolCall?.summary, "a call that ran keeps no progress")
         assertEquals("They want Lisbon's weather.", reply.reasoningText(assertNotNull(reply.parts[0].reasoning)))
         assertEquals("Sunny, 24.", reply.reasoningText(assertNotNull(reply.parts[2].reasoning)))
     }

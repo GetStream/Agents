@@ -16,6 +16,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/apispec"
 )
 
@@ -224,7 +228,7 @@ func withoutRefusedValues(errs []error) []error {
 	kept := make([]error, 0, len(errs))
 	for _, err := range errs {
 		var detail *huma.ErrorDetail
-		if errors.As(err, &detail) && (strings.Contains(strings.ToLower(detail.Location), "secret") || !scalar(detail.Value) || long(detail.Value)) {
+		if errors.As(err, &detail) && (detail.Value == nil || strings.Contains(strings.ToLower(detail.Location), "secret") || !scalar(detail.Value) || long(detail.Value)) {
 			kept = append(kept, errors.New(detail.Message+" ("+detail.Location+")"))
 			continue
 		}
@@ -259,14 +263,7 @@ func scalar(value any) bool {
 // namedEnum declares a string enum as a schema of its own, where a Huma enum tag would
 // repeat the values inline on every field using it, and returns the reference to it.
 func namedEnum(registry huma.Registry, name, description string, values ...string) *huma.Schema {
-	enum := make([]any, 0, len(values))
-	for _, value := range values {
-		enum = append(enum, value)
-	}
-	schema := &huma.Schema{Type: huma.TypeString, Description: description, Enum: enum}
-	schema.PrecomputeMessages()
-	registry.Map()[name] = schema
-	return &huma.Schema{Ref: "#/components/schemas/" + name}
+	return schema.NamedEnum(registry, name, description, values...)
 }
 
 // optionalParam is a query parameter a request may leave out. Huma takes no pointer for one,
@@ -313,12 +310,7 @@ func itemLimit(length int) *int {
 // errorResponse is a failure an operation describes in words of its own, answered in the
 // Error shape every other failure is.
 func errorResponse(description string) *huma.Response {
-	return &huma.Response{
-		Description: description,
-		Content: map[string]*huma.MediaType{
-			"application/json": {Schema: &huma.Schema{Ref: "#/components/schemas/ErrorResponse"}},
-		},
-	}
+	return humabind.ErrorResponse(description)
 }
 
 // newAPI registers every operation declared in Go on router, and returns the API whose
@@ -360,7 +352,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	// against a newer spec sends them.
 	config.AllowAdditionalPropertiesByDefault = true
 
-	api := humachi.New(router, config)
+	api := humabind.New(humachi.New(router, config), validators...)
 	// First, so a request its next middleware refuses still names its operation.
 	api.UseMiddleware(nameHumaOperation)
 	api.UseMiddleware(s.requireStaffKey(api))
@@ -397,7 +389,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerSimulations(api)
 	s.registerCalls(api)
 	s.registerReviews(api)
-	s.registerSessionCreate(api)
+	sessions.Register(api, s.sessionDeps())
 	s.registerRuns(api)
 	s.registerGuests(api)
 	s.registerSessions(api)
@@ -429,6 +421,24 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerManage(api)
 	s.registerPriceLists(api)
 	return api
+}
+
+// deps is what this server's controllers run on.
+func (s *Server) deps() deps.Container {
+	return deps.Container{
+		SessionManager: s.sessions,
+		Database:       s.store,
+		StreamClients:  s.stream,
+		UserTeams:      s.userTeams,
+		Log:            s.logger,
+	}
+}
+
+func (s *Server) sessionDeps() sessions.Deps {
+	return sessions.Deps{
+		Container:        s.deps(),
+		AudioFloorClient: s.audioFloor,
+	}
 }
 
 // requireCustomer answers a request nobody authenticated with a 401 before its input is

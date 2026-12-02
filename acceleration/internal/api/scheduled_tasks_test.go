@@ -22,6 +22,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -46,6 +47,8 @@ type schedulingScript struct {
 	failing int
 	// held, when set, keeps the scheduled turns of every model back until it is closed.
 	held chan struct{}
+	// heldTexts, when set, keeps the turns a person's message starts back until it is closed.
+	heldTexts chan struct{}
 	// silent has every model answer without a word, running only the tool calls queued.
 	silent bool
 }
@@ -81,6 +84,22 @@ func (s *schedulingScript) holdScheduled() (release func()) {
 	s.mu.Unlock()
 	var once sync.Once
 	return func() { once.Do(func() { close(held) }) }
+}
+
+// holdTexted keeps every model's turns a person's message starts running, saying nothing, until release.
+func (s *schedulingScript) holdTexted() (release func()) {
+	held := make(chan struct{})
+	s.mu.Lock()
+	s.heldTexts = held
+	s.mu.Unlock()
+	var once sync.Once
+	return func() { once.Do(func() { close(held) }) }
+}
+
+func (s *schedulingScript) holdingTexts() chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.heldTexts
 }
 
 func (s *schedulingScript) holding() chan struct{} {
@@ -136,7 +155,7 @@ func (s *schedulingScript) next() []llm.ToolCall {
 func (s *schedulingScript) reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.turns, s.rounds, s.failing, s.held, s.silent = nil, nil, 0, nil, false
+	s.turns, s.rounds, s.failing, s.held, s.heldTexts, s.silent = nil, nil, 0, nil, nil, false
 }
 
 // schedulingModel is a model that asks for the tool calls its test queued and
@@ -203,7 +222,7 @@ func (m *schedulingModel) Create(ctx context.Context, params llm.ResponseParams)
 		held = everyHeld
 	}
 	if !scheduled {
-		held = nil
+		held = m.script.holdingTexts()
 	}
 	var breaking func()
 	if held != nil {
@@ -1302,6 +1321,30 @@ func (s *ScheduledTasksSuite) TestATaskWithNoSessionYetOpensOneAtItsFirstOccurre
 	s.awaitHeard("Remind them to stretch.", "the model was never sent the instructions")
 }
 
+// Catches a session a scheduled occurrence opened that no longer says which task and run it
+// belongs to: a dashboard could not tell it from a session the user opened.
+func (s *ScheduledTasksSuite) TestTheSessionAnOccurrenceOpensSaysWhichTaskAndRunItIs() {
+	config := s.agentWithScheduling(nil)
+	user := s.data.createUser()
+	now := time.Now()
+	next := now.Add(-time.Minute)
+	task := store.ScheduledTask{
+		CustomerID: s.customerID(), ConfigID: config, UserID: user.userID, APIKey: s.app.key,
+		CallerKind: "authenticated", Title: "Stretch",
+		Instructions: "Remind them to stretch.",
+		StartLocal:   now.UTC(), Timezone: "Europe/Amsterdam",
+		NextRunAt: &next, State: store.ScheduledTaskActive, CreatedBy: "api",
+	}
+	s.Require().NoError(s.store.ScheduledTasks.Insert(context.Background(), &task, 25))
+	s.runWorker()
+
+	run := s.delivered(task)
+	found, live := s.router.sessions.Get(run.SessionID, s.ownerOf(user))
+	s.Require().True(live)
+	s.Equal(task.ID, found.Spec().Custom["scheduled_task_id"])
+	s.Equal(run.ID, found.Spec().Custom["scheduled_run_id"])
+}
+
 func (s *ScheduledTasksSuite) TestAReduedOneShotInAFallBackSecondPassIsDueAtThatPass() {
 	config := s.agentWithScheduling(nil)
 	user := s.data.createUser()
@@ -1485,8 +1528,7 @@ func (s *ScheduledTasksSuite) TestACallerThatHangsUpAfterTheDeleteStillLeavesIts
 	_, err = hold.ExecContext(ctx, "SELECT 1 FROM scheduled_tasks WHERE id = ? FOR UPDATE", created.Id)
 	s.Require().NoError(err)
 
-	request, hangUp := context.WithCancel(context.WithValue(context.WithValue(ctx,
-		customerContextKey{}, s.customerID()), serverSideContextKey{}, true))
+	request, hangUp := context.WithCancel(reqctx.WithIdentity(ctx, reqctx.Identity{AppID: s.customerID(), ServerSide: true}))
 	defer hangUp()
 	answered := make(chan error, 1)
 	go func() {
@@ -1521,7 +1563,7 @@ func (s *ScheduledTasksSuite) TestThePauseAfterADeleteGivesUpWhenATaskRowStaysLo
 	_, err = hold.ExecContext(ctx, "SELECT 1 FROM scheduled_tasks WHERE id = ? FOR UPDATE", created.Id)
 	s.Require().NoError(err)
 
-	request := context.WithValue(context.WithValue(ctx, customerContextKey{}, s.customerID()), serverSideContextKey{}, true)
+	request := reqctx.WithIdentity(ctx, reqctx.Identity{AppID: s.customerID(), ServerSide: true})
 	answered := make(chan error, 1)
 	go func() {
 		_, err := s.router.deleteAgentConfig(request, &deleteAgentConfigRequest{Id: config})
@@ -4110,7 +4152,7 @@ func (s *RouterSuite) seedSMSLine(number string) {
 		CustomerID: s.customerID(), E164: number, Vendor: "telnyx",
 		Capabilities: []string{"sms"},
 	}))
-	sealed, err := s.router.sealChannelSecrets(s.customerID(), channels.Secrets{
+	sealed, err := s.sealChannelSecrets(s.customerID(), channels.Secrets{
 		Token: "telnyx-key", Signing: "a-public-key",
 	})
 	s.Require().NoError(err)
@@ -4346,20 +4388,22 @@ func (s *ScheduledTasksSuite) TestARunByHandThatFailsListsTheReasonItFailedUnder
 }
 
 // Defect: a run by hand that landed counted refused, or not at all past the request that set
-// it going.
+// it going; or the run counted under the caller's client, as if the caller had sent it.
 func (s *ScheduledTasksSuite) TestARunByHandThatLandsIsCountedDelivered() {
 	config := s.agentWithScheduling(nil)
 	created := s.createTask(s.data.createUser(), taskRequest(config))
 	s.activityWritten()
-	before := s.counted(activity.AreaScheduling, store.AuditSourceAPI)
+	asked, ran := s.counted(activity.AreaScheduling, "api"), s.counted(activity.AreaScheduling, "router")
 
 	s.Require().Equal(http.StatusAccepted, s.serverClient.do(http.MethodPost, "/v1/agents/scheduled-tasks/"+created.Id+"/run", nil, nil))
 
-	// The request that set it going, and the run.
 	s.Require().Eventually(func() bool {
-		return s.counted(activity.AreaScheduling, store.AuditSourceAPI).requests == before.requests+2
+		return s.counted(activity.AreaScheduling, "router").requests == ran.requests+1
 	}, settleFor, 10*time.Millisecond, "the run by hand was not counted")
-	s.Equal(before.refused, s.counted(activity.AreaScheduling, store.AuditSourceAPI).refused)
+	s.Equal(ran.refused, s.counted(activity.AreaScheduling, "router").refused)
+	request := s.counted(activity.AreaScheduling, "api")
+	s.Equal([2]int64{asked.requests + 1, asked.refused}, [2]int64{request.requests, request.refused},
+		"the request that set it going, under the client that sent it")
 }
 
 // Defect: a run by hand that failed counted only as the request that set it going, so the
@@ -4370,17 +4414,19 @@ func (s *ScheduledTasksSuite) TestARunByHandThatFailsIsCountedRefusedUnderItsRea
 	opened := s.openScheduling(user, config, nil)
 	created := s.taskOn(user, config, opened.Id, []string{"phone"})
 	s.activityWritten()
-	before := s.counted(activity.AreaScheduling, store.AuditSourceAPI)
+	asked, ran := s.counted(activity.AreaScheduling, "api"), s.counted(activity.AreaScheduling, "router")
 
 	s.Require().Equal(http.StatusAccepted, s.serverClient.do(http.MethodPost, "/v1/agents/scheduled-tasks/"+created.Id+"/run", nil, nil))
 
 	s.Require().Eventually(func() bool {
-		return s.counted(activity.AreaScheduling, store.AuditSourceAPI).refused == before.refused+1
+		return s.counted(activity.AreaScheduling, "router").refused == ran.refused+1
 	}, settleFor, 10*time.Millisecond, "the failed run by hand was not counted refused")
-	after := s.counted(activity.AreaScheduling, store.AuditSourceAPI)
-	// The request that set it going, and the run.
-	s.Equal(before.requests+2, after.requests)
+	after := s.counted(activity.AreaScheduling, "router")
+	s.Equal(ran.requests+1, after.requests)
 	s.Equal(scheduling.ReasonNoNumber, after.code)
+	request := s.counted(activity.AreaScheduling, "api")
+	s.Equal([2]int64{asked.requests + 1, asked.refused}, [2]int64{request.requests, request.refused},
+		"the request that set it going was answered 202")
 }
 
 func (s *ScheduledTasksSuite) TestATaskForAnAgentWithoutANumberHasNoLineToRingFrom() {
@@ -5354,17 +5400,20 @@ func (s *ScheduledTasksSuite) TestRepeatingScheduleTaskAwaitsApprovalAndPersists
 
 	requestID := s.sayCommand(user, opened.Id, "remind me to stretch every day")
 	var step map[string]any
-	sawWaiting := false
+	waitingID := ""
 	deadline := time.Now().Add(settleFor)
-	for (step == nil || !sawWaiting) && time.Now().Before(deadline) {
+	for (step == nil || waitingID == "") && time.Now().Before(deadline) {
 		s.Require().NoError(watching.SetReadDeadline(deadline))
 		var frame map[string]any
 		s.Require().NoError(watching.ReadJSON(&frame))
 		if frame["type"] == "tool_ran" && frame["tool"] == "schedule_task" {
 			s.Require().Failf("tool ran without approval", "schedule_task answered %v before awaiting approval", frame["result"])
 		}
-		if frame["type"] == "tool_call.progress" && frame["tool"] == "schedule_task" && frame["status"] == "waiting" {
-			sawWaiting = true
+		// The call is held on its own goroutine while its start goes through the session's events, so
+		// a hold that comes first starts the call waiting (toolCalls.early) and no progress frame says so.
+		if (frame["type"] == "tool_call.started" || frame["type"] == "tool_call.progress") &&
+			frame["tool"] == "schedule_task" && frame["status"] == "waiting" {
+			waitingID, _ = frame["tool_call_id"].(string)
 		}
 		if frame["type"] == "conversation_updated" && step == nil {
 			message, _ := frame["message"].(map[string]any)
@@ -5378,7 +5427,7 @@ func (s *ScheduledTasksSuite) TestRepeatingScheduleTaskAwaitsApprovalAndPersists
 		}
 	}
 	s.Require().NotNil(step, "schedule_task never entered awaiting_approval")
-	s.True(sawWaiting, "watcher never received tool_call.progress waiting")
+	s.Equal(step["id"], waitingID, "watcher never received a tool_call frame saying the call waits")
 
 	s.Equal(user.userID, step["target_user_id"])
 	s.Empty(s.tasksOf(user), "nothing is persisted before the user approves")
@@ -5468,4 +5517,17 @@ func (s *ScheduledTasksSuite) TestUpdateAddingRepeatAwaitsApprovalAndDeclineLeav
 	s.Contains(s.ranResult(watching), `"status":"declined"`)
 	stored := s.taskReloaded(store.ScheduledTask{ID: created.Id})
 	s.Empty(stored.RRule, "declining leaves the one-shot task unchanged")
+}
+
+// It catches a delivery that runs as the user's device. The router is the one acting, and reopening reads the
+// context as a backend's.
+func (s *ScheduledTasksSuite) TestADeliveryRunsAsItsTasksOwnerServerSide() {
+	delivery := scheduledDelivery{CustomerID: s.customerID(), UserID: "jane", CallerKind: string(auth.KindAuthenticated)}
+
+	owned, err := s.router.scheduledOwnerContext(s.T().Context(), delivery)
+
+	s.Require().NoError(err)
+	s.Equal(&reqctx.Identity{AppID: delivery.CustomerID, Caller: CallerFrom(owned), Kind: auth.KindAuthenticated,
+		ServerSide: true}, reqctx.IdentityFrom(owned))
+	s.Equal("jane", CallerFrom(owned).UserID)
 }

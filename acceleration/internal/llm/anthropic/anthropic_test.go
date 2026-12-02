@@ -2,6 +2,7 @@ package anthropic
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool/keypooltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 )
 
@@ -107,7 +110,7 @@ func (s *AnthropicSuite) TestAnImageReachesClaude() {
 		Role: llm.User,
 		Parts: []llm.ContentPart{
 			{Text: "what flower"},
-			{Image: &llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff, 0xd8}}},
+			{Image: &llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff}}},
 		},
 	}}})
 	s.Require().NoError(err)
@@ -118,7 +121,7 @@ func (s *AnthropicSuite) TestAnImageReachesClaude() {
 	content := body["messages"].([]any)[0].(map[string]any)["content"].([]any)
 	image := content[1].(map[string]any)
 	s.Equal("image", image["type"])
-	s.Equal(map[string]any{"type": "base64", "media_type": "image/jpeg", "data": "/9g="}, image["source"])
+	s.Equal(map[string]any{"type": "base64", "media_type": "image/jpeg", "data": "/9j/"}, image["source"])
 }
 
 func (s *AnthropicSuite) TestTheKeyAndWorkspaceAreNamedOnEveryRequest() {
@@ -417,7 +420,7 @@ func (s *AnthropicSuite) TestAToolCallIsReplayedWithItsResultStraightAfterIt() {
 		{Role: llm.User, Content: "are you there?"},
 		{Role: llm.ToolResult, ToolCallID: "toolu_1", Parts: []llm.ContentPart{
 			{Text: "a photo of roses"},
-			{Image: &llm.ImagePart{MIME: "image/png", Data: []byte{1}}},
+			{Image: &llm.ImagePart{MIME: "image/png", Data: []byte("\x89PNG\r\n\x1a\n")}},
 		}},
 	}})
 	s.Require().NoError(err)
@@ -718,6 +721,35 @@ func (s *AnthropicSuite) TestAnErrorMidStreamFailsTheResponse() {
 	s.Equal(llm.StatusFailed, response.Status)
 	s.Equal("par", response.OutputText)
 	s.True(llm.Transient(err), "overloaded is Anthropic's own and passes")
+}
+
+// A rate limit Anthropic sends in the stream after a 200 is counted on the key the request went
+// out on, as a 429 before the stream began is; an overload is not.
+func (s *AnthropicSuite) TestARateLimitMidStreamIsCountedOnTheKeyItWasSentOn() {
+	for _, tc := range []struct {
+		errorType string
+		counted   float64
+	}{
+		{"rate_limit_error", 1},
+		{"overloaded_error", 0},
+		{"api_error", 0},
+		{"timeout_error", 0},
+	} {
+		keyVar := "ANTHROPIC_STREAM_" + rand.Text() + "_API_KEY"
+		s.T().Setenv(keyVar, "sk-ant-"+rand.Text())
+		s.answerWith(http.StatusOK, strings.TrimSuffix(stream(textBlock(0, "par")), "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")+
+			"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\""+tc.errorType+"\",\"message\":\"busy\"}}\n\n")
+		provider, err := New(Options{APIKey: keypool.Getenv(keyVar), BaseURL: s.server.URL, Model: "claude-opus-5-5"})
+		s.Require().NoError(err)
+
+		_, err = s.collect(provider, llm.ResponseParams{Input: []llm.Message{{Role: llm.User, Content: "hi"}}})
+		s.Require().NoError(provider.Close())
+
+		s.ErrorContains(err, "busy", tc.errorType)
+		s.True(llm.Transient(err), tc.errorType)
+		s.Equal(tc.counted, keypooltest.Refused(s.T(), keyVar, "429"), tc.errorType)
+		s.Equal(tc.counted, keypooltest.RateLimited(s.T(), keyVar, "0"), tc.errorType)
+	}
 }
 
 func (s *AnthropicSuite) TestARefusalMidStreamIsNotTransient() {

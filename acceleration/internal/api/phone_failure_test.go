@@ -391,3 +391,21 @@ func TestAnUnverifiedOrganizationIsToldToVerify(t *testing.T) {
 	require.Equal(t, "Verify your organization in the Stream dashboard to buy phone numbers. "+
 		"If you just did, try again in a minute.", answer.Message)
 }
+
+// A trunk password under the app's data key that KMS cannot open is answered with fixed text on
+// both phone answers. The cause can name the KMS key and a setting, so only the log keeps it.
+func TestATrunkPasswordThatKMSCannotOpenIsAnswered503WithoutSayingWhy(t *testing.T) {
+	cause := errors.New("rpc error: projects/p/keyRings/r/cryptoKeys/k: ROUTER_AUTH_APP_KEYS_KMS_KEY timed out")
+	failure := stack.Wrap(fmt.Errorf("phone: open the trunk password of +15550100: %w: %w", phone.ErrTrunkKeyUnavailable, cause))
+	for answer, failed := range map[string]func(*slog.Logger, error) error{"phone": phoneFailure, "call": callFailure} {
+		handler, _ := served(t, func() error { return failed(slog.New(slog.DiscardHandler), failure) })
+
+		response := postSync(handler, `{"name":"jean"}`)
+
+		require.Equal(t, http.StatusServiceUnavailable, response.Code, answer)
+		require.Equal(t, errTrunkKeyUnavailable.Message, answered(t, response.Body.Bytes()).Message, answer)
+		for _, hidden := range []string{"keyRings", "ROUTER_AUTH_APP_KEYS_KMS_KEY", "timed out"} {
+			require.NotContains(t, response.Body.String(), hidden, answer)
+		}
+	}
+}

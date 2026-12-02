@@ -498,7 +498,7 @@ func (s *ForgetUserSuite) TestForgettingAUserClearsTheirCountersPolicyAndLimits(
 	replacement := s.forgottenAs(out)
 	s.Zero(s.present(s.routers, routers), "their holds and quota buckets")
 	s.Zero(s.present(s.counters, counters), "their spend counter")
-	s.Contains(out, "redis: 8 keys deleted")
+	s.Contains(out, "redis: 11 keys deleted")
 	s.Equal(userRows{appLimits: 1, resetUsers: []string{replacement}, grantUsers: []string{replacement},
 		campaignUser: []string{replacement}}, s.userRows(s.app, person), "the app's limit for every user is what applies now")
 	s.Contains(out, "shared database: 1 policies and 1 limits deleted; 1 resets, 1 grants and 1 campaigns rewritten")
@@ -568,7 +568,7 @@ func (s *ForgetUserSuite) TestADryRunChangesNothing() {
 	out := s.forget(s.app, person, "--dry-run")
 
 	s.Equal("dry run, nothing is changed\nscheduled tasks: 1 to delete, 0 recorded changes to redact\nrequests: 2 rows\ncall legs: 0 rows\n"+
-		"branch snapshots: 0 messages to delete\nagent logs: 0 to delete\nusage service: 2 events, 4 windows\nredis: 8 keys\n"+
+		"branch snapshots: 0 messages to delete\nagent logs: 0 to delete\nusage service: 2 events, 4 windows\nredis: 11 keys\n"+
 		"shared database: 1 policies and 1 limits to delete; 1 resets, 1 grants and 1 campaigns to rewrite\n"+
 		"links: 0 phone links, 0 channel link codes and 0 profiles to delete; 0 contacts to unlink; 0 claimed guests to rewrite\n", out)
 	s.Equal(person, s.requests()[id].UserID)
@@ -638,7 +638,7 @@ func (s *ForgetUserSuite) TestARunWhoseRedisDialStallsIsRunAgain() {
 	out := s.forget(s.app, person, "--dry-run")
 
 	s.Contains(out, "requests: 2 rows\n")
-	s.Contains(out, "redis: 8 keys\n", "the Redis was reached on the second run")
+	s.Contains(out, "redis: 11 keys\n", "the Redis was reached on the second run")
 }
 
 func (s *ForgetUserSuite) TestARunWhoseUsageServiceIsGoneFailsAtOnce() {
@@ -731,7 +731,8 @@ func (s *ForgetUserSuite) TestForgettingAUserDeletesTheirScheduledTasks() {
 
 	out := s.forget(s.app, person)
 
-	s.Contains(out, "\nscheduled tasks: 1 deleted, 1 recorded changes redacted\nrequests: ", "the tasks go first, so none runs during the forget")
+	s.Contains(out, "\nscheduled tasks: 1 deleted, 1 recorded changes redacted\nmemory moves: 0 deleted, their guests' memories with them\nrequests: ",
+		"the tasks go first, so none runs during the forget, then the memory moves, before anything waits")
 	_, err := s.shards[0].ScheduledTasks.Get(s.ctx, s.app, "reminder")
 	s.ErrorIs(err, store.ErrNoScheduledTask)
 	_, err = s.shards[0].ScheduledTasks.Get(s.ctx, "other-"+s.app, "reminder")
@@ -806,4 +807,18 @@ func (s *ForgetUserSuite) TestForgettingAUserReachesTheirCallLegsLogsLinksAndPro
 	s.Equal(2, s.namingRows(s.app, replacement)["call_legs"], "the legs stay, as billed, on both shards")
 	s.Equal(every, s.namingRows(s.app, "grace"), "another user keeps theirs")
 	s.Equal(every, s.namingRows(other, person), "the same user id in another app keeps theirs")
+}
+
+// A move of a guest the user claimed holds memories the forget has to delete: without a memory
+// store to delete them with, the forget stops before it changes anything of the move.
+func (s *ForgetUserSuite) TestForgettingAUserWithAMemoryMoveAndNoMemoryStoreIsRefused() {
+	s.T().Setenv("MEM0_API_KEY", "")
+	s.Require().NoError(s.shards[0].GuestMemoryMoves.Queue(s.ctx, store.GuestMemoryMove{CustomerID: s.app, GuestID: "guest-of-" + person, UserID: person}))
+
+	err := s.runForget([]string{"forget-user", "--app", s.app, "--user", person, "--actor", "staff@example.com", "--settle", "0s"}, &bytes.Buffer{})
+
+	s.ErrorContains(err, "MEM0_API_KEY")
+	_, pending, err := s.shards[0].GuestMemoryMoves.Pending(s.ctx, s.app, "guest-of-"+person)
+	s.Require().NoError(err)
+	s.True(pending, "the move is kept for a forget that can delete its memories")
 }

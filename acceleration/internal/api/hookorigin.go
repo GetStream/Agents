@@ -44,9 +44,9 @@ type hookOrigin struct {
 	// the worker records it once it has ended.
 	queued bool
 	// queuedMessage is a queued delivery's Stream message id, here or on the peer it was handed
-	// to, whose answer settles its row first (answerOnce). Empty for a hook.
+	// to, whose answer settles it first (answerOnce). Empty for a hook.
 	queuedMessage string
-	// heard is what a queued delivery's voice recording said, kept on its row by a try before
+	// heard is what a queued delivery's voice recording said, kept by a try before
 	// (heardText). Nil until it was heard, and for a hook.
 	heard *string
 	// refusal, given for a hook, is set to what to answer it with when its work is done nowhere,
@@ -150,6 +150,15 @@ func (s *Server) verifyHook(w http.ResponseWriter, r *http.Request, payload []by
 func (s *Server) noteHook(ctx context.Context, origin hookOrigin) {
 	if customer, scoped := s.configOwnerOf(origin); scoped {
 		activity.NoteCustomer(ctx, customer, activity.AreaHooksIn)
+	}
+}
+
+// noteMessageCustomer counts a message hook under customerID, the customer the message is for,
+// when noteHook could not. In shared deployment mode every customer writes in the deployment's
+// app, so only the message's thread, session or channel owner says whose message it is.
+func (s *Server) noteMessageCustomer(ctx context.Context, origin hookOrigin, customerID string) {
+	if _, scoped := s.configOwnerOf(origin); !scoped {
+		activity.NoteCustomer(ctx, customerID, activity.AreaHooksIn)
 	}
 }
 

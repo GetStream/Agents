@@ -203,6 +203,50 @@ func (s *AgentSuite) TestActingWithAnotherTranscriberAServerThatCantRuleLeavesTh
 	s.heardOnly("What time do you open?")
 }
 
+// The floor numbers the caller's utterances itself, and numbers on when the transcriber writing
+// their words fails over: a stop ruled before it is still spent on the utterance it was ruled in,
+// whose words the next transcriber writes.
+func (s *AgentSuite) TestAStopIsSpentOnTheFloorsUtteranceAfterItsTranscriberFailsOver() {
+	s.backup = newStubSTT()
+	s.logs = &logLines{}
+	s.floorRules(endsAtOnce)
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+	s.model.reply = nil
+	s.asksOverTheFloor(participant, "tell me a long story")
+	s.eventually(func() bool { return countOf[Responding](s.reported()) == 1 && len(s.model.requests()) == 1 }, "the reply never started")
+	s.heardSomeOf(s.model.requests()[0].ID)
+	s.replyWentOut()
+	s.stopsIn(participant, 2)
+
+	s.transcriberRefuses()
+	s.model.reply, s.model.then = []string{"[ignore]"}, []string{"[ignore]"}
+	s.asksOverTheFloor(participant, "Stop.")
+
+	s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the stop's words were never put to the reply model")
+	s.True(s.askedAfterAStop(1), "the stop was forgotten, and its words were taken for a new turn")
+}
+
+// A floor's late final is its own transcriber's too, so it does not silence the first utterance of
+// the floor that took over.
+func (s *AgentSuite) TestALateFinalOfAReplacedFloorDoesNotSilenceTheNextOnesFirstUtterance() {
+	s.floorRules(endsAtOnce)
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+	line := &callerLine{s: s, participant: participant}
+	line.say(300, false)
+	line.say(600, true)
+	s.transcriberWrites(participant, 1, stt.ModeReplacement, "My name is")
+	line.say(600, false)
+
+	replaced := s.leavesAndComesBack(participant)
+	s.transcribes(replaced, participant, stt.ModeFinal, 1, "My name is Dana.")
+	s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "the late final was never answered")
+	s.asksOverTheFloor(participant, "What name did I tell you?")
+
+	s.eventually(func() bool { return countOf[Spoke](s.reported()) == 2 }, "what the new transcriber heard was never answered")
+}
+
 // ignoredByTheFloor has chorus-asr ignore a caller's "So exactly." with the agent quiet, the
 // reply model set to open its reply with reply, and waits for the words to be heard.
 func (s *AgentSuite) ignoredByTheFloor(reply string) {
@@ -284,7 +328,7 @@ func (s *AgentSuite) TestActingOnChorusASRTheReplyModelAgreeingLetsTheAgentTalkO
 	defer close(release)
 
 	s.eventually(func() bool { return len(s.model.requests()) == 1 }, "the reply model was never asked")
-	s.Never(func() bool { return countOf[Interrupted](s.reported()) > 0 }, 300*time.Millisecond, 10*time.Millisecond,
+	s.never(func() bool { return countOf[Interrupted](s.reported()) > 0 },
 		"the agent was stopped over words both models ignored")
 	s.Len(s.model.requests(), 1, "the reply model was asked again about the same words")
 }
@@ -294,8 +338,8 @@ func (s *AgentSuite) TestActingOnChorusASRAMurmurTalkedThroughIsNotPutToTheReply
 	release := s.talkedThrough("Mm-hmm.", "[respond]", "unused")
 	defer close(release)
 
-	s.Never(func() bool { return len(s.model.requests()) > 0 || countOf[Interrupted](s.reported()) > 0 },
-		300*time.Millisecond, 10*time.Millisecond, "a murmur over the agent was put to the reply model")
+	s.never(func() bool { return len(s.model.requests()) > 0 || countOf[Interrupted](s.reported()) > 0 },
+		"a murmur over the agent was put to the reply model")
 }
 
 // Non-chorus agents hear the transcriber as they always have: no floor of chorus-asr's, and its

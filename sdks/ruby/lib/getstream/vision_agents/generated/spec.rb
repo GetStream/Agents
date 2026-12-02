@@ -107,7 +107,7 @@ module GetStream
         "connectChannel" => {
           method: :post, path: "/v1/agents/channels",
           path_params: [].freeze, query: [].freeze,
-          body: "ConnectChannelRequest", body_required: false,
+          body: "ConnectChannelRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "createAgentConfig" => {
@@ -185,7 +185,7 @@ module GetStream
         "createOptOut" => {
           method: :post, path: "/v1/phone/opt-outs",
           path_params: [].freeze, query: [].freeze,
-          body: "CreateOptOutRequest", body_required: false,
+          body: "CreateOptOutRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "createPriceChange" => {
@@ -245,7 +245,7 @@ module GetStream
         "createUseCase" => {
           method: :post, path: "/v1/phone/use-cases",
           path_params: [].freeze, query: [].freeze,
-          body: "UseCaseRequest", body_required: false,
+          body: "UseCaseRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "createVoice" => {
@@ -893,7 +893,7 @@ module GetStream
         "linkChannelNumber" => {
           method: :post, path: "/v1/agents/channels/links",
           path_params: [].freeze, query: [].freeze,
-          body: "LinkChannelRequest", body_required: false,
+          body: "LinkChannelRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "listActivity" => {
@@ -1517,7 +1517,7 @@ module GetStream
         "reviewUseCase" => {
           method: :post, path: "/v1/ops/use-cases/{id}/review",
           path_params: %w[id].freeze, query: [].freeze,
-          body: "ReviewUseCaseRequest", body_required: false,
+          body: "ReviewUseCaseRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "revokeLimitGrant" => {
@@ -1565,7 +1565,7 @@ module GetStream
         "saveBusinessProfile" => {
           method: :put, path: "/v1/phone/business-profile",
           path_params: [].freeze, query: [].freeze,
-          body: "BusinessProfileRequest", body_required: false,
+          body: "BusinessProfileRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "saySession" => {
@@ -1613,7 +1613,7 @@ module GetStream
         "setSandboxRecipients" => {
           method: :put, path: "/v1/phone/sandbox/recipients",
           path_params: [].freeze, query: [].freeze,
-          body: "SetSandboxRecipientsRequest", body_required: false,
+          body: "SetSandboxRecipientsRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "setSessionSettings" => {
@@ -1673,7 +1673,7 @@ module GetStream
         "suspendTelephony" => {
           method: :put, path: "/v1/ops/customers/{customer_id}/telephony-suspension",
           path_params: %w[customer_id].freeze, query: [].freeze,
-          body: "SuspendTelephonyRequest", body_required: false,
+          body: "SuspendTelephonyRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "syncAgent" => {
@@ -1799,7 +1799,7 @@ module GetStream
         "updateUseCase" => {
           method: :put, path: "/v1/phone/use-cases/{id}",
           path_params: %w[id].freeze, query: [].freeze,
-          body: "UseCaseRequest", body_required: false,
+          body: "UseCaseRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "updateUser" => {
@@ -1840,7 +1840,7 @@ module GetStream
         }.freeze,
         "watchSession" => {
           method: :get, path: "/v1/agents/sessions/{id}/events",
-          path_params: %w[id].freeze, query: %w[interim decisions replay_pending_tools tools resumable cursor request_id].freeze,
+          path_params: %w[id].freeze, query: %w[interim decisions replay_pending_tools tools resumable cursor request_id healthcheck].freeze,
           body: nil, body_required: false,
           socket: true, client_accessible: true
         }.freeze,
@@ -2247,6 +2247,10 @@ module GetStream
           properties: %w[expected_revision values].freeze,
           required: %w[expected_revision].freeze, open: false
         }.freeze,
+        "ConnectionInstructions" => {
+          properties: %w[digest text].freeze,
+          required: %w[text digest].freeze, open: false
+        }.freeze,
         "ConnectionInvocation" => {
           properties: %w[arguments binding config_id connection_id connector_id error_message error_type id latency_ms provider_status session_id started_at tool].freeze,
           required: %w[id connection_id connector_id config_id binding tool started_at latency_ms].freeze, open: false
@@ -2284,7 +2288,7 @@ module GetStream
           required: %w[name schema_digest].freeze, open: false
         }.freeze,
         "ConnectionTools" => {
-          properties: %w[checked_at connection_id digest tools].freeze,
+          properties: %w[checked_at connection_id digest instructions tools].freeze,
           required: %w[connection_id tools].freeze, open: false
         }.freeze,
         "ConnectionToolsApproval" => {
@@ -2820,7 +2824,7 @@ module GetStream
           required: %w[status vendor_call_id].freeze, open: false
         }.freeze,
         "Policy" => {
-          properties: %w[allowed_models balance_warning_micros budget data_policy prompt_injection quota require_own_stream_app resume_history tags tool_output_retention].freeze,
+          properties: %w[allowed_models balance_warning_micros budget data_policy prompt_injection prompt_injection_fail_closed quota require_own_stream_app resume_history tags tool_output_retention].freeze,
           required: [].freeze, open: false
         }.freeze,
         "PolicyDataPolicy" => {

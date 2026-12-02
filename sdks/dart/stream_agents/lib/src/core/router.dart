@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import 'generated/api.dart' as api;
 
 /// What a search found.
@@ -37,6 +39,7 @@ final class SearchHit {
 /// round trip, and the answer is for whoever asked. Transcription, a voice and a model on
 /// their own run over a socket the router refuses to a device.
 final class SearchRouter {
+  @internal
   SearchRouter(this._operations, {this.config = '', this.tags = const {}});
 
   final api.Operations _operations;

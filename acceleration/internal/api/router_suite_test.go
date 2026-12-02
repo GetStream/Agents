@@ -46,6 +46,10 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -63,6 +67,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/detectionrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagerouter"
@@ -226,6 +231,8 @@ type RouterSuite struct {
 	suite.Suite
 
 	store *store.Store
+	// teamClocks is the clock of each node newNode made, until the test that made it ends.
+	teamClocks map[*Server]*teamClock
 	// otherStore is the store of otherNode, on the same databases, named for its shard.
 	otherStore *store.Store
 	// otherShardApart keeps otherStore's shard rows in a database of their own, as a shard in
@@ -234,6 +241,16 @@ type RouterSuite struct {
 	configs         *store.Store
 	live            *live.Client
 	sealer          *auth.Sealer
+	// dataKeys, when a suite sets it before SetupSuite runs, is the KMS that wraps the apps'
+	// data keys: the suite's credential stores then open credentials sealed under them, as
+	// cmd/router's do with auth.app_keys_kms_key set.
+	dataKeys appkeys.KMS
+	// sealDataKeys turns on auth.app_keys_seal for dataKeys, so new secrets go under the apps'
+	// data keys.
+	sealDataKeys bool
+	// appKeys are the data keys dataKeys wraps, as the suite's stores and routers use them, and
+	// nil without dataKeys.
+	appKeys *appkeys.Keys
 	// storeOptions are what the suite's store was opened with, for a node on the same databases.
 	storeOptions store.Options
 	// activity is the activity record every node of the suite counts in.
@@ -530,6 +547,8 @@ type RouterSuite struct {
 	// registers their factories over the suite's stubs, a knowledge backend for each region
 	// beyond us, and the Daytona target of each region's sandboxes. Unset, everything is in us.
 	llmInstances []routing.ProviderConfig
+	// llmAliases are shortcuts laid over reasoningConfig's, for a suite to set before it starts the harness.
+	llmAliases map[string]routing.Alias
 	// sttInstances are batch transcription instances added to the recording config.
 	sttInstances []routing.ProviderConfig
 	// speechToSpeech gives the sessions the suite's speech-to-speech stub, for a suite to set
@@ -561,6 +580,9 @@ type RouterSuite struct {
 	// sessionTelephony gives the suite's sessions the phone service, as cmd/router does, for a
 	// suite to set before it starts the harness. Off, a session with a number cannot open.
 	sessionTelephony bool
+	// detachedGrace is how long the suite's persistent text sessions outlive their last watcher,
+	// for a suite to set before it starts the harness. Zero is the session manager's default.
+	detachedGrace time.Duration
 	// registrar10DLC is the router's 10DLC service, for a suite to poll and bill with.
 	registrar10DLC *dlc.Service
 	// manageOff builds the router with no manage key, as a deployment that never set
@@ -729,6 +751,13 @@ func (s *RouterSuite) SetupSuite() {
 	s.metering = s.meteringRecorder(logger)
 	policies := s.policies(logger)
 	s.limiter = s.quota(liveClient, policies, logger)
+	// Before the routers, whose custom models open keys under the apps' data keys.
+	if s.dataKeys != nil {
+		options := appkeystest.Options()
+		options.Seal = s.sealDataKeys
+		s.appKeys, err = appkeys.New(pgStore, s.dataKeys, options)
+		s.Require().NoError(err)
+	}
 	streams := s.routers(s.limiter, policies, logger)
 	// Built before it is served on, because a node says where it is before it has
 	// anything to say it is running.
@@ -736,7 +765,8 @@ func (s *RouterSuite) SetupSuite() {
 	directory := s.nodeDirectory(listener, s.shard, logger)
 	// Before the sessions, whose dispatcher shares the transports with the validate
 	// endpoint, as cmd/router builds them.
-	credentials, err := pgsealed.New(pgStore, s.sealer)
+	dataKeys := s.appKeys
+	credentials, err := pgsealed.New(pgStore, s.sealer, pgsealed.WithDataKeys(dataKeys))
 	s.Require().NoError(err)
 	s.resolver, err = resolver.New(resolver.Config{Store: pgStore, Credentials: credentials, Schemes: s.connectors.Schemes})
 	s.Require().NoError(err)
@@ -748,7 +778,7 @@ func (s *RouterSuite) SetupSuite() {
 	s.gate = dlc.NewGate(pgStore, liveClient.Redis(), s.sandbox, logger).Charging(policies).Limiting(s.limitsMode)
 	s.phoneRecorder = s.telephonyRecorder(logger)
 	sessions := s.sessionManager(streams, directory, session.Connectors{Registry: s.connectors, Transports: transports,
-		Consents: ConnectorConsents(pgStore, s.connectors, s.sealer, s.publicURL), ApprovalWait: s.approvalWait}, policies, logger)
+		Consents: ConnectorConsents(pgStore, s.connectors, s.sealer, dataKeys, s.publicURL), ApprovalWait: s.approvalWait}, policies, logger)
 	s.inbound = s.channels(sessions, logger)
 	s.dispatch = dispatch.NewPool()
 	s.streams = streams
@@ -766,7 +796,7 @@ func (s *RouterSuite) SetupSuite() {
 
 	if s.forwardHTTP != nil {
 		s.forwarder, err = eventforward.New(eventforward.Options{
-			Store: pgStore, Secrets: s.sealer, HTTP: s.forwardHTTP, PublicURL: loopbackOrPublic, Logger: logger,
+			Store: pgStore, Secrets: s.sealer, DataKeys: s.appKeys, HTTP: s.forwardHTTP, PublicURL: loopbackOrPublic, Logger: logger,
 			// A forward sent again waits milliseconds here, not the production seconds.
 			Retries: []time.Duration{10 * time.Millisecond, 10 * time.Millisecond}, Poll: 10 * time.Millisecond,
 		})
@@ -783,7 +813,7 @@ func (s *RouterSuite) SetupSuite() {
 	if s.mcpEventsOn {
 		s.mcpEvents, err = mcpevents.New(mcpevents.Options{
 			Store: pgStore, Sessions: sessions, Registry: s.connectors, Transports: transports, Secrets: s.sealer,
-			PublicURL: "http://" + listener.Listener.Addr().String(), Logger: logger,
+			DataKeys: dataKeys, PublicURL: "http://" + listener.Listener.Addr().String(), Logger: logger,
 			// A second, not the production minute, so a test's look by this worker comes and
 			// saves within its window, and is longer than an attempt against the fake.
 			Lease: time.Second,
@@ -859,6 +889,7 @@ func (s *RouterSuite) SetupSuite() {
 		Connectors:        s.connectors,
 		// Connector consents and credentials seal under the suite's key.
 		ConnectorSecrets:   connectorSecrets,
+		ConnectorDataKeys:  dataKeys,
 		PublicURL:          s.publicURL,
 		DashboardURL:       s.dashboardURL,
 		Quota:              s.limiter,
@@ -1155,6 +1186,7 @@ func (s *RouterSuite) channels(sessions *session.Manager, logger *slog.Logger) *
 		Store:     s.store,
 		Sessions:  sessions,
 		Secrets:   s.sealer,
+		DataKeys:  s.appKeys,
 		Transport: redirected(s.channelAPI),
 		Gate:      s.gate,
 		Recorder:  s.phoneRecorder,
@@ -1163,6 +1195,14 @@ func (s *RouterSuite) channels(sessions *session.Manager, logger *slog.Logger) *
 	s.Require().NoError(err)
 	s.T().Cleanup(inbound.Close)
 	return inbound
+}
+
+// sealChannelSecrets seals a line's credentials as connecting a line does on a router without data
+// keys: under the router's key, bound to the customer.
+func (s *RouterSuite) sealChannelSecrets(customerID string, secrets channels.Secrets) ([]byte, error) {
+	account := store.ChannelAccount{CustomerID: customerID}
+	err := channels.Seal(context.Background(), s.sealer, nil, &account, secrets)
+	return account.SecretsSealed, err
 }
 
 // registrations reviews use cases and registers them with the suite's registrar, which
@@ -1369,6 +1409,17 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 		return &scriptedLLM{refuses: fmt.Errorf("%w: instruction_override", policy.ErrPromptInjection)}, nil
 	})
 
+	// A model whose every request fails as a response with an image does while the screen is on.
+	reasoning.Register("unreadable", func(routing.Spec) (llmrouter.Provider, error) {
+		return &scriptedLLM{refuses: fmt.Errorf("%w: %w", policy.ErrPromptInjection, policy.ErrScreenImages)}, nil
+	})
+
+	// A model whose every request fails as a response does when the screen could not check
+	// its input under a policy that fails closed.
+	reasoning.Register("unchecked", func(routing.Spec) (llmrouter.Provider, error) {
+		return &scriptedLLM{refuses: fmt.Errorf("%w: %w: %w", policy.ErrPromptInjection, policy.ErrScreenUnchecked, policy.ErrScreenUnavailable)}, nil
+	})
+
 	// A model that recites what it was handed and refuses a request quoting guardedInjection
 	// as the prompt injection screen does, for a conversation past a refused turn.
 	reasoning.Register("guarded", func(routing.Spec) (llmrouter.Provider, error) {
@@ -1426,13 +1477,14 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 	}
 	reasoned := reasoningConfig()
 	reasoned.Providers = append(reasoned.Providers, s.llmInstances...)
+	maps.Copy(reasoned.Aliases, s.llmAliases)
 	if s.llmFactories != nil {
 		s.llmFactories(reasoning)
 	}
 	reasoner, err := llmrouter.New(llmrouter.Options{
 		Config: reasoned, Registry: reasoning, Store: s.store, Live: s.live,
 		Quota: limiter, Gate: gate, Pricer: pricer, Logger: logger,
-		Models: llmrouter.NewCustomModels(s.store, s.sealer, false),
+		Models: llmrouter.NewCustomModels(s.store, s.sealer, s.appKeys, false),
 		Writer: s.shippingWriter(gate, logger),
 	})
 	s.Require().NoError(err)
@@ -1648,10 +1700,13 @@ func (s *RouterSuite) sessionManager(
 		Live:          s.live,
 		Directory:     directory,
 		Connectors:    connectors,
+		DetachedGrace: s.detachedGrace,
 		Logger:        logger,
 		Writer:        s.routerWriter(s.store, s.live, nil, logger),
 		// The policies a session's resume_history falls back to, as cmd/router passes them.
 		ResumeHistories: policies,
+		// A claimed guest's memory moves pass by pass as a test sweeps, none waiting on the clock.
+		MemoryMoves: session.MemoryMovePacing{After: []time.Duration{0, 0}, GiveUp: time.Hour},
 		Edge: func(context.Context, session.Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			edge := &silentEdge{inbound: make(chan agent.InboundAudio, 4)}
 			s.speechMu.Lock()
@@ -1881,6 +1936,7 @@ func (s *RouterSuite) pages(redisAddr string) *urls.Service {
 		Redis:         asynq.RedisClientOpt{Addr: redisAddr, DB: int(n)%15 + 1},
 		Queue:         fmt.Sprintf("knowledge-%d", n),
 		Reader:        pageReader{},
+		PublicURL:     exampleOrPublic,
 		Knowledge:     metered.NewKnowledge(s.pageKnowledge, s.metering, nil),
 		Limits:        s.knowledgeLimits,
 		CheckInterval: 10 * time.Millisecond,
@@ -1889,6 +1945,16 @@ func (s *RouterSuite) pages(redisAddr string) *urls.Service {
 	s.Require().NoError(service.Start())
 	s.T().Cleanup(func() { s.Require().NoError(service.Close()) })
 	return service
+}
+
+// exampleOrPublic lets the pages the suites subscribe to on example.com through without a
+// DNS lookup, and hands every other url to the router's own check.
+func exampleOrPublic(ctx context.Context, raw string) error {
+	if u, err := url.Parse(raw); err == nil && u.User == nil &&
+		(u.Hostname() == "example.com" || strings.HasSuffix(u.Hostname(), ".example.com")) {
+		return nil
+	}
+	return egress.ValidatePublicPageURL(ctx, raw)
 }
 
 // knowledgeFiles reads the files uploaded to the suite's knowledge bases into the same base
@@ -1902,11 +1968,14 @@ func (s *RouterSuite) knowledgeFiles(redisAddr string, base *metered.Knowledge, 
 
 	n := redisDB.Add(1)
 	s.knowledgeRedis = asynq.RedisClientOpt{Addr: redisAddr, DB: int(n)%15 + 1}
-	s.knowledgeQueue = fmt.Sprintf("knowledge-files-%d", n)
+	prefix := fmt.Sprintf("knowledge-files-%d", n)
+	// The service uses Queue as a prefix and queues the reads on "<prefix>:knowledge-files", so the
+	// suite has to wait on that queue: a queue named only for the prefix never exists.
+	s.knowledgeQueue = prefix + ":" + string(async.QueueKnowledgeFiles)
 	service, err := files.New(files.Options{
 		Store:         s.store,
 		Redis:         s.knowledgeRedis,
-		Queue:         s.knowledgeQueue,
+		Queue:         prefix,
 		Bucket:        bucket,
 		Extractor:     extract.New(extract.Options{}),
 		Knowledge:     base,
@@ -2130,7 +2199,8 @@ func (s *RouterSuite) unstartedNode() *httptest.Server {
 	return listener
 }
 
-// newNode is NewServer for one of the suite's nodes, on shard's relay.
+// newNode is NewServer for one of the suite's nodes, on shard's relay. A node whose options carry
+// no UserTeams gets a resolver on a clock the suite moves (teamClocks).
 //
 // The node subscribes to its relay as it is made, each subscription on a Redis connection of
 // its own that rueidis gives 5 s to open, which a loaded machine can overrun. The node is then
@@ -2139,6 +2209,11 @@ func (s *RouterSuite) unstartedNode() *httptest.Server {
 // as cmd/router closes it, which ends its subscriptions: they would otherwise hold the node,
 // and everything it was made with, to the end of the package.
 func (s *RouterSuite) newNode(shard string, logger *slog.Logger, options Options) *Server {
+	var clock *teamClock
+	if options.UserTeams == nil {
+		clock = &teamClock{}
+		options.UserTeams = userteams.NewResolver(options.Store, options.Stream, logger, userteams.WithClock(clock.now))
+	}
 	server, err := redisready.Retry(s.shardRedisAddr, func() (*Server, error) {
 		redis, err := redisready.NewClient(rueidis.ClientOption{InitAddress: []string{s.shardRedisAddr}, DisableCache: true})
 		if err != nil {
@@ -2162,8 +2237,32 @@ func (s *RouterSuite) newNode(shard string, logger *slog.Logger, options Options
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		s.NoError(server.Close(ctx), "the node's background work did not end")
+		delete(s.teamClocks, server)
 	})
+	if clock != nil {
+		if s.teamClocks == nil {
+			s.teamClocks = map[*Server]*teamClock{}
+		}
+		s.teamClocks[server] = clock
+	}
 	return server
+}
+
+// teamClock is the clock a node tells its held teams' age by: the wall clock, or the time it was
+// frozen at, moved on by offset.
+type teamClock struct {
+	mu     sync.Mutex
+	frozen *time.Time
+	offset time.Duration
+}
+
+func (c *teamClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.frozen != nil {
+		return c.frozen.Add(c.offset)
+	}
+	return time.Now().Add(c.offset)
 }
 
 // workBus is one node's end of the bus its workers take work on, which every shard shares.
@@ -2229,6 +2328,25 @@ func (s *RouterSuite) policies(logger *slog.Logger) *policy.Enforcer {
 	s.T().Cleanup(enforcer.Close)
 	s.enforcer = enforcer
 	return enforcer
+}
+
+// credited adds micros of credit to the app's organization, and waits until the suite's policies
+// admit billed work on a balance they read, which is what opening a session asks. An admission
+// alone is no sign of it: an account the policies have not read yet admits everything
+// (policy.money.refusal), and the read under way may have been asked before the credit.
+func (s *RouterSuite) credited(micros int64) {
+	organization := s.app.organization.ID
+	s.usage.Credit(s.T(), organization, micros)
+	// As every request of the app joins it, naming no tier, so its account is read.
+	s.enforcer.Join(context.Background(), s.customerID(), organization, "")
+	owner := routing.Owner{CustomerID: s.customerID(), Attribution: routing.Attribution{OrganizationID: organization}}
+	s.Require().Eventually(func() bool {
+		// A read from before the credit holds none of it, so a positive balance is the credit read,
+		// whichever of the two calls is asked first.
+		balance, read := s.enforcer.Balance(s.customerID(), organization)
+		admission, err := s.enforcer.Admit(context.Background(), owner)
+		return read && balance.AvailableMicros > 0 && err == nil && admission.Spend == nil
+	}, 10*time.Second, 50*time.Millisecond, "the credit is read")
 }
 
 // usageFront is the usage service as the suite's policies reach it: the real one, through a

@@ -306,8 +306,10 @@ func (s *Service) Review(ctx context.Context, id, decision, notes, reviewer stri
 }
 
 // Hook takes a vendor's report on a brand or a campaign, verified, and moves whichever use
-// cases it is about. A report on a campaign is counted as its use case's app's phone work. One on
-// a brand is not, and has the brand's app's waiting use cases registered.
+// cases it is about. A report is counted as the phone work of the app whose use case or brand it
+// is about. One on a brand has the brand's app's waiting use cases registered. A report on an
+// approved use case's campaign the vendor failed (suspended) records the vendor's status and
+// leaves the use case approved.
 func (s *Service) Hook(ctx context.Context, header http.Header, body []byte) error {
 	if s.registrar == nil {
 		return fmt.Errorf("%w: no registrar is configured", ErrRefused)
@@ -325,6 +327,9 @@ func (s *Service) Hook(ctx context.Context, header http.Header, body []byte) err
 			return err
 		}
 		activity.NoteCustomer(ctx, useCase.CustomerID, activity.AreaPhoneSMS)
+		if useCase.Status == Approved {
+			return s.suspended(ctx, useCase, body)
+		}
 		return s.refresh(ctx, useCase, body)
 	}
 	if brandID != "" {
@@ -344,6 +349,7 @@ func (s *Service) brandReported(ctx context.Context, brandID string) error {
 	if err != nil {
 		return err
 	}
+	activity.NoteCustomer(ctx, profile.CustomerID, activity.AreaPhoneSMS)
 	// An app holds a handful of use cases; past the first page, Run's passes reach the rest.
 	held, err := s.store.UseCases.Select(ctx, profile.CustomerID, store.DLCLimit(pollPageSize), nil)
 	if err != nil {
@@ -404,6 +410,38 @@ func (s *Service) refresh(ctx context.Context, useCase store.UseCase, report []b
 		s.logger.Warn("a vendor failed a 10DLC campaign", "vendor", s.registrar.Name(),
 			"event", vendorevent.DLCCampaignFailed, "event_level", string(vendorevent.LevelWarn), "use_case", useCase.ID, "vendor_status", campaign.Status)
 	}
+	return nil
+}
+
+// suspended records on an approved use case the vendor status the vendor now reports for its
+// campaign, such as suspended after carriers provisioned it, or provisioned again after that.
+// The use case stays approved, so the app's calls, messages and campaign billing do not change:
+// a person reads the page and acts. Only a status that failed is counted.
+func (s *Service) suspended(ctx context.Context, useCase store.UseCase, report []byte) error {
+	campaign, err := s.registrar.Campaign(ctx, useCase.VendorCampaignID)
+	if err != nil {
+		return err
+	}
+	if campaign.Status == useCase.VendorStatus {
+		return nil
+	}
+	useCase.VendorStatus = campaign.Status
+	log := &store.ReviewLog{Actor: ActorVendor, ActorName: s.registrar.Name(), VendorPayload: report,
+		Notes: "The vendor answered " + campaign.Status + " after the campaign was approved."}
+	if err := s.store.UseCases.Move(ctx, &useCase, Approved, log); err != nil {
+		return err
+	}
+	// Counted once the status is stored: only the report that changed the stored vendor status
+	// counts it, and a repeated one finds it stored already. A status that is no failure, such
+	// as a reinstatement, is stored so that the next suspension differs from it and counts.
+	// Texts that were sending have stopped, so somebody is woken for a failure.
+	if campaign.Outcome != Failed {
+		return nil
+	}
+	vendorevent.Count(s.registrar.Name(), vendorevent.DLCCampaignSuspended, vendorevent.LevelPage)
+	s.logger.Warn("a vendor suspended an approved 10DLC campaign", "vendor", s.registrar.Name(),
+		"event", vendorevent.DLCCampaignSuspended, "event_level", string(vendorevent.LevelPage), "use_case", useCase.ID,
+		"vendor_status", campaign.Status)
 	return nil
 }
 
@@ -483,7 +521,16 @@ func (s *Service) register(ctx context.Context, useCase store.UseCase) error {
 		useCase.Status, useCase.VendorStatus = VendorRejected, brand.Status
 		log := &store.ReviewLog{Actor: ActorVendor, ActorName: s.registrar.Name(),
 			Notes: "The vendor refused the brand: " + brand.Status + ".", VendorPayload: brand.Raw}
-		return s.store.UseCases.Move(ctx, &useCase, VendorPending, log)
+		if err := s.store.UseCases.Move(ctx, &useCase, VendorPending, log); err != nil {
+			return err
+		}
+		// Counted once the move is stored, as a failed campaign is (refresh): only use cases
+		// still on VendorPending are registered, so a report after the move counts nothing.
+		vendorevent.Count(s.registrar.Name(), vendorevent.DLCBrandFailed, vendorevent.LevelWarn)
+		s.logger.Warn("a vendor refused a 10DLC brand", "vendor", s.registrar.Name(),
+			"event", vendorevent.DLCBrandFailed, "event_level", string(vendorevent.LevelWarn), "use_case", useCase.ID,
+			"vendor_status", brand.Status)
+		return nil
 	}
 	booked, err := s.book(ctx, useCase.CustomerID, s.campaignFees(ctx, useCase))
 	if err != nil {
@@ -567,7 +614,7 @@ func (s *Service) campaignUnanswered(ctx context.Context, useCase store.UseCase,
 	}
 	// Another router may be settling it too: only the one holding the lock goes on, and it reads
 	// the use case again, as another may have settled it between this one's read and its lock.
-	return s.store.UseCases.WithSettleLock(ctx, useCase, func() error {
+	err := s.store.UseCases.WithSettleLock(ctx, useCase, func() error {
 		current, err := s.store.UseCases.GetByID(ctx, useCase.ID)
 		if err != nil {
 			return err
@@ -589,6 +636,13 @@ func (s *Service) campaignUnanswered(ctx context.Context, useCase store.UseCase,
 			"vendor", s.registrar.Name(), "vendor_campaign_id", campaign.ID)
 		return s.registered(ctx, useCase, campaign, *requestedAt)
 	})
+	if errors.Is(err, store.ErrSettleSlotsBusy) {
+		// Busy slots are load, not a failure: the next poll settles this campaign.
+		s.logger.Warn("left a lost campaign to the next poll: its app's lock slots are busy", "use_case", useCase.ID,
+			"vendor", s.registrar.Name())
+		return nil
+	}
+	return err
 }
 
 // unanswered hands a use case whose brand or campaign registration was not answered to the app

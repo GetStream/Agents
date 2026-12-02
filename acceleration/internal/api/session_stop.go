@@ -12,7 +12,7 @@ type stopSessionRequest struct {
 }
 
 func (s *Server) registerSessionStop(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "stopSession",
 		Method:        http.MethodPost,
 		Path:          "/v1/agents/sessions/{id}/stop",

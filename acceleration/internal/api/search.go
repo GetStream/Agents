@@ -29,29 +29,13 @@ func (s *Server) search(ctx context.Context, request *searchRequest) (*searchRes
 	if s.streams == nil || s.streams.Search == nil {
 		return nil, notFound("this deployment does not route search")
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if request.Body.Model != nil {
-		return nil, errTopLevelModel
-	}
-	if strings.TrimSpace(request.Body.Query) == "" {
-		return nil, invalidRequest("there is nothing to look for")
-	}
-	if request.Body.Options != nil && !ServerSideFrom(ctx) {
-		return nil, errDeviceSearchOptions
-	}
 
 	config, err := s.routerOptions(ctx, customerID, value(request.Body.ConfigId))
 	if err != nil {
 		return nil, err
 	}
 	held := config.Search.Merge(searchOptionsOf(request.Body.Options))
-
 	tags := tagsSent(request.Body.Tags)
-	if err := tags.Validate(); err != nil {
-		return nil, invalidRequest(err.Error())
-	}
 
 	hold, status, err := s.quota.Reserve(ctx, customerID, CallerFrom(ctx), 0)
 	if err != nil {
@@ -128,18 +112,13 @@ func searchFailed(ctx context.Context, err error) error {
 	return err
 }
 
-// errDeviceSearchOptions refuses options sent by an end user's device: how a search is run, and
-// so what it costs, is the customer's to decide, in the config a device may name.
-var errDeviceSearchOptions = forbidden("options are sent server-side: a device's search runs as " +
-	"the config it names, or the app's default, says")
-
 // errSearchAbandoned is a search whose caller went away before it was answered. Nobody reads the
 // answer; it is a 400 so that the API 5xx monitor does not count a caller's hang-up as an outage.
 var errSearchAbandoned = invalidRequest("the request ended before the search was answered")
 
 // registerSearch declares the operations served in search.go.
 func (s *Server) registerSearch(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "search",
 		Method:      http.MethodPost,
 		Path:        "/v1/search",
@@ -159,7 +138,7 @@ func (s *Server) registerSearch(api huma.API) {
 }
 
 type searchRequest struct {
-	Body *SearchRequest `required:"true"`
+	Body SearchRequest
 }
 
 type searchResponse struct {
@@ -177,12 +156,21 @@ type SearchAnswer struct {
 // SearchRequest is the SearchRequest schema.
 type SearchRequest struct {
 	ConfigId *string            `json:"config_id,omitempty" doc:"A stored router config to take the options from. Anything named here as well overrides that one field of it."`
-	Options  *SearchOptions     `json:"options,omitempty"`
+	Options  *SearchOptions     `json:"options,omitempty" serverside:"true"`
 	Query    string             `json:"query" doc:"The question, in the caller's own words." example:"perioperative antibiotic guidance"`
 	Tags     *map[string]string `json:"tags,omitempty"`
 
-	// Model is never accepted: it is read only to refuse it (errTopLevelModel).
+	// Model is never accepted: it is read only to refuse it (topLevelModelProblem).
 	Model any `json:"model,omitempty" hidden:"true"`
+}
+
+// Resolve refuses what a search request may not hold, before the search is asked for.
+func (r *SearchRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	var query *huma.ErrorDetail
+	if strings.TrimSpace(r.Query) == "" {
+		query = invalid(prefix, "query", "there is nothing to look for", nil)
+	}
+	return problems(topLevelModelProblem(prefix, r.Model), query, tagsProblem(prefix, r.Tags))
 }
 
 // SearchResult is the SearchResult schema.

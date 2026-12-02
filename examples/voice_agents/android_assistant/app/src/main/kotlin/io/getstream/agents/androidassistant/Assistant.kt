@@ -1,5 +1,6 @@
 package io.getstream.agents.androidassistant
 
+import android.content.Context
 import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Sessions
 import io.getstream.agents.android.core.User
@@ -60,8 +61,12 @@ object Assistant {
      */
     val user: User = User(id = "juno-owner", name = "Alex")
 
+    /** The app, which [AssistantApplication] sets before anything here is used. */
+    lateinit var application: Context
+
+    /** The client, which watches the phone's network and the app's state with [application]. */
     val agents: StreamAgents by lazy {
-        StreamAgents(url = routerUrl, customerId = CUSTOMER_ID, apiKey = streamApiKey).apply {
+        StreamAgents(url = routerUrl, customerId = CUSTOMER_ID, apiKey = streamApiKey, context = application).apply {
             setUser(user) { streamToken() }
         }
     }

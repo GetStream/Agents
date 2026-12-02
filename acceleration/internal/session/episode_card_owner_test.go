@@ -68,7 +68,7 @@ func vendorCallID(call string) string {
 // placedSpec is the session a customer's backend opens on a call it placed through
 // POST /v1/phone/calls: the session id the call was placed into, the line and the vendor's
 // call id in phone, as the SDKs send them, and no PhoneSpec.To, which the API cannot set
-// (api.specOf).
+// (controller.SpecOf).
 func (s *EpisodeReadingSuite) placedSpec(call string, cards bool) Spec {
 	return Spec{
 		ID: call, CustomerID: s.customerID, ConfigID: s.configID, AgentName: "Athena", EpisodeCards: cards,

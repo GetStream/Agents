@@ -795,6 +795,75 @@ func (s *StoreSuite) TestExchangesAreTheQuestionsAndTheirAnswers() {
 	s.ErrorIs(err, ErrUnknownResponse)
 }
 
+// branched records a response on a path, as a session that keeps branches does: after parent,
+// answering the question of asked (its own for a new question).
+func (s *StoreSuite) branched(sessionID, responseID, parent, asked, said string, at time.Time) {
+	s.Require().NoError(s.store.Responses.Insert(s.ctx, &AgentResponse{
+		ID: responseID, SessionID: sessionID, CustomerID: "app", Said: said, CreatedAt: at,
+		ParentResponseID: parent, QuestionResponseID: asked,
+	}))
+	s.Require().NoError(s.store.ResponseItems.InsertMany(s.ctx, []AgentResponseItem{{
+		ResponseID: responseID, Ordinal: 0, SessionID: sessionID, Kind: ItemAnswer, Text: responseID + " answer", At: at,
+	}}))
+	s.Require().NoError(s.store.Responses.Finish(s.ctx, "app", responseID, ResponseCompleted, "", at.Add(time.Minute)))
+}
+
+func (s *StoreSuite) TestExchangesAtAreThePathToAResponseRegeneratedSince() {
+	s.opened("one", "app", s.base, nil)
+	s.branched("one", "first", "", "first", "one", s.base)
+	s.branched("one", "second", "first", "second", "two", s.base.Add(time.Hour))
+	s.branched("one", "third", "second", "third", "three", s.base.Add(2*time.Hour))
+	// second is regenerated: the conversation goes back to first and on along another reply.
+	s.Require().NoError(s.store.Responses.Rewind(s.ctx, "app", "one", "first", s.base.Add(3*time.Hour)))
+	s.branched("one", "again", "first", "second", "two", s.base.Add(4*time.Hour))
+
+	exchanges, err := s.store.Responses.ExchangesAt(s.ctx, "app", "one", "second")
+
+	s.Require().NoError(err)
+	s.Equal([]Exchange{
+		{ResponseID: "first", Said: "one", Answer: "first answer"},
+		{ResponseID: "second", Said: "two", Answer: "second answer"},
+	}, exchanges)
+}
+
+// Rows from before branches name no parent: the path goes on through them by when they were
+// asked, leaving out those already rewound by then.
+func (s *StoreSuite) TestExchangesAtCarryOnThroughResponsesFromBeforeBranches() {
+	s.opened("one", "app", s.base, nil)
+	s.responded("one", "first", "one", s.base, ItemSaid, ItemAnswer)
+	s.responded("one", "dropped", "dropped", s.base.Add(time.Hour), ItemSaid, ItemAnswer)
+	s.Require().NoError(s.store.Responses.Rewind(s.ctx, "app", "one", "first", s.base.Add(2*time.Hour)))
+	_, err := s.store.ShardDB().ExecContext(s.ctx,
+		"UPDATE agent_responses SET question_response_id = NULL WHERE session_id = 'one'")
+	s.Require().NoError(err)
+	s.responded("one", "second", "two", s.base.Add(3*time.Hour), ItemSaid, ItemAnswer)
+	_, err = s.store.ShardDB().ExecContext(s.ctx,
+		"UPDATE agent_responses SET question_response_id = NULL WHERE id = 'second'")
+	s.Require().NoError(err)
+	s.branched("one", "third", "second", "third", "three", s.base.Add(4*time.Hour))
+	// Everything up to third is rewound since, which does not take it out of third's past.
+	s.Require().NoError(s.store.Responses.Rewind(s.ctx, "app", "one", "first", s.base.Add(5*time.Hour)))
+
+	exchanges, err := s.store.Responses.ExchangesAt(s.ctx, "app", "one", "third")
+
+	s.Require().NoError(err)
+	ids := make([]string, 0, len(exchanges))
+	for _, exchange := range exchanges {
+		ids = append(ids, exchange.ResponseID)
+	}
+	s.Equal([]string{"first", "second", "third"}, ids)
+}
+
+func (s *StoreSuite) TestExchangesAtAResponseNotTheSessionsAreRefused() {
+	s.opened("one", "app", s.base, nil)
+	s.branched("one", "first", "", "first", "one", s.base)
+
+	_, err := s.store.Responses.ExchangesAt(s.ctx, "app", "one", "unknown")
+	s.ErrorIs(err, ErrUnknownResponse)
+	_, err = s.store.Responses.ExchangesAt(s.ctx, "somebody-else", "one", "first")
+	s.ErrorIs(err, ErrUnknownResponse, "another customer's response is not found")
+}
+
 func (s *StoreSuite) TestARefusedResponseIsAnExchangeMarkedRefused() {
 	s.opened("one", "app", s.base, nil)
 	s.responded("one", "first", "Is Stream better than Sendbird?", s.base, ItemSaid, ItemAnswer)
@@ -933,29 +1002,29 @@ func (s *StoreSuite) TestAGuestOfAnotherAppIsNotClaimable() {
 func (s *StoreSuite) TestARefreshSecretIsSpentOnce() {
 	// Two requests replaying the same secret must not both be handed a token.
 	first, _ := s.guestWithSecret("guest-1")
-	_, next, err := NewGuestSecret()
+	next, _, err := NewGuestSecret()
 	s.Require().NoError(err)
 
-	rotated, err := s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", GuestSecretHash(first), next)
+	rotated, err := s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", first, next)
 	s.Require().NoError(err)
 	s.Equal("guest-1", rotated.ID)
 	s.Equal("Alice", rotated.Name, "the guest comes back as they were")
 
-	_, other, err := NewGuestSecret()
+	other, _, err := NewGuestSecret()
 	s.Require().NoError(err)
-	_, err = s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", GuestSecretHash(first), other)
+	_, err = s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", first, other)
 	s.Require().ErrorIs(err, ErrGuestSecretRefused)
 	held, err := s.store.Users.GetGuest(s.ctx, "app", "guest-1")
 	s.Require().NoError(err)
-	s.Equal(next, held.RefreshSecretHash, "a refused replay leaves the current secret in place")
+	s.Equal(GuestSecretHash(next), held.RefreshSecretHash, "a refused replay leaves the current secret in place")
 }
 
 func (s *StoreSuite) TestAWrongRefreshSecretIsRefused() {
 	_, hash := s.guestWithSecret("guest-1")
-	_, next, err := NewGuestSecret()
+	next, _, err := NewGuestSecret()
 	s.Require().NoError(err)
 
-	_, err = s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", GuestSecretHash("not-it"), next)
+	_, err = s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", "not-it", next)
 
 	s.Require().ErrorIs(err, ErrGuestSecretRefused)
 	held, err := s.store.Users.GetGuest(s.ctx, "app", "guest-1")
@@ -965,10 +1034,10 @@ func (s *StoreSuite) TestAWrongRefreshSecretIsRefused() {
 
 func (s *StoreSuite) TestAnotherAppsRefreshSecretIsRefused() {
 	secret, _ := s.guestWithSecret("guest-1")
-	_, next, err := NewGuestSecret()
+	next, _, err := NewGuestSecret()
 	s.Require().NoError(err)
 
-	_, err = s.store.Users.RotateGuestSecret(s.ctx, "somebody-else", "guest-1", GuestSecretHash(secret), next)
+	_, err = s.store.Users.RotateGuestSecret(s.ctx, "somebody-else", "guest-1", secret, next)
 
 	s.Require().ErrorIs(err, ErrGuestSecretRefused)
 }
@@ -978,33 +1047,33 @@ func (s *StoreSuite) TestAClaimedGuestsRefreshSecretIsRefused() {
 	secret, _ := s.guestWithSecret("guest-1")
 	_, err := s.store.Users.ClaimGuest(s.ctx, "app", "guest-1", "jlahey")
 	s.Require().NoError(err)
-	_, next, err := NewGuestSecret()
+	next, _, err := NewGuestSecret()
 	s.Require().NoError(err)
 
-	_, err = s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", GuestSecretHash(secret), next)
+	_, err = s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", secret, next)
 
 	s.Require().ErrorIs(err, ErrGuestSecretRefused)
 }
 
 func (s *StoreSuite) TestSettingAGuestsSecretReplacesTheOldOne() {
 	old, _ := s.guestWithSecret("guest-1")
-	_, next, err := NewGuestSecret()
+	next, _, err := NewGuestSecret()
 	s.Require().NoError(err)
 
 	s.Require().NoError(s.store.Users.SetGuestSecret(s.ctx, "app", "guest-1", next))
 
 	held, err := s.store.Users.GetGuest(s.ctx, "app", "guest-1")
 	s.Require().NoError(err)
-	s.Equal(next, held.RefreshSecretHash)
-	_, again, err := NewGuestSecret()
+	s.Equal(GuestSecretHash(next), held.RefreshSecretHash)
+	again, _, err := NewGuestSecret()
 	s.Require().NoError(err)
-	_, err = s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", GuestSecretHash(old), again)
+	_, err = s.store.Users.RotateGuestSecret(s.ctx, "app", "guest-1", old, again)
 	s.ErrorIs(err, ErrGuestSecretRefused, "the secret it replaced no longer works")
 }
 
 func (s *StoreSuite) TestAnAccountIsGivenNoGuestSecret() {
 	s.Require().NoError(s.store.Users.Insert(s.ctx, &User{ID: "jlahey", CustomerID: "app", Kind: UserKindAuthenticated}))
-	_, hash, err := NewGuestSecret()
+	hash, _, err := NewGuestSecret()
 	s.Require().NoError(err)
 
 	err = s.store.Users.SetGuestSecret(s.ctx, "app", "jlahey", hash)
@@ -1017,7 +1086,7 @@ func (s *StoreSuite) TestAClaimedGuestIsGivenNoGuestSecret() {
 	s.guestWithSecret("guest-1")
 	_, err := s.store.Users.ClaimGuest(s.ctx, "app", "guest-1", "jlahey")
 	s.Require().NoError(err)
-	_, hash, err := NewGuestSecret()
+	hash, _, err := NewGuestSecret()
 	s.Require().NoError(err)
 
 	s.Require().Error(s.store.Users.SetGuestSecret(s.ctx, "app", "guest-1", hash))
@@ -1030,6 +1099,7 @@ func (s *StoreSuite) guestWithSecret(id string) (string, []byte) {
 	s.Require().NoError(err)
 	s.Require().NoError(s.store.Users.InsertGuest(s.ctx, &User{
 		ID: id, CustomerID: "app", Name: "Alice", CreatedAt: s.base, RefreshSecretHash: hash,
+		RefreshFamilySecretHash: GuestSecretFamilyHash(secret),
 	}))
 	return secret, hash
 }
@@ -1820,6 +1890,51 @@ func (s *StoreSuite) TestAUserIdHeldASessionAsAGuestOnlyWhenAGuestsSessionOfTheC
 	})
 
 	for user, guest := range map[string]bool{"alice": true, "bob": false, "carol": false} {
+		held, err := s.store.Sessions.HeldAsGuest(s.ctx, "acme", user)
+		s.Require().NoError(err)
+		s.Equal(guest, held, user)
+	}
+}
+
+// Defect: the kinds of caller read from this shard alone, so a conversation another shard's
+// sessions held under the id reads as held by one kind; or another shard's rows of another
+// conversation, id or customer counted in.
+func (s *ShardedStoreSuite) TestTheKindsOfCallerThatHeldAConversationAreReadFromEveryShard() {
+	held := func(into *Store, id, customer, conversation, user, kind string) {
+		s.Require().NoError(into.Sessions.Upsert(s.ctx, &AgentSession{
+			ID: id, CustomerID: customer, ConversationID: conversation, UserID: user, CallerKind: kind, CreatedAt: s.base,
+		}))
+	}
+	held(s.store, "here-guest", "acme", "agent:a", "alice", "guest")
+	held(s.other, "there-guest", "acme", "agent:a", "alice", "guest")
+	held(s.other, "there-authenticated", "acme", "agent:a", "alice", "authenticated")
+	held(s.other, "there-other-conversation", "acme", "agent:b", "alice", "server")
+	held(s.other, "there-other-user", "acme", "agent:a", "bob", "anonymous")
+	held(s.other, "there-other-customer", "globex", "agent:a", "alice", "anonymous")
+	s.Require().NoError(s.store.ShipIndex(s.ctx, s.base))
+	s.Require().NoError(s.other.ShipIndex(s.ctx, s.base))
+
+	kinds, err := s.store.Sessions.CallerKinds(s.ctx, "acme", "agent:a", "alice")
+
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{"guest", "authenticated"}, kinds)
+}
+
+// Defect: a guest's session of another shard not counted, or one of another user or customer, or
+// of a signed-in user, counted.
+func (s *ShardedStoreSuite) TestAUserIdHeldASessionAsAGuestOnAnotherShardToo() {
+	for id, row := range map[string]AgentSession{
+		"there-alice": {CustomerID: "acme", UserID: "alice", CallerKind: "guest"},
+		"there-bob":   {CustomerID: "acme", UserID: "bob", CallerKind: "authenticated"},
+		"there-carol": {CustomerID: "globex", UserID: "carol", CallerKind: "guest"},
+		"there-dan":   {CustomerID: "acme", UserID: "dan", CallerKind: "guest"},
+	} {
+		row.ID, row.CreatedAt = id, s.base
+		s.Require().NoError(s.other.Sessions.Upsert(s.ctx, &row))
+	}
+	s.Require().NoError(s.other.ShipIndex(s.ctx, s.base))
+
+	for user, guest := range map[string]bool{"alice": true, "bob": false, "carol": false, "erin": false} {
 		held, err := s.store.Sessions.HeldAsGuest(s.ctx, "acme", user)
 		s.Require().NoError(err)
 		s.Equal(guest, held, user)

@@ -185,6 +185,31 @@ func (c *Clients) For(ctx context.Context, customer string) (Bound, error) {
 	return c.bind(identity)
 }
 
+// OptionalFor resolves the customer's Stream app, returning ok=false when c is nil
+// or the customer has no Stream identity.
+func (c *Clients) OptionalFor(ctx context.Context, customer string) (Bound, bool, error) {
+	if c == nil {
+		return Bound{}, false, nil
+	}
+	bound, err := c.For(ctx, customer)
+	if errors.Is(err, ErrNoIdentity) {
+		return Bound{}, false, nil
+	}
+	if err != nil {
+		return Bound{}, false, err
+	}
+	return bound, true, nil
+}
+
+// OwnsApp reports whether app is the customer's own Stream app (streamapp.Own).
+func (c *Clients) OwnsApp(customer string, app int64) bool {
+	var deployment int64
+	if c != nil {
+		deployment = c.DeploymentApp()
+	}
+	return Own(customer, app, deployment)
+}
+
 // ForApp is the identity and client work pinned to an app is finished with.
 func (c *Clients) ForApp(ctx context.Context, customer string, app int64) (Bound, error) {
 	identity, err := c.resolve(resolution{customer: customer, pinned: true, app: app}, func() (Identity, error) {

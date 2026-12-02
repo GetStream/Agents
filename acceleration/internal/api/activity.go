@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chat"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
@@ -38,6 +40,7 @@ var areaPrefixes = []struct {
 	{"/v1/{modality}/providers", activity.AreaDashboardReads},
 	{"/v1/turns/stats", activity.AreaDashboardReads},
 	{"/v1/agents/logs", activity.AreaDashboardReads},
+	{"/v1/agents/sessions/query", activity.AreaDashboardReads},
 	{"/v1/audit", activity.AreaDashboardReads},
 	{"/v1/account", activity.AreaDashboardReads},
 	{"/v1/spend", activity.AreaDashboardReads},
@@ -47,6 +50,7 @@ var areaPrefixes = []struct {
 	{"/v1/prices", activity.AreaDashboardReads},
 	{"/v1/teams", activity.AreaDashboardReads},
 
+	{"/v1/agents/configs", activity.AreaAgentSetup},
 	{"/v1/agents/sync", activity.AreaAgentSetup},
 	{"/v1/agents/skills", activity.AreaAgentSetup},
 	{"/v1/agents/knowledge", activity.AreaAgentSetup},
@@ -93,28 +97,36 @@ var areaPrefixes = []struct {
 	{"/v1/data", activity.AreaData},
 }
 
-// areaOf is the area of the API a request to the route pattern served is counted under. The
-// agent configs are two: the dashboard reads them, and a sync or an edit sets an agent up.
+// socketRoutes are the routes a GET opens a socket on, which holds a conversation, takes work
+// or routes a model: use of the area, not a read of it.
+var socketRoutes = []string{"/v1/agents/sessions/{id}/events", "/v1/agents/socket", "/v1/dispatch", "/v1/{modality}/stream"}
+
+// areaOf is the area of the API a request to the route pattern served is counted under. A read
+// of an area that is a step (activity.Steps) is the dashboard's: it shows what an organization
+// set up or held, and is no sign of the organization doing it, so a page opened in the
+// dashboard does not move how far the organization got. A sync, an edit or a call does.
 func areaOf(method, pattern string) string {
-	if pattern == "/v1/agents/configs" || strings.HasPrefix(pattern, "/v1/agents/configs/") {
-		if method == http.MethodGet {
-			return activity.AreaDashboardReads
-		}
-		return activity.AreaAgentSetup
-	}
 	for _, area := range areaPrefixes {
 		if pattern == area.prefix || strings.HasPrefix(pattern, area.prefix+"/") {
+			if isRead(method) && slices.Contains(activity.Steps, area.area) && !slices.Contains(socketRoutes, pattern) {
+				return activity.AreaDashboardReads
+			}
 			return area.area
 		}
 	}
 	return activity.AreaOther
 }
 
+// isRead reports whether the method only reads state. The routes serve GET and no HEAD.
+func isRead(method string) bool {
+	return method == http.MethodGet
+}
+
 // recordActivity counts a request an app made in the activity record, under the area of the
 // route in routes it was for, as routeLabel finds it, so a request refused before it reached
 // the route is counted under that route's area too. It is counted when it arrived, so a socket
-// open past midnight is the day it opened. The client is what the caller named itself as in
-// X-Stream-Client, whoever the caller is: unlike the audit log's actor, it changes nothing but
+// open past midnight is the day it opened. The client is what the caller named itself as
+// (requestClient), whoever the caller is: unlike the audit log's actor, it changes nothing but
 // which row is counted, and an unknown name is the API's.
 //
 // A request no credential named, a hook, is the app and area its handler noted once it checked
@@ -126,7 +138,8 @@ func (s *Server) recordActivity(routes *chi.Mux, r *http.Request, answered *logg
 	}
 	// A request nobody authenticated names no customer, and the record counts none of those.
 	customer, _ := CustomerFrom(r.Context())
-	area := areaOf(r.Method, routeLabel(routes, r))
+	pattern := routeLabel(routes, r)
+	area := areaOf(r.Method, pattern)
 	if customer == "" && !node.Forwarded(r.Context()) {
 		customer, area = note.AppID, note.Area
 	}
@@ -135,12 +148,24 @@ func (s *Server) recordActivity(routes *chi.Mux, r *http.Request, answered *logg
 		OrganizationID: OrganizationFrom(r.Context()),
 		AppID:          customer,
 		Area:           area,
-		Client:         store.AuditSource(r.Header.Get(clientHeader)),
+		Client:         requestClient(pattern, r),
 		At:             arrived,
 		// A socket refuses in a frame, after a 101: the code it noted says it was refused.
 		Refused: status >= http.StatusBadRequest || answered.refusal != "",
 		Code:    answered.refusal,
 	})
+}
+
+// requestClient is the client a request to the route pattern named itself as in
+// X-Stream-Client. A browser's WebSocket cannot send headers, so a socket may send it as a query
+// parameter of the same name instead, as Stream's chat clients do. The header wins when both are
+// sent. The value only picks the activity row, so nothing else reads it from the query.
+func requestClient(pattern string, r *http.Request) string {
+	named := r.Header.Get(clientHeader)
+	if strings.TrimSpace(named) == "" && slices.Contains(socketRoutes, pattern) {
+		named = r.URL.Query().Get(clientHeader)
+	}
+	return store.AuditSource(named)
 }
 
 // noteRefusal leaves the code of the failure a request is answered with on the writer
@@ -150,6 +175,13 @@ func (s *Server) recordActivity(routes *chi.Mux, r *http.Request, answered *logg
 func noteRefusal(w http.ResponseWriter, code string) {
 	if logged, ok := w.(*loggedResponse); ok {
 		logged.refusal = code
+	}
+}
+
+// noteReason notes the reason a refusal is logged with (APIError.Because), as noteRefusal notes its code.
+func noteReason(w http.ResponseWriter, reason apierr.LoggedReason) {
+	if logged, ok := w.(*loggedResponse); ok {
+		logged.reason = reason
 	}
 }
 
@@ -165,12 +197,13 @@ func noteAnswered(w http.ResponseWriter, status int) {
 // noteRefusals is a Huma transformer noting the code of an APIError an operation returned,
 // which Huma writes without going through writeError.
 func noteRefusals(ctx huma.Context, _ string, body any) (any, error) {
-	failure, ok := body.(interface{ apiError() APIError })
+	failure, ok := apierr.Of(body)
 	if !ok {
 		return body, nil
 	}
 	if w, ok := ctx.BodyWriter().(http.ResponseWriter); ok {
-		noteRefusal(w, failure.apiError().Code)
+		noteRefusal(w, failure.Code)
+		noteReason(w, failure.Reason())
 	}
 	return body, nil
 }

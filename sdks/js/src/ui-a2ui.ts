@@ -1,4 +1,4 @@
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError } from "./errors/index.js";
 import { A2UI_BASIC_CATALOG, A2UI_PROTOCOL, A2UI_WRITING, type A2UISchema } from "./generated/a2ui.js";
 import type { UIBlueprint, UIDeclaration, UIPortableComponent } from "./ui-catalog.js";
 import { checkBlueprint, extractFence, uiOpening, uiPascalName, uiRules, UI_BLUEPRINTS_HEADING } from "./ui-prompt.js";

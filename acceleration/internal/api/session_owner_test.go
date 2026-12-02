@@ -10,9 +10,11 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -137,41 +139,103 @@ func (s *SessionOwnershipSuite) TestReopeningYourOwnConversationEndsTheSessionNo
 	s.True(s.manager.Running(s.customerID(), reopened.Id))
 }
 
-// Another user naming a conversation that is not theirs is told it is open, as a watched
-// one is answered, and the session holding it carries on, unwatched or not.
-func (s *SessionOwnershipSuite) TestAnotherUsersReopenLeavesTheSessionHoldingTheConversationRunning() {
+// Another user naming a conversation that is not theirs is told there is no such session, as
+// they are for an id nobody holds, and the session holding the conversation carries on.
+func (s *SessionOwnershipSuite) TestAnotherUsersReopenOfARunningConversationIsAnUnknownSession() {
 	alice := s.data.createUser()
 	opened := alice.createSession(textSession(nil))
 	s.Require().NotNil(opened.ConversationId)
 
 	reopen := textSession(nil)
 	reopen.LegacyConversationId = opened.ConversationId
-	status, message := s.data.createUser().failure(http.MethodPost, "/v1/agents/sessions", reopen)
+	status, body := s.data.createUser().call(http.MethodPost, "/v1/agents/sessions", reopen)
 
-	s.Equal(http.StatusConflict, status, message)
+	s.assertUnknownSession(status, body)
 	s.True(s.manager.Running(s.customerID(), opened.Id), "alice's session is still running")
 	s.assertReaches(alice, opened.Id)
 }
 
-// A guest going by a signed-in user's id does not reach their session, so it is told the
-// conversation is open and the session carries on.
-func (s *SessionOwnershipSuite) TestAGuestOfTheSameNameLeavesTheSessionHoldingAUsersConversationRunning() {
+// The answer for a conversation that nobody is running must not differ from the one for a
+// running conversation, or the difference shows a stranger which conversations are open.
+func (s *SessionOwnershipSuite) TestAnotherUsersReopenOfAnEndedConversationIsAnUnknownSession() {
 	alice := s.data.createUser()
 	opened := alice.createSession(textSession(nil))
+	alice.stopSession(opened.Id)
 	s.Require().NotNil(opened.ConversationId)
 
 	reopen := textSession(nil)
 	reopen.LegacyConversationId = opened.ConversationId
-	status, message := s.guestNamed(alice.userID).failure(http.MethodPost, "/v1/agents/sessions", reopen)
+	status, body := s.data.createUser().call(http.MethodPost, "/v1/agents/sessions", reopen)
 
-	s.Equal(http.StatusConflict, status, message)
-	s.True(s.manager.Running(s.customerID(), opened.Id), "alice's session is still running")
+	s.assertUnknownSession(status, body)
 }
 
-// And the other way about: the user is not the guest of their name.
-func (s *SessionOwnershipSuite) TestAUserIsToldAGuestOfTheirNameHoldsTheConversationOpen() {
+// A conversation id that no conversation has is answered as somebody else's is, so the answer
+// does not tell a stranger which conversations exist.
+func (s *SessionOwnershipSuite) TestAConversationIdNobodyHoldsIsAnUnknownSession() {
+	for _, cid := range []string{"agent:" + s.utils.uuid(), "agent:support-" + s.utils.uuid()} {
+		reopen := textSession(nil)
+		reopen.LegacyConversationId = &cid
+
+		status, body := s.data.createUser().call(http.MethodPost, "/v1/agents/sessions", reopen)
+
+		s.assertUnknownSession(status, body)
+	}
+}
+
+// Only the app's backend names an agent id, so one that names the wrong agent for its own user's
+// conversation is told so, whether or not a session holds the conversation.
+func (s *SessionOwnershipSuite) TestABackendNamingTheWrongAgentForItsConversationIsToldSo() {
 	alice := s.data.createUser()
-	opened := s.guestNamed(alice.userID).createSession(textSession(nil))
+	running := alice.createSession(textSession(nil))
+	ended := alice.createSession(textSession(nil))
+	alice.stopSession(ended.Id)
+	backend := s.serverClient.actingFor(alice)
+
+	for name, opened := range map[string]Session{"running": running, "ended": ended} {
+		reopen := textSession(nil)
+		reopen.LegacyConversationId = opened.ConversationId
+		reopen.AgentId = pointerTo("another-agent")
+
+		status, message := backend.failure(http.MethodPost, "/v1/agents/sessions", reopen)
+
+		s.Equal(http.StatusBadRequest, status, "%s: %s", name, message)
+		s.Equal("conversation belongs to another customer or agent", message, name)
+	}
+}
+
+// The app's own backend acting for another user is told why it may not carry on a user's
+// conversation, since whether the conversation exists is no secret from it.
+func (s *SessionOwnershipSuite) TestABackendCarryingOnAnotherUsersConversationIsToldWhy() {
+	alice := s.data.createUser()
+	running := alice.createSession(textSession(nil))
+	watching := alice.opens("/v1/agents/sessions/" + running.Id + "/events")
+	defer func() { _ = watching.Close() }()
+	ended := alice.createSession(textSession(nil))
+	alice.stopSession(ended.Id)
+	backend := s.serverClient.actingFor(s.data.createUser())
+	reopen := func(opened Session) CreateSessionRequest {
+		request := textSession(nil)
+		request.LegacyConversationId = opened.ConversationId
+		return request
+	}
+
+	status, message := backend.failure(http.MethodPost, "/v1/agents/sessions", reopen(running))
+	s.Equal(http.StatusConflict, status, message)
+	s.True(s.manager.Running(s.customerID(), running.Id), "alice's session is still running")
+
+	status, message = backend.failure(http.MethodPost, "/v1/agents/sessions", reopen(ended))
+	s.Equal(http.StatusBadRequest, status, message)
+	s.Equal("conversation belongs to another user", message)
+}
+
+// The owner is still told that another session holds the conversation open, since they are
+// the one who can end it.
+func (s *SessionOwnershipSuite) TestReopeningYourOwnWatchedConversationIsAConflict() {
+	alice := s.data.createUser()
+	opened := alice.createSession(textSession(nil))
+	watching := alice.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	defer func() { _ = watching.Close() }()
 	s.Require().NotNil(opened.ConversationId)
 
 	reopen := textSession(nil)
@@ -179,25 +243,64 @@ func (s *SessionOwnershipSuite) TestAUserIsToldAGuestOfTheirNameHoldsTheConversa
 	status, message := alice.failure(http.MethodPost, "/v1/agents/sessions", reopen)
 
 	s.Equal(http.StatusConflict, status, message)
+	s.True(s.manager.Running(s.customerID(), opened.Id))
+}
+
+// A guest going by a signed-in user's id does not reach their session, so it is told there is
+// no such session and the session carries on.
+func (s *SessionOwnershipSuite) TestAGuestOfTheSameNameLeavesTheSessionHoldingAUsersConversationRunning() {
+	alice := s.data.createUser()
+	opened := alice.createSession(textSession(nil))
+	s.Require().NotNil(opened.ConversationId)
+
+	reopen := textSession(nil)
+	reopen.LegacyConversationId = opened.ConversationId
+	status, body := s.guestNamed(alice.userID).call(http.MethodPost, "/v1/agents/sessions", reopen)
+
+	s.assertUnknownSession(status, body)
+	s.True(s.manager.Running(s.customerID(), opened.Id), "alice's session is still running")
+}
+
+// And the other way about: the user is not the guest of their name.
+func (s *SessionOwnershipSuite) TestAUserIsToldThereIsNoSessionWhereAGuestOfTheirNameHoldsTheConversation() {
+	alice := s.data.createUser()
+	opened := s.guestNamed(alice.userID).createSession(textSession(nil))
+	s.Require().NotNil(opened.ConversationId)
+
+	reopen := textSession(nil)
+	reopen.LegacyConversationId = opened.ConversationId
+	status, body := alice.call(http.MethodPost, "/v1/agents/sessions", reopen)
+
+	s.assertUnknownSession(status, body)
 	s.True(s.manager.Running(s.customerID(), opened.Id), "the guest's session is still running")
 }
 
-// A chat whose conversation another session holds open is answered as a create of it is.
-func (s *SessionOwnershipSuite) TestCarryingOnAChatWhoseConversationIsOpenElsewhereIsAConflict() {
+// Every route that carries on a session by its id answers a stranger as it answers an id
+// nobody holds, whether or not the session is running.
+func (s *SessionOwnershipSuite) TestEveryRouteThatCarriesOnASessionAnswersAStrangerWithNoSuchSession() {
 	alice := s.data.createUser()
+	bob := s.data.createUser()
+	running := alice.createSession(textSession(nil))
 	ended := alice.createSession(textSession(nil))
 	alice.stopSession(ended.Id)
-	request := textSession(nil)
-	request.LegacyConversationId = ended.ConversationId
-	holding := alice.createSession(request)
-	watching := alice.opens("/v1/agents/sessions/" + holding.Id + "/events")
-	defer func() { _ = watching.Close() }()
+	routes := []struct{ method, suffix string }{
+		{http.MethodPost, "/resume"},
+		{http.MethodPost, "/fork"},
+		{http.MethodPost, "/rewind"},
+		{http.MethodPost, "/responses"},
+		{http.MethodPost, "/responses/resp/activate"},
+		{http.MethodPost, "/voice"},
+	}
+	body := map[string]any{"text": "hello", "request_id": s.utils.uuid(), "response_id": "resp"}
 
-	status, body := alice.call(http.MethodPost, "/v1/agents/sessions/"+ended.Id+"/responses",
-		CreateResponseRequest{Text: "Still there?", RequestId: pointerTo(s.utils.uuid())})
-
-	s.Equal(http.StatusConflict, status, string(body))
-	s.True(s.manager.Running(s.customerID(), holding.Id))
+	for _, route := range routes {
+		for name, id := range map[string]string{"running": running.Id, "ended": ended.Id} {
+			status, answer := bob.call(route.method, "/v1/agents/sessions/"+id+route.suffix, body)
+			s.Run(route.method+" "+route.suffix+" "+name, func() { s.assertUnknownSession(status, answer) })
+		}
+	}
+	status, answer := bob.call(http.MethodGet, "/v1/agents/sessions/"+running.Id+"/responses/resp/siblings", nil)
+	s.assertUnknownSession(status, answer)
 }
 
 func (s *SessionOwnershipSuite) TestClaimingAUsersNameWithoutATokenReachesNothing() {
@@ -590,13 +693,13 @@ func (s *SessionOwnershipSuite) TestABackfillInTheDeploymentAppOfItsOwnCustomer(
 	defer command.Close()
 	command.SetPins(s.store.Sessions.ConversationPin)
 
-	_, err = command.BackfillOwnerKinds(s.T().Context(), s.store, s.authMode(), s.customerID(), true)
+	_, err = command.BackfillOwnerKinds(s.T().Context(), s.store, s.run(true))
 	s.Require().NoError(err)
 	s.False(s.kindRecorded(opened))
 	refused := conversation.NewForChats(placedAs{conversation.StreamApps(s.stream), streamapp.ErrNoIdentity})
 	defer refused.Close()
 	refused.SetPins(s.store.Sessions.ConversationPin)
-	_, err = refused.BackfillOwnerKinds(s.T().Context(), s.store, s.authMode(), s.customerID(), true)
+	_, err = refused.BackfillOwnerKinds(s.T().Context(), s.store, s.run(true))
 	s.Require().NoError(err)
 	s.False(s.kindRecorded(opened))
 	s.False(s.kindRecorded(held))
@@ -646,16 +749,23 @@ func (s *SessionOwnershipSuite) TestABackfillOfACustomerWhoseAppIsRefusedOrUnkno
 			if row.guest {
 				holder = s.guestNamed(minted)
 			}
-			s.withNoKindRecorded(s.ended(holder), minted)
+			opened := s.withNoKindRecorded(s.ended(holder), minted)
 			s.importedUsersAgain(minted)
 			service := conversation.NewForChats(placedAs{conversation.StreamApps(s.stream), row.err})
 			defer service.Close()
 			service.SetPins(s.store.Sessions.ConversationPin)
 
-			counted, err := service.BackfillOwnerKinds(s.T().Context(), s.store, row.mode, s.customerID(), false)
+			run := s.run(false)
+			run.Mode = row.mode
+			var lines []conversation.OwnerKindLine
+			run.Line = func(line conversation.OwnerKindLine) { lines = append(lines, line) }
+			result, err := service.BackfillOwnerKinds(s.T().Context(), s.store, run)
 
-			s.Equal(map[conversation.OwnerKindBackfill]int{row.expect: 1}, counted)
+			s.Equal(map[conversation.OwnerKindBackfill]int{row.expect: 1}, result.Counted)
 			s.Equal(row.expect == failed, err != nil)
+			if row.expect == failed {
+				s.Equal("failed:stream_error", s.lineOf(lines, opened)[2])
+			}
 		})
 	}
 }
@@ -684,10 +794,12 @@ func (s *SessionOwnershipSuite) TestAGuestsConversationIsLeftAloneBehindAProxy()
 	service, err := s.manager.Conversations()
 	s.Require().NoError(err)
 
-	counted, err := service.BackfillOwnerKinds(s.T().Context(), s.store, auth.Proxy, s.customerID(), true)
+	run := s.run(true)
+	run.Mode = auth.Proxy
+	result, err := service.BackfillOwnerKinds(s.T().Context(), s.store, run)
 
 	s.Require().NoError(err)
-	s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindLeftAlone: 1}, counted)
+	s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindLeftAlone: 1}, result.Counted)
 	s.False(s.kindRecorded(opened))
 }
 
@@ -728,6 +840,395 @@ func (s *SessionOwnershipSuite) TestAnAnonymousCallersConversationIsLeftAlone() 
 
 	s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindLeftAlone: 1}, s.backfilled(true))
 
+	s.False(s.kindRecorded(opened))
+}
+
+// walked is every channel BackfillOwnerKinds tells of for run, and how the walk went.
+func (s *SessionOwnershipSuite) walked(ctx context.Context, run conversation.OwnerKindRun) ([]conversation.OwnerKindLine, conversation.OwnerKindResult, error) {
+	service, err := s.manager.Conversations()
+	s.Require().NoError(err)
+	var lines []conversation.OwnerKindLine
+	run.Line = func(line conversation.OwnerKindLine) { lines = append(lines, line) }
+	result, err := service.BackfillOwnerKinds(ctx, s.store, run)
+	return lines, result, err
+}
+
+// unrecorded is n conversations of signed-in users made before channels recorded their owner's
+// kind, in the order a walk lists them.
+func (s *SessionOwnershipSuite) unrecorded(n int) []Session {
+	var made []Session
+	for range n {
+		alice := s.data.createUser()
+		made = append(made, s.withNoKindRecorded(s.ended(alice), alice.userID))
+	}
+	slices.SortFunc(made, func(a, b Session) int { return strings.Compare(*a.ConversationId, *b.ConversationId) })
+	return made
+}
+
+// lineOf is the line that tells of opened's channel in lines, in the form kind and action.
+func (s *SessionOwnershipSuite) lineOf(lines []conversation.OwnerKindLine, opened Session) [3]string {
+	for _, line := range lines {
+		if line.ConversationID == *opened.ConversationId {
+			return [3]string{line.CustomerID, string(line.Kind), line.Action()}
+		}
+	}
+	s.Failf("no line", "for %s", *opened.ConversationId)
+	return [3]string{}
+}
+
+// Each channel is listed with its customer, its kind and what was or would be done, dry run or not.
+func (s *SessionOwnershipSuite) TestTheBackfillListsEachChannelWithWhatItDoesOrDid() {
+	alice, anonymous, bob := s.data.createUser(), s.data.createAnonymous(), s.data.createUser()
+	stamped := s.withNoKindRecorded(s.ended(alice), alice.userID)
+	left := s.withNoKindRecorded(s.ended(anonymous), anonymous.userID)
+	recorded := s.ended(bob)
+	s.heldAs(recorded, bob.userID, auth.KindAuthenticated)
+
+	for _, write := range []bool{false, true} {
+		lines, _, err := s.walked(s.T().Context(), s.run(write))
+
+		s.Require().NoError(err)
+		s.Require().Len(lines, 3)
+		s.True(slices.IsSortedFunc(lines, func(a, b conversation.OwnerKindLine) int {
+			return strings.Compare(a.ConversationID, b.ConversationID)
+		}), "in the order of the walk")
+		action := map[bool]string{false: "would stamp", true: "stamped"}[write]
+		s.Equal([3]string{s.customerID(), "authenticated", action}, s.lineOf(lines, stamped))
+		s.Equal([3]string{s.customerID(), "", "skipped:left alone"}, s.lineOf(lines, left))
+		s.Equal([3]string{s.customerID(), "", "skipped:already recorded"}, s.lineOf(lines, recorded))
+		s.Equal(write, s.kindRecorded(stamped))
+	}
+}
+
+// A channel whose owner's guest row, sessions or kinds cannot be read is a failure, and so is the
+// run: it exits non-zero, with the other channels still walked.
+func (s *SessionOwnershipSuite) TestAChannelWhoseOwnerCannotBeReadFailsTheRunAndIsListedAsFailed() {
+	for name, failing := range map[string]string{
+		"the guest row":  "(kind = 'guest')",
+		"the guest held": "EXISTS",
+		"the kinds":      `."caller_kind" FROM`,
+	} {
+		s.Run(name, func() {
+			s.useApp(s.data.createApp())
+			made := s.unrecorded(2)
+			s.failQueries(failing)
+
+			lines, result, err := s.walked(s.T().Context(), s.run(true))
+
+			s.Error(err)
+			s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindFailed: 2}, result.Counted)
+			s.True(result.Complete)
+			for _, opened := range made {
+				line := s.lineOf(lines, opened)
+				s.Equal("failed:store_error", line[2])
+				s.Empty(line[1])
+				s.False(s.kindRecorded(opened))
+			}
+		})
+	}
+}
+
+// A channel Stream cannot be asked about is a failure that is no rate limit: it is not waited out,
+// and the walk goes on.
+func (s *SessionOwnershipSuite) TestAChannelStreamFailsToReadIsListedAsFailedAndNotWaitedOut() {
+	made := s.unrecorded(2)
+	s.chat.Fail(http.MethodPost, "/chat/channels")
+	s.T().Cleanup(func() { s.chat.Heal(http.MethodPost, "/chat/channels") })
+	run := s.run(true)
+	run.Sleep = func(context.Context, time.Duration) error {
+		s.Fail("waited out a failure that is no rate limit")
+		return nil
+	}
+
+	lines, result, err := s.walked(s.T().Context(), run)
+
+	s.Error(err)
+	s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindFailed: 2}, result.Counted)
+	s.True(result.Complete)
+	s.Equal("failed:stream_error", s.lineOf(lines, made[0])[2])
+}
+
+// A channel whose app cannot be looked up is the store's failure, named so, and not Stream's.
+func (s *SessionOwnershipSuite) TestAChannelWhoseAppCannotBeLookedUpIsListedAsAStoreError() {
+	made := s.unrecorded(1)
+	command := conversation.NewForChats(conversation.StreamApps(s.stream))
+	defer command.Close()
+	command.SetPins(s.store.Sessions.ConversationPin)
+	var lines []conversation.OwnerKindLine
+	run := s.run(true)
+	run.Line = func(line conversation.OwnerKindLine) { lines = append(lines, line) }
+	s.failQueries("stream_app_pk")
+
+	result, err := command.BackfillOwnerKinds(s.T().Context(), s.store, run)
+
+	s.Error(err)
+	s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindFailed: 1}, result.Counted)
+	s.Equal("failed:store_error", s.lineOf(lines, made[0])[2])
+	s.False(s.kindRecorded(made[0]))
+}
+
+// A write Stream refuses for a reason that is no rate limit is Stream's failure, named so.
+func (s *SessionOwnershipSuite) TestAChannelStreamFailsToWriteIsListedAsAStreamError() {
+	made := s.unrecorded(1)
+	channel := "/" + strings.TrimPrefix(*made[0].ConversationId, "agent:")
+	s.chat.Fail(http.MethodPatch, channel)
+	s.T().Cleanup(func() { s.chat.Heal(http.MethodPatch, channel) })
+
+	lines, _, err := s.walked(s.T().Context(), s.run(true))
+
+	s.Error(err)
+	s.Equal([3]string{s.customerID(), "authenticated", "failed:stream_error"}, s.lineOf(lines, made[0]))
+	s.False(s.kindRecorded(made[0]))
+}
+
+// A walk that cannot read the conversations says so, and has done none.
+func (s *SessionOwnershipSuite) TestABackfillThatCannotReadTheConversationsFailsAtOnce() {
+	s.unrecorded(1)
+	s.failQueries("DISTINCT")
+
+	lines, result, err := s.walked(s.T().Context(), s.run(true))
+
+	s.Error(err)
+	s.Empty(lines)
+	s.False(result.Complete)
+}
+
+// A channel that names no owner is skipped, whatever sessions are held under an empty id.
+func (s *SessionOwnershipSuite) TestAChannelWithNoOwnerIsSkipped() {
+	opened := s.unrecorded(1)[0]
+	s.chat.ForgetCustom(*opened.ConversationId, "support_owner_id")
+
+	s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindNoOwner: 1}, s.backfilled(true))
+
+	s.False(s.kindRecorded(opened))
+}
+
+// Only an agent channel is its owner's by the kind recorded on it: a channel of another type that
+// names an owner and the customer is left as it is.
+func (s *SessionOwnershipSuite) TestAChannelOfAnotherTypeIsLeftAsItIs() {
+	channel, owner := "messaging:"+s.utils.uuid(), s.utils.uuid()
+	_, err := s.chat.Client.Chat().GetOrCreateChannel(s.T().Context(), "messaging", strings.TrimPrefix(channel, "messaging:"),
+		&getstream.GetOrCreateChannelRequest{Data: &getstream.ChannelInput{CreatedByID: &owner, Custom: map[string]any{
+			"support_owner_id": owner, conversation.CustomerField: s.customerID(),
+		}}})
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.Sessions.Upsert(s.T().Context(), &store.AgentSession{
+		ID: "session-" + s.utils.uuid(), CustomerID: s.customerID(), ConversationID: channel,
+		UserID: owner, CallerKind: string(auth.KindAuthenticated),
+	}))
+
+	s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindNoOwner: 1}, s.backfilled(true))
+
+	data, _ := s.chat.Channel(channel)
+	s.NotContains(data["custom"], "support_owner_kind")
+}
+
+// Conversations are read a page at a time, each once and in order, whichever page they are on.
+func (s *SessionOwnershipSuite) TestTheBackfillWalksEveryPageOfConversationsOnce() {
+	made := s.unrecorded(5)
+	run := s.run(false)
+	run.Page = 2
+
+	lines, result, err := s.walked(s.T().Context(), run)
+
+	s.Require().NoError(err)
+	var walked []string
+	for _, line := range lines {
+		walked = append(walked, line.ConversationID)
+	}
+	s.Equal([]string{*made[0].ConversationId, *made[1].ConversationId, *made[2].ConversationId,
+		*made[3].ConversationId, *made[4].ConversationId}, walked)
+	s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindStamped: 5}, result.Counted)
+	s.True(result.Complete)
+	s.Equal(store.HeldConversation{CustomerID: s.customerID(), ConversationID: *made[4].ConversationId}, result.Done)
+}
+
+// A walk starts after the conversation it is given, whichever it was: the last one done carries
+// on with the next.
+func (s *SessionOwnershipSuite) TestTheBackfillStartsAfterTheConversationItIsGiven() {
+	made := s.unrecorded(3)
+	run := s.run(true)
+	run.After = store.HeldConversation{CustomerID: s.customerID(), ConversationID: *made[0].ConversationId}
+
+	lines, result, err := s.walked(s.T().Context(), run)
+
+	s.Require().NoError(err)
+	s.Equal([]string{*made[1].ConversationId, *made[2].ConversationId},
+		[]string{lines[0].ConversationID, lines[1].ConversationID})
+	s.Len(lines, 2)
+	s.False(s.kindRecorded(made[0]))
+	s.True(s.kindRecorded(made[1]) && s.kindRecorded(made[2]))
+	s.Equal(*made[2].ConversationId, result.Done.ConversationID)
+
+	run.After = result.Done
+	lines, result, err = s.walked(s.T().Context(), run)
+	s.Require().NoError(err)
+	s.Empty(lines)
+	s.Equal(run.After, result.Done)
+}
+
+// Stream's rate limit is waited out as long as it says, and the channel it refused is read again.
+func (s *SessionOwnershipSuite) TestTheBackfillWaitsOutARateLimitOnReadingAChannel() {
+	opened := s.unrecorded(1)[0]
+	s.chat.RateLimit("/chat/channels")
+	s.T().Cleanup(func() { s.chat.LiftRateLimit("/chat/channels") })
+	var waited []time.Duration
+	run := s.run(true)
+	run.Sleep = func(_ context.Context, wait time.Duration) error {
+		waited = append(waited, wait)
+		s.chat.LiftRateLimit("/chat/channels")
+		return nil
+	}
+
+	_, result, err := s.walked(s.T().Context(), run)
+
+	s.Require().NoError(err)
+	s.Equal([]time.Duration{time.Minute}, waited, "the Retry-After the limit answered with")
+	s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindStamped: 1}, result.Counted)
+	s.True(s.kindRecorded(opened))
+}
+
+// customKind is what a channel records of its owner's kind, and whether it records one.
+func (s *SessionOwnershipSuite) customKind(opened Session) (any, bool) {
+	data, found := s.chat.Channel(*opened.ConversationId)
+	s.Require().True(found)
+	custom, _ := data["custom"].(map[string]any)
+	kind, recorded := custom["support_owner_kind"]
+	return kind, recorded
+}
+
+// The backfill decides a channel's kind, then waits on Stream's rate limit before it writes, and
+// the router can change the channel in that time. A channel that now records a kind, or is
+// another owner's or customer's, is left as the router wrote it; one nothing happened to is
+// stamped after the wait.
+func (s *SessionOwnershipSuite) TestTheBackfillKeepsWhatTheChannelHoldsAfterAWaitForTheWrite() {
+	const alone, recorded, noOwner, stamped = conversation.OwnerKindLeftAlone, conversation.OwnerKindRecorded,
+		conversation.OwnerKindNoOwner, conversation.OwnerKindStamped
+	for _, row := range []struct {
+		name    string
+		changed map[string]any
+		outcome conversation.OwnerKindBackfill
+		kind    any
+	}{
+		{"nothing changed", nil, stamped, string(auth.KindAuthenticated)},
+		{"a kind was recorded", map[string]any{"support_owner_kind": string(auth.KindGuest)}, recorded, string(auth.KindGuest)},
+		{"another owner", map[string]any{"support_owner_id": "somebody-else"}, alone, nil},
+		{"another customer", map[string]any{conversation.CustomerField: "somebody-elses"}, noOwner, nil},
+	} {
+		s.Run(row.name, func() {
+			s.useApp(s.data.createApp())
+			opened := s.unrecorded(1)[0]
+			id := strings.TrimPrefix(*opened.ConversationId, "agent:")
+			s.chat.RateLimit("/" + id)
+			s.T().Cleanup(func() { s.chat.LiftRateLimit("/" + id) })
+			var waited []time.Duration
+			run := s.run(true)
+			run.Sleep = func(ctx context.Context, wait time.Duration) error {
+				waited = append(waited, wait)
+				s.chat.LiftRateLimit("/" + id)
+				if row.changed == nil {
+					return nil
+				}
+				_, err := s.chat.Client.Chat().UpdateChannelPartial(ctx, "agent", id,
+					&getstream.UpdateChannelPartialRequest{Set: row.changed, Unset: []string{}})
+				return err
+			}
+
+			lines, result, err := s.walked(s.T().Context(), run)
+
+			s.Require().NoError(err)
+			s.Equal([]time.Duration{time.Minute}, waited, "the write was refused once, so the walk waited once")
+			s.Equal(map[conversation.OwnerKindBackfill]int{row.outcome: 1}, result.Counted)
+			kind, found := s.customKind(opened)
+			s.Equal(row.kind != nil, found)
+			s.Equal(row.kind, kind)
+			s.Require().Len(lines, 1)
+			if row.outcome != stamped {
+				s.Empty(lines[0].Kind, "a channel left as the router wrote it names no kind of ours")
+			}
+		})
+	}
+}
+
+// A channel that cannot be read again before the write is not written: what it holds now is not
+// known.
+func (s *SessionOwnershipSuite) TestTheBackfillDoesNotWriteWhenTheChannelCannotBeReadAgain() {
+	opened := s.unrecorded(1)[0]
+	id := strings.TrimPrefix(*opened.ConversationId, "agent:")
+	s.chat.RateLimit("/" + id)
+	s.T().Cleanup(func() { s.chat.LiftRateLimit("/" + id) })
+	run := s.run(true)
+	run.Sleep = func(context.Context, time.Duration) error {
+		s.chat.LiftRateLimit("/" + id)
+		s.chat.Fail(http.MethodPost, "/chat/channels")
+		s.T().Cleanup(func() { s.chat.Heal(http.MethodPost, "/chat/channels") })
+		return nil
+	}
+
+	lines, result, err := s.walked(s.T().Context(), run)
+
+	s.Error(err)
+	s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindFailed: 1}, result.Counted)
+	s.Equal("failed:stream_error", s.lineOf(lines, opened)[2])
+	_, recorded := s.customKind(opened)
+	s.False(recorded)
+}
+
+// A limit that does not lift stops the walk at the channel it refused, which a rerun from the
+// last one done starts with.
+func (s *SessionOwnershipSuite) TestARateLimitThatDoesNotLiftStopsTheBackfillAndARerunResumes() {
+	made := s.unrecorded(3)
+	refused := strings.TrimPrefix(*made[1].ConversationId, "agent:")
+	s.chat.RateLimit("/" + refused)
+	s.T().Cleanup(func() { s.chat.LiftRateLimit("/" + refused) })
+	var waited []time.Duration
+	run := s.run(true)
+	run.Sleep = func(_ context.Context, wait time.Duration) error {
+		waited = append(waited, wait)
+		return nil
+	}
+
+	lines, result, err := s.walked(s.T().Context(), run)
+
+	s.Error(err)
+	s.Len(waited, 5, "five waits, then it gives up")
+	s.Len(lines, 2, "the walk stops at the channel the limit did not lift for")
+	s.Equal("stamped", s.lineOf(lines, made[0])[2])
+	s.Equal([2]string{"authenticated", "failed:"}, [2]string{s.lineOf(lines, made[1])[1], s.lineOf(lines, made[1])[2][:7]},
+		"a write that failed names the kind it was to record")
+	s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindStamped: 1, conversation.OwnerKindFailed: 1}, result.Counted)
+	s.False(result.Complete)
+	s.Equal(store.HeldConversation{CustomerID: s.customerID(), ConversationID: *made[0].ConversationId}, result.Done)
+
+	s.chat.LiftRateLimit("/" + refused)
+	run.After = result.Done
+	lines, result, err = s.walked(s.T().Context(), run)
+
+	s.Require().NoError(err)
+	s.Len(lines, 2)
+	s.Equal("stamped", s.lineOf(lines, made[1])[2])
+	s.Equal("stamped", s.lineOf(lines, made[2])[2])
+	s.True(result.Complete)
+}
+
+// A walk whose context ends while it waits stops there, and does not count the channel it was on.
+func (s *SessionOwnershipSuite) TestTheBackfillStopsWhenItsContextEndsWhileItWaits() {
+	opened := s.unrecorded(1)[0]
+	s.chat.RateLimit("/chat/channels")
+	s.T().Cleanup(func() { s.chat.LiftRateLimit("/chat/channels") })
+	ctx, cancel := context.WithCancel(s.T().Context())
+	run := s.run(true)
+	run.Sleep = func(ctx context.Context, _ time.Duration) error {
+		cancel()
+		return ctx.Err()
+	}
+
+	lines, result, err := s.walked(ctx, run)
+
+	s.ErrorIs(err, context.Canceled)
+	s.Empty(lines)
+	s.Empty(result.Counted)
+	s.False(result.Complete)
 	s.False(s.kindRecorded(opened))
 }
 
@@ -947,6 +1448,22 @@ func (s *SessionOwnershipSuite) TestASessionWithNoTokenAtAllIsRefusedBeforeItIsO
 	s.Equal(http.StatusUnauthorized, status)
 }
 
+// assertUnknownSession checks that a refusal is the answer for a session id nobody holds,
+// word for word, so that nothing in it separates a conversation that exists from one that does
+// not. The duration is the router's own timing and so is left out.
+func (s *RouterSuite) assertUnknownSession(status int, body []byte) {
+	s.Require().Equal(http.StatusNotFound, status, "%s", body)
+	var refused ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &refused))
+
+	unknownStatus, unknownBody := s.data.createUser().call(http.MethodGet, "/v1/agents/sessions/"+s.utils.uuid(), nil)
+	s.Require().Equal(http.StatusNotFound, unknownStatus, "%s", unknownBody)
+	var unknown ErrorResponse
+	s.Require().NoError(json.Unmarshal(unknownBody, &unknown))
+
+	s.Equal(unknown.Error, refused.Error)
+}
+
 // assertConversationRefused checks a create was refused for the conversation it named.
 func (s *SessionOwnershipSuite) assertConversationRefused(status int, body []byte) {
 	s.Require().Equal(http.StatusForbidden, status, "%s", body)
@@ -1015,8 +1532,7 @@ func (s *SessionOwnershipSuite) carriesOn(caller *testClient, opened Session) {
 func (s *SessionOwnershipSuite) refusesToCarryOn(caller *testClient, opened Session) {
 	status, body := caller.call(http.MethodPost, "/v1/agents/sessions", s.resuming(opened))
 
-	s.Equal(http.StatusBadRequest, status, "%s", body)
-	s.Contains(string(body), "another user")
+	s.assertUnknownSession(status, body)
 }
 
 // withNoKindRecorded is opened as a channel made before channels recorded their owner's kind
@@ -1043,9 +1559,14 @@ func (s *SessionOwnershipSuite) heldAs(opened Session, owner string, kind auth.K
 func (s *SessionOwnershipSuite) backfilled(write bool) map[conversation.OwnerKindBackfill]int {
 	service, err := s.manager.Conversations()
 	s.Require().NoError(err)
-	counted, err := service.BackfillOwnerKinds(s.T().Context(), s.store, s.authMode(), s.customerID(), write)
+	result, err := service.BackfillOwnerKinds(s.T().Context(), s.store, s.run(write))
 	s.Require().NoError(err)
-	return counted
+	return result.Counted
+}
+
+// run is a walk of the suite's customer's conversations, in the suite's authentication mode.
+func (s *SessionOwnershipSuite) run(write bool) conversation.OwnerKindRun {
+	return conversation.OwnerKindRun{Mode: s.authMode(), Customer: s.customerID(), Write: write}
 }
 
 // inAnAppOfItsOwn makes the suite's app a customer that acts in a Stream app of its own.
@@ -1078,10 +1599,7 @@ func (s *SessionOwnershipSuite) mintedGuest() string {
 
 // kindRecorded reports whether opened's channel records its owner's kind.
 func (s *SessionOwnershipSuite) kindRecorded(opened Session) bool {
-	data, found := s.chat.Channel(*opened.ConversationId)
-	s.Require().True(found)
-	custom, _ := data["custom"].(map[string]any)
-	_, recorded := custom["support_owner_kind"]
+	_, recorded := s.customKind(opened)
 	return recorded
 }
 

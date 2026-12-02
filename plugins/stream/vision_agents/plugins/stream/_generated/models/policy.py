@@ -41,10 +41,13 @@ class Policy:
                 only routed to a model whose declared handling meets both, and is refused rather than sent somewhere that does
                 not. It says nothing of where the work is done, which is an agent's own region (agent.yaml's region) or what a
                 direct call's own data_policy.region asks, so region is refused here, as is any other field it does not have.
-            prompt_injection (bool | Unset): Screen what every LLM response is asked for prompt injection. The newest input
-                - the user's turn and any tool results - goes to a decision model beside the model call, so it adds nothing to
-                time to first token. The end of the response is held until the verdict, and a response whose input reads as an
-                injection fails with prompt_injection before its tool calls can be acted on.
+            prompt_injection (bool | Unset): Check what each LLM response is about to read for prompt injection: the user's
+                turn and any tool results. The check runs while the model answers, so it adds nothing to time to first token. If
+                the input reads as an injection, the response fails with prompt_injection before its tool calls can be acted on.
+                The check can't read images, so a response whose newest input has an image fails with prompt_injection too. That
+                includes photos, camera and video frames, and screenshots a tool returns, so leave this off for an agent that
+                has to see. A passage a knowledge lookup finds is checked before the model reads it, and a passage that reads as
+                an injection is left out of the lookup's answer.
             quota (Quota | Unset): What one end user may spend in a UTC day. Each number is the first set of the user's own
                 (/v1/policies/users/{user_id}), the app's, the organization's and the router's default. A quota set here counts
                 everything recorded with the user: what their devices ask for and what the app's backend asks for in their name.
@@ -72,6 +75,12 @@ class Policy:
                 agent config's tool group or connector binding the tool is in applies, so an agent can shorten it and never
                 lengthen it. It applies to tool calls recorded after it is set. Deleting a session deletes all of it at once.
                 Example: 30d.
+            prompt_injection_fail_closed (bool | Unset): Refuse a response when the prompt injection screen cannot check it,
+                for example because the decision model is down or too slow. The response then fails with
+                prompt_injection_unchecked (a 503 you can retry), and its tool calls are not acted on. With no decision model on
+                this deployment, every screened response is refused. Left out or false, such a response goes through unchecked.
+                It only applies where prompt_injection is on. True at either scope turns it on, so an app cannot turn its
+                organization's off.
     """
 
     allowed_models: list[str] | Unset = UNSET
@@ -84,6 +93,7 @@ class Policy:
     resume_history: ResumeHistory | Unset = UNSET
     tags: PolicyTags | Unset = UNSET
     tool_output_retention: str | Unset = UNSET
+    prompt_injection_fail_closed: bool | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -119,6 +129,8 @@ class Policy:
 
         tool_output_retention = self.tool_output_retention
 
+        prompt_injection_fail_closed = self.prompt_injection_fail_closed
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
@@ -142,6 +154,8 @@ class Policy:
             field_dict["tags"] = tags
         if tool_output_retention is not UNSET:
             field_dict["tool_output_retention"] = tool_output_retention
+        if prompt_injection_fail_closed is not UNSET:
+            field_dict["prompt_injection_fail_closed"] = prompt_injection_fail_closed
 
         return field_dict
 
@@ -199,6 +213,8 @@ class Policy:
 
         tool_output_retention = d.pop("tool_output_retention", UNSET)
 
+        prompt_injection_fail_closed = d.pop("prompt_injection_fail_closed", UNSET)
+
         policy = cls(
             allowed_models=allowed_models,
             balance_warning_micros=balance_warning_micros,
@@ -210,6 +226,7 @@ class Policy:
             resume_history=resume_history,
             tags=tags,
             tool_output_retention=tool_output_retention,
+            prompt_injection_fail_closed=prompt_injection_fail_closed,
         )
 
         policy.additional_properties = d

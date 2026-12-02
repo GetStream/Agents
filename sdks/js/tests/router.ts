@@ -181,6 +181,32 @@ export class TestRouter {
     return new Promise((resolve) => this.waiting.push(resolve));
   }
 
+  /**
+   * Resolves with the next socket the SDK opens, or undefined if it opens none within `ms`: for
+   * asserting that nothing dialled. A socket opened after that is kept for the next `socket()`.
+   */
+  socketWithin(ms: number): Promise<Connection | undefined> {
+    const open = this.connected.shift();
+    if (open) {
+      this.handed.push(open);
+      return Promise.resolve(open);
+    }
+    return new Promise((resolve) => {
+      const take = (connection: Connection) => {
+        clearTimeout(timer);
+        resolve(connection);
+      };
+      const timer = setTimeout(() => {
+        const index = this.waiting.indexOf(take);
+        if (index !== -1) {
+          this.waiting.splice(index, 1);
+        }
+        resolve(undefined);
+      }, ms);
+      this.waiting.push(take);
+    });
+  }
+
   /** The last request the SDK made, which is what most assertions are about. */
   get last(): Received {
     const request = this.received.at(-1);
