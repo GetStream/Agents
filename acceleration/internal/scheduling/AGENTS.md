@@ -137,12 +137,18 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   `TestSchedulerSuite/TestARunWhoseCallMayHaveCarriedItOutKeepsTheFailureStreak`,
   `TestSchedulerSuite/TestAOneShotWhoseCallMayHaveCarriedItOutIsCompletedNotFailed`,
   `TestSchedulerSuite/TestAnOccurrenceSettledAsCalledAlreadyBeforeItsAdvanceKeepsTheFailureStreak`.
-- **A run that panics is recorded, and the worker goes on.** The occurrence is failed (delivered,
-  when it landed before the panic) and its task paused, or failed when it is a one-shot; the
-  panic counts as one more failure. A run by hand that panics is recorded failed.
+- **A run that panics is recorded, and the worker goes on.** The occurrence is failed and the
+  panic counts as one more failure; the task moves on as after any other failure: a repeat to
+  its next occurrence, failed at the fifth in a row, a one-shot failed. The recover writes only a
+  run still running, so a run a pause wrote missed meanwhile keeps it. A run by hand that panics
+  is recorded failed; one whose outcome was written first keeps it.
   `TestAPanicInARunIsLoggedUnderItsTaskAndDoesNotEndTheProcess` (unit),
-  `TestSchedulerSuite/TestARunThatPanicsFailsAndPausesItsTaskAndTheWorkerDeliversTheOthers`,
-  `TestSchedulerSuite/TestAOneShotWhoseRunPanicsFails`.
+  `TestSchedulerSuite/TestARunThatPanicsFailsLikeAnyFailureAndTheWorkerDeliversTheOthers`,
+  `TestSchedulerSuite/TestAFifthFailureInARowThatPanicsFailsTheTask`,
+  `TestSchedulerSuite/TestAOneShotWhoseRunPanicsFails`,
+  `TestSchedulerSuite/TestARunThatPanicsAfterAPauseWroteItMissedStaysMissed`,
+  `TestScheduledTasksSuite/TestARunByHandThatPanicsIsRecordedFailed`,
+  `TestStoreSuite/TestARunByHandFinishedAlreadyKeepsItsOutcome`.
 - **A final failure is not retried.** `TestSchedulerSuite/TestAFinalFailureIsNotRetried`,
   `TestScheduledTasksSuite/TestAnOccurrenceIsFinalOnlyWhenEveryChannelsFailureIs`.
 - **Quiet hours hold, never fail, and age counts from the hold's end.** A run made by hand is
