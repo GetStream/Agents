@@ -88,8 +88,9 @@ func (c *sendDeadline) NetConn() net.Conn {
 // Listener gives each connection listener accepts the send timeout: a write to the sandbox fails once it has waited
 // that long with no byte taken, as in a grant's tunnel (sendDeadline). The router's listener writes refusals, and the
 // "200 Connection established" of a tunnel, so a client that does not read them does not hold its connection. The
-// deadline sits below TLS, so it also times what TLS writes on its own, such as its answer to a key update. A CONNECT
-// that opens a tunnel switches it off once its 200 is written: a tunnel keeps only its own limits.
+// deadline sits below TLS, so it also times what TLS writes on its own, such as its answer to a key update. A blind
+// tunnel (an allowed domain) switches it off once its 200 is written, and keeps only its own limits. A grant's tunnel
+// leaves it on: its own TLS runs over the connection, and the listener's TLS under it still writes on its own.
 func (p *Proxy) Listener(listener net.Listener) net.Listener {
 	return timedListener{Listener: listener, timeout: p.sendTimeout}
 }
@@ -107,9 +108,9 @@ func (l timedListener) Accept() (net.Conn, error) {
 	return &sendDeadline{Conn: conn, timeout: l.timeout, stalled: func() {}}, nil
 }
 
-// untime switches off the send timeout Listener gave conn, a connection the server handed over for a tunnel, over TLS
-// or not. A connection Listener did not accept is left as it is. Each tunnel sets the deadline its writes get from then
-// on (idleTunnel.touch, and the grant's own sendDeadline).
+// untime switches off the send timeout Listener gave conn, a connection the server handed over for a blind tunnel, over
+// TLS or not. A connection Listener did not accept is left as it is. The tunnel sets the deadline its writes get from
+// then on (idleTunnel.touch).
 func untime(conn net.Conn) {
 	if secure, ok := conn.(*tls.Conn); ok {
 		conn = secure.NetConn()

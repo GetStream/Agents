@@ -908,6 +908,19 @@ func serveBareProxyOnASocketFile(t *testing.T, publicURL string) (dial func() ne
 // and gives its credential.
 func newStoredProxy(t *testing.T, options egress.Options) (proxy *egress.Proxy, allow func() string) {
 	t.Helper()
+	proxy, store := newProxyWithStore(t, options)
+	return proxy, func() string {
+		credential := "w15sock-" + egress.NewCredential()
+		require.NoError(t, store.Put(context.Background(), credential,
+			egress.Record{Session: "w15sock-session", Allowed: []string{"example.com"}}, time.Minute))
+		t.Cleanup(func() { _ = store.Delete(context.Background(), credential) })
+		return credential
+	}
+}
+
+// newProxyWithStore is newStoredProxy's proxy and its store, for a test that writes a record of its own.
+func newProxyWithStore(t *testing.T, options egress.Options) (*egress.Proxy, *egress.Store) {
+	t.Helper()
 	address := os.Getenv("ROUTER_REDIS_ADDR")
 	if address == "" {
 		t.Skip("ROUTER_REDIS_ADDR not set")
@@ -916,17 +929,12 @@ func newStoredProxy(t *testing.T, options egress.Options) (proxy *egress.Proxy, 
 	require.NoError(t, err)
 	t.Cleanup(redis.Close)
 	caCert, caKey := newCA(t)
-	options.Store, options.CACert, options.CAKey = sandboxStore(redis), []byte(caCert), []byte(caKey)
+	store := sandboxStore(redis)
+	options.Store, options.CACert, options.CAKey = store, []byte(caCert), []byte(caKey)
 	options.Logger, options.BodyTimeout, options.SendTimeout = slog.New(slog.DiscardHandler), stalledBodyWait, stalledAnswerWait
-	proxy, err = egress.New(options)
+	proxy, err := egress.New(options)
 	require.NoError(t, err)
-	return proxy, func() string {
-		credential := "w15sock-" + egress.NewCredential()
-		require.NoError(t, sandboxStore(redis).Put(context.Background(), credential,
-			egress.Record{Session: "w15sock-session", Allowed: []string{"example.com"}}, time.Minute))
-		t.Cleanup(func() { _ = sandboxStore(redis).Delete(context.Background(), credential) })
-		return credential
-	}
+	return proxy, store
 }
 
 // connectWith is a CONNECT to example.com:443 with credential.

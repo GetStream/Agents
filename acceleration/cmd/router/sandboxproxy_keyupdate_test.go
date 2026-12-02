@@ -1,22 +1,29 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"hash"
+	"io"
 	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/egress"
 )
 
 // TestATLSClientThatAsksForKeyUpdatesAndReadsNothingLosesItsConnection: a TLS client with no credential that stops
@@ -139,4 +146,77 @@ func (s *recordSender) keyUpdate() error {
 	s.secret = s.expandLabel(s.secret, "traffic upd", len(s.secret))
 	s.rekey()
 	return nil
+}
+
+// outerConn is a client's side of the listener's TLS under a tunnel: it reads through crypto/tls and writes as records
+// of sender.
+type outerConn struct {
+	net.Conn
+	reader io.Reader
+	sender *recordSender
+}
+
+func (c outerConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
+
+func (c outerConn) Write(p []byte) (int, error) {
+	for off := 0; off < len(p); off += 16000 {
+		end := min(off+16000, len(p))
+		if err := c.sender.send(p[off:end], recordApplicationData); err != nil {
+			return off, err
+		}
+	}
+	return len(p), nil
+}
+
+// TestAGrantsTunnelOnTheTLSListenerKeepsTheListenersWriteDeadline: a client that opens a grant's tunnel on the TLS
+// listener and then stops reading loses its connection after the send timeout, as one that stops reading a refusal
+// does.
+func TestAGrantsTunnelOnTheTLSListenerKeepsTheListenersWriteDeadline(t *testing.T) {
+	proxy, store := newProxyWithStore(t, egress.Options{Dial: hostSending(t, nil)})
+	credential := "w15key-" + egress.NewCredential()
+	require.NoError(t, store.Put(context.Background(), credential, egress.Record{Session: "w15key-session",
+		Grants: []egress.Grant{{Binding: "w15key-binding", Placeholder: "va_ph_w15key", Hosts: []string{"api.example.com"}}}},
+		time.Minute))
+	t.Cleanup(func() { _ = store.Delete(context.Background(), credential) })
+	dial, _ := serveOnASocketFile(t, proxy, tlsPublicURL)
+	raw := dial()
+	keys := &lockedBuffer{}
+	outer := tls.Client(raw, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13, KeyLogWriter: keys})
+	require.NoError(t, raw.SetDeadline(time.Now().Add(10*time.Second)))
+	require.NoError(t, outer.Handshake())
+	sender := newRecordSender(t, raw, outer.ConnectionState().CipherSuite, keys.String())
+	reader := bufio.NewReader(outer)
+	require.NoError(t, sender.send([]byte("CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n"+
+		"Proxy-Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte("sbx:"+credential))+"\r\n\r\n"),
+		recordApplicationData))
+	response, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	inner := tls.Client(outerConn{Conn: raw, reader: reader, sender: sender},
+		&tls.Config{InsecureSkipVerify: true, ServerName: "api.example.com"})
+	require.NoError(t, inner.Handshake())
+	require.NoError(t, raw.SetDeadline(time.Time{}))
+
+	// The bytes open a record of the tunnel's own TLS that never ends, so the tunnel waits for it.
+	pending := []byte{recordApplicationData, 3, 3, 0x40, 0}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		for i := range 200 {
+			for range 15 {
+				if sender.keyUpdate() != nil {
+					return
+				}
+			}
+			if sender.send([]byte{pending[i%len(pending)]}, recordApplicationData) != nil {
+				return
+			}
+		}
+	}()
+
+	select {
+	case <-ended:
+	case <-time.After(stalledAnswerWait + 4*time.Second):
+		require.Fail(t, "the server held a grant's tunnel whose client reads nothing")
+	}
 }
