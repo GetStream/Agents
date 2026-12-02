@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -262,4 +263,50 @@ func (s *ShardedStoreSuite) TestAPeerWithoutTheInvocationTableYetHoldsNoneOfTheI
 	s.Equal([]string{here.ID, legacy.ID}, s.invocationIDs(rows))
 	_, err = s.store.ConnectorConnections.DeleteUser(s.ctx, "acme-app", "alice")
 	s.Require().NoError(err)
+}
+
+// A shard that ran the migrations from before the split keeps the shared connector_invocations
+// of that time, which has no arguments column. Defect: the shard migration that creates the
+// table if it is missing leaves that one as it is, and every write and list of calls fails.
+func (s *StoreSuite) TestAShardFromBeforeTheSplitRecordsAndListsCallsWithTheirArguments() {
+	opened, err := OpenShards(Options{DSN: s.emptyDatabase("presplit_global"), ShardDSN: s.emptyDatabase("presplit_shard")})
+	s.Require().NoError(err)
+	defer opened.Close()
+	s.upToOn(opened.global, globalSet, math.MaxInt64)
+	s.upToOn(opened.shard, shardSet, 20270301001710-1)
+	// The table as the shared set made it before the split.
+	_, err = opened.shard.ExecContext(s.ctx, `CREATE TABLE connector_invocations (
+    id text PRIMARY KEY,
+    customer_id text NOT NULL,
+    connection_id text NOT NULL,
+    connector_id text NOT NULL,
+    config_id text NOT NULL,
+    binding text NOT NULL,
+    tool text NOT NULL,
+    session_id text DEFAULT ''::text NOT NULL,
+    started_at timestamp with time zone NOT NULL,
+    latency_ms integer NOT NULL,
+    error_type text DEFAULT ''::text NOT NULL,
+    provider_status integer,
+    error_message text DEFAULT ''::text NOT NULL
+);
+INSERT INTO connector_invocations (id, customer_id, connection_id, connector_id, config_id, binding, tool, started_at, latency_ms)
+VALUES ('before-the-split', 'acme-app', 'connection', 'acme', 'config', 'acme', 'search', '2026-01-01T00:00:00Z', 12)`)
+	s.Require().NoError(err)
+
+	s.Require().NoError(opened.Migrate(s.ctx))
+
+	length := 5
+	recorded := ConnectorInvocation{
+		CustomerID: "acme-app", ConnectionID: "connection", ConnectorID: "acme", Tool: "search", StartedAt: s.base,
+		Arguments: []ArgumentShape{{Name: "query", Type: "string", Length: &length}},
+	}
+	s.Require().NoError(opened.ConnectorInvocations.Insert(s.ctx, &recorded))
+	listed, err := opened.ConnectorInvocations.Select(s.ctx, "acme-app", InvocationFilter{ConnectionID: "connection"})
+	s.Require().NoError(err)
+	s.Require().Len(listed, 2)
+	s.Equal(recorded.ID, listed[0].ID)
+	s.Equal(recorded.Arguments, listed[0].Arguments)
+	s.Equal("before-the-split", listed[1].ID)
+	s.Nil(listed[1].Arguments, "a call recorded before the column was added has no arguments")
 }
