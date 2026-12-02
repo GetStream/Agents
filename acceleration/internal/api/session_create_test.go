@@ -62,6 +62,18 @@ func (s *SessionCreateSuite) TestARouterThatRunsNoSessionsSaysSo() {
 	}
 }
 
+// A log line that names no app would leave nobody able to tell whose session lacks a setting.
+func (s *SessionCreateSuite) TestAMissingSettingIsLoggedWithTheAppThatAsked() {
+	logged := &lockedLog{}
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.NewTextHandler(logged, nil)))
+
+	status, body := s.serverClient.on(node).call(http.MethodPost, "/v1/agents/sessions",
+		CreateSessionRequest{StartVoice: pointerTo(true), Phone: &SessionPhone{Number: "+15550100"}})
+
+	s.Equal(http.StatusBadRequest, status, "%s", body)
+	s.Contains(logged.String(), `msg="a session lacks a setting of this deployment" app_id=`+s.customerID()+" ")
+}
+
 // A database that fails is the router's failure, and its text names the database's address.
 func (s *SessionCreateSuite) TestASessionTheDatabaseCannotCheckIsAFailureWithNoDatabaseText() {
 	id := s.utils.uuid()
