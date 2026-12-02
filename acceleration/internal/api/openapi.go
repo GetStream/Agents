@@ -352,12 +352,11 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	// against a newer spec sends them.
 	config.AllowAdditionalPropertiesByDefault = true
 
-	api := humabind.New(humachi.New(router, config))
+	api := humabind.New(humachi.New(router, config), validators...)
 	// First, so a request its next middleware refuses still names its operation.
 	api.UseMiddleware(nameHumaOperation)
 	api.UseMiddleware(s.requireStaffKey(api))
 	api.UseMiddleware(requireCustomer(api))
-	api.UseValidator(validators...)
 	s.registerHealth(api)
 	s.registerPolicies(api)
 	s.registerUserPolicies(api)
@@ -390,10 +389,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerSimulations(api)
 	s.registerCalls(api)
 	s.registerReviews(api)
-	sessions.Register(api, sessions.Deps{
-		Container:        s.deps(),
-		AudioFloorClient: s.audioFloor,
-	})
+	sessions.Register(api, s.sessionDeps())
 	s.registerRuns(api)
 	s.registerGuests(api)
 	s.registerSessions(api)
@@ -435,6 +431,13 @@ func (s *Server) deps() deps.Container {
 		StreamClients:  s.stream,
 		UserTeams:      s.userTeams,
 		Log:            s.logger,
+	}
+}
+
+func (s *Server) sessionDeps() sessions.Deps {
+	return sessions.Deps{
+		Container:        s.deps(),
+		AudioFloorClient: s.audioFloor,
 	}
 }
 

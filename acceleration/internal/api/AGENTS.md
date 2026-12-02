@@ -85,19 +85,20 @@ var _ controller.Deps = Deps{}
 
 // sessions/routes.go
 func Register(api *humabind.API, d Deps) {
-	api = api.With(humabind.Require(d.SessionManager != nil, apierr.ErrNoSessions))
-	humabind.Post(api, "/v1/agents/sessions", controller.CreateSession{Deps: d})
+	sessionsAPI := api.With(humabind.Require(d.SessionManager != nil, apierr.ErrNoSessions))
+	humabind.Post(sessionsAPI, "/v1/agents/sessions", controller.CreateSession{Deps: d})
 }
 ```
 
-`api.With` returns a copy of the API with validators for those routes only. They run after the ones
-`newAPI` adds. `humabind.Require` refuses every request with the error it is given when its condition is false.
-Sessions passes `apierr.ErrNoSessions`, so the controller reads `Sessions()` without a check. When
-operations in one resource need different layers (for example, live sessions vs store-only reads), call
-`api.With` per route group rather than guarding the whole resource with every layer.
+`*humabind.API` is immutable: `humabind.New` takes the global validators once in `Server.newAPI`, and
+`api.With` returns a copy whose validators run after them for those routes only. `humabind.Require` refuses
+every request with the error it is given when its condition is false. Sessions passes `apierr.ErrNoSessions`
+on `sessionsAPI`, so guarded controllers read `Sessions()` without a nil check while leaving the unguarded
+`api` available for routes that tolerate a missing layer (such as `querySessions`). When operations in one
+resource need different layers, derive a named API per route group with `api.With` rather than shadowing
+`api` or guarding the whole resource with every layer.
 
-A new resource's `Register` is called from `Server.newAPI` in `openapi.go`, after
-`api.UseValidator(validators...)`: a validator only runs for controllers registered after it.
+A new resource's `Register` is called from `Server.newAPI` in `openapi.go`.
 
 ## Errors
 
@@ -128,11 +129,12 @@ Never return `errors.New` for a client error, and never import `internal/api`.
   workers (`cmd/router/async_worker.go`), has `Close()`/background work, or takes external keys/config
   is built in `cmd/router/main.go` and passed into `<feature>.Deps`; a pure stateless facade over
   `deps.Container` with no other consumers may be built inside `<feature>/routes.go`.
-- The getter of a required layer (`Sessions`, `Logger`) panics when the layer was not wired. It panics
-  when it is called, never when `Container` is built, because `openapi.yaml` is rendered from an empty
-  `Server`. The controller does not check it.
-- The getter of an optional layer (`Store`, `Stream`, `AudioFloor`) returns nil on a deployment without
-  it, and its comment says so. The code that reads the layer handles nil.
+- `Logger()` panics when the logger was not wired. It panics when it is called, never when `Container`
+  is built, because `openapi.yaml` is rendered from an empty `Server`.
+- Deployment layers (`Sessions`, `Store`, `Stream`, `AudioFloor`) return nil on a deployment without
+  them, since optionality is per-operation rather than per-layer. Operations that require a layer guard
+  their route in `routes.go` with `humabind.Require` (and pin the refusal with a test on a deployment
+  lacking the layer); operations that tolerate a missing layer handle nil.
 - A resource controller must not import its parent `internal/api` package. Session-only logic
   belongs in `sessions/controller`; behavior shared across resources belongs in the domain or
   a focused leaf package under `internal/api`.

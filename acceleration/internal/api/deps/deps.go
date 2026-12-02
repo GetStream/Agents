@@ -40,12 +40,8 @@ func (c Container) ConfigFor(ctx context.Context, appID string, configID, name *
 	return agentconfig.Resolve(ctx, c.Database, c.UserTeams, appID, configID, name)
 }
 
-// Sessions is the session manager. It panics when there is none, so a resource that uses it guards its routes with
-// humabind.Require.
+// Sessions is the session manager, or nil on a deployment that runs no sessions.
 func (c Container) Sessions() *session.Manager {
-	if c.SessionManager == nil {
-		panic("deps: the session manager is not wired: set Container.SessionManager")
-	}
 	return c.SessionManager
 }
 

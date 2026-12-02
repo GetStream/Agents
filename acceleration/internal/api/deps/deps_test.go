@@ -29,18 +29,15 @@ func TestContainerSuite(t *testing.T) {
 	suite.Run(t, new(ContainerSuite))
 }
 
-// A nil session manager that got through would fail far from here, with no word on which layer is missing.
-func (s *ContainerSuite) TestAMissingSessionManagerPanicsAndIsNamed() {
-	s.PanicsWithValue("deps: the session manager is not wired: set Container.SessionManager", func() { Container{}.Sessions() })
-}
-
 // A nil logger that got through would panic only on the rare path that logs.
 func (s *ContainerSuite) TestAMissingLoggerPanicsAndIsNamed() {
 	s.PanicsWithValue("deps: the logger is not wired: set Container.Log", func() { Container{}.Logger() })
 }
 
-// A deployment without a database or Stream still opens sessions. A panic would break it.
+// A deployment may run without sessions, a database or Stream. A panic here would break operations that handle nil
+// (such as querySessions on a models-only node).
 func (s *ContainerSuite) TestALayerADeploymentMayLackIsNil() {
+	s.Nil(Container{}.Sessions())
 	s.Nil(Container{}.Store())
 	s.Nil(Container{}.Stream())
 }

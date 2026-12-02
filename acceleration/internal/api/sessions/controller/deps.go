@@ -15,8 +15,9 @@ import (
 // Deps is what the session controllers ask for: the core platform layers plus session-specific dependencies.
 // sessions.Deps implements it.
 //
-// Sessions and Logger panic when the layer is not wired, so a controller does not check them. Store, Stream and
-// AudioFloor are nil on a deployment that lacks them, and the code they are passed to handles that.
+// Logger panics when it is not wired, so a controller does not check it. Sessions, Store, Stream and AudioFloor are
+// nil on a deployment that lacks them: routes that require a layer guard it in routes.go with humabind.Require, and
+// code on optional paths handles nil.
 type Deps interface {
 	Identity(ctx context.Context) (reqctx.Identity, error)
 	ConfigFor(ctx context.Context, appID string, configID, name *string) (*store.AgentConfig, error)

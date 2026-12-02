@@ -54,16 +54,12 @@ type API struct {
 	validators Validators
 }
 
-// New is delegate with no validators.
-func New(delegate huma.API) *API {
+// New wraps delegate with validators that run in order before every controller registered on it.
+func New(delegate huma.API, validators ...ValidateFunc) *API {
 	return &API{
-		API: delegate,
+		API:        delegate,
+		validators: slices.Clone(validators),
 	}
-}
-
-// UseValidator adds validators, which run in order before every controller registered after it.
-func (a *API) UseValidator(validators ...ValidateFunc) {
-	a.validators = append(a.validators, validators...)
 }
 
 // With returns a copy of the API whose controllers also run validators, after the ones the API already has. The API

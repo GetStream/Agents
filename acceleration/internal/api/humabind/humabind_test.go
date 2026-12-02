@@ -127,11 +127,12 @@ func (s *HumabindSuite) TestValidatorsRefuseInOrderBeforeTheController() {
 			return nil
 		}
 	}
-	s.api.UseValidator(
+	api := humabind.New(
+		s.api.API,
 		refuse("first", huma.Error403Forbidden("not yours")),
 		refuse("second", huma.Error409Conflict("taken")),
 	)
-	humabind.Post(s.api, "/v1/items", bodyEchoController{
+	humabind.Post(api, "/v1/items", bodyEchoController{
 		spec: endpoint.Spec{
 			Name:   "createItem",
 			Status: http.StatusCreated,
@@ -178,8 +179,8 @@ func (s *HumabindSuite) answers(path, name string) int {
 
 // A validator that ran before the API's own would answer a device's request before its server-side fields are checked.
 func (s *HumabindSuite) TestValidatorsOfACopyRunInOrderAfterTheOnesOfTheAPI() {
-	s.api.UseValidator(s.refuses(huma.Error403Forbidden("not yours"), "all"))
-	s.echoes(s.api.With(
+	base := humabind.New(s.api.API, s.refuses(huma.Error403Forbidden("not yours"), "all"))
+	s.echoes(base.With(
 		s.refuses(huma.Error409Conflict("taken"), "all", "copy"),
 		s.refuses(huma.Error410Gone("gone"), "all", "copy", "last"),
 	), "/copy")
@@ -190,22 +191,23 @@ func (s *HumabindSuite) TestValidatorsOfACopyRunInOrderAfterTheOnesOfTheAPI() {
 	s.Equal(http.StatusCreated, s.answers("/copy", "alpha"))
 }
 
-// A validator that leaked would refuse the requests of another resource. Three separate calls leave the API's slice
-// with room for a fourth validator, which is where a copy that shares the slice writes its own.
+// A validator that leaked would refuse the requests of another resource. Passing a slice with spare capacity into New
+// would let a copy that shares its backing array overwrite a sibling's validator, or let caller mutations leak in.
 func (s *HumabindSuite) TestValidatorsOfACopyRunOnlyForTheCopy() {
-	for range 3 {
-		s.api.UseValidator(s.refuses(nil))
-	}
-	first := s.api.With(s.refuses(huma.Error409Conflict("taken"), "first"))
-	second := s.api.With(s.refuses(huma.Error410Gone("gone"), "second"))
-	s.api.UseValidator(s.refuses(huma.Error403Forbidden("not yours"), "original"))
-	s.echoes(s.api, "/original")
+	shared := make([]humabind.ValidateFunc, 1, 4)
+	shared[0] = s.refuses(nil)
+	base := humabind.New(s.api.API, shared...)
+	shared[0] = s.refuses(huma.Error403Forbidden("mutated"), "alpha")
+
+	first := base.With(s.refuses(huma.Error409Conflict("taken"), "first"))
+	second := base.With(s.refuses(huma.Error410Gone("gone"), "second"))
+	s.echoes(base, "/original")
 	s.echoes(first, "/first")
 	s.echoes(second, "/second")
 
-	for path, refused := range map[string]string{"/original": "original", "/first": "first", "/second": "second"} {
+	for path, refused := range map[string]string{"/original": "", "/first": "first", "/second": "second"} {
 		for name, status := range map[string]int{
-			"original": http.StatusForbidden, "first": http.StatusConflict, "second": http.StatusGone,
+			"alpha": http.StatusCreated, "first": http.StatusConflict, "second": http.StatusGone,
 		} {
 			if name != refused {
 				status = http.StatusCreated

@@ -9,6 +9,6 @@ import (
 
 // Register mounts the session operations on api.
 func Register(api *humabind.API, d Deps) {
-	api = api.With(humabind.Require(d.SessionManager != nil, apierr.ErrNoSessions))
-	humabind.Post(api, "/v1/agents/sessions", controller.CreateSession{Deps: d})
+	sessionsAPI := api.With(humabind.Require(d.SessionManager != nil, apierr.ErrNoSessions))
+	humabind.Post(sessionsAPI, "/v1/agents/sessions", controller.CreateSession{Deps: d})
 }
