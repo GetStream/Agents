@@ -419,8 +419,9 @@ no credentials: `Backend.shared` builds one client per kind, key and user, singl
 shared by every session, and hands Stream a provider that asks `streamCredentials(refresh:
 true)`, so an hour-long call outlives its token and two clients refreshing at once fetch one.
 `agents.use(_:)` hands over the app's own `ChatClient` or `StreamVideo`, which is used first,
-kept across `setUser` and never disconnected here; one connected as another user is a
-`.configuration` error. `agents.disconnect()` closes only what was built, and closing a session
+kept across `setUser` and never disconnected here; one connected as another user, or still
+connected once no user is set (after signing out it can only be the last user's), is a
+`.configuration` error (`Backend.check(_:connectedAs:opening:)`). `agents.disconnect()` closes only what was built, and closing a session
 closes nothing. Signing out (`clearUser`, `forgetGuest`) and `setUser` with another user
 disconnect what was built for the last user, since it would go on receiving what was theirs, and
 a client built next waits for that, so two of a kind are never connected at once; the same user

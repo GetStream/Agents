@@ -234,6 +234,24 @@ import os
         #expect(await disconnected.count == 0)
     }
 
+    /// The app's own client, as `chat()` and `join()` check it, must be connected as the user
+    /// set. Once nobody is set, as after signing out, one still connected can only be the last
+    /// user's, and opening a conversation or joining a call on it would act as them.
+    @Test func theAppsOwnClientMustBeConnectedAsTheUserSet() throws {
+        let backend = signedIn("john")
+        #expect(throws: Never.self) { try backend.check("chat", connectedAs: "john", opening: "conversation") }
+        #expect(throws: AgentsError.self) { try backend.check("chat", connectedAs: "jane", opening: "conversation") }
+
+        backend.clearUser()
+
+        let refused = #expect(throws: AgentsError.self) { try backend.check("video", connectedAs: "john", opening: "call") }
+        guard case .configuration(let message)? = refused else {
+            Issue.record("\(String(describing: refused)) does not say why")
+            return
+        }
+        #expect(message.contains("john") && message.contains("no user is set"))
+    }
+
     @Test func disconnectingClosesWhatWasBuiltAndTheNextSessionOpensAnew() async throws {
         let opened = Tally()
         let disconnected = Tally()

@@ -221,6 +221,18 @@ public struct Backend: Sendable {
             disconnect: disconnect)
     }
 
+    /// Refuses the app's own `client`, connected as `connected`, unless that is the user set:
+    /// what it opens, `what`, would be somebody else's. With nobody set, as after signing out,
+    /// a client still connected can only be the last user's.
+    func check(_ client: String, connectedAs connected: String, opening what: String) throws {
+        let user = identity.user
+        guard connected != user?.id else { return }
+        throw AgentsError.configuration(
+            "the \(client) client is connected as \(connected) but "
+                + (user.map { "setUser named \($0.id)" } ?? "no user is set")
+                + ": connect it as the same user, or the \(what) is somebody else's")
+    }
+
     /// Disconnects every Stream client built here. The ones the app gave are left alone.
     func disconnectStream() async {
         await identity.disconnectBuilt()

@@ -6,9 +6,9 @@ naming the client's user; a client the SDK builds already needs a user.
 
 What the others need:
 
-- **Swift**: `chat()` in `core/Sources/StreamAgents/Chat.swift` and the video check in
-  `VoiceSession.swift` skip the check when `backend.user` is nil (`if let ..., let user =
-  backend.user`). Refuse a connected client when it is nil.
+- **Swift**: done. `chat()` and `VoiceSession.join()` both go through
+  `Backend.check(_:connectedAs:opening:)`, which refuses a client connected as anybody once no
+  user is set.
 - **Kotlin**: `AgentSession.open` in `Chat.kt` (`connected != null && user != null`) and the
   video check in `VoiceSession.kt` (`user != null &&`) do the same. Kotlin's `adopt` already
   refuses an unhanded client when no user is set.
