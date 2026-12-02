@@ -5,22 +5,17 @@ import (
 	"errors"
 	"math"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
 // MoneyError is the answer for a refusal about money, and false for any other error. A
@@ -132,32 +127,10 @@ func RefusedRequest(err error) error {
 		return apierr.ErrUnknownSession
 	case errors.Is(err, conversation.ErrAlreadyOpen):
 		return apierr.Conflict(err.Error())
-	case CallerMistake(err):
+	case session.CallerMistake(err):
 		return apierr.InvalidRequest(err.Error())
 	}
 	return err
-}
-
-// callerMistakes are the errors a session, a turn or routing refuses a request with that are
-// the caller's to correct. Their messages say what to change and name nothing of the router's.
-var callerMistakes = []error{
-	session.ErrInvalid, conversation.ErrInvalid, agent.ErrInvalid, harness.ErrInvalid,
-	routing.ErrRequest, routing.ErrModelNotAllowed,
-	session.ErrNoStreamApp, session.ErrAppStreamKeysRejected, session.ErrNoAgentChannelType, session.ErrUnsafeAgentChannelType,
-	session.ErrConversationReadOnly, session.ErrConversationElsewhere, session.ErrMemoryRegion,
-	streamapp.ErrStreamAppMoved, streamapp.ErrReadOnly, agent.ErrNoVideo,
-	conversation.ErrResponseRunning, conversation.ErrCommandNotFound,
-	sts.ErrNoText, sts.ErrNoImages, sts.ErrNoTools, sts.ErrInstructionsFixed, sts.ErrToolsFixed, sts.ErrNoCallUpdates,
-	tts.ErrIDSpoken,
-}
-
-// CallerMistake reports whether err is one of callerMistakes, or a conversation the caller may
-// not read.
-func CallerMistake(err error) bool {
-	if _, refused := errors.AsType[conversation.RefusedRead](err); refused {
-		return true
-	}
-	return slices.ContainsFunc(callerMistakes, func(mistake error) bool { return errors.Is(err, mistake) })
 }
 
 // refusalOf is the error in err's tree that is kind or wraps it directly, which reads as the

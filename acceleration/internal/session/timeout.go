@@ -39,7 +39,8 @@ const (
 	// it needs.
 	EndCreateVendorFailed EndReason = "create_vendor_failed"
 	// EndCreateConfigRefused is a session Create gave up on because a vendor refused a setting it
-	// was asked for, or the customer's policies allow none of its models.
+	// was asked for, the customer's policies allow none of its models, or the request itself was
+	// wrong (CallerMistake).
 	EndCreateConfigRefused EndReason = "create_config_refused"
 	// EndCreateNoCredit is a session Create gave up on because the customer's credit or spend
 	// limits refused the work.
@@ -128,7 +129,7 @@ var EndReasons = []EndInfo{
 	{EndShutdown, "the router ended the session as it shut down", FaultRouter, StageConversation, false},
 	{EndCreateFailed, "the session could not be opened for a failure of the router's own", FaultRouter, StageStarting, true},
 	{EndCreateVendorFailed, "no vendor would start a model the session needs", FaultVendor, StageStarting, true},
-	{EndCreateConfigRefused, "a setting of the session was refused, or no model it names is allowed",
+	{EndCreateConfigRefused, "the request or a setting of the session was refused, or no model it names is allowed",
 		FaultCustomerConfig, StageStarting, true},
 	{EndCreateNoCredit, "the credit or spend limits refused the session's work", FaultCustomerCredit, StageStarting, true},
 	{EndCreateNoVideo, "the call refused the agent: the app's Stream account or server has no video",

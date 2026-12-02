@@ -17,6 +17,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -183,6 +184,35 @@ func (s *CreateSessionControllerSuite) TestAnUnkeptSessionIsLoggedWithWhatStream
 		`app_id=app-1 request_id=request-1`)
 	s.Contains(s.logged.String(), `cause="no such key: session: not configured"`)
 	s.Equal(1, strings.Count(s.logged.String(), "\n"), "an unkept session is logged once")
+}
+
+// Without the line nobody can tell which part of a refused request was wrong, since the access line names only the code.
+func (s *CreateSessionControllerSuite) TestACallersMistakeIsAnsweredAsBeforeAndLoggedOnce() {
+	s.answers(s.server, session.ErrInvalid, 400, "invalid_request", "invalid_request", "outer: session: invalid request")
+
+	s.Equal(`level=INFO msg="a session create was refused for a mistake in the request" app_id=app-1 request_id=request-1 `+
+		`code=invalid_request error="outer: session: invalid request"`+"\n", s.logged.String())
+}
+
+// A device is told fixed words about the app's bindings, and the log is where the app's developer reads the reason.
+func (s *CreateSessionControllerSuite) TestADeviceRefusedOverAConnectorBindingHasTheFullReasonLogged() {
+	refused := fmt.Errorf("binding crm is not connected: %w: %w", session.ErrInvalid, session.ErrConnectorSetup)
+
+	s.answers(s.device, refused, 400, "invalid_request", "invalid_request",
+		"This agent's setup does not allow this session. "+
+			"Your app's developer can see the reason by creating the session from the app's server.")
+
+	s.Contains(s.logged.String(), `code=invalid_request error="outer: binding crm is not connected: session: invalid request`)
+	s.Equal(1, strings.Count(s.logged.String(), "\n"))
+}
+
+// Only a mistake of the caller's is logged this way: a refusal about money, a taken id and a setting the
+// deployment lacks each have their own answer, and the last has its own line.
+func (s *CreateSessionControllerSuite) TestARefusalThatIsNotTheCallersMistakeIsNotLoggedAsOne() {
+	s.answers(s.server, policy.ErrNoCredits, 402, "payment_required", "insufficient_credits", "outer: "+policy.ErrNoCredits.Error())
+	s.answers(s.server, session.ErrSessionExists, 409, "conflict", "conflict", "outer: "+session.ErrSessionExists.Error())
+
+	s.Empty(s.logged.String())
 }
 
 // spoke is a session whose zone is remembered, opened by a signed-in user.
