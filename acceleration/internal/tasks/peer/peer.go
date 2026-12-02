@@ -43,9 +43,10 @@ const (
 // node in any target shard.
 var ErrResidencyDown = errors.New("tasks/peer: target residency shard unavailable")
 
-// Placement is where a routing policy places work: the shards to try in order
-// (empty for this node's shard), and Strict when work none of them takes must
-// fail with ErrResidencyDown instead of running locally.
+// Placement is where a routing policy places work. Shards lists the shards to
+// try in order (empty means this node's shard), and Strict means that when none
+// of them accepts the task, Dispatch returns ErrResidencyDown instead of
+// queuing locally.
 type Placement struct {
 	Shards []string
 	Strict bool
@@ -95,9 +96,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Serve handles a peer-forwarded enqueue request and hands refusals to onError
 // so a router can record refusal codes and reasons alongside the response.
 func (h *Handler) Serve(w http.ResponseWriter, r *http.Request, onError func(http.ResponseWriter, apierr.APIError)) {
-	if onError == nil {
-		onError = writeError
-	}
 	if !node.Forwarded(r.Context()) {
 		onError(w, apierr.NotFound("no such route"))
 		return
@@ -221,7 +219,7 @@ type Dispatcher struct {
 	OnFallback func(shard, work, address string, err error)
 }
 
-// Dispatch queues task on the target shard according to place.
+// Dispatch queues a task following the placement policy in place.
 func (d Dispatcher) Dispatch(ctx context.Context, place Placement, targetNode, work string, task tasks.Task, opts ...tasks.Option) error {
 	if d.Tasks == nil {
 		return stack.Wrap(errors.New("tasks/peer: task manager is not configured"))
