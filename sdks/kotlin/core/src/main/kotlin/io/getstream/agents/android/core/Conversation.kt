@@ -157,8 +157,7 @@ public class Conversation private constructor(
     /**
      * What the agent reported going wrong, as an [AgentsException.Reported], or null. Errors
      * arrive as events rather than being thrown, because nobody is awaiting the socket. It lasts
-     * until the person asks something again, or the agent shows it works again: it next hears,
-     * starts answering or speaks.
+     * until the person asks something again, or the agent starts answering again.
      */
     public val failure: AgentsException?,
     /**
@@ -571,8 +570,11 @@ public class Conversation private constructor(
         /** The states of a command's receipt that say its question will be answered no further. */
         val settledCommands = setOf("completed", "failed", "cancelled", "interrupted")
 
-        /** The events that show the agent works again, so whatever it last reported is over. */
-        val recovered = setOf(AgentEvent.Kind.Heard, AgentEvent.Kind.Responding, AgentEvent.Kind.Spoke)
+        /**
+         * The events that put what the agent last reported behind it: a reply under way. Hearing
+         * somebody, or speaking the rest of a reply, says nothing of the part that failed.
+         */
+        val recovered = setOf(AgentEvent.Kind.Responding)
     }
 
     /**

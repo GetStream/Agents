@@ -747,27 +747,20 @@ class ConversationTest {
     }
 
     @Test
-    fun `a failure lasts until the agent hears, answers or speaks`() {
+    fun `a failure lasts until the agent starts answering`() {
         val failed = Conversation().after("""{"type":"error","context":"stt","error":"the transcriber is gone"}""")
 
         val stillFailed = failed.after(
             """{"type":"hearing","participant":{"id":"p1","user_id":"u1","name":""},"text":"wh","language":"en"}""",
+            """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":""},"text":"hello","language":"en"}""",
             """{"type":"response_delta","turn_id":"t1","text":"Hi"}""",
+            """{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"root = Card([])\n"}""",
             """{"type":"responded","turn_id":"t1","text":"Hi"}""",
+            """{"type":"spoke","turn_id":"t1","synthesis_id":"s1","characters":5,"audio_duration_ms":400,"time_to_first_byte_ms":90}""",
             """{"type":"interrupted","turn_id":"t1"}""",
         )
         assertEquals("the transcriber is gone", stillFailed.failure?.message)
-    }
-
-    @Test
-    fun `hearing someone clears the failure`() {
-        val conversation = Conversation().after(
-            """{"type":"error","context":"stt","error":"the transcriber is gone"}""",
-            """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":""},"text":"hello","language":"en"}""",
-        )
-
-        assertNull(conversation.failure)
-        assertEquals(listOf("hello"), conversation.turns.map { it.text })
+        assertEquals("hello", stillFailed.turns.first().text)
     }
 
     @Test
@@ -775,18 +768,6 @@ class ConversationTest {
         val conversation = Conversation().after(
             """{"type":"error","context":"llm","error":"the model is overloaded"}""",
             """{"type":"responding","turn_id":"t2","participant":{"id":"","user_id":"","name":""},"prompt":"hi"}""",
-        )
-
-        assertNull(conversation.failure)
-        assertEquals(Conversation.State.Responding, conversation.state)
-    }
-
-    @Test
-    fun `speaking clears the failure`() {
-        val conversation = Conversation().after(
-            """{"type":"responding","turn_id":"t1"}""",
-            """{"type":"error","context":"tts","error":"the voice is unknown"}""",
-            """{"type":"spoke","turn_id":"t1","synthesis_id":"s1","characters":5,"audio_duration_ms":400,"time_to_first_byte_ms":90}""",
         )
 
         assertNull(conversation.failure)
