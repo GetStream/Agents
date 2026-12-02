@@ -573,6 +573,34 @@ func TestARequestThatIsNotConnectIsAnsweredWhileItsBodyIsStalled(t *testing.T) {
 	requireClosed(t, response, reader)
 }
 
+// TestARefusedRequestWhoseBodyStalledEndsWithTheProxysCloseAsOnBase is the control, the value of base 698f88fd0: after
+// the answer net/http half-closes the connection and waits 500 ms before it closes it, so a client that sends more of
+// the body reads the end of the connection, not a reset (net/http, closeWriteAndWait). The listener's connection must
+// still let it half-close.
+func TestARefusedRequestWhoseBodyStalledEndsWithTheProxysCloseAsOnBase(t *testing.T) {
+	address := freeAddress(t)
+	stop, _ := serveBareProxy(t, address, false)
+	t.Cleanup(func() { _ = stop() })
+	conn, err := net.Dial("tcp", address)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+	_, err = io.WriteString(conn, "POST http://example.com/ HTTP/1.1\r\nHost: example.com\r\nContent-Length: 1000\r\n\r\n0123456789")
+	require.NoError(t, err)
+	reader := bufio.NewReader(conn)
+	response, err := http.ReadResponse(reader, nil)
+	require.NoError(t, err)
+	_, err = io.Copy(io.Discard, response.Body)
+	require.NoError(t, err)
+
+	// The proxy reads no more of the body, so these bytes are still unread when it closes the connection.
+	_, err = io.WriteString(conn, strings.Repeat("a", 100))
+
+	require.NoError(t, err)
+	_, err = reader.ReadByte()
+	require.ErrorIs(t, err, io.EOF, "the connection was reset, not closed")
+}
+
 // TestAChunkedRequestThatIsNotConnectIsAnsweredWhileItsBodyIsStalled: a body with no length
 // is read to its last chunk, which never comes, until the body timeout.
 func TestAChunkedRequestThatIsNotConnectIsAnsweredWhileItsBodyIsStalled(t *testing.T) {
