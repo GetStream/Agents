@@ -88,9 +88,9 @@ final class AgentTool {
   ///
   /// A call is cancelled when the router no longer waits for it, because its timeout passed
   /// or the person interrupted it, and when its session closes, detaches, is deleted or loses
-  /// its socket.
-  /// Nothing [run] returns or throws after that is sent. False outside a call's [run].
-  static bool get isCancelled => _cancellation?.isCompleted ?? false;
+  /// its socket. Nothing [run] returns or throws after that is sent. False outside a call's
+  /// [run].
+  static bool get isCancelled => _currentCall?.isCompleted ?? false;
 
   /// Completes once the call this code runs for is cancelled, as [isCancelled] says.
   ///
@@ -103,7 +103,14 @@ final class AgentTool {
   /// The call is the one whose [run] this code runs in, across its awaits. Code [run] did not
   /// start, such as a listener added before the call, runs outside it and gets a future that
   /// never completes, as code outside any call does.
-  static Future<void> get cancelled => _cancellation?.future ?? Completer<void>().future;
+  static Future<void> get cancelled {
+    final call = _currentCall;
+    if (call == null) {
+      // Outside a tool call: nothing ever cancels it.
+      return Completer<void>().future;
+    }
+    return call.future;
+  }
 
   /// A tool whose arguments [fromJson] reads into a [T] before [run] gets them.
   ///
@@ -156,7 +163,7 @@ final class AgentTool {
 }
 
 /// The cancellation of the call whose `run` the current code runs in, null outside one.
-Completer<void>? get _cancellation => Zone.current[_callKey] as Completer<void>?;
+Completer<void>? get _currentCall => Zone.current[_callKey] as Completer<void>?;
 
 /// The zone value [runCall] keeps a call's cancellation under.
 final _callKey = Object();
