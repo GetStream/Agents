@@ -332,6 +332,11 @@ export class Session {
   /** How many requests about the session were asked, and which of them was last applied. */
   private askedAbout = 0;
   private describedFrom = 0;
+  /**
+   * How many requests about the session had been asked when the socket last said whether the
+   * agent is on the call (`joined`'s `on_call`): an answer to one of those is older than that.
+   */
+  private onCallAsOf = 0;
   /** Stops hearing who is signed in. */
   private readonly unfollowUser: () => void;
   /** What the client tells who is signed in: held here, so it lives as long as the session. */
@@ -853,36 +858,59 @@ export class Session {
       const fresh = declared
         .map(({ name }) => name)
         .filter((name) => !this.added.has(name) && (this.withdrawn.has(name) || !this.tools?.has(name)));
-      const post = () => {
-        for (const name of fresh) {
+      const post = (tools: typeof declared, names: readonly string[]) => {
+        for (const name of names) {
           this.added.set(name, more);
         }
         return this.client.post("/v1/agents/sessions/{id}/tools", {
           path: { id: this.id },
-          body: { tools: declared },
+          body: { tools },
         });
       };
+      // Names this took over and gave back after the batch was refused, which it now runs.
+      const kept = new Set<string>();
       try {
         try {
-          await post();
+          await post(declared, fresh);
         } catch (cause) {
           // The router holds a name this session never added: one an earlier session of the same
           // caller on this conversation added and never gave back, as a page reloaded with a
           // card open does. Its calls would go to a session that no longer runs it, so it is
-          // taken over: withdrawn, as a name nobody holds is fine, and added once more. A name
-          // the session offers from elsewhere, such as a connector's, is still a 409 then.
+          // taken over: withdrawn and added once more. A name only the caller can withdraw: one
+          // the session offers from elsewhere, such as a connector's, stays, and is still a 409.
           if (!(cause instanceof RouterError && cause.status === 409) || fresh.length === 0) {
             throw cause;
           }
+          const withdrawn: string[] = [];
           for (const name of fresh) {
-            await this.withdraw(name, true);
+            if (await this.withdrawIfHeld(name)) {
+              withdrawn.push(name);
+            }
           }
-          await post();
+          try {
+            await post(declared, fresh);
+          } catch (again) {
+            // Refused still, for a name that is not the caller's: what was withdrawn for it is
+            // given back, so a refused batch leaves the conversation the tools it had. They are
+            // run here from now on.
+            if (withdrawn.length > 0) {
+              try {
+                await post(
+                  declared.filter(({ name }) => withdrawn.includes(name)),
+                  withdrawn,
+                );
+                withdrawn.forEach((name) => kept.add(name));
+              } catch {
+                withdrawn.forEach((name) => this.unsettled.add(name));
+              }
+            }
+            throw again;
+          }
         }
       } catch (cause) {
         // Refused, the router offers none of them. Otherwise it may have added them, so their
         // calls are still run here until a later change of the name settles it.
-        for (const name of fresh) {
+        for (const name of fresh.filter((each) => !kept.has(each))) {
           if (refusal(cause)) {
             this.added.delete(name);
           } else {
@@ -1495,6 +1523,10 @@ export class Session {
       this.resumed(message);
     }
     this.settled(message);
+    if (message.type === "joined" && typeof message["on_call"] === "boolean") {
+      // Newer than the answer to any request asked so far, whenever that arrives.
+      this.onCallAsOf = this.askedAbout;
+    }
     if (message.type === "tool_call.finished" || message.type === "tool_ran") {
       // The call is settled: nothing more needs saying about it. Not `tool_result_ignored` or
       // `tool_approval_ignored`, which every watcher is sent for any watcher's answer: another
@@ -1623,8 +1655,10 @@ export class Session {
     // Told at once rather than a socket read apart, so a reader is given room for all of them,
     // kept until it has read them: the router replays no more than a reader holds, and one
     // reading along must not be taken to have fallen behind for it.
+    // Bounded: room for one replay over the usual bound, so a reader that reads nothing through
+    // several reconnects is still found behind rather than held without limit.
     for (const reader of this.readers) {
-      reader.room += replay.events.length;
+      reader.room = Math.min(reader.room + replay.events.length, BUFFERED_EVENTS);
     }
     for (const event of replay.events) {
       this.deliver(event);
@@ -1646,16 +1680,16 @@ export class Session {
     return (session, publish) => {
       if (asked > this.describedFrom) {
         this.describedFrom = asked;
-        this.described(session, publish);
+        this.described(session, publish, asked <= this.onCallAsOf);
       }
     };
   }
 
-  private described(session: Schemas["Session"], publish = true): void {
+  private described(session: Schemas["Session"], publish = true, keepOnCall = false): void {
     const was = this.fold.state.isOnCall;
     this.holding += 1;
     try {
-      this.fold.apply({ type: "session", session });
+      this.fold.apply({ type: "session", session, keepOnCall });
       const on = this.fold.state.isOnCall;
       if (on !== was) {
         this.speechClock.voiceChanged(on);
@@ -1821,6 +1855,22 @@ export class Session {
    * settles a name whose last change was never settled: the router having no tool by it is as
    * good as withdrawing it.
    */
+  /**
+   * Withdraws `name` if the router holds it for this caller, and says whether it did: a 404 says
+   * it does not, as for a name the session offers from elsewhere.
+   */
+  private async withdrawIfHeld(name: string): Promise<boolean> {
+    try {
+      await this.withdraw(name, false);
+      return true;
+    } catch (cause) {
+      if (cause instanceof RouterError && cause.status === 404) {
+        return false;
+      }
+      throw cause;
+    }
+  }
+
   private async withdraw(name: string, absentIsFine: boolean): Promise<void> {
     try {
       // Not retried: sent again after its answer was lost, the 404 would say the router had no

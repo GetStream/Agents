@@ -1592,6 +1592,33 @@ describe("Session", () => {
       await session.close();
     });
 
+    it("leaves the conversation the tools it had when a batch is refused for a name that is not the caller's", async () => {
+      // reserve_table is the caller's, from an earlier page; calendar is a connector's.
+      const [session, connection] = await opened(own());
+      const offered = new Set(["reserve_table", "calendar"]);
+      const callers = new Set(["reserve_table"]);
+      router.serve("POST", TOOLS, ({ body }) => {
+        const names = (body as { tools: { name: string }[] }).tools.map(({ name }) => name);
+        if (names.some((name) => offered.has(name))) return refusal(409, "conflict");
+        names.forEach((name) => (offered.add(name), callers.add(name)));
+        return { status: 204 };
+      });
+      for (const name of ["reserve_table", "calendar"]) {
+        router.serve("DELETE", `${TOOLS}/${name}`, () =>
+          callers.delete(name) && offered.delete(name) ? { status: 204 } : refusal(404, "tool_not_found"),
+        );
+      }
+      const batch = reserving("Reserved").register({ name: "calendar", description: "Read the calendar", run: () => "free" });
+
+      await assert.rejects(session.addTools(batch), (cause: unknown) => cause instanceof RouterError && cause.status === 409);
+
+      assert.ok(offered.has("reserve_table"), "the caller's tool is offered still");
+      assert.ok(offered.has("calendar"), "the connector's too");
+      // Given back by this session, it is run here now.
+      assert.equal(await reservation(connection), "Reserved T4.");
+      await session.close();
+    });
+
     it("still refuses a name the session offers from elsewhere, which the caller cannot withdraw", async () => {
       const [session, connection] = await opened(own());
       router.serve("POST", TOOLS, refusal(409, "conflict"));

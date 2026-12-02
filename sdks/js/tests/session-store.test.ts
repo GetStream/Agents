@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 
 import {
   Client,
+  EventsOverrunError,
   Session,
   Tools,
   isLive,
@@ -216,6 +217,30 @@ describe("session.state", () => {
     await older;
 
     assert.equal(session.state.getLatestValue().session.title, "second", "the newer request's answer stands");
+    await session.close();
+  });
+
+  it("keeps what the socket said of the call over the answer to a request asked before it", async () => {
+    router.serve("POST", "/v1/agents/sessions", { status: 201, body: { ...WRITTEN, call_id: "sess_1" } });
+    const [session, connection] = await opened();
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    router.serve("PATCH", "/v1/agents/sessions/sess_1", async () => {
+      await held;
+      // Answered as the router saw it before voice stopped elsewhere.
+      return { body: { ...WRITTEN, call_id: "sess_1", pinned_at: "2026-12-02T10:00:00Z" } };
+    });
+
+    const pinning = session.pin();
+    await until(() => router.requestsTo("PATCH", "/v1/agents/sessions/sess_1").length === 1);
+    connection.send({ type: "joined", on_call: false });
+    await until(() => session.state.getLatestValue().isOnCall === false);
+    release();
+    await pinning;
+
+    const state = session.state.getLatestValue();
+    assert.equal(state.isOnCall, false, "the newer word on the call stands");
+    assert.equal(state.session.pinned_at, "2026-12-02T10:00:00Z", "the rest of the answer is taken");
     await session.close();
   });
 
@@ -583,6 +608,43 @@ describe("session.state", () => {
       assert.equal(failure, undefined);
       assert.equal(kinds.filter((kind) => kind === "heard").length, 259);
       await session.close();
+    });
+
+    it("still finds a reader that reads nothing behind, however many replays it is handed", async () => {
+      const session = await dropped();
+      const second = await router.socket();
+      await until(() => session.state.getLatestValue().connection.kind === "connected");
+      // A loop that took the first event and then stopped reading.
+      const reader = session.events();
+      const first = reader.next();
+      let failure: unknown;
+      let read = 0;
+
+      // Two whole replays and the live frames after each, without it reading any of them.
+      second.send({ type: "resumed", cursor: "e1.257", complete: true });
+      for (let seq = 2; seq <= 260; seq++) second.send({ type: "heard", text: `line ${seq}`, cursor: `e1.${seq}` });
+      await until(() => session.state.getLatestValue().turns.length >= 259);
+      second.socket.terminate();
+      const third = await router.socket();
+      await until(() => session.state.getLatestValue().connection.kind === "connected");
+      third.send({ type: "resumed", cursor: "e1.516", complete: true });
+      for (let seq = 261; seq <= 520; seq++) third.send({ type: "heard", text: `line ${seq}`, cursor: `e1.${seq}` });
+      await until(() => session.state.getLatestValue().turns.length >= 519);
+      // Ended, so a reader that was never found behind reads what it holds and stops.
+      await session.close();
+
+      await first;
+      try {
+        for (;;) {
+          const next = await reader.next();
+          if (next.done) break;
+          read += 1;
+        }
+      } catch (cause) {
+        failure = cause;
+      }
+      assert.ok(failure instanceof EventsOverrunError, "behind, rather than holding all of it");
+      assert.ok(read <= 2 * 256, `held ${read}, no more than a replay over the bound`);
     });
 
     it("publishes what an incomplete resume still sent as one value", async () => {

@@ -208,11 +208,12 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
       };
       // What is followed is let go of with voice mode, or at once when it ended while subscribing.
       const follow = (stop: () => void) => (over ? stop() : void stops.push(stop));
-      // The conversation over, the call is too. Told at once of where it is, so a session that
-      // ended while voice started hangs up straight away.
+      // The conversation over, or voice stopped, here or on another device, the call is too.
+      // Told at once of where it is, so a session that ended while voice started hangs up
+      // straight away.
       follow(
-        session.state.subscribeWithSelector(connectionOf, ({ connection }) => {
-          if (connection.kind === "disconnected") end();
+        session.state.subscribeWithSelector(connectionOf, ({ connection, isOnCall }) => {
+          if (connection.kind === "disconnected" || !isOnCall) end();
         }),
       );
       if (over) return;
@@ -306,5 +307,5 @@ function isDenied(cause: unknown): boolean {
   return cause instanceof Error && /permission|not allowed|denied/i.test(cause.message);
 }
 
-/** Where a session's socket is, for a selector. */
-const connectionOf = ({ connection }: SessionState) => ({ connection });
+/** Where a session's socket is, and whether the agent is on its call, for a selector. */
+const connectionOf = ({ connection, isOnCall }: SessionState) => ({ connection, isOnCall });

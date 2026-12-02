@@ -63,8 +63,15 @@ class FakeSession {
     },
   };
   readonly voice = {
-    start: async () => void (this.voiceStarted = true),
-    stop: async () => void (this.voiceStarted = false),
+    // As the session's own does: the router's answer says the agent is on the call, or not.
+    start: async () => {
+      this.voiceStarted = true;
+      this.state.partialNext({ isOnCall: true });
+    },
+    stop: async () => {
+      this.voiceStarted = false;
+      this.state.partialNext({ isOnCall: false });
+    },
   };
   /** The tools given to the session since it opened, by name, as the router holds them. */
   readonly added = new Map<string, Tools>();
@@ -287,6 +294,19 @@ describe("ChatScreen", () => {
     expect(screen.get().isVoiceShown).toBe(true);
 
     sessions[0]!.state.partialNext({ connection: { kind: "disconnected", reason: "ended" } });
+
+    expect(screen.get().isVoiceShown).toBe(false);
+  });
+
+  it("closes voice mode when voice stops on another device, before the agent was seen on the call", async () => {
+    const { deps, sessions, open } = router();
+    const screen = new ChatScreen(undefined, deps, () => undefined);
+    open();
+    await screen.talk();
+    expect(screen.get().isVoiceShown).toBe(true);
+
+    // The socket's joined with on_call false: the session stays connected, in writing.
+    sessions[0]!.state.partialNext({ isOnCall: false });
 
     expect(screen.get().isVoiceShown).toBe(false);
   });

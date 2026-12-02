@@ -38,7 +38,12 @@ export type SessionInput =
   | { readonly type: "unsaid"; readonly id: string }
   | { readonly type: "connection"; readonly connection: ConnectionState }
   | { readonly type: "resumed"; readonly complete: boolean }
-  | { readonly type: "session"; readonly session: Schemas["Session"] }
+  | {
+      readonly type: "session";
+      readonly session: Schemas["Session"];
+      /** Asked before the socket last said whether the agent is on the call, which then stands. */
+      readonly keepOnCall?: boolean;
+    }
   | { readonly type: "approvals"; readonly approvals: readonly ToolApprovalRequest[] }
   | { readonly type: "speech"; readonly speech: SpeechSnapshot | undefined; readonly awaiting: boolean };
 
@@ -171,7 +176,7 @@ export class SessionFold {
         // The record names a call while voice is started, and nothing on the socket does: an
         // agent in writing sends `joined` too, and on a switch the new one's comes before the
         // old one's `left`.
-        const isOnCall = Boolean(input.session.call_id);
+        const isOnCall = input.keepOnCall ? this.current.isOnCall : Boolean(input.session.call_id);
         if (input.session !== this.current.session || isOnCall !== this.current.isOnCall) {
           this.change({ session: input.session, isOnCall });
         }
