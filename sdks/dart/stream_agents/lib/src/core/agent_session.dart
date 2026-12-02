@@ -694,7 +694,10 @@ final class AgentSession {
     _watched();
     final socket = _socket;
     if (socket == null) {
-      throw StateError('start() the session before talking to it');
+      throw StateError(
+        'start() the session before talking to it: it has not started, or its last start() '
+        'failed',
+      );
     }
     return socket;
   }
