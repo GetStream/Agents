@@ -48,10 +48,15 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   and a `/` in it must not become a path.
 - One read loop per socket. Answering a tool call happens in that loop, never in a collector of
   `events()`, so nobody collecting cannot stall a tool.
-- **A text session's socket is resumed** (`AgentSession.reconnect`), as the [sdk](../sdk/SKILL.md)
-  skill's paragraph on resuming `watchSession` describes; a call's is not, since the call ends
-  with the router, and drops as before with `SocketClosed` in `failure`. `start()` opens a text
-  session's socket with `resumable=true` and `healthcheck=true`; `read` keeps the last `cursor` a frame carried (not
+- **Every session's socket is resumed** (`AgentSession.reconnect`), as the [sdk](../sdk/SKILL.md)
+  skill's paragraph on resuming `watchSession` describes, a call's too. Whether a session is on
+  a call is decided as its socket first opens (`start()`'s `call`). A call's socket closed with
+  1012 (`ROUTER_RESTARTING`) is not reopened: the router going down took the agent off the call,
+  and a watch on the next router would carry the conversation on in writing, so it stops with
+  `SocketClosed` in `failure`. Before each attempt a call looks itself up
+  (`GET /v1/agents/sessions/{id}`): ended stops with no failure, a 4xx but 429 or a
+  `Configuration` (signed out) stops with it, anything else waits for the next attempt. A text
+  session never looks itself up. `start()` opens every socket with `resumable=true` and `healthcheck=true`; `read` keeps the last `cursor` a frame carried (not
   every frame has one, and a reconnected socket's `resumed` names the newest frame before the
   missed ones follow, so its cursor is taken only when `complete` is false) and skips the
   `resumed` a first socket starts with. On any close but 1000 or 1005, a connection lost
@@ -109,7 +114,7 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   as above. Nothing is timed before a socket's first `healthcheck` (a router without them sends
   none), and the timeout is kept per opening, so a socket reopened onto such a router is not
   timed by the last one's. Healthchecks are consumed there: they never reach `events()` or
-  `Conversation`, and carry no cursor. A call's socket asks for none.
+  `Conversation`, and carry no cursor.
 - Credentials go in handshake headers, never the query string, where they end up in logs.
 - A tool that throws is answered with `error`, never dropped. What it says is `toolFailure`:
   `StreamAgents.onToolError` (held on `Backend`, so every session of the client reads it when

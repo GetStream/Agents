@@ -285,9 +285,10 @@ public class VoiceSession private constructor(
     /**
      * Waits for [session] to stop following the conversation under the joined call. Ended
      * normally, such as closed from another screen or ended by the router, the conversation is
-     * over and so is the call: it is left, and [failure] says why. A socket that dropped is not
-     * proof of that, since the router may still hold the call with the agent on it, so the call is
-     * kept and only the failure is shown. The agent moving between the call and writing sends a
+     * over and so is the call: it is left, and [failure] says why. A socket that drops is opened
+     * again, and one that stopped for good, such as when the router went down or refused it back,
+     * is not proof of that, since the call may go on, so the call is kept and only the failure is
+     * shown. The agent moving between the call and writing sends a
      * `left` that ends [Conversation.state] but not the session, and is not this.
      */
     private suspend fun hangUpWhenEnded() {

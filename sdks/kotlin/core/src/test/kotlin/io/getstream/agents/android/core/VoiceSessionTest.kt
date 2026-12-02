@@ -155,7 +155,7 @@ class VoiceSessionTest {
     fun `leaving or ending with the router out of reach does not throw, and leaves for good`() = runBlocking {
         for (ending in listOf<suspend (VoiceSession) -> Unit>({ it.leave() }, { it.end() })) {
             val voice = VoiceSession.start(ContextWrapper(null), agents)
-            router.script.send(Script.HangUp)
+            router.script.send(Script.Close(1012, "the router is restarting"))
             assertTrue(eventually { voice.session.failure.value != null })
             router.answer = { Reply(hangUp = true) }
 

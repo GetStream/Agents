@@ -96,10 +96,10 @@ that closes it in `onCleared`. Closing stops the session and keeps what it recor
 remembered; `detach()` lets go of it without stopping it, for a screen that only follows a
 conversation others are watching too; `delete()` (or `agents.sessions.delete(id)`) deletes it,
 turns and memories included. Always do one of the three: nothing ends a session for you, and
-one that is dropped keeps its socket open, a text session's opened again when it drops, and
+one that is dropped keeps its socket open, opened again when it drops, and
 stays a watcher on the router until the session ends or the process does.
 
-A text session's socket that drops, because the network went, the app was in the background or
+A session's socket that drops, because the network went, the app was in the background or
 the router restarted, is opened again by itself and carries on after the last event it read.
 One that went quiet counts as dropped too: it asks for the router's healthchecks, and once one
 has come, three of their intervals (30 seconds) with nothing read is a lost connection.
@@ -120,7 +120,9 @@ limit. The waits start over only once a socket stayed open 10 seconds, so a rout
 and closes it at once is asked again less and less often. A question the router stopped answering on its way down is asked once more, which a
 conversation kept in Stream Chat shows as the person's message a second time. It stops when
 the session ends, when it is closed or detached, or for good when the router refuses it back,
-which `failure` says. A call's socket is not opened again; attach to the session again.
+which `failure` says. A call's socket is opened again too, once a look at the session says the
+call is still on, but not when the router closes it on its way down (1012), which takes the call
+with it and which `failure` says.
 
 The channel from `chat(context)` is what Stream Chat's AI components show: the reply
 streaming in, its reasoning and tool calls, and the approvals waiting on the person. On a call,

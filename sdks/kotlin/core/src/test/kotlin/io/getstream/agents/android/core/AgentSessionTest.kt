@@ -1442,15 +1442,15 @@ class AgentSessionTest {
     }
 
     @Test
-    fun `a call's socket that closes for any other reason says why`() = runBlocking {
+    fun `a call's socket the router closes on its way down says why`() = runBlocking {
         val chat = call()
 
-        router.script.send(Script.Close(1011, "internal error"))
+        router.script.send(Script.Close(1012, "the router is restarting"))
 
         until { chat.failure.value != null }
         val failure = assertIs<AgentsException.SocketClosed>(chat.failure.value)
-        assertEquals(1011, failure.code)
-        assertEquals("internal error", failure.reason)
+        assertEquals(1012, failure.code)
+        assertEquals("the router is restarting", failure.reason)
         assertFalse(chat.isConnected.value)
     }
 
@@ -1458,10 +1458,12 @@ class AgentSessionTest {
     fun `a call's socket the network dropped refuses what is sent with the socket's failure, and closing it still ends it`() = runBlocking {
         val chat = call()
         val listening = chat.on(AgentEvent.Kind.Heard) {}
+        // Kept from opening again, so what is sent meets the socket that dropped.
+        router.refuseHandshake = Reply(503, envelope("api", "unavailable", "restarting"))
 
         router.script.send(Script.HangUp)
 
-        until { chat.failure.value != null }
+        until { !chat.isConnected.value }
         assertIs<AgentsException.SocketClosed>(assertFails { chat.say("still there?") })
         assertIs<AgentsException.SocketClosed>(assertFails { chat.interrupt() })
         chat.close()
@@ -1635,9 +1637,9 @@ class AgentSessionTest {
     fun `closing a call whose socket dropped lets go of everything here, offline too, and only once`() = runBlocking {
         val chat = call()
         val listening = chat.on(AgentEvent.Kind.Heard) {}
-        router.script.send(Script.HangUp)
-        until { chat.failure.value != null }
         router.answer = { Reply(hangUp = true) }
+        router.script.send(Script.HangUp)
+        until { !chat.isConnected.value }
 
         chat.close()
 
@@ -1676,13 +1678,50 @@ class AgentSessionTest {
     }
 
     @Test
-    fun `a call whose socket dropped stops with why`() = runBlocking<Unit> {
+    fun `a call's socket that drops, with no close or with one, is opened again once the call is looked up`() = runBlocking {
         val chat = call()
         val stopping = async { chat.awaitStop() }
+        router.script.send(Script.Send("""{"type":"responding","turn_id":"t1","cursor":"c1"}"""))
+        until { chat.conversation.value.state == Conversation.State.Responding }
+
+        router.script.send(Script.HangUp)
+        until { router.handshakes.size == 2 && chat.isConnected.value }
+        router.script.send(Script.Close(1011, "the session's node went away"))
+        until { router.handshakes.size == 3 && chat.isConnected.value }
+
+        assertEquals(listOf("c1"), router.handshakes[1].query["cursor"])
+        assertEquals(2, router.requests.count { it.method == "GET" && it.path == "/v1/agents/sessions/s1" })
+        assertNull(chat.failure.value)
+        assertTrue(stopping.isActive, "a call's socket opened again read as the session stopping")
+        chat.close()
+    }
+
+    @Test
+    fun `a call that ended while its socket was away is not carried on`() = runBlocking {
+        val chat = call()
+        val stopping = async { chat.awaitStop() }
+        router.answer = { Reply(200, CALL.replace("\"live\"", "\"ended\"")) }
 
         router.script.send(Script.HangUp)
 
-        assertIs<AgentsException.SocketClosed>(withTimeout(5.seconds) { stopping.await() })
+        assertNull(withTimeout(5.seconds) { stopping.await() })
+        assertTrue(router.requests.any { it.method == "GET" && it.path == "/v1/agents/sessions/s1" })
+        delay(300)
+        assertEquals(1, router.handshakes.size, "an ended call's socket was opened again")
+        assertEquals(Conversation.State.Ended, chat.conversation.value.state)
+    }
+
+    @Test
+    fun `a call whose session the router refuses to look up stops with the refusal`() = runBlocking {
+        val chat = call()
+        router.answer = { Reply(403, envelope("permission", "forbidden", "not your session")) }
+
+        router.script.send(Script.HangUp)
+
+        until { chat.failure.value != null }
+        assertEquals(403, assertIs<AgentsException.Http>(chat.failure.value).status)
+        delay(300)
+        assertEquals(1, router.handshakes.size)
     }
 
     @Test
@@ -1781,7 +1820,7 @@ class AgentSessionTest {
     }
 
     @Test
-    fun `a call's socket is not resumable and is not opened again`() = runBlocking {
+    fun `a call's socket asks to be resumed, but not across the router going down`() = runBlocking {
         val chat = call()
 
         router.script.send(Script.Close(1012, "the router is restarting"))
@@ -1789,7 +1828,10 @@ class AgentSessionTest {
         until { chat.failure.value != null }
         assertEquals(1012, assertIs<AgentsException.SocketClosed>(chat.failure.value).code)
         delay(300)
-        assertEquals(mapOf("decisions" to listOf("false")), router.handshakes.single().query)
+        assertEquals(
+            mapOf("decisions" to listOf("false"), "resumable" to listOf("true"), "healthcheck" to listOf("true")),
+            router.handshakes.single().query,
+        )
     }
 
     @Test
