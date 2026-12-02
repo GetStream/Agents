@@ -141,7 +141,7 @@ func (c CreateSession) createFailure(ctx context.Context, appID string, err erro
 	// start, or a refusal about money, and each is worth reading rather than a 500 with
 	// the detail in a log the caller cannot see.
 	answer := refusal.RefusedRequest(refusal.RefusalFor(reqctx.ServerSideFrom(ctx), err))
-	logCallerMistake(ctx, c.Deps.Logger(), appID, err, answer)
+	logCallerMistake(ctx, c.Deps.Logger(), err, answer)
 	return answer
 }
 
