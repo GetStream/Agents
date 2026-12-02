@@ -101,9 +101,9 @@
   `ScheduledTaskRunTrigger` and `ScheduledTaskRunState` are extension types over the router's
   name for the value, `wire`, rather than enums. A value the router added after this SDK shipped
   keeps its name, where it used to read as `unknown` (an event kind as null). `unknown`,
-  `values`, `name`, `index` and `byName` are gone, and a value prints as its `wire` name: compare
-  with the constants (`status == ResponseStatus.completed`), read `wire` for the name, and give a
-  `switch` over one a `default` case.
+  `values` (and so `values.byName`), `name` and `index` are gone, and a value prints as its
+  `wire` name: compare with the constants (`status == ResponseStatus.completed`), read `wire` for
+  the name, and give a `switch` over one a `default` case.
 - `AgentEvent.kind` is never null: an event with no constant has `AgentEventKind(type)`. Where
   `kind == null` picked out events the SDK had no name for, compare `kind` with the kinds handled.
 - `ResponseItem.type` is removed: read `item.kind.wire`.

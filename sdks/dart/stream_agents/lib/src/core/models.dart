@@ -566,7 +566,7 @@ final class ListPage<T> {
   final String? nextCursor;
 }
 
-/// Which of this user's tasks to list. Null leaves a filter out.
+/// Which of this user's tasks to list. Null or empty leaves a filter out.
 final class ScheduledTaskQuery {
   const ScheduledTaskQuery({this.state, this.configId, this.sessionId, this.limit, this.cursor});
 
