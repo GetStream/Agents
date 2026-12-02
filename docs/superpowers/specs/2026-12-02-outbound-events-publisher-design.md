@@ -591,9 +591,7 @@ func (b balanceNotices) Publish(ctx context.Context, warning notice) error
 - `notify` keeps: the timeout, the loop, `failedRead` on an error (one message for both
   the conversion and the insert, as today), the `ctx.Err()` early return, and the
   `acct.noticed` update on success.
-- Composition stays inside `policy` (as `usePublishers` does for the session), because
-  `notice` is unexported; exporting it for injection from `cmd/router` waits for a second
-  publisher.
+- Composition first stayed inside `policy`; the next section moves it to `cmd/router`.
 - `store.Notices.InsertQueued` is unchanged.
 
 ### Limit hits: `publish.Publisher[LimitHit]`
@@ -618,9 +616,53 @@ operator's Slack and drops when its queue is full.
 
 - Existing `internal/policy/notices_test.go` (integration) checks rows and queued
   deliveries and must pass unchanged.
-- New, in `PolicySuite`: a warning queued for a destination calls `Settings.Notified`
-  once (defect: the adapter drops the wake, so a warning waits a whole forwarder lease).
+- New, in `PolicySuite`: a warning queued for a destination calls the adapter's
+  `notified` once (defect: the adapter drops the wake, so a warning waits a whole forwarder lease).
 - `LimitHit` is covered by the existing hit tests through the renamed method.
+
+## Wiring in one place: `cmd/router/publishers.go`
+
+Added last, approved by the requester. Every receiver the router can inject is now wired in
+one file, so the composition root answers "where do events go" in one place. Senders do not
+change.
+
+| Receiver | Function in `publishers.go` | Given to |
+|---|---|---|
+| connector events, all deliveries | `connectorEventPublishers(forwarder)` (first value) | `api.Options.ConnectorEvents` |
+| connector events, unanswered | `connectorEventPublishers(forwarder)` (second value) | `channelbridge.Options.Unanswered` |
+| balance notices | `balanceNoticePublisher(db, notified, logger)` | `policy.Settings.BalanceNotices` |
+| limit hits | `limitHitPublisher(notices)` | `policy.Settings.LimitHit` |
+| voice transcript | `transcriptFor(timings)` (a factory, one transcript per agent run; moved from `sessions.go`) | `session.Options.Transcript` |
+| agent log | `agentLogFor(db, logger)` builds and starts the process's `*session.AgentLog` (closed by `main` after `sessions.Shutdown`); `agentLogPublisher(agentLog)` gives its `For` | `session.ManagerOptions.AgentLog`, a `func(*Session) publish.Publisher[Event]` |
+
+- Each function returns a nil interface when the deployment lacks the receiver (no
+  forwarder, no store, no Slack notifier), so the nil check lives in one place.
+- The agent log moves out of the manager: `session.NewAgentLog(db, logger)` owns the
+  process's bounded queue (1024 rows); `AgentLog.Start` runs its writer (no goroutine starts in
+  the constructor, per the repo's Go rules); `AgentLog.For(s)` is one session's publisher;
+  `AgentLog.Close` drains it. `agentLogFor` builds and starts it whenever Postgres is set, even
+  on a router that builds no session manager (no LLM): an idle writer, closed at exit. The manager no longer builds a recorder from
+  `ManagerOptions.Store`; `Session.usePublishers(agentLog)` sets `logOnly` from the option,
+  or a no-op `noLog` when it is nil (as before, when there was no store), and
+  `events = Fanout{logOnly, watchers}`. Test managers that read agent-log rows
+  (`internal/api` RouterSuite, phone tests) wire it with `RouterSuite.agentLog`, as the router
+  does.
+- Only the session's watchers stay inside `internal/session`: sockets and the relay join
+  them through `Session.Watch`, with the session's lock, cursor and replay. A later receiver
+  of all session events (a webhook) would come in through a manager option that
+  `usePublishers` appends.
+- To inject balance notices from outside, `policy` exports what the publisher carries:
+  `notice` becomes `BalanceWarning` (fields stay unexported) and
+  `NewBalanceNotices(db *store.Store, notified func(), logger *slog.Logger)
+  publish.DurablePublisher[BalanceWarning]` builds the adapter.
+  `Settings.Notified` is replaced by `Settings.BalanceNotices`: the wake is now the
+  adapter's, given to its constructor. `money.start` sets `m.notices =
+  e.settings.BalanceNotices`.
+- Behaviour change for other callers of `policy.New`: an enforcer with a store but no
+  `BalanceNotices` now sends no balance warning (as one with no `LimitHit` posts no limit
+  hit). The router wires it; no other caller relied on the warnings (tests in `metered`,
+  `tts/voices`, `api`, `routing`, `session`, and `cmd/router/storage.go` with limits off).
+  The policy test helper `newEnforcer` wires it as the router does.
 
 ## Left to the builder
 
