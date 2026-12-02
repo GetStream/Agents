@@ -347,7 +347,7 @@ func (b *Bridge) forwardUnanswered(message store.ChannelInbound) func(context.Co
 		event.HeadersUntil = *message.Forward.HeadersUntil
 	}
 	return func(ctx context.Context) error {
-		err := b.unanswered(ctx, event)
+		err := b.unanswered.Publish(ctx, event)
 		if err != nil {
 			b.logger.Error("could not forward a delivery no agent got", "connector", message.ConnectorID,
 				"app_id", message.CustomerID, "error", err)

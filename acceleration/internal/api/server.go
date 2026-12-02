@@ -68,6 +68,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/relay"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -326,6 +327,9 @@ type Options struct {
 	// destinations, and serves the endpoints that manage them (internal/eventforward). Absent,
 	// nothing is forwarded and the destination endpoints say forwarding is not enabled.
 	EventForwarder *eventforward.Forwarder
+	// ConnectorEvents is where the events route queues a verified delivery: the same forwarder
+	// as EventForwarder, whose destinations it manages. Both are set or neither is.
+	ConnectorEvents publish.DurablePublisher[eventforward.Event]
 	// MCPEvents subscribes connector bindings to their connection's MCP events and answers
 	// the deliveries (internal/mcpevents). Absent, which it is with connectors off, a validate
 	// subscribes to nothing and the deliveries route answers 410.
@@ -458,6 +462,7 @@ type Server struct {
 	eventSecrets      EventSecretLookup
 	channelBridge     ChannelBridge
 	eventForwarder    *eventforward.Forwarder
+	connectorEvents   publish.DurablePublisher[eventforward.Event]
 	// kickScheduler wakes the scheduled-task worker after a task changes, so
 	// a task due now is claimed now rather than at the worker's next look.
 	// Set by the process wiring (SetSchedulerKick); nil where no worker runs.
@@ -577,6 +582,9 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 	if len(options.Routers) == 0 {
 		return nil, errors.New("api: at least one router is required")
 	}
+	if (options.EventForwarder == nil) != (options.ConnectorEvents == nil) {
+		return nil, errors.New("api: EventForwarder and ConnectorEvents are both set or both absent")
+	}
 	for modality, router := range options.Routers {
 		if router == nil {
 			return nil, errors.New("api: router for " + string(modality) + " is nil")
@@ -692,6 +700,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		channelBridge:      options.ChannelBridge,
 		eventForwarder:     options.EventForwarder,
 		taskReceiver:       options.TaskReceiver,
+		connectorEvents:    options.ConnectorEvents,
 		mcpEvents:          options.MCPEvents,
 		episodes:           options.Episodes,
 		readCallStats:      streamCallStats,

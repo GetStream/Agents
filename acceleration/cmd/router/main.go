@@ -1610,6 +1610,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		}
 		defer forwarder.Close()
 		options.EventForwarder = forwarder
+		options.ConnectorEvents = forwarder
 		warned.Store(forwarder)
 	}
 	// A nil *resolver.Resolver in the interface would not be a nil interface, so the absence
@@ -1631,7 +1632,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			Resolver: connectorResolver, Gate: dlcGate, Tasks: taskManager, Logger: logger,
 		}
 		if forwarder != nil {
-			bridgeOptions.Unanswered = forwarder.ForwardUnanswered
+			bridgeOptions.Unanswered = forwarder.Unanswered()
 		}
 		bridge, err = channelbridge.New(bridgeOptions)
 		if err != nil {

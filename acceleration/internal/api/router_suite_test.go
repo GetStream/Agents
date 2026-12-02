@@ -91,6 +91,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing/pricingtest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/relay"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -865,6 +866,11 @@ func (s *RouterSuite) SetupSuite() {
 	s.activity.Start()
 	s.T().Cleanup(s.activity.Close)
 	knowledgeBase := s.knowledgeWriter(policies)
+	// A nil *Forwarder in the interface would not be a nil interface.
+	var connectorEvents publish.DurablePublisher[eventforward.Event]
+	if s.forwarder != nil {
+		connectorEvents = s.forwarder
+	}
 	server := s.newNode(s.shard, logger, Options{
 		Routers:   s.modalities,
 		Pricer:    s.serverPricer(logger),
@@ -928,6 +934,7 @@ func (s *RouterSuite) SetupSuite() {
 		ConnectorEventSecrets: s.eventSecrets,
 		ChannelBridge:         s.bridge,
 		EventForwarder:        s.forwarder,
+		ConnectorEvents:       connectorEvents,
 		MCPEvents:             s.mcpEvents,
 		Episodes:              episodes,
 		SlackApps:             s.slackApps,
@@ -1187,7 +1194,7 @@ func (s *RouterSuite) channelBridgeOptions(logger *slog.Logger) channelbridge.Op
 		DownloadTimeout: 2 * time.Second,
 	}
 	if s.forwarder != nil {
-		options.Unanswered = s.forwarder.ForwardUnanswered
+		options.Unanswered = s.forwarder.Unanswered()
 	}
 	return options
 }
