@@ -1,0 +1,230 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+)
+
+type CreateSessionControllerSuite struct {
+	suite.Suite
+
+	logged strings.Builder
+	logger *slog.Logger
+	device context.Context
+	server context.Context
+}
+
+func TestCreateSessionControllerSuite(t *testing.T) {
+	suite.Run(t, new(CreateSessionControllerSuite))
+}
+
+func (s *CreateSessionControllerSuite) SetupTest() {
+	s.logged.Reset()
+	s.logger = slog.New(slog.NewTextHandler(&s.logged, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return a
+	}}))
+	s.device = reqctx.WithRequestID(s.T().Context(), "request-1")
+	s.server = reqctx.WithServerSide(s.device, true)
+}
+
+// controllerDeps carries the real layers a session controller reads without importing the parent sessions package.
+type controllerDeps struct {
+	deps.Container
+	audioFloor *audiofloor.Client
+}
+
+func (d controllerDeps) AudioFloor() *audiofloor.Client {
+	return d.audioFloor
+}
+
+// controller runs on a deployment that has only a logger.
+func (s *CreateSessionControllerSuite) controller() CreateSession {
+	return CreateSession{Deps: controllerDeps{Container: deps.Container{Log: s.logger}}}
+}
+
+// A request without a customer would open a session that nobody pays for and nobody owns.
+func (s *CreateSessionControllerSuite) TestARequestWithNoCustomerIsRefused() {
+	created, err := s.controller().Handle(s.server, &payload.CreateSessionInput{})
+
+	s.Equal(apierr.ErrMissingCustomer, err)
+	s.Nil(created)
+}
+
+// A call given to a phone session, or to one held in writing, would be dropped without a word.
+func (s *CreateSessionControllerSuite) TestACallIsRefusedForAPhoneSessionAndWithoutVoice() {
+	call := &payload.SessionCall{Type: "default", Id: "call-1"}
+
+	s.Equal(apierr.ErrCallWithPhone, s.refuses(payload.CreateSessionRequest{
+		Call: call, StartVoice: new(true), Phone: &payload.SessionPhone{},
+	}))
+	s.Equal(apierr.ErrCallWithoutVoice, s.refuses(payload.CreateSessionRequest{Call: call}))
+	s.Equal(apierr.ErrCallWithoutVoice, s.refuses(payload.CreateSessionRequest{Call: call, StartVoice: new(false)}))
+}
+
+// Without this a session that names no call would be refused for one, or look for one in the database.
+func (s *CreateSessionControllerSuite) TestASessionThatNamesNoCallIsNotRefusedForOne() {
+	s.NoError(s.refuses(payload.CreateSessionRequest{}))
+	s.NoError(s.refuses(payload.CreateSessionRequest{Phone: &payload.SessionPhone{}}))
+}
+
+// A failed read taken for no pin would let a session join a call that is in another app.
+func (s *CreateSessionControllerSuite) TestACallWhoseAppCannotBeReadIsAFailure() {
+	call := payload.CreateSessionRequest{Call: &payload.SessionCall{Type: "default", Id: "call-1"}, StartVoice: new(true)}
+
+	err := CreateSession{Deps: controllerDeps{Container: deps.Container{Database: s.closedStore()}}}.refuseCall(s.server, "app-1", call)
+
+	s.Error(err)
+	_, answered := apierr.Of(err)
+	s.False(answered, "%v", err)
+}
+
+func (s *CreateSessionControllerSuite) refuses(request payload.CreateSessionRequest) error {
+	return s.controller().refuseCall(s.server, "app-1", request)
+}
+
+// answers checks what a caller reads when creating a session failed with err, the error wrapped as a layer above
+// its own would.
+func (s *CreateSessionControllerSuite) answers(ctx context.Context, err error, status int, errorType, code, message string) {
+	s.T().Helper()
+	answer, refused := apierr.Of(s.controller().createFailure(ctx, "app-1", fmt.Errorf("outer: %w", err)))
+	s.Require().True(refused, "%v", err)
+	s.Equal(status, answer.GetStatus())
+	s.EqualValues(errorType, answer.Type)
+	s.Equal(code, answer.Code)
+	s.Equal(message, answer.Message)
+}
+
+// An answer of another status would have a client retry under the same id instead of choosing a new one.
+func (s *CreateSessionControllerSuite) TestAnIDAnotherSessionHasIsAConflict() {
+	s.answers(s.device, session.ErrSessionExists, 409, "conflict", "conflict", "outer: "+session.ErrSessionExists.Error())
+}
+
+// The session's own text is for the log. A caller is told how to make the call type that is missing.
+func (s *CreateSessionControllerSuite) TestAnAppWithoutTheAgentCallTypeIsNotConfigured() {
+	s.answers(s.device, session.ErrNoAgentCallType, 400, "invalid_request", "not_configured",
+		"this app's Stream app has no agent call type, so the agent has no call to join: create it with "+
+			`getstream api CreateCallType --request '{"name":"agent"}'`)
+}
+
+// A client tells a call nobody answered from a taken id by the code, and reads from the message how it ended.
+func (s *CreateSessionControllerSuite) TestACallNobodyAnsweredIsAConflictNamingHowItEnded() {
+	s.answers(s.device, &session.CallUnansweredError{Outcome: outcome.Busy}, 409, "conflict", "call_unanswered",
+		"the call ended without an answer: busy")
+	s.answers(s.device, &session.CallUnansweredError{Outcome: outcome.NoAnswer}, 409, "conflict", "call_unanswered",
+		"the call ended without an answer: no_answer")
+}
+
+// The error goes on as it is, because newAPI's error handling knows it and answers it.
+func (s *CreateSessionControllerSuite) TestAnUnknownDeploymentAppGoesOnUnchanged() {
+	err := fmt.Errorf("outer: %w: %w", streamapp.ErrDeploymentAppUnknown, session.ErrNotConfigured)
+
+	s.Same(err, s.controller().createFailure(s.server, "app-1", err))
+
+	s.Empty(s.logged.String())
+}
+
+// A device that read the reason would learn the names of the app's bindings. A backend needs them to fix the config.
+func (s *CreateSessionControllerSuite) TestOnlyAServerIsToldWhatAConnectorBindingRefused() {
+	refused := fmt.Errorf("binding crm is not connected: %w: %w", session.ErrInvalid, session.ErrConnectorSetup)
+
+	s.answers(s.device, refused, 400, "invalid_request", "invalid_request",
+		"This agent's setup does not allow this session. "+
+			"Your app's developer can see the reason by creating the session from the app's server.")
+	s.answers(s.server, refused, 400, "invalid_request", "invalid_request", "outer: "+refused.Error())
+}
+
+// The text of an error nobody mapped can name the database, so it must not become an answer.
+func (s *CreateSessionControllerSuite) TestAnyOtherErrorGoesOnUnchanged() {
+	err := errors.New("dial tcp 10.0.0.7")
+
+	s.Same(err, s.controller().createFailure(s.server, "app-1", err))
+
+	s.Empty(s.logged.String())
+}
+
+// Without the log line nobody could tell which setting is missing, since the answer does not say.
+func (s *CreateSessionControllerSuite) TestAMissingSettingIsLoggedAndNotTold() {
+	s.answers(s.device, session.ErrNotConfigured, 400, "invalid_request", "not_configured",
+		"this deployment is not set up for this session")
+
+	s.Equal(`level=WARN msg="a session lacks a setting of this deployment" app_id=app-1 request_id=request-1 `+
+		`error="outer: session: not configured"`+"\n", s.logged.String())
+}
+
+// What Stream answered is in the cause alone, and the log is the one place it is told.
+func (s *CreateSessionControllerSuite) TestAnUnkeptSessionIsLoggedWithWhatStreamAnswered() {
+	unkept := &session.UnkeptError{Refusal: session.ErrNoStreamKeys, Cause: fmt.Errorf("no such key: %w", session.ErrNotConfigured)}
+
+	s.answers(s.device, unkept, 400, "invalid_request", "not_configured",
+		"a session that is not incognito cannot be opened on this deployment: open the session with incognito: true")
+
+	s.Contains(s.logged.String(), `level=WARN msg="a session that is not incognito has no Stream app to be kept in" `+
+		`app_id=app-1 request_id=request-1`)
+	s.Contains(s.logged.String(), `cause="no such key: session: not configured"`)
+	s.Equal(1, strings.Count(s.logged.String(), "\n"), "an unkept session is logged once")
+}
+
+// spoke is a session whose zone is remembered, opened by a signed-in user.
+func (s *CreateSessionControllerSuite) spoke() (context.Context, session.Spec) {
+	ctx := reqctx.WithKind(routing.WithCaller(s.device, routing.Caller{UserID: "user-1"}), auth.KindAuthenticated)
+	return ctx, session.Spec{Timezone: "Europe/Amsterdam"}
+}
+
+// closedStore is a store whose database is gone, so each query it is asked fails and is logged.
+func (s *CreateSessionControllerSuite) closedStore() *store.Store {
+	closed, err := store.Open("postgres://nobody@127.0.0.1:1/none?sslmode=disable")
+	s.Require().NoError(err)
+	s.Require().NoError(closed.Close())
+	return closed
+}
+
+// The session is open by then, so a zone that cannot be stored is logged and refuses nothing.
+func (s *CreateSessionControllerSuite) TestAZoneThatCannotBeStoredIsLogged() {
+	ctx, spec := s.spoke()
+
+	RememberTimezone(ctx, s.closedStore(), s.logger, "app-1", spec)
+
+	s.Contains(s.logged.String(), `level=ERROR msg="could not store the user's timezone" user=user-1`)
+}
+
+// A router without a database opens sessions too. It must not panic on the zone.
+func (s *CreateSessionControllerSuite) TestARouterWithoutAStoreRemembersNoZone() {
+	ctx, spec := s.spoke()
+
+	RememberTimezone(ctx, nil, s.logger, "app-1", spec)
+
+	s.Empty(s.logged.String())
+}
+
+// Each of these would store a zone under a user who did not name it.
+func (s *CreateSessionControllerSuite) TestAZoneNobodyCheckedNamedIsNotStored() {
+	ctx, spec := s.spoke()
+	incognito := spec
+	incognito.Incognito = true
+
+	RememberTimezone(ctx, s.closedStore(), s.logger, "app-1", incognito)
+	RememberTimezone(reqctx.WithKind(ctx, auth.KindAnonymous), s.closedStore(), s.logger, "app-1", spec)
+
+	s.Empty(s.logged.String())
+}

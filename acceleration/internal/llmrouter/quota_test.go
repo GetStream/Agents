@@ -431,7 +431,7 @@ func (s *LLMQuotaSuite) TestHedgedTurnWinningTokensAreCountedAfterLosingAttemptS
 	original.script(0).Usage(llm.Usage{InputTokens: 1, OutputTokens: 0})
 	original.script(0).Done()
 	// Wait until the losing attempt's extra token lands in Redis on top of the 100-token hold.
-	userBucket := fmt.Sprintf("quota:%s:user:acme:%s", time.Now().UTC().Format("20060102"), s.caller.UserID)
+	userBucket := fmt.Sprintf("quota:%s:unverified:acme:%s", time.Now().UTC().Format("20060102"), s.caller.UserID)
 	s.Require().Eventually(func() bool {
 		toks, err := s.redis.Do(s.ctx, s.redis.B().Hget().Key(userBucket).Field("tokens").Build()).AsInt64()
 		return err == nil && toks == 101

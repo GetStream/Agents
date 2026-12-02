@@ -624,7 +624,7 @@ func (s *RouterOpenedConnectorsSuite) usesNoConnectionOfTheirOwn(guest *testClie
 	s.Equal("caller_unverified", s.await(guest.opens("/v1/agents/sessions/"+opened.Id+"/events"), "connector_unavailable")["reason"])
 	status, failure := guest.failure(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{ConfigId: &required})
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "caller_unverified")
+	s.Equal(deviceSetupRefusal, failure)
 
 	owner.createSession(CreateSessionRequest{ConfigId: &required})
 	s.serverClient.actingFor(guest).createSession(CreateSessionRequest{ConfigId: &required})

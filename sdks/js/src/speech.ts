@@ -1,3 +1,4 @@
+import { reportListenerError } from "./errors/index.js";
 import { messageField } from "./message-field.js";
 import { flag, number, text, type Frame } from "./socket.js";
 
@@ -155,8 +156,9 @@ function monotonic(): number {
  * if no `speaking` has come `SPEECH_GRACE_MS` after it was first known to be coming. Speech
  * for a turn let go of does not take it back: the page has shown the text in full by then.
  *
- * The agent leaving the call (`left`), the voice being stopped, or the session ending
- * forgets that it was on the call, so a reply in writing afterwards is not held.
+ * The agent leaving the call (`left`), the voice being stopped, here or by another process
+ * (a `joined` whose `on_call` is false), or the session ending forgets that it was on the
+ * call, so a reply in writing afterwards is not held.
  *
  * The session feeds it from the frames it reads, beside `events()` rather than through it,
  * so reading events is unaffected. Times are on the store's clock, `performance.now()`, and
@@ -173,7 +175,7 @@ export class Speech {
   private measured = false;
   /** Whether the voice has said anything on this call: a router that sends `speaking`. */
   private heardAny = false;
-  /** Cleared when the agent leaves the call, and set again when it joins or is heard. */
+  /** Cleared when the agent leaves the call or voice stops, and set again when it joins one or is heard. */
   private onCall = true;
   /** A notification asked for from inside `heard`, waiting for it to return. */
   private later = false;
@@ -190,14 +192,15 @@ export class Speech {
    * an utterance starts, is measured or is cut off, a reply starts or stops being held for
    * its voice. It returns what stops it. Between those, `heard` moves with the clock alone,
    * so a page animating a reply reads it each frame rather than waiting to be told. `get`
-   * describes the voice only, so it does not change with a reply being held.
+   * describes the voice only, so it does not change with a reply being held. Bound, as `get`
+   * is, so a page can hand both to `useSyncExternalStore` as they are.
    */
-  subscribe(listener: () => void): () => void {
+  readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
     };
-  }
+  };
 
   /**
    * Whether a reply is known to be coming on the call and its voice has not started: one
@@ -214,9 +217,7 @@ export class Speech {
   }
 
   /** Where the voice last was, undefined until it has said anything. The same object until it changes. */
-  get(): SpeechSnapshot | undefined {
-    return this.snapshot;
-  }
+  readonly get = (): SpeechSnapshot | undefined => this.snapshot;
 
   /**
    * How much of a turn has been heard by `now`, or undefined for a turn the voice has not
@@ -288,7 +289,9 @@ export class Speech {
         this.interrupted(frame);
         return;
       case "joined":
-        this.voiceChanged(true);
+        // An agent holding the conversation in writing joins too, as voice stops, with
+        // on_call false. An older router sends no on_call: read as on, as it always was.
+        this.voiceChanged(frame["on_call"] !== false);
         return;
       case "left":
         this.voiceChanged(false);
@@ -299,8 +302,8 @@ export class Speech {
   /**
    * Says the agent joined or left the call. Off, nothing is held for a voice any more: what
    * is waiting is let go of, and a reply in writing after is shown as it is. The session
-   * calls this from `voice.start()` and `voice.stop()`, and the socket's `joined` and `left`
-   * say the same.
+   * calls this from `voice.start()` and `voice.stop()`, and the socket's `joined` (on the call
+   * as its `on_call` says) and `left` say the same, for voice started or stopped elsewhere.
    */
   voiceChanged(on: boolean): void {
     this.onCall = on;
@@ -308,6 +311,14 @@ export class Speech {
       return;
     }
     this.heardAny = false;
+    this.release();
+  }
+
+  /**
+   * @internal Lets go of every reply held for its voice, as after a socket that came back without
+   * all it missed: the `speaking` that would have let one go may be what was lost.
+   */
+  release(): void {
     let changed = false;
     for (const turn of this.turns.values()) {
       if (turn.state.kind === "holding") {
@@ -652,9 +663,7 @@ export class Speech {
       } catch (cause) {
         // The session's socket is read on this call, and one listener's mistake must not
         // stop it. Reported the way a DOM event listener's is, without the others missing out.
-        queueMicrotask(() => {
-          throw cause;
-        });
+        reportListenerError(cause);
       }
     }
   }

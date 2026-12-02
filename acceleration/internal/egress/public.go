@@ -109,6 +109,13 @@ func ValidatePublicHTTPSURL(ctx context.Context, raw string) error {
 	return defaultPolicy.validate(ctx, raw)
 }
 
+// ValidatePublicPageURL checks a page a tenant asks the router to have read, such as a
+// knowledge base's url, before it is stored and before each read. Unlike an endpoint, a page
+// may be http and carry a query or fragment; its host passes the same checks.
+func ValidatePublicPageURL(ctx context.Context, raw string) error {
+	return defaultPolicy.validatePage(ctx, raw)
+}
+
 // NewClient is how connector traffic leaves the router. wrap adds what a scheme puts on
 // each request (Scheme.Wrap) and may be nil. It sits between the redirect policy and the
 // address checks, so it can remove neither: a redirect never leaves the origin, so the
@@ -138,6 +145,17 @@ func (p policy) validate(ctx context.Context, raw string) error {
 		return stack.Wrap(fmt.Errorf("egress: endpoint must be a public HTTPS URL without userinfo, query or fragment"))
 	}
 	if err := checkURL(parsed); err != nil {
+		return err
+	}
+	return p.publicAddresses(ctx, parsed.Hostname())
+}
+
+func (p policy) validatePage(ctx context.Context, raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
+		return stack.Wrap(fmt.Errorf("egress: page must be an HTTP or HTTPS URL with a host and without userinfo"))
+	}
+	if err := checkHost(parsed); err != nil {
 		return err
 	}
 	return p.publicAddresses(ctx, parsed.Hostname())
@@ -205,13 +223,18 @@ func sameHost(a, b string) bool {
 
 // checkURL is what every outbound URL must satisfy, at validation and on each request.
 func checkURL(target *url.URL) error {
-	host := target.Hostname()
-	if target.Scheme != "https" || host == "" || target.User != nil {
+	if target.Scheme != "https" || target.Hostname() == "" || target.User != nil {
 		return stack.Wrap(fmt.Errorf("egress: only HTTPS URLs with a host and without userinfo are allowed"))
 	}
+	return checkHost(target)
+}
+
+// checkHost is what the port and host of every outbound URL must satisfy, whatever its scheme.
+func checkHost(target *url.URL) error {
 	if _, err := port(target); err != nil {
 		return err
 	}
+	host := target.Hostname()
 	if _, err := netip.ParseAddr(host); err != nil && numericHost(host) {
 		return stack.Wrap(fmt.Errorf("egress: host is neither an IP address nor a domain name"))
 	}

@@ -1,5 +1,5 @@
 import type { Schemas } from "./client.js";
-import { RouterError } from "./errors.js";
+import { RouterError } from "./errors/index.js";
 import { messageField } from "./message-field.js";
 
 /** Where a regenerate, an edit or an activation rewound the conversation's channel to. */

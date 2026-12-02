@@ -35,27 +35,10 @@ func (s *Server) detect(ctx context.Context, request *detectRequest) (*detectRes
 	if s.streams == nil || s.streams.Detection == nil {
 		return nil, errNoDetection
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if request.Body.Model != nil {
-		return nil, errTopLevelModel
-	}
 	body := request.Body
 	sent := value(body.Options)
-	looking := detection.Request{
-		Image:         body.Image,
-		Classes:       value(sent.Classes),
-		MinConfidence: sent.MinConfidence,
-		Embeddings:    value(sent.Embeddings),
-	}
-	if err := looking.Validate(); err != nil {
-		return nil, invalidRequest(err.Error())
-	}
+	looking := body.resolved
 	tags := tagsSent(body.Tags)
-	if err := tags.Validate(); err != nil {
-		return nil, invalidRequest(err.Error())
-	}
 
 	ctx, cancel := context.WithTimeout(ctx, detectionDeadline)
 	defer cancel()
@@ -130,7 +113,7 @@ func detectionOf(found detectionrouter.Found, failure error) DetectionResult {
 
 // registerDetection declares the operations served in detection.go.
 func (s *Server) registerDetection(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "detect",
 		Method:      http.MethodPost,
 		Path:        "/v1/detection",
@@ -153,7 +136,7 @@ func (s *Server) registerDetection(api huma.API) {
 }
 
 type detectRequest struct {
-	Body *DetectionRequest `required:"true"`
+	Body DetectionRequest
 }
 
 type detectResponse struct {
@@ -166,8 +149,28 @@ type DetectionRequest struct {
 	Options *DetectionOptions  `json:"options,omitempty"`
 	Tags    *map[string]string `json:"tags,omitempty"`
 
-	// Model is never accepted: it is read only to refuse it (errTopLevelModel).
+	// Model is never accepted: it is read only to refuse it (topLevelModelProblem).
 	Model any `json:"model,omitempty" hidden:"true"`
+
+	// resolved is built and measured (MediaType, Width, Height) by Resolve.
+	resolved detection.Request
+}
+
+// looking is what the request asks a detection model to find.
+func (r DetectionRequest) looking() detection.Request {
+	sent := value(r.Options)
+	return detection.Request{
+		Image:         r.Image,
+		Classes:       value(sent.Classes),
+		MinConfidence: sent.MinConfidence,
+		Embeddings:    value(sent.Embeddings),
+	}
+}
+
+// Resolve refuses what a detection request may not hold, before the model is asked.
+func (r *DetectionRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	r.resolved = r.looking()
+	return problems(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", r.resolved.Validate()), tagsProblem(prefix, r.Tags))
 }
 
 // DetectionOptions is the DetectionOptions schema.

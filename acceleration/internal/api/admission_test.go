@@ -407,6 +407,10 @@ func (s *AdmissionSuite) TestASpentLimitIsAPaymentRequiredNotAServerError() {
 	s.Equal(ErrorTypePaymentRequired, failure.Type)
 	s.Equal(codeSpendLimitReached, failure.Code)
 	s.Contains(failure.Message, "the daily limit of $0.01 on app "+s.customerID()+" is spent; it resets at")
+	response := s.serverClient.raw(http.MethodPost, "/v1/search", SearchRequest{Query: "again"})
+	defer response.Body.Close() //nolint:errcheck // a read-only body
+	s.Equal(http.StatusPaymentRequired, response.StatusCode)
+	s.Empty(response.Header.Get("Retry-After"), "only a user's spent limit is worth asking again on its own")
 }
 
 // TestALimitWhoseSpendIsUnreadIsNoSpentLimit keeps the app's spend unread when its limit lands:

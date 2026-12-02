@@ -276,7 +276,6 @@ final class ResponseItem {
     required this.responseId,
     required this.ordinal,
     required this.at,
-    this.sessionId = '',
     this.kind = ItemKind.unknown,
     this.type = '',
     this.text = '',
@@ -289,7 +288,6 @@ final class ResponseItem {
 
   /// The position within the response.
   final int ordinal;
-  final String sessionId;
   final ItemKind kind;
 
   /// The router's own name for the kind, which is all there is for an unknown one.
@@ -343,9 +341,14 @@ final class AgentImage {
   /// An absolute HTTP(S) URL or a base64 data URI.
   final String url;
 
-  /// `auto`, `low` or `high`.
-  final String? detail;
+  /// How closely the model looks.
+  ///
+  /// Null lets the model decide.
+  final ImageDetail? detail;
 }
+
+/// How closely the model looks at an [AgentImage].
+enum ImageDetail { auto, low, high }
 
 /// What a session should be, for the cases the shorthands do not cover.
 ///
@@ -368,6 +371,7 @@ final class SessionOptions {
     this.memory,
     this.timezone,
     this.watch = true,
+    this.ui,
   });
 
   /// An id to hold the session by, for a caller that wants to know it before the session
@@ -427,8 +431,17 @@ final class SessionOptions {
   ///
   /// False opens it without a socket: [tools] are not declared, nothing here answers a call,
   /// and `say`, `interrupt`, `decide`, `events` and `addTools` throw a [StateError]. Turns go
-  /// in through `responses.create` and are read back from `responses.items`.
+  /// in through `responses.create` and are read back from `responses.items`. A session opened
+  /// with `voice()` is followed whatever this says, since the call's transcript and tools are
+  /// what it is for.
   final bool watch;
+
+  /// Whether the model is told its config's UI instructions in this session.
+  ///
+  /// False is for an app that shows no UI: they are left out and prose is the expected answer,
+  /// but it does not prevent the model from writing UI, and a block it writes still reaches the
+  /// reply. Null leaves them in. Reopening or forking the session keeps it.
+  final bool? ui;
 }
 
 /// What a session remembers about the user [Backend.userId] names. It is always theirs: a

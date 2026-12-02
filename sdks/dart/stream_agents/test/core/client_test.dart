@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
-import 'package:stream_agents/src/core/backend.dart' show sdkVersion;
+import 'package:stream_agents/src/core/backend.dart'
+    show expireBackendToken, sdkVersion, streamClient;
 import 'package:stream_agents/src/core/core.dart';
 import 'package:yaml/yaml.dart';
 
@@ -68,6 +70,26 @@ void main() {
   });
 
   group('Backend', () {
+    test('refuses an id that is empty or a dot segment before any request', () async {
+      for (final id in ['', '.', '..']) {
+        await expectLater(agents.sessions.get(id), throwsArgumentError, reason: '"$id"');
+        await expectLater(agents.scheduledTasks.get(id), throwsArgumentError, reason: '"$id"');
+      }
+      expect(router.arrived, isEmpty);
+    });
+
+    test('refuses an id that is empty or a dot segment before opening a socket', () async {
+      for (final id in ['', '.', '..']) {
+        final session = AgentSession(
+          Session(id: id, createdAt: DateTime.utc(2026)),
+          backend: agents.backend,
+          sessions: agents.sessions,
+        );
+        await expectLater(session.start(), throwsArgumentError, reason: '"$id"');
+      }
+      expect(router.upgrades, isEmpty);
+    });
+
     test('answers a redirect as a refusal, so the token never reaches another origin', () async {
       final elsewhere = await TestRouter.start();
       addTearDown(elsewhere.close);
@@ -175,6 +197,59 @@ void main() {
       expect(asked, 3);
     });
 
+    test('a late 401 for an older token keeps the one fetched since', () async {
+      var asked = 0;
+      final keyed = StreamAgents(
+        url: router.url,
+        apiKey: 'key',
+        token: () async => 'token-${++asked}',
+      );
+      addTearDown(keyed.close);
+      final late = Completer<void>();
+      final expired = Answer(401, errorJson('authentication', 'token_expired', 'expired'));
+      router
+        ..hold('GET /v1/agents/sessions/s1', late.future)
+        ..answerInTurn('GET /v1/agents/sessions/s1', [expired, Answer(200, sessionJson())])
+        ..answerInTurn('GET /v1/agents/sessions/s2', [expired, Answer(200, sessionJson(id: 's2'))]);
+
+      // Both go out with token-1; s2's refusal fetches token-2 while s1's is still on its way.
+      final first = keyed.sessions.get('s1');
+      await keyed.sessions.get('s2');
+      expect(router.last('GET /v1/agents/sessions/s2').header('Authorization'), 'Bearer token-2');
+      late.complete();
+      await first;
+
+      expect(asked, 2);
+      expect(router.last('GET /v1/agents/sessions/s1').header('Authorization'), 'Bearer token-2');
+    });
+
+    test('requests refused together fetch one new token between them', () async {
+      var asked = 0;
+      final fetching = Completer<void>();
+      final backend = Backend(
+        apiKey: 'key',
+        token: () async {
+          final count = ++asked;
+          if (count == 2) await fetching.future;
+          return 'token-$count';
+        },
+      );
+      final first = await backend.headers();
+
+      // The second refusal of token-1 arrives while the first one's new token is on its way.
+      expect(expireBackendToken(backend, first), isTrue);
+      final retried = backend.headers();
+      await until(() => asked == 2);
+      expect(expireBackendToken(backend, first), isTrue);
+      fetching.complete();
+      final retry = await retried;
+      final again = await backend.headers();
+
+      expect(retry['Authorization'], 'Bearer token-2');
+      expect(again['Authorization'], 'Bearer token-2');
+      expect(asked, 2);
+    });
+
     test('a token provider that throws is asked again next time', () async {
       router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
       var tries = 0;
@@ -276,6 +351,7 @@ void main() {
         'customer_id': 'acme',
         'user_id': 'ada',
         'stream-auth-type': 'jwt',
+        'X-Stream-Client': streamClient,
       });
     });
 
@@ -294,6 +370,7 @@ void main() {
           'token': 'token',
           'authorization': 'token',
           'stream-auth-type': 'jwt',
+          'X-Stream-Client': streamClient,
         });
       }
     });
@@ -310,6 +387,7 @@ void main() {
           title: 'Billing',
           projectId: 'Health',
           returnUrl: 'com.example.app:/connected',
+          ui: false,
         ),
       );
 
@@ -319,6 +397,7 @@ void main() {
         'title': 'Billing',
         'project_id': 'Health',
         'return_url': 'com.example.app:/connected',
+        'ui': false,
       });
       expect(session.id, 's1');
       expect(session.session.isText, isTrue);
@@ -1065,6 +1144,22 @@ void main() {
       );
     });
 
+    test('a 403 for anything but a server-side path is not one', () async {
+      router.answer(
+        'GET /v1/agents/sessions/s1',
+        Answer(403, errorJson('permission', 'account_suspended', 'the account is suspended')),
+      );
+
+      await expectLater(
+        agents.sessions.get('s1'),
+        throwsA(
+          isA<RouterException>()
+              .having((e) => e.status, 'status', 403)
+              .having((e) => e.isServerSideOnly, 'isServerSideOnly', false),
+        ),
+      );
+    });
+
     test('a 403 is a server-side only path, and says so', () async {
       router.answer(
         'GET /v1/agents/sessions/s1',
@@ -1163,7 +1258,7 @@ void main() {
           .responses('s1')
           .create(
             'What is my name?',
-            images: [const AgentImage('https://x/cat.png', detail: 'low')],
+            images: [const AgentImage('https://x/cat.png', detail: ImageDetail.low)],
           );
 
       expect(response.id, 'r1');
@@ -1335,6 +1430,36 @@ void main() {
 
     test('refuses to rewind to a response that was never recorded', () {
       expect(() => agents.sessions.responses('s1').rewind(''), throwsArgumentError);
+    });
+  });
+
+  group('StreamAgents.attach', () {
+    setUp(() => router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson())));
+
+    test('with start false returns before the socket opens, and start opens it', () async {
+      final session = await agents.attach('s1', start: false);
+
+      expect(session.id, 's1');
+      expect(session.connection.value, Connection.notStarted);
+      expect(router.upgrades, isEmpty);
+
+      await session.start();
+
+      expect(session.isConnected, isTrue);
+      expect(router.upgrades.single.path, '/v1/agents/sessions/s1/events');
+      await session.close();
+    });
+
+    test('waits for the socket by default, and throws when it is refused', () async {
+      router.refuseSockets = true;
+
+      await expectLater(agents.attach('s1'), throwsA(isA<AgentsException>()));
+      expect(router.upgrades.single.path, '/v1/agents/sessions/s1/events');
+      // Left running for whoever else follows it.
+      expect(
+        router.arrived.map((request) => request.path),
+        isNot(contains('/v1/agents/sessions/s1/stop')),
+      );
     });
   });
 

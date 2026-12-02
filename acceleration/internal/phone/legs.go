@@ -620,6 +620,25 @@ func (s *Service) RunLegSweep(ctx context.Context, every time.Duration) {
 	}
 }
 
+// RunOpenUnopened periodically retries writing legs that OpenLeg failed to persist in this
+// process's memory. Because unopened legs live only in the process that accepted the call,
+// every router runs this locally even when the shard-wide DB sweep runs via the async worker.
+func (s *Service) RunOpenUnopened(ctx context.Context, every time.Duration) {
+	if s.store == nil {
+		return
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.openUnopened(ctx, false)
+		}
+	}
+}
+
 // RunOpenLegsHeal writes this shard's count of each organization's calls up, which other shards
 // place calls against (store.OpenLegs), every interval until ctx ends.
 func (s *Service) RunOpenLegsHeal(ctx context.Context, every time.Duration) {

@@ -711,3 +711,373 @@ func (s *CadenceSuite) TestParticipantsKeepIndependentCadences() {
 	second := s.ready()
 	s.ElementsMatch([]string{"alice", "bob"}, []string{first.Participant.ID, second.Participant.ID})
 }
+
+// A new transcriber numbers the caller's utterances from one again (Renumbered). The words
+// the agent answered are still known, so the new transcriber's final of those same words,
+// heard soon after, is a restatement and is not answered again.
+func (s *CadenceSuite) TestAnAnsweredUtteranceRestatedByANewTranscriberIsNotAnsweredAgain() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "my name is dana"})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Renumbered(alice.ID)
+
+	_, saying := s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "My name is Dana."})
+
+	s.Empty(saying)
+	s.quiet()
+}
+
+// A turn queued behind the agent's reply (Hold) when the transcriber is replaced, and
+// answered after it, does not bring the old transcriber's number back: the new
+// transcriber's first utterance has the same number and is still a turn.
+func (s *CadenceSuite) TestATurnQueuedAcrossANewTranscriberDoesNotSilenceItsFirstUtterance() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table"})
+	held := s.ready()
+	s.Require().True(s.cadence.Hold(&held))
+	s.cadence.Renumbered(alice.ID)
+	s.Require().True(s.cadence.CommitHeld(held.ID))
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what name did I tell you"})
+
+	s.Equal("what name did I tell you", s.ready().Text)
+}
+
+// Nor is the new transcriber's first utterance taken for a revision of the queued turn,
+// which would replace the queued words with it.
+func (s *CadenceSuite) TestANewTranscribersFirstUtteranceDoesNotReviseAQueuedTurn() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table"})
+	held := s.ready()
+	s.Require().True(s.cadence.Hold(&held))
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what name did I tell you"})
+
+	s.Equal("what name did I tell you", s.ready().Text)
+	s.True(s.cadence.CommitHeld(held.ID), "the queued turn is still queued")
+}
+
+// beforeANewTranscriber has alice say "book a table" in utterance 1, and a new transcriber take
+// over while the flow controller is ruling on it.
+func (s *CadenceSuite) beforeANewTranscriber() (stt.Participant, candidate) {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table"})
+	ruling := s.ready()
+	s.cadence.Renumbered(alice.ID)
+	return alice, ruling
+}
+
+// A ruling that comes back after the transcriber was replaced does not bring the old
+// transcriber's number back: the new transcriber's first utterance is still a turn.
+func (s *CadenceSuite) TestARulingMadeAcrossANewTranscriberDoesNotSilenceItsFirstUtterance() {
+	alice, ruling := s.beforeANewTranscriber()
+	s.Require().True(s.cadence.Resolve(ruling.ID, false))
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what name did I tell you"})
+
+	s.Equal("what name did I tell you", s.ready().Text)
+}
+
+// Nor does a ruling that queues the turn: the new transcriber's first utterance is not taken
+// for a revision of the queued turn.
+func (s *CadenceSuite) TestATurnQueuedByARulingMadeAcrossANewTranscriberIsNotRevisedByItsFirstUtterance() {
+	alice, ruling := s.beforeANewTranscriber()
+	s.Require().True(s.cadence.Hold(&ruling))
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what name did I tell you"})
+
+	s.Equal("what name did I tell you", s.ready().Text)
+	s.True(s.cadence.CommitHeld(ruling.ID), "the queued turn is still queued")
+}
+
+// Words not ruled on yet are still owed an answer when the new transcriber's first utterance
+// has their number, so the turn is both.
+func (s *CadenceSuite) TestWordsNotRuledOnAreNotReplacedByANewTranscribersFirstUtterance() {
+	alice, ruling := s.beforeANewTranscriber()
+
+	superseded, _ := s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "for two people"})
+
+	s.Equal(ruling.ID, superseded)
+	s.Equal("book a table for two people", s.ready().Text)
+}
+
+// Words of a transcriber that numbers nothing are restated, not carried, as they were before it
+// was replaced.
+func (s *CadenceSuite) TestUnnumberedWordsRestatedByANewTranscriberAreSaidOnce() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Text: "book a tab"})
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Text: "Book a table."})
+
+	s.Equal("Book a table.", s.ready().Text)
+}
+
+// afterAnAnswer has alice say words the agent answers, and go on in the same utterance, so
+// that the transcriber sends then, the answered words included.
+func (s *CadenceSuite) afterAnAnswer(utterance int64, answered, then string) stt.Participant {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: utterance, Text: answered})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: utterance, Text: then})
+	return alice
+}
+
+// An utterance that goes on after its start was answered is carried without that start, so the
+// agent does not answer it again in front of what the new transcriber hears.
+func (s *CadenceSuite) TestWordsAlreadyAnsweredAreNotCarriedInFrontOfANewTranscribersFirstUtterance() {
+	alice := s.afterAnAnswer(1, "cancel my order", "cancel my order and then")
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "book a table"})
+
+	s.Equal("and then book a table", s.ready().Said())
+}
+
+func (s *CadenceSuite) TestWordsAlreadyAnsweredAreNotCarriedIntoAnotherUtteranceNumber() {
+	alice := s.afterAnAnswer(3, "What's the weather in Porto?", "what's the weather in porto, oh and")
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "Do I need a coat?"})
+
+	s.Equal("oh and Do I need a coat?", s.ready().Said())
+}
+
+func (s *CadenceSuite) TestWordsAlreadyAnsweredAreNotCarriedWhenTheRestIsBeingRuledOn() {
+	alice := s.afterAnAnswer(1, "Play some jazz.", "play some jazz but not")
+	s.Equal("but not", s.ready().Said())
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "too loud"})
+
+	s.Equal("but not too loud", s.ready().Said())
+}
+
+// Nor are they put again when the new transcriber hears nothing more.
+func (s *CadenceSuite) TestWordsAlreadyAnsweredAreNotPutAgainAfterANewTranscriberTookOver() {
+	alice := s.afterAnAnswer(2, "cancel my order", "cancel my order and book a table")
+	s.cadence.Renumbered(alice.ID)
+
+	s.Equal("and book a table", s.ready().Said())
+}
+
+// Words the agent answered in an earlier utterance are the caller's own when they say them
+// again in a later one.
+func (s *CadenceSuite) TestWordsSaidAgainInALaterUtteranceAreStillCarried() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "call Dana"})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 2, Text: "call Dana at home"})
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "not at work"})
+
+	s.Equal("call Dana at home not at work", s.ready().Said())
+}
+
+// A transcriber that numbers nothing cannot say which words it goes on from, so they are put
+// whole, with a new transcriber or without one.
+func (s *CadenceSuite) TestUnnumberedWordsAnsweredBeforeAreStillPutWholeAfterANewTranscriberTookOver() {
+	alice := s.afterAnAnswer(0, "cancel my order", "cancel my order and book a table")
+	s.cadence.Renumbered(alice.ID)
+
+	s.Equal("cancel my order and book a table", s.ready().Said())
+}
+
+// Words let go of are neither put again nor carried into what is said next, and the voice they
+// were heard in goes with them.
+func (s *CadenceSuite) TestWordsLetGoOfAreNotPartOfWhatIsSaidNext() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table", Speaker: "A"})
+	dropped := s.ready()
+	s.cadence.Drop(dropped.ID)
+	s.False(s.cadence.Resolve(dropped.ID, true), "the words are not put again")
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 2, Text: "what time is it"})
+
+	next := s.ready()
+	s.Equal("what time is it", next.Text)
+	s.Empty(next.Speaker)
+}
+
+// Nor are the words that were carried in front of them.
+func (s *CadenceSuite) TestWordsCarriedInFrontOfWordsLetGoOfAreLetGoOfToo() {
+	alice, _ := s.beforeANewTranscriber()
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "for two people"})
+	dropped := s.ready()
+	s.Equal("book a table for two people", dropped.Text)
+	s.cadence.Drop(dropped.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what time is it"})
+
+	s.Equal("what time is it", s.ready().Text)
+}
+
+// Words said since stay: they are another candidate's.
+func (s *CadenceSuite) TestWordsSaidSinceTheOnesLetGoOfAreStillPut() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table"})
+	moved := s.ready()
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table for two"})
+
+	s.cadence.Drop(moved.ID)
+
+	s.Equal("book a table for two", s.ready().Text)
+}
+
+// A new transcriber that hears the words being ruled on too has its own number for them. Queued,
+// they are known by it: its utterance with the old transcriber's number is another turn.
+func (s *CadenceSuite) TestAQueuedTurnHasTheNumberOfTheTranscriberThatHeardItLast() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 3, Text: "book a table"})
+	ruling := s.ready()
+	s.cadence.Renumbered(alice.ID)
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "book a table"})
+	s.Require().True(s.cadence.Hold(&ruling))
+	s.Equal(int64(1), ruling.Utterance)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 3, Text: "what name did I tell you"})
+
+	s.Equal("what name did I tell you", s.ready().Text)
+	s.True(s.cadence.CommitHeld(ruling.ID), "the queued turn is still queued")
+}
+
+func (s *CadenceSuite) TestWordsAlreadyAnsweredAreNotPutAgainInFrontOfANewTranscribersDeltas() {
+	alice := s.afterAnAnswer(1, "cancel my order", "cancel my order and then")
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeDelta, Utterance: 1, Text: " book a table"})
+
+	s.Equal("and then book a table", s.ready().Said())
+}
+
+// The same transcriber's next utterance is no new transcriber's: what came before is carried whole.
+func (s *CadenceSuite) TestWordsOfTheSameTranscribersLastUtteranceAreCarriedWhole() {
+	alice := s.afterAnAnswer(1, "cancel my order", "cancel my order and then")
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 2, Text: "book a table"})
+
+	s.Equal("cancel my order and then book a table", s.ready().Said())
+}
+
+// The numbers of the transcriber before the last are still not the newest one's.
+func (s *CadenceSuite) TestAThirdTranscribersFirstUtteranceIsATurn() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "my name is dana"})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Renumbered(alice.ID)
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what name did I tell you"})
+
+	s.Equal("what name did I tell you", s.ready().Text)
+}
+
+// The queued words heard again by the new transcriber at once are a restatement, as they are
+// when neither transcriber numbers anything.
+func (s *CadenceSuite) TestQueuedWordsRestatedByANewTranscriberAreNotASecondTurn() {
+	alice, ruling := s.beforeANewTranscriber()
+	s.Require().True(s.cadence.Hold(&ruling))
+
+	_, saying := s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "Book a table."})
+
+	s.Empty(saying)
+	s.quiet()
+}
+
+// A replaced transcriber's late final of words the agent already answered is not part of what
+// the new transcriber is hearing.
+func (s *CadenceSuite) TestALateFinalOfAnsweredWordsIsNotPartOfTheNextUtterance() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "order one two three"})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "what time"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: -1, Text: "Order 1 2 3."})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what time is it"})
+
+	s.Equal("what time is it", s.ready().Said())
+}
+
+// The caller may have gone on after the answer, in the same utterance. A late final of it has
+// words nobody answered, so it is not dropped.
+func (s *CadenceSuite) TestALateFinalOfAnAnsweredUtteranceThatWentOnIsKept() {
+	alice := s.afterAnAnswer(1, "order one two three", "order one two three and a cola")
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "what time"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: -1, Text: "Order 1 2 3 and a cola and fries."})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what time is it"})
+
+	s.Contains(s.ready().Said(), "and fries")
+}
+
+// The same when the words that went on are queued: the final takes the queued turn's place.
+func (s *CadenceSuite) TestALateFinalOfAQueuedTurnInAnAnsweredUtteranceIsKept() {
+	alice := s.afterAnAnswer(1, "order one two three", "order one two three and a cola")
+	queued := s.ready()
+	s.Require().True(s.cadence.Hold(&queued))
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "what time"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: -1, Text: "Order 1 2 3 and a cola please."})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "what time is it"})
+
+	s.Contains(s.ready().Said(), "and a cola please")
+}
+
+// Only a replaced transcriber's late final is dropped: one of the transcriber still in use is
+// carried as before, whichever of its utterances it is of.
+func (s *CadenceSuite) TestALateFinalOfTheSameTranscriberIsStillCarried() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table"})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 2, Text: "what time"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "Book the table for two."})
+
+	s.Equal("what time Book the table for two.", s.ready().Text)
+}
+
+// A late final that grew past what was answered has words nobody answered.
+func (s *CadenceSuite) TestALateFinalThatGrewPastTheAnswerIsKept() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "order a pizza"})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "what time"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: -1, Text: "order a pizza and a cola"})
+
+	s.Contains(s.ready().Said(), "and a cola")
+}
+
+// Dropping the late final leaves the new transcriber's words in hand.
+func (s *CadenceSuite) TestADroppedLateFinalLeavesTheNewWordsInHand() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "order one two three"})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "what time"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: -1, Text: "Order 1 2 3."})
+
+	s.Equal("what time", s.ready().Said())
+}
+
+// Dropping the late final leaves the decision about the new transcriber's words standing.
+func (s *CadenceSuite) TestADroppedLateFinalLeavesTheNewWordsDecision() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "order one two three"})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Renumbered(alice.ID)
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "what time"})
+	asked := s.ready()
+	superseded, _ := s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: -1, Text: "Order 1 2 3."})
+
+	s.Empty(superseded)
+	s.True(s.cadence.Resolve(asked.ID, false))
+}

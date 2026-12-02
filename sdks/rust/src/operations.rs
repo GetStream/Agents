@@ -470,13 +470,13 @@ impl Client {
     /// `POST /v1/agents/channels` (`connectChannel`).
     pub async fn connect_channel(
         &self,
-        body: Option<&types::ConnectChannelRequest>,
+        body: &types::ConnectChannelRequest,
     ) -> Result<types::ChannelAccount> {
         self.send(
             Method::POST,
             "/v1/agents/channels",
             None::<&()>,
-            body,
+            Some(body),
             "connectChannel",
         )
         .await
@@ -499,13 +499,13 @@ impl Client {
     /// `POST /v1/agents/channels/links` (`linkChannelNumber`).
     pub async fn link_channel_number(
         &self,
-        body: Option<&types::LinkChannelRequest>,
+        body: &types::LinkChannelRequest,
     ) -> Result<types::ChannelLink> {
         self.send(
             Method::POST,
             "/v1/agents/channels/links",
             None::<&()>,
-            body,
+            Some(body),
             "linkChannelNumber",
         )
         .await
@@ -3225,7 +3225,7 @@ impl Client {
     pub async fn suspend_telephony(
         &self,
         customer_id: &str,
-        body: Option<&types::SuspendTelephonyRequest>,
+        body: &types::SuspendTelephonyRequest,
     ) -> Result<types::TelephonySuspension> {
         self.send(
             Method::PUT,
@@ -3234,7 +3234,7 @@ impl Client {
                 customer_id = segment(customer_id)
             ),
             None::<&()>,
-            body,
+            Some(body),
             "suspendTelephony",
         )
         .await
@@ -3320,13 +3320,13 @@ impl Client {
     pub async fn review_use_case(
         &self,
         id: &str,
-        body: Option<&types::ReviewUseCaseRequest>,
+        body: &types::ReviewUseCaseRequest,
     ) -> Result<types::UseCaseForReview> {
         self.send(
             Method::POST,
             &format!("/v1/ops/use-cases/{id}/review", id = segment(id)),
             None::<&()>,
-            body,
+            Some(body),
             "reviewUseCase",
         )
         .await
@@ -3349,13 +3349,13 @@ impl Client {
     /// `PUT /v1/phone/business-profile` (`saveBusinessProfile`).
     pub async fn save_business_profile(
         &self,
-        body: Option<&types::BusinessProfileRequest>,
+        body: &types::BusinessProfileRequest,
     ) -> Result<types::BusinessProfile> {
         self.send(
             Method::PUT,
             "/v1/phone/business-profile",
             None::<&()>,
-            body,
+            Some(body),
             "saveBusinessProfile",
         )
         .await
@@ -3601,15 +3601,12 @@ impl Client {
     /// Record an opt-out
     ///
     /// `POST /v1/phone/opt-outs` (`createOptOut`).
-    pub async fn create_opt_out(
-        &self,
-        body: Option<&types::CreateOptOutRequest>,
-    ) -> Result<types::OptOut> {
+    pub async fn create_opt_out(&self, body: &types::CreateOptOutRequest) -> Result<types::OptOut> {
         self.send(
             Method::POST,
             "/v1/phone/opt-outs",
             None::<&()>,
-            body,
+            Some(body),
             "createOptOut",
         )
         .await
@@ -3645,13 +3642,13 @@ impl Client {
     /// `PUT /v1/phone/sandbox/recipients` (`setSandboxRecipients`).
     pub async fn set_sandbox_recipients(
         &self,
-        body: Option<&types::SetSandboxRecipientsRequest>,
+        body: &types::SetSandboxRecipientsRequest,
     ) -> Result<types::PhoneSandbox> {
         self.send(
             Method::PUT,
             "/v1/phone/sandbox/recipients",
             None::<&()>,
-            body,
+            Some(body),
             "setSandboxRecipients",
         )
         .await
@@ -3774,15 +3771,12 @@ impl Client {
     /// Create a 10DLC use case
     ///
     /// `POST /v1/phone/use-cases` (`createUseCase`).
-    pub async fn create_use_case(
-        &self,
-        body: Option<&types::UseCaseRequest>,
-    ) -> Result<types::UseCase> {
+    pub async fn create_use_case(&self, body: &types::UseCaseRequest) -> Result<types::UseCase> {
         self.send(
             Method::POST,
             "/v1/phone/use-cases",
             None::<&()>,
-            body,
+            Some(body),
             "createUseCase",
         )
         .await
@@ -3806,13 +3800,13 @@ impl Client {
     pub async fn update_use_case(
         &self,
         id: &str,
-        body: Option<&types::UseCaseRequest>,
+        body: &types::UseCaseRequest,
     ) -> Result<types::UseCase> {
         self.send(
             Method::PUT,
             &format!("/v1/phone/use-cases/{id}", id = segment(id)),
             None::<&()>,
-            body,
+            Some(body),
             "updateUseCase",
         )
         .await

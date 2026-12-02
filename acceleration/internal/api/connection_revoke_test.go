@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/credentialstores/pgsealed"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
@@ -248,7 +249,7 @@ func (s *AuthorizationsSuite) TestADetachedWriteGivesUpWhenThePoolIsFull() {
 		s.Require().NoError(err)
 		held = append(held, conn)
 	}
-	gone, hangUp := context.WithCancel(context.WithValue(ctx, customerContextKey{}, s.customerID()))
+	gone, hangUp := context.WithCancel(reqctx.WithCustomer(ctx, s.customerID()))
 	hangUp()
 	connection := store.ConnectorConnection{CustomerID: s.customerID(), ID: "conn_" + s.utils.uuid(), ConnectorID: "x", OwnerType: "app"}
 	writes := map[string]func(){

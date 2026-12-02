@@ -59,10 +59,6 @@ func (s *Server) ingestKnowledge(ctx context.Context, request *ingestKnowledgeRe
 	if s.knowledge == nil {
 		return nil, errNoKnowledge
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
 	namespace := strings.TrimSpace(request.Body.Namespace)
 	if namespace == "" {
 		return nil, invalidRequest("a namespace is required, knowledge is never shared")
@@ -479,7 +475,7 @@ func auditedKnowledgeOf(document store.KnowledgeDocument) map[string]any {
 // the name is the link; a base filled under a name no agent goes by belongs to none, and
 // the change is recorded against the app instead.
 func (s *Server) agentOfKnowledge(ctx context.Context, customerID, namespace string) string {
-	if s.configs == nil || namespace == "" {
+	if s.store == nil || namespace == "" {
 		return ""
 	}
 	config, err := s.store.AgentConfigs.GetByName(ctx, customerID, namespace)
@@ -628,7 +624,7 @@ func indexedKnowledgeDocumentOf(document store.KnowledgeDocument) IndexedKnowled
 
 // registerKnowledge declares the operations served in knowledge.go.
 func (s *Server) registerKnowledge(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:     "ingestKnowledge",
 		Method:          http.MethodPost,
 		Path:            "/v1/agents/knowledge",
@@ -651,7 +647,7 @@ func (s *Server) registerKnowledge(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict},
 	}, s.ingestKnowledge)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "deleteKnowledge",
 		Method:      http.MethodDelete,
 		Path:        "/v1/agents/knowledge",
@@ -669,7 +665,7 @@ func (s *Server) registerKnowledge(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusConflict},
 	}, s.deleteKnowledge)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listKnowledgeDocuments",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/knowledge/documents",
@@ -681,7 +677,7 @@ func (s *Server) registerKnowledge(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listKnowledgeDocuments)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getKnowledgeDocument",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/knowledge/documents/{id}",
@@ -693,7 +689,7 @@ func (s *Server) registerKnowledge(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getKnowledgeDocument)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "deleteKnowledgeDocument",
 		Method:      http.MethodDelete,
 		Path:        "/v1/agents/knowledge/documents/{id}",
@@ -710,7 +706,7 @@ func (s *Server) registerKnowledge(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusConflict},
 	}, s.deleteKnowledgeDocument)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listKnowledgeDocumentPassages",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/knowledge/documents/{id}/passages",
@@ -727,7 +723,7 @@ func (s *Server) registerKnowledge(api huma.API) {
 }
 
 type ingestKnowledgeRequest struct {
-	Body *IngestKnowledgeRequest `required:"true"`
+	Body IngestKnowledgeRequest
 }
 
 type ingestKnowledgeResponse struct {

@@ -55,6 +55,8 @@ const (
 	Frame = "frame"
 	// Closed says the session ended or the proxy watcher was dropped.
 	Closed = "closed"
+	// Refreshed answers a Refresh that asked for an answer, and says the holder is still there.
+	Refreshed = "refreshed"
 )
 
 // Owner is who a session belongs to, in the words the bus can carry: the session
@@ -97,11 +99,14 @@ type Request struct {
 	RequestID string `json:"request_id,omitempty"`
 	// Payload is the frame the watcher sent, for a Command.
 	Payload json.RawMessage `json:"payload,omitempty"`
+	// AnswerRefresh asks for a Refreshed back, for a Refresh. A node from before Refreshed
+	// does not ask: it would hand the answer's empty payload to its client as a frame.
+	AnswerRefresh bool `json:"answer_refresh,omitempty"`
 }
 
 // Response is one message from the node holding a session to the node holding the socket.
 type Response struct {
-	// Type is Attached, Unavailable, Frame or Closed.
+	// Type is Attached, Unavailable, Frame, Closed or Refreshed.
 	Type string `json:"type"`
 	Node string `json:"node"`
 	// Owner is the session's owner, which is the key the receiving node filters on before
@@ -116,6 +121,9 @@ type Response struct {
 	ByCommand bool `json:"by_command,omitempty"`
 	// Detached is a Closed for a watcher the holder gave back while its session still ran.
 	Detached bool `json:"detached,omitempty"`
+	// AnswersRefresh is an Attached from a holder that answers a Refresh asking for it. Only
+	// such a holder's silence means it is gone: one from before Refreshed never answers.
+	AnswersRefresh bool `json:"answers_refresh,omitempty"`
 }
 
 // Options configures a Bus.

@@ -2,6 +2,7 @@ package conversation_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -201,9 +202,65 @@ func (s *BranchesSuite) TestActivatingABranchSendsItAgainUnderNewIDs() {
 	known, err := s.conv.Command(question)
 	s.Require().NoError(err)
 	s.Equal(reply, known.AssistantMessageID)
+	s.Equal(question, known.UserMessageID, "a person's copy is a command of the ledger")
 	copied := s.branches.copied(s.session)
 	s.Contains(copied, edited.UserMessageID)
 	s.Contains(copied, edited.AssistantMessageID)
+}
+
+// The copies of a branch go to Chat as new messages: the agent's reply asks it for no link
+// preview, and the person's question, written as they wrote it, does not.
+func (s *BranchesSuite) TestABranchSentAgainAsksForNoLinkPreviewOnlyOnTheReply() {
+	s.answered(turn("resp-1", ""), "ask-1", "Is it raining?", "No.")
+	second := s.answered(turn("resp-2", "resp-1"), "ask-2", "Read https://example.com/question", "See https://example.com/reply")
+	_, err := s.conv.Rewind(s.ctx, edit("sw-1", second))
+	s.Require().NoError(err)
+	edited := s.answered(turn("resp-3", "resp-1"), "ask-2b", "And on Sunday?", "Sun.")
+	s.Require().NoError(s.conv.FinishSwitch(s.ctx, "sw-1"))
+	chosen, err := s.branches.Select(s.ctx, "customer", s.session, []string{"resp-2"})
+	s.Require().NoError(err)
+	before := len(s.chat.Requests(s.chat.Key))
+
+	_, err = s.conv.Activate(s.ctx, conversation.RewindTarget{SwitchID: "sw-2", TargetResponseID: "resp-2",
+		MessageID: edited.UserMessageID, Inclusive: true}, chosen)
+
+	s.Require().NoError(err)
+	sent := s.messageWrites(before)
+	s.Require().Len(sent, 2, "the question and its reply, sent again")
+	s.Equal("Read https://example.com/question", sent[0].Text)
+	s.False(sent[0].SkipEnrich)
+	s.Equal("See https://example.com/reply", sent[1].Text)
+	s.True(sent[1].SkipEnrich)
+}
+
+// A held message the router cannot read, such as an agent line written without the runtime
+// fields, is sent again with no link preview: only a person's message keeps it.
+func (s *BranchesSuite) TestAnUnreadableMessageSentAgainAsksForNoLinkPreview() {
+	s.answered(turn("resp-1", ""), "ask-1", "Is it raining?", "No.")
+	second := s.answered(turn("resp-2", "resp-1"), "ask-2", "Read https://example.com/question", "See https://example.com/reply")
+	_, err := s.conv.Rewind(s.ctx, edit("sw-1", second))
+	s.Require().NoError(err)
+	edited := s.answered(turn("resp-3", "resp-1"), "ask-2b", "And on Sunday?", "Sun.")
+	s.Require().NoError(s.conv.FinishSwitch(s.ctx, "sw-1"))
+	chosen, err := s.branches.Select(s.ctx, "customer", s.session, []string{"resp-2"})
+	s.Require().NoError(err)
+	for _, held := range chosen {
+		if held.Message["text"] == "See https://example.com/reply" {
+			delete(held.Message["custom"].(map[string]any), "support_runtime")
+		}
+	}
+	before := len(s.chat.Requests(s.chat.Key))
+
+	_, err = s.conv.Activate(s.ctx, conversation.RewindTarget{SwitchID: "sw-2", TargetResponseID: "resp-2",
+		MessageID: edited.UserMessageID, Inclusive: true}, chosen)
+
+	s.Require().NoError(err)
+	sent := s.messageWrites(before)
+	s.Require().Len(sent, 2, "the question and its reply, sent again")
+	s.Equal("Read https://example.com/question", sent[0].Text)
+	s.False(sent[0].SkipEnrich)
+	s.Equal("See https://example.com/reply", sent[1].Text)
+	s.True(sent[1].SkipEnrich)
 }
 
 func (s *BranchesSuite) TestABranchOfMoreThanAHundredMessagesIsRefusedBeforeAnythingIsWritten() {
@@ -525,6 +582,28 @@ func (s *BranchesSuite) TestAnActivationStoppedMidwayIsFinishedWithoutSendingAny
 	s.Equal(2, row.Resent)
 }
 
+// A copy deleted after an activation began takes its place out of what it sends: a reopen
+// sends what Chat does not hold yet, not what follows where the count stopped.
+func (s *BranchesSuite) TestAnActivationStoppedMidwayWhoseSentCopyWasDeletedSendsTheRest() {
+	s.branches.afterCount = func(counted int) {
+		if counted == 1 {
+			s.chat.Fail(http.MethodPost, "/message")
+		}
+	}
+	second, chosen, err := s.activateAfterEdit()
+	s.Require().Error(err)
+	row, _ := s.branches.row("sw-2")
+	s.Require().Equal(1, row.Resent)
+	s.branches.afterCount = nil
+	s.chat.Heal(http.MethodPost, "/message")
+
+	s.reopened(chosen[1:])
+
+	s.Equal(conversation.ResentID("sw-2", second.AssistantMessageID), s.chat.Visible(s.session)[len(s.chat.Visible(s.session))-1])
+	row, _ = s.branches.row("sw-2")
+	s.Equal(store.SwitchDone, row.State)
+}
+
 // A conversation that is not a session's own private one cannot have branches.
 func (s *BranchesSuite) TestOnlyASessionsOwnPrivateConversationHasBranches() {
 	creator := "agent"
@@ -695,4 +774,154 @@ func (s *BranchesSuite) TestAnEditRetriedWhoseCheckOfTheChannelFailsKeepsItsCopi
 	s.Len(copies, 2, "the copies of what Chat hid are kept")
 	_, journaled := s.branches.row("sw-1")
 	s.True(journaled)
+}
+
+// activatedWithReplyBy activates a branch whose held reply was written by author and carries the
+// command id "unheld-command", which no message of the channel's ledger holds, and the refused
+// flag when refused is set.
+func (s *BranchesSuite) activatedWithReplyBy(author string, refused bool) (out conversation.RewindOutcome, receipt conversation.CommandReceipt, original string) {
+	_, second := s.twoTurns()
+	_, err := s.conv.Rewind(s.ctx, edit("sw-1", second))
+	s.Require().NoError(err)
+	edited := s.answered(turn("resp-3", "resp-1"), "ask-2b", "And on Sunday?", "Sun.")
+	s.Require().NoError(s.conv.FinishSwitch(s.ctx, "sw-1"))
+	chosen, err := s.branches.Select(s.ctx, "customer", s.session, []string{"resp-2"})
+	s.Require().NoError(err)
+	for i, held := range chosen {
+		if held.OriginalMessageID != second.AssistantMessageID {
+			continue
+		}
+		chosen[i].AuthorID = author
+		custom := held.Message["custom"].(map[string]any)
+		runtime := custom["support_runtime"].(map[string]any)
+		runtime["command_id"], runtime["question_id"] = "unheld-command", "unheld-command"
+		if refused {
+			custom[conversation.RefusedField] = true
+		}
+	}
+
+	out, err = s.conv.Activate(s.ctx, conversation.RewindTarget{SwitchID: "sw-2", TargetResponseID: "resp-2",
+		MessageID: edited.UserMessageID, Inclusive: true}, chosen)
+
+	s.Require().NoError(err)
+	receipt, err = s.conv.Command("unheld-command")
+	if err != nil {
+		s.ErrorIs(err, conversation.ErrCommandNotFound)
+	}
+	return out, receipt, second.AssistantMessageID
+}
+
+// Anybody in the channel can write a message that carries the agent's fields, so a copy sent
+// again is read as a reply only when the agent wrote it.
+func (s *BranchesSuite) TestACopySentAgainThatAnotherUserWroteAddsNoCommand() {
+	_, receipt, _ := s.activatedWithReplyBy("member", false)
+
+	s.Empty(receipt.CommandID, "the member's copy is no command of the ledger")
+}
+
+// The switch hands back a copy somebody else wrote as that person's message, as a reopen reads
+// it, so the next model call does not take it for the agent's reply or for a refusal.
+func (s *BranchesSuite) TestACopySentAgainThatAnotherUserWroteIsTheirMessage() {
+	out, _, original := s.activatedWithReplyBy("member", true)
+
+	copied := out.Resent[1]
+	s.Equal(conversation.ResentID("sw-2", original), copied.ID)
+	s.Equal("user", copied.Role)
+	s.Equal("Rain.", copied.Text)
+	s.False(copied.StartedAt.IsZero(), "the copy keeps the time it was first written")
+	s.False(copied.Refused)
+	s.Equal(copied, out.Page.Messages[len(out.Page.Messages)-1])
+	// A person's message after the last reply is not history yet, and no turn is withheld.
+	s.Equal([]llm.Message{{Role: llm.User, Content: "Is it raining?"}, {Role: llm.Assistant, Content: "No."},
+		{Role: llm.User, Content: "And tomorrow?"}}, out.History)
+	reopened, err := s.service.History(s.ctx, "customer", "agent", s.cid, "")
+	s.Require().NoError(err)
+	last := reopened.Messages[len(reopened.Messages)-1]
+	s.Equal([]string{copied.ID, copied.Role, copied.Text}, []string{last.ID, last.Role, last.Text}, "a reopen reads the copy the same")
+}
+
+func (s *BranchesSuite) TestACopySentAgainThatTheAgentWroteAddsItsCommand() {
+	out, receipt, original := s.activatedWithReplyBy("agent", false)
+
+	s.Equal("unheld-command", receipt.CommandID)
+	s.Equal(conversation.ResentID("sw-2", original), receipt.AssistantMessageID)
+	s.Equal("assistant", out.Resent[1].Role)
+	s.Equal(llm.Message{Role: llm.Assistant, Content: "Rain."}, out.History[len(out.History)-1])
+}
+
+// memberWrites writes, as the user "member", a message under id that carries the fields of the
+// message from, changed by change.
+func (s *BranchesSuite) memberWrites(id, from string, change func(custom map[string]any)) {
+	// Through JSON, so the message from keeps its own fields.
+	encoded, err := json.Marshal(s.stored(from)["custom"])
+	s.Require().NoError(err)
+	var custom map[string]any
+	s.Require().NoError(json.Unmarshal(encoded, &custom))
+	change(custom)
+	user, text, skip := "member", "Not the agent's.", true
+	_, err = s.chat.Client.Chat().SendMessage(s.ctx, "agent", s.session, &getstream.SendMessageRequest{Message: getstream.MessageRequest{
+		ID: &id, UserID: &user, Text: &text, Custom: custom}, SkipPush: &skip})
+	s.Require().NoError(err)
+}
+
+// Only the agent's own message is a response's reply, so a regenerate rewinds to the question
+// the agent answered.
+func (s *BranchesSuite) TestAResponseIsFoundByTheAgentsOwnReply() {
+	first, second := s.twoTurns()
+	s.memberWrites("member-reply", second.AssistantMessageID, func(custom map[string]any) {
+		custom["support_runtime"].(map[string]any)["question_id"] = first.UserMessageID
+	})
+
+	found, err := s.conv.ResponseMessages(s.ctx, "resp-2", "resp-2")
+
+	s.Require().NoError(err)
+	s.Equal(second.AssistantMessageID, found.Reply)
+	s.Equal(second.UserMessageID, found.Question)
+}
+
+// A hidden message somebody else wrote is kept under the response of the turn it was written
+// during, whatever response its fields name.
+func (s *BranchesSuite) TestAHiddenMessageSomebodyElseWroteIsCopiedUnderItsTurn() {
+	_, second := s.twoTurns()
+	s.memberWrites("member-reply", second.AssistantMessageID, func(custom map[string]any) {
+		custom[conversation.BranchField].(map[string]any)["response_id"] = "resp-9"
+	})
+
+	_, err := s.conv.Rewind(s.ctx, edit("sw-1", second))
+
+	s.Require().NoError(err)
+	copies, err := s.branches.Select(s.ctx, "customer", s.session, []string{"resp-2"})
+	s.Require().NoError(err)
+	var ids []string
+	for _, c := range copies {
+		ids = append(ids, c.OriginalMessageID)
+	}
+	s.Equal([]string{second.UserMessageID, second.AssistantMessageID, "member-reply"}, ids)
+}
+
+// The agent's regenerated reply is kept under its own response, and the question it answers
+// under the question's.
+func (s *BranchesSuite) TestAHiddenRegeneratedReplyIsCopiedUnderItsOwnResponse() {
+	_, second := s.twoTurns()
+	_, err := s.conv.Rewind(s.ctx, regenerate("sw-1", second))
+	s.Require().NoError(err)
+	again, err := s.conv.BeginRegenerate(turn("resp-3", "resp-1"), "again-2", second.UserMessageID)
+	s.Require().NoError(err)
+	s.replied("again-2", "Sun.")
+	s.Require().NoError(s.conv.FinishSwitch(s.ctx, "sw-1"))
+
+	_, err = s.conv.Rewind(s.ctx, edit("sw-2", second))
+
+	s.Require().NoError(err)
+	for response, want := range map[string]string{"resp-2": second.UserMessageID, "resp-3": again.AssistantMessageID} {
+		copies, err := s.branches.Select(s.ctx, "customer", s.session, []string{response})
+		s.Require().NoError(err)
+		var ids []string
+		for _, c := range copies {
+			if c.SwitchID == "sw-2" {
+				ids = append(ids, c.OriginalMessageID)
+			}
+		}
+		s.Equal([]string{want}, ids, response)
+	}
 }

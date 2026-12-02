@@ -61,13 +61,10 @@ func NewDocumentReader(options extract.Options) *extract.Extractor {
 }
 
 var (
-	errNoDocuments = notConfigured("this deployment does not read files sent with a question")
-	// errDocumentWithVoiceNote keeps a request within its body limit: a file and a voice note
-	// as data URIs would not fit together.
-	errDocumentWithVoiceNote = invalidRequest("a file and a voice note go in separate responses")
-	errDocumentNative        = invalidRequest("a speech-to-speech session takes no files: the model hears and speaks for itself and reads nothing")
-	errDocumentShared        = invalidRequest("a file can only be sent in a person's own conversation, not in a thread or a channel others write in")
-	errDocumentRefused       = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection,
+	errNoDocuments     = notConfigured("this deployment does not read files sent with a question")
+	errDocumentNative  = invalidRequest("a speech-to-speech session takes no files: the model hears and speaks for itself and reads nothing")
+	errDocumentShared  = invalidRequest("a file can only be sent in a person's own conversation, not in a thread or a channel others write in")
+	errDocumentRefused = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection,
 		Message: "the file reads as a prompt injection, so the agent did not read it"}
 	errDocumentUnscreened = unavailable("the file could not be screened for prompt injection, so the agent did not read it; try again")
 )
@@ -292,7 +289,11 @@ func documentFailure(err error) error {
 	}
 	switch reason {
 	case extract.TooLarge:
-		return documentTooLarge(fmt.Sprintf("the file is larger than a file sent with a question may be (at most %d pages): %v", maxDocumentPages, err))
+		var pages extract.PageLimit
+		if errors.As(err, &pages) {
+			return documentTooLarge(fmt.Sprintf("the file is larger than a file sent with a question may be (at most %d pages): %v", maxDocumentPages, err))
+		}
+		return documentTooLarge(fmt.Sprintf("the file is too large or too deeply nested for a file sent with a question: %v", err))
 	case extract.Unsupported:
 		return newAPIError(ErrorTypeUnsupportedMediaType, "the file is no format that can be read: a PDF or a Word document (DOCX or DOC) can be sent")
 	case extract.Encrypted:

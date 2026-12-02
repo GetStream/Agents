@@ -175,7 +175,7 @@ func (s *ChildConversationSuite) handsOff(shape func(*Spec)) probed {
 }
 
 // TestAChildOfABackendOpenedThreadUsesNoOnesConnection: a backend opens a thread for one of its
-// users (api.threadConversation): Thread with a server-side caller naming alice. The child gets none
+// users (controller.ThreadConversation): Thread with a server-side caller naming alice. The child gets none
 // of alice's connection either.
 func (s *ChildConversationSuite) TestAChildOfABackendOpenedThreadUsesNoOnesConnection() {
 	s.connection("alice", "primary")
@@ -210,6 +210,17 @@ func (s *ChildConversationSuite) TestAChildOfAThreadEveryoneWritesInUsesNoOnesCo
 	s.NotContains(asked.tools, "crm__whoami", "the child was handed alice's connection in a thread everyone writes in")
 	s.True(asked.child.Shared())
 	s.True(asked.child.Thread)
+}
+
+// TestAChildOfAMembersSharedConversationUsesNoOnesConnection: in a conversation open to its
+// members, what the child reads through alice's connection reaches every member.
+func (s *ChildConversationSuite) TestAChildOfAMembersSharedConversationUsesNoOnesConnection() {
+	s.connection("alice", "primary")
+
+	asked := s.handsOff(func(spec *Spec) { spec.MembersShared = true })
+
+	s.NotContains(asked.tools, "crm__whoami", "the child of a members-shared conversation was handed alice's connection")
+	s.True(asked.child.MembersShared)
 }
 
 // TestAChildOfOnePersonsConversationKeepsTheirConnection is the control: outside a thread the

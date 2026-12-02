@@ -8,7 +8,7 @@ import {
   type SupportBranch,
 } from "./branches.js";
 import type { Schemas } from "./client.js";
-import { RouterError } from "./errors.js";
+import { AgentBranchError, RouterError } from "./errors/index.js";
 import { messageField } from "./message-field.js";
 import type { ImageSource, UIAction } from "./responses.js";
 import type { Session } from "./session.js";
@@ -27,6 +27,10 @@ export interface AgentTransportActivity {
 
 /** Where the transport tells the conversation what it holds. */
 export interface AgentTransportFeed<Message> {
+  /**
+   * The controller's own. The transport feeds it from `connect` until what `connect` returned is
+   * called, rather than by this, which a controller may only set once `connect` has returned.
+   */
   readonly isConnected: boolean;
   updateMessages(messages: readonly Message[]): void;
   updateHasOlderMessages(hasOlderMessages: boolean): void;
@@ -66,35 +70,6 @@ export interface AgentTransport<Message> {
    */
   switchBranch?: (message: Message, to: "previous" | "next", signal?: AbortSignal) => Promise<void>;
 }
-
-/**
- * Why a regenerate, an edit, a question or a ‹ i/n › switch couldn't go through, in words to
- * show the person. `cause` is the router's error, when it was one.
- */
-export class AgentBranchError extends Error {
-  /**
-   * The router's code, or one of the transport's own: `not_branchable` for a message without a
-   * place among alternatives, one from before branches, one typed during a call, or one somebody
-   * else wrote; `branch_switched` for a question, a regenerate or an edit that was not sent
-   * because the page came to show another version than the one it was asked on before it went.
-   */
-  readonly code: BranchErrorCode | "not_branchable" | "branch_switched";
-
-  constructor(code: BranchErrorCode | "not_branchable" | "branch_switched", cause?: unknown) {
-    super(BRANCH_ERROR_TEXT[code], cause === undefined ? undefined : { cause });
-    this.name = "AgentBranchError";
-    this.code = code;
-  }
-}
-
-const BRANCH_ERROR_TEXT: Record<BranchErrorCode | "not_branchable" | "branch_switched", string> = {
-  not_branchable:
-    "This message is from before replies could be regenerated or edited, or was written during a call, so it can't be branched",
-  branch_switched: "Another version of the conversation was shown before this could be sent, so it wasn't: send it again",
-  branch_limit_reached: "This conversation can't be regenerated or edited any more: continue in a new chat",
-  branch_too_long: "This version of the conversation is too long to continue from: continue in a new chat",
-  branch_unavailable: "This version of the conversation is no longer available",
-};
 
 /** The ids of the states Stream Chat's AI indicator reports, which the AI components read. */
 export const AGENT_ACTIVITY_STATES = {
@@ -315,6 +290,16 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
   };
 
   /**
+   * Drops any switch still reading, at the last check before what was asked goes out and in the
+   * same step: one landing in the await between that check and the send would show another
+   * version over what was sent. Not at an earlier check, where a switch landing while the version
+   * is brought back is the person's later word, which refuses what was asked.
+   */
+  const dropSwitchesReading = (): void => {
+    switches++;
+  };
+
+  /**
    * Makes the version shown the conversation again, before anything is asked on it. Rejects with
    * `branch_switched` when another version is shown: before it is brought back, which it then is
    * not, or once it is back.
@@ -338,6 +323,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
     // The channel's own messages are the version brought back now; another version over them is
     // one the person switched to while it was.
     refuseUnlessShown(LIVE);
+    dropSwitchesReading();
   };
 
   /**
@@ -349,6 +335,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
     refuseUnlessShown(asked);
     const viewed = view;
     if (viewed.kind === "live") {
+      dropSwitchesReading();
       return;
     }
     // An edit of the channel's own question goes through the reply shown under it, which can be
@@ -362,6 +349,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
     }
     view = LIVE;
     refresh();
+    dropSwitchesReading();
   };
 
   return {
@@ -394,11 +382,8 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
         fed = next;
         feed.updateMessages(made);
       };
-      const again = () => {
-        if (feed.isConnected) {
-          render(chat.state.getLatestValue().messages);
-        }
-      };
+      // Told until it is disconnected, which takes it out of `refreshes`.
+      const again = () => render(chat.state.getLatestValue().messages);
       sources.add(lookup);
       refreshes.add(again);
       // A rewind of the channel, from any device, shows the channel's own version again.
@@ -432,8 +417,11 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
       let previous:
         | { messages: readonly M[]; reasoningVersion: number; activity: AgentActivity | undefined; hasOlderMessages: boolean }
         | undefined;
+      // Fed from the first value on, whatever `feed.isConnected` says yet: a controller that says
+      // it is connected only once `connect` returns would otherwise miss the conversation as it
+      // stood, and nothing would tell it again until the conversation next changed.
       const stop = chat.state.subscribe((state) => {
-        if (!feed.isConnected) {
+        if (disconnected) {
           return;
         }
         follow(state.session);

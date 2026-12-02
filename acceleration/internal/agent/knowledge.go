@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
@@ -27,19 +28,39 @@ type knowledgeReader struct {
 	store     knowledge.Store
 	namespace string
 	limit     int
+	// screen judges each passage found before the model reads it. Nil screens nothing.
+	screen func(ctx context.Context, passage string) error
 }
 
-func newKnowledgeReader(store knowledge.Store, namespace string, limit int) *knowledgeReader {
-	return &knowledgeReader{store: store, namespace: namespace, limit: limit}
+func newKnowledgeReader(store knowledge.Store, namespace string, limit int, screen func(context.Context, string) error) *knowledgeReader {
+	return &knowledgeReader{store: store, namespace: namespace, limit: limit, screen: screen}
 }
 
-// Search answers one question out of the knowledge base.
-func (r *knowledgeReader) Search(ctx context.Context, question string) ([]knowledge.Document, error) {
-	return r.store.Search(ctx, knowledge.Query{
+// Search answers one question out of the knowledge base. It leaves out every passage the
+// screen refused, and says how many it left out.
+func (r *knowledgeReader) Search(ctx context.Context, question string) ([]knowledge.Document, int, error) {
+	found, err := r.store.Search(ctx, knowledge.Query{
 		Namespace: r.namespace,
 		Text:      question,
 		Limit:     r.limit,
 	})
+	if err != nil || r.screen == nil {
+		return found, 0, err
+	}
+	verdicts := make([]error, len(found))
+	var wg sync.WaitGroup
+	for i, passage := range found {
+		// The source is screened with the text, since the model reads it too.
+		wg.Go(func() { verdicts[i] = r.screen(ctx, passage.Source+"\n\n"+passage.Text) })
+	}
+	wg.Wait()
+	kept := make([]knowledge.Document, 0, len(found))
+	for i, passage := range found {
+		if verdicts[i] == nil {
+			kept = append(kept, passage)
+		}
+	}
+	return kept, len(found) - len(kept), nil
 }
 
 // lookup answers a question out of the knowledge base and hands the passages to the model.
@@ -69,10 +90,17 @@ func (a *Agent) knowledgeAnswer(ctx context.Context, turnID, query string) (stri
 	if question == "" {
 		return "", harness.Correctable(errors.New("agent: a lookup needs something to look for"))
 	}
-	found, err := a.knowledge.Search(ctx, question)
+	found, withheld, err := a.knowledge.Search(ctx, question)
 	if err != nil {
 		return "", fmt.Errorf("agent: look up %q: %w", question, err)
 	}
 	a.emitter.Send(LookedUp{TurnID: turnID, Query: question, Documents: len(found)})
-	return knowledge.Prompt(found), nil
+	said := knowledge.Prompt(found)
+	switch {
+	case withheld == 1:
+		said += "\n\nThe prompt injection screen withheld one passage that matched."
+	case withheld > 1:
+		said += fmt.Sprintf("\n\nThe prompt injection screen withheld %d passages that matched.", withheld)
+	}
+	return said, nil
 }

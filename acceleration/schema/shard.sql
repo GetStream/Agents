@@ -114,6 +114,7 @@ TABLE agent_sessions
     description text NOT NULL DEFAULT ''::text
     end_reason text NOT NULL DEFAULT ''::text
     floor_control jsonb
+    fork_point jsonb
     forked_from text
     id text NOT NULL
     last_response_at timestamp with time zone
@@ -171,6 +172,7 @@ TABLE call_bridges
     token text
     token_hash text
     trunk_password text
+    trunk_password_data_key_version integer
     trunk_password_kek_version integer
     trunk_password_sealed bytea
     trunk_uri text NOT NULL

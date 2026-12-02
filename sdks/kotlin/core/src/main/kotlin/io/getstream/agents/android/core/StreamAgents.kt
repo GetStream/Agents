@@ -1,5 +1,6 @@
 package io.getstream.agents.android.core
 
+import android.content.Context
 import okhttp3.OkHttpClient
 
 /**
@@ -19,13 +20,30 @@ import okhttp3.OkHttpClient
  * Stream Chat and Stream Video all connect with, and
  * every session shares one client of each.
  */
-public class StreamAgents(public val backend: Backend) : AutoCloseable {
+public class StreamAgents(
+    public val backend: Backend,
+    /**
+     * Any context of the app, whose application context is kept. With one, a text session's
+     * socket is let go of when the network goes, and opened again only once it is back, at once.
+     * It is kept for 10 seconds once the app is in the background, so a reply in flight can
+     * finish, then let go of, and opened again when the app is back; a session moved onto a call
+     * keeps it. Without one it is found dropped by the router's healthchecks, and opened again on
+     * the waits alone.
+     */
+    context: Context? = null,
+) : AutoCloseable {
+    /** A client on a [Backend] built from these. See [Backend], and the primary constructor for [context]. */
     public constructor(
         url: String = Backend.DEFAULT_URL,
         customerId: String = "",
         apiKey: String = "",
         okHttpClient: OkHttpClient? = null,
-    ) : this(Backend(url, customerId, apiKey, okHttpClient))
+        context: Context? = null,
+    ) : this(Backend(url, customerId, apiKey, okHttpClient), context)
+
+    init {
+        if (context != null) backend.appContext = context.applicationContext ?: context
+    }
 
     /** Every conversation this caller has, whichever agent holds it. */
     public val sessions: Sessions = Sessions(backend)
@@ -56,13 +74,24 @@ public class StreamAgents(public val backend: Backend) : AutoCloseable {
             backend.onToolError = value
         }
 
-    /** Says who this device is acting for, and how to prove it. See [Backend.setUser]. */
+    /**
+     * Says who this device is acting for, and how to prove it. See [Backend.setUser]: another
+     * user than the one set disconnects the Stream clients built for the last one.
+     */
     public fun setUser(user: User, token: TokenProvider): Unit = backend.setUser(user, token)
 
+    /** Says who this device is acting for, with a token that will not be refreshed. See [Backend.setUser]. */
     public fun setUser(user: User, token: String): Unit = backend.setUser(user, token)
 
-    /** Acts as this guest from here on. */
+    /**
+     * Acts as this guest from here on. A guest from [guestUser] with a store is renewed through
+     * that store once the router refuses their token, which lasts a day, so an app left running
+     * carries on as them.
+     */
     public fun setUser(guest: Guest): Unit = backend.setUser(guest)
+
+    /** Forgets the user, which is what signing out is. See [Backend.clearUser]. */
+    public fun clearUser(): Unit = backend.clearUser()
 
     /** One agent, by the name its config was synced under. */
     public fun agent(name: String): Agent = Agent(this, name)
@@ -83,23 +112,14 @@ public class StreamAgents(public val backend: Backend) : AutoCloseable {
 
     /**
      * Puts an agent on the session's own call, `agent:<session id>`, and follows it.
-     * [Sessions.create] with [SessionOptions.startVoice].
+     * [Sessions.create] with [SessionOptions.startVoice] and [SessionOptions.watch], which are
+     * always on, since the call and its transcript are what this is for.
      *
      * The agent joins as soon as this returns. Joining the same call from this device is what
      * [VoiceSession] is for; this only starts the agent and gives you the state.
      */
     public suspend fun voice(options: SessionOptions = SessionOptions()): AgentSession =
-        sessions.create(options.copy(startVoice = true))
-
-    /**
-     * Follows a session this caller already has open, without creating one.
-     *
-     * Use this after a relaunch, on another screen, or for a fork: it is how a conversation is
-     * carried on. A session opened by somebody else is not found, because reading one is
-     * reading a conversation.
-     */
-    public suspend fun attach(sessionId: String, tools: List<AgentTool> = emptyList()): AgentSession =
-        AgentSession(backend, sessions.get(sessionId), tools).also { it.start() }
+        sessions.create(options.copy(startVoice = true, watch = true))
 
     /**
      * Gets or creates a guest, so somebody can talk to an agent before they sign up.
@@ -116,7 +136,10 @@ public class StreamAgents(public val backend: Backend) : AutoCloseable {
     public suspend fun guestUser(options: GuestOptions = GuestOptions(), store: GuestStore? = null): Guest =
         backend.guest(options, store)
 
-    /** Forgets the remembered guest without minting another, which is what signing out is. */
+    /**
+     * Forgets the remembered guest without minting another, which is what signing out is, and
+     * disconnects the Stream clients built for them, as [Backend.clearUser] does.
+     */
     public fun forgetGuest(store: GuestStore) {
         store.clear()
         backend.clearUser()
@@ -154,7 +177,10 @@ public class Agent internal constructor(private val agents: StreamAgents, public
     public suspend fun chat(vararg tools: AgentTool): AgentSession =
         chat(SessionOptions(tools = tools.toList()))
 
-    /** Puts this agent on the session's own call and follows it. [Sessions.create] with voice. */
+    /**
+     * Puts this agent on the session's own call and follows it. [Sessions.create] with voice,
+     * watched whatever [SessionOptions.watch] says.
+     */
     public suspend fun voice(options: SessionOptions = SessionOptions()): AgentSession =
-        sessions.create(options.copy(startVoice = true))
+        sessions.create(options.copy(startVoice = true, watch = true))
 }

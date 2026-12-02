@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/refusal"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 )
 
@@ -49,7 +50,7 @@ func (s *SelfHostedSessionsSuite) TestASessionOnKeysStreamRefusesNamesOnlyIncogn
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(codeNotConfigured, failure.Code)
-	s.Equal(errUnkept.Message, failure.Message, "the same words as for no Stream app: the keys are the operator's")
+	s.Equal(refusal.ErrUnkept.Message, failure.Message, "the same words as for no Stream app: the keys are the operator's")
 	s.NotContains(body, "api_key not valid", "Stream's own words stay in the log")
 }
 
@@ -62,6 +63,7 @@ func (s *SelfHostedSessionsSuite) TestARefusalForTheKeysIsLoggedUnderItsRequestI
 	logged := lineWith(s.logged, "level=WARN", "request_id=refused-keys")
 	s.Contains(logged, "STREAM_API_KEY", "the operator reads which setting to correct")
 	s.Contains(logged, "api_key not valid", "and what Stream answered")
+	s.Contains(logged, "app_id="+s.customerID(), "and whose session it was")
 }
 
 func (s *SelfHostedSessionsSuite) TestASessionTheDeploymentIsNotSetUpForIsAnsweredInFixedWords() {
@@ -72,7 +74,7 @@ func (s *SelfHostedSessionsSuite) TestASessionTheDeploymentIsNotSetUpForIsAnswer
 	status, failure := s.serverClient.withRequestID("refused-sts").failure(http.MethodPost, "/v1/agents/sessions", native)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(errSessionNotConfigured.Message, failure)
+	s.Equal(refusal.ErrSessionNotConfigured.Message, failure)
 	s.Contains(lineWith(s.logged, "level=WARN", "request_id=refused-sts"), "routes no speech-to-speech model",
 		"the operator reads what the deployment lacks under the request id")
 }
@@ -88,7 +90,7 @@ func (s *SelfHostedSessionsSuite) TestAForkOnKeysStreamRefusesNamesOnlyIncognito
 
 	s.Equal(http.StatusBadRequest, status, body)
 	s.Equal("not_configured", failure.Code, "the same refusal as a create's")
-	s.Equal(errUnkept.Message, failure.Message)
+	s.Equal(refusal.ErrUnkept.Message, failure.Message)
 	s.NotContains(body, "api_key not valid", "Stream's own words stay in the log")
 }
 
@@ -111,7 +113,7 @@ func (s *SelfHostedSessionsSuite) TestASessionOnADeploymentWithNoStreamAppNamesO
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(codeNotConfigured, failure.Code)
-	s.Equal(errUnkept.Message, failure.Message)
+	s.Equal(refusal.ErrUnkept.Message, failure.Message)
 	s.NotContains(body, "streamapp:", "the internal error stays in the log")
 }
 
