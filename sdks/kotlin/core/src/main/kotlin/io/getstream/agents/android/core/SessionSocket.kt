@@ -16,6 +16,8 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.ClosedSendChannelException
@@ -71,6 +73,19 @@ internal class SessionSocket(
     /** How many times this socket was opened, which names the opening a [drop] is meant for. */
     @Volatile var openings: Int = 0
         private set
+
+    /**
+     * Whether the socket open now has had nothing from the router for one of its healthcheck
+     * intervals: one that may be gone without anything here having heard yet, so that what is sent
+     * on it may never arrive. False with no healthcheck read on it yet, as nothing says how often
+     * they come.
+     */
+    val isQuiet: Boolean
+        get() {
+            val opening = current ?: return false
+            val every = opening.interval ?: return false
+            return opening.lastRead.elapsedNow() >= every
+        }
 
     /**
      * Connects, and returns the session's events.
@@ -142,6 +157,7 @@ internal class SessionSocket(
                         read.exceptionOrNull()?.let { throw it }
                         break
                     }
+                    opening.lastRead = TimeSource.Monotonic.markNow()
                     val text = when (val frame = read.getOrThrow()) {
                         is Frame.Text -> frame.readText()
                         is Frame.Binary -> frame.readBytes().decodeToString()
@@ -155,7 +171,9 @@ internal class SessionSocket(
                         if (every != null && every > 0) {
                             // Held to a sane range: an interval of a few milliseconds from a node
                             // that got it wrong would drop a healthy socket over and over.
-                            silence = every.milliseconds.coerceIn(HEALTHCHECK_FLOOR, HEALTHCHECK_CEILING) * HEALTHCHECKS_MISSED
+                            val interval = every.milliseconds.coerceIn(HEALTHCHECK_FLOOR, HEALTHCHECK_CEILING)
+                            opening.interval = interval
+                            silence = interval * HEALTHCHECKS_MISSED
                         }
                         continue
                     }
@@ -267,6 +285,12 @@ internal class SessionSocket(
     /** One opening of the socket, by its number, and why it was let go of once it is. */
     private class Opening(val number: Int) {
         val lost = CompletableDeferred<String>()
+
+        /** When the router last sent anything on it, or when it opened. */
+        @Volatile var lastRead: TimeMark = TimeSource.Monotonic.markNow()
+
+        /** How often the router said its healthchecks come on it, once it said. */
+        @Volatile var interval: Duration? = null
     }
 
     private companion object {

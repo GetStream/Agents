@@ -2364,6 +2364,38 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `closing a socket the router has gone quiet on stops the session over HTTP as well`() = runBlocking {
+        val chat = agents.chat()
+        router.script.send(healthcheck(1_000))
+        until { router.handshakes.size == 1 }
+        // Past one interval with nothing read, short of the three that would drop it.
+        delay(1_500)
+        assertTrue(chat.isConnected.value)
+
+        chat.close()
+
+        assertEquals("""{"type":"close"}""", router.nextSent())
+        assertEquals(
+            listOf("POST /v1/agents/sessions", "POST /v1/agents/sessions/s1/stop"),
+            router.requests.map { "${it.method} ${it.path}" },
+            "a close sent on a socket that may be dead was taken for the session stopping",
+        )
+        assertEquals(Conversation.State.Ended, chat.conversation.value.state)
+    }
+
+    @Test
+    fun `closing a socket whose healthchecks keep coming stops the session over it alone`() = runBlocking {
+        val chat = agents.chat()
+        router.script.send(healthcheck(1_000))
+        delay(200)
+
+        chat.close()
+
+        assertEquals("""{"type":"close"}""", router.nextSent())
+        assertEquals(listOf("POST /v1/agents/sessions"), router.requests.map { "${it.method} ${it.path}" })
+    }
+
+    @Test
     fun `detaching lets go of the session without ending it`() = runBlocking {
         val chat = agents.chat()
 
