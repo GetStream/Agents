@@ -244,6 +244,34 @@ describe("session.state", () => {
     await session.close();
   });
 
+  it("says voice is on once start resolves, though the last stop's word came while it was asked", async () => {
+    const [session, connection] = await opened();
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    router.serve("POST", "/v1/agents/sessions/sess_1/voice", async () => {
+      await held;
+      return { body: { ...WRITTEN, call_id: "sess_1" } };
+    });
+    let started = false;
+
+    // Hung up, then talked to again at once: the stop's frame comes after the start was asked.
+    const starting = session.voice.start().then(() => (started = true));
+    await until(() => router.requestsTo("POST", "/v1/agents/sessions/sess_1/voice").length === 1);
+    connection.send({ type: "joined", on_call: false });
+    // Read in order: once this shows, so has the frame before it.
+    connection.send({ type: "heard", text: "Hello?" });
+    await until(() => session.state.getLatestValue().turns.length === 1);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(started, false, "not resolved while the state says voice is off");
+
+    // The router's own frame for the start.
+    connection.send({ type: "joined", on_call: true });
+    await starting;
+    assert.equal(session.state.getLatestValue().isOnCall, true, "on, once start resolves");
+    await session.close();
+  });
+
   it("goes on reading the socket when a page's handler throws", async () => {
     const reported: unknown[] = [];
     const global = globalThis as { reportError?: ((error: unknown) => void) | undefined };

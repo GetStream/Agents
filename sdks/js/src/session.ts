@@ -58,6 +58,14 @@ const SETTLED: ReadonlySet<string> = new Set(["completed", "cancelled", "interru
  */
 const REPLAY_SETTLE_MS = 300;
 
+/**
+ * How long `voice.start()` and `voice.stop()` wait for the socket to agree with the router's
+ * answer, when a `joined` frame read while the request was out said otherwise. The router sends
+ * the frame for the change it answered as it makes it, so this only matters when that frame is
+ * lost, or the change was undone at once from another device.
+ */
+const ON_CALL_SETTLE_MS = 3_000;
+
 /** A socket that will not come back by itself, and why. */
 type Disconnected = Extract<ConnectionState, { kind: "disconnected" }>;
 
@@ -337,6 +345,8 @@ export class Session {
    * agent is on the call (`joined`'s `on_call`): an answer to one of those is older than that.
    */
   private onCallAsOf = 0;
+  /** How many `joined` frames have said whether the agent is on the call. */
+  private onCallFrames = 0;
   /** Stops hearing who is signed in. */
   private readonly unfollowUser: () => void;
   /** What the client tells who is signed in: held here, so it lives as long as the session. */
@@ -442,7 +452,13 @@ export class Session {
       },
       () => this.branching(),
     );
-    this.voice = new Voice(client, created.id, () => this.describing());
+    this.voice = new Voice(
+      client,
+      created.id,
+      () => this.describing(),
+      (on) => this.onCallSettled(on),
+      Boolean(created.call_id),
+    );
     this.openedAs = client.backend.userId;
     // Only a session opened as somebody has anybody to sign out, and the client holds it weakly.
     this.unfollowUser = this.openedAs ? client.onUser(this.userFollower) : () => undefined;
@@ -1530,6 +1546,7 @@ export class Session {
     if (message.type === "joined" && typeof message["on_call"] === "boolean") {
       // Newer than the answer to any request asked so far, whenever that arrives.
       this.onCallAsOf = this.askedAbout;
+      this.onCallFrames += 1;
     }
     if (message.type === "tool_call.finished" || message.type === "tool_ran") {
       // The call is settled: nothing more needs saying about it. Not `tool_result_ignored` or
@@ -1687,6 +1704,35 @@ export class Session {
         this.described(session, publish, asked <= this.onCallAsOf);
       }
     };
+  }
+
+  /**
+   * Waits until `isOnCall` is `on`, as the router answered a change of voice it was asked for.
+   * A `joined` frame read while that request was out wins over its answer, since it may be
+   * newer, so the state can disagree with the answer for a moment: the frame was the earlier
+   * change's, sent before the router made this one, and this one's own frame follows. Waiting
+   * for it means a caller that reads `isOnCall` once voice started sees it on. A later `joined`
+   * frame, the session ending or `ON_CALL_SETTLE_MS` ends the wait, whatever it says.
+   */
+  private async onCallSettled(on: boolean): Promise<void> {
+    const frames = this.onCallFrames;
+    const settled = (): boolean => this.fold.state.isOnCall === on || this.ended || this.onCallFrames !== frames;
+    if (settled()) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      const finish = (): void => {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve();
+      };
+      const timer = setTimeout(finish, ON_CALL_SETTLE_MS);
+      const unsubscribe = this.state.subscribe(() => {
+        if (settled()) {
+          finish();
+        }
+      });
+    });
   }
 
   private described(session: Schemas["Session"], publish = true, keepOnCall = false): void {
@@ -2124,13 +2170,37 @@ export class Voice {
   private readonly client: Client;
   private readonly sessionId: string;
   private readonly describing: () => (session: Schemas["Session"]) => void;
+  private readonly settled: (on: boolean) => Promise<void>;
+  private putOn: boolean;
 
-  /** `describing`, asked as each change goes, takes the session as the router answered it. */
-  constructor(client: Client, sessionId: string, describing: () => (session: Schemas["Session"]) => void) {
+  /**
+   * `describing`, asked as each change goes, takes the session as the router answered it, and
+   * `settled` waits for the state to say what the answer did.
+   */
+  constructor(
+    client: Client,
+    sessionId: string,
+    describing: () => (session: Schemas["Session"]) => void,
+    settled: (on: boolean) => Promise<void> = async () => undefined,
+    openedOnCall = false,
+  ) {
+    this.putOn = openedOnCall;
     this.client = client;
     this.sessionId = sessionId;
     this.describing = describing;
+    this.settled = settled;
   }
+
+  /**
+   * @internal Whether the agent is on the call by this client's doing: the session was on it
+   * when this client opened it, or `start()` put it there, and `stop()` has not taken it off
+   * since. Unlike the state's `isOnCall`, a call another device started after that does not
+   * count.
+   */
+  get startedHere(): boolean {
+    return this.putOn;
+  }
+
 
   /**
    * Has the agent join the call and carry the conversation on there. Already on does nothing.
@@ -2142,6 +2212,8 @@ export class Voice {
       path: { id: this.sessionId },
     });
     answered(started);
+    this.putOn = true;
+    await this.settled(Boolean(started.call_id));
     return started;
   }
 
@@ -2152,6 +2224,8 @@ export class Voice {
       path: { id: this.sessionId },
     });
     answered(stopped);
+    this.putOn = false;
+    await this.settled(Boolean(stopped.call_id));
     return stopped;
   }
 }

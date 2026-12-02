@@ -38,6 +38,8 @@ class FakeSession {
   failChat: Error | undefined;
   readonly asked: { text: string; options: CreateResponseOptions }[] = [];
   readonly decided: { id: string; answer: ToolDecision }[] = [];
+  /** Whether the agent is on the call by this client's doing, as a real session's voice says. */
+  readonly voice = { startedHere: false };
   /** What a session publishes, here moved by hand. The agent writes as `agent_id`. */
   readonly state = new StateStore<SessionState>({
     session: { agent_id: "agent-1", user_id: "john", call_id: "" } as Schemas["Session"],
@@ -428,11 +430,24 @@ describe("AgentChat", () => {
     const { open, sessions } = opener(new ChannelV9());
     const chat = new AgentChat<Message>({ sessionId: "s1", open });
     await chat.prepare();
+    sessions[0]!.voice.startedHere = true;
     sessions[0]!.state.partialNext({ isOnCall: true });
 
     await chat.close();
 
     assert.deepEqual([sessions[0]?.closed, sessions[0]?.detached], [1, 0]);
+  });
+
+  it("lets go of a kept session on a call another device started, which is that device's to end", async () => {
+    const { open, sessions } = opener(new ChannelV9());
+    const chat = new AgentChat<Message>({ sessionId: "s1", open });
+    await chat.prepare();
+    // The person started voice on their phone after this page opened the conversation.
+    sessions[0]!.state.partialNext({ isOnCall: true });
+
+    await chat.close();
+
+    assert.deepEqual([sessions[0]?.closed, sessions[0]?.detached], [0, 1]);
   });
 
   it("closing a chat that never opened anything does nothing, and it stays closed", async () => {

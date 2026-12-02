@@ -406,9 +406,11 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
       return;
     }
     const unused = this.sessionId === undefined && !this.asked;
-    // One on a call is ended too: the router keeps a call going for as long as it is on, watched
-    // or not, so letting go of it would leave the agent on the line.
-    const letGo = opened.conversationId && !opened.state.getLatestValue().isOnCall;
+    // One this client put on a call is ended too: the router keeps a call going for as long as it
+    // is on, watched or not, so letting go of it would leave the agent on the line. A call another
+    // device started is that device's to end: this one only lets go.
+    const onOurCall = opened.voice.startedHere && opened.state.getLatestValue().isOnCall;
+    const letGo = opened.conversationId && !onOurCall;
     await (unused ? opened.delete() : letGo ? opened.detach() : opened.close()).catch(() => undefined);
   }
 
