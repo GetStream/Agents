@@ -1161,9 +1161,8 @@ Video and never stops. A router going down takes the agent off its calls, though
 dialled again on the next router would be reopened in writing, without the agent. So a call the
 router ended (closed with 1012, or found ended when it is looked up before each dial) ends here
 too, with `disconnected` and `ended` and no `cause`, rather than come back as something else, and a
-`VoiceSession` on it leaves the call. Whether a session counts as on a call is decided when it
-opens, as on Swift and Kotlin: a chat moved onto a call with `startVoice()` keeps the rules of one
-in writing, and is carried on in writing after a 1012.
+`VoiceSession` on it leaves the call. A 1012 ends only a call the session opened on: a chat moved
+onto a call with `startVoice()` is carried on in writing after it, as on Swift and Kotlin.
 
 The `connection` of `session.state` says where the socket is, to show a banner by:
 

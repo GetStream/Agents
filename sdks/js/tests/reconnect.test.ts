@@ -277,6 +277,19 @@ describe("Session reconnecting", () => {
     }
   });
 
+  it("dials on after a look-up that timed out, which the next one may get past", async () => {
+    const [session, first] = await opened({ reconnect: { ...QUICK, windowMs: 60_000 } });
+    router.refuseSockets(() => true);
+    router.serve("GET", "/v1/agents/sessions/sess_1", { status: 408, body: { error: { message: "later" } } });
+    first.socket.terminate();
+    await until(() => router.requestsTo("GET", "/v1/agents/sessions/sess_1").length >= 2, "stopped at a 408");
+
+    assert.equal(session.state.getLatestValue().connection.kind, "reconnecting");
+    router.refuseSockets(() => false);
+    await until(() => session.state.getLatestValue().connection.kind === "connected", "never came back");
+    await session.close();
+  });
+
   it("dials on for a session in a state it has never heard of, rather than take it for ended", async () => {
     const [session, first] = await opened({ reconnect: { ...QUICK, windowMs: 60_000 } });
     router.refuseSockets(() => true);
@@ -504,6 +517,34 @@ describe("Session reconnecting", () => {
 
     assert.ok(await router.socketWithin(1_000), "a chat moved onto a call is resumed in writing, as on Swift and Kotlin");
     await session.close();
+  });
+
+  it("carries on in writing after a restart once the call it opened on has stopped", async () => {
+    const onCall = { ...LIVE, call_id: "demo" };
+    router.serve("POST", "/v1/agents/sessions", { status: 201, body: onCall });
+    const [session, first] = await opened();
+    first.send({ type: "joined", on_call: false });
+    await until(() => !session.state.getLatestValue().isOnCall, "never heard voice was stopped");
+
+    first.socket.close(1012, "router restarting");
+
+    assert.ok(await router.socketWithin(1_000), "a conversation in writing again is resumed, not ended");
+    await session.close();
+  });
+
+  it("still knows it started a call when the router's older word that the agent left comes after", async () => {
+    router.serve("POST", "/v1/agents/sessions/sess_1/voice", { body: { ...LIVE, call_id: "demo" } });
+    const [session, first] = await opened();
+
+    await session.voice.start();
+    // Sent before the router put the agent on for this start, and read only after its answer.
+    first.send({ type: "joined", on_call: false });
+    await until(() => !session.state.getLatestValue().isOnCall, "never read the older word");
+    first.send({ type: "joined", on_call: true });
+    await until(() => session.state.getLatestValue().isOnCall, "never heard the agent joined");
+
+    assert.equal(session.voice.startedHere, true, "this page started the call and is the one to end it");
+    await session.detach();
   });
 
   it("forgets it put the agent on the call once another device took it off", async () => {

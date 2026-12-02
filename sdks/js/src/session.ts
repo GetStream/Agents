@@ -356,9 +356,9 @@ export class Session {
    */
   private readonly openedAs: string;
   /**
-   * Whether the session was on a call when it opened. A drop is read by it: such a session is
-   * looked up before each dial, and ended by a restart. One moved onto a call since keeps the
-   * rules of one in writing, as on Swift and Kotlin.
+   * Whether the session was on a call when it opened: a restart ends only such a call
+   * (`restartEndedCall`). One moved onto a call since keeps the rules of one in writing, as on
+   * Swift and Kotlin.
    */
   private readonly openedOnCall: boolean;
   /** How many requests about the session were asked, and which of them was last applied. */
@@ -484,6 +484,7 @@ export class Session {
       () => this.describing(),
       (on) => this.onCallSettled(on),
       this.openedOnCall,
+      () => this.fold.state.isOnCall,
     );
     this.openedAs = client.backend.userId;
     // Only a session opened as somebody has anybody to sign out, and the client holds it weakly.
@@ -1390,7 +1391,7 @@ export class Session {
       }
       // Dialling reopens a session the router ended, and a call's in writing, without the agent
       // on the call: one on a call is looked up first, and left ended.
-      const onCall = this.openedOnCall;
+      const onCall = this.fold.state.isOnCall;
       // Looked up within the time a dial gets: a router that answers nothing answers this neither.
       const lookUp = async () => {
         const late = timeoutSignal(dialTimeoutMs);
@@ -1476,8 +1477,9 @@ export class Session {
       if (cause instanceof RouterError && cause.status === 404) {
         return "ended";
       }
-      // Any other refusal but a 429 is final too: asked again, the router would answer the same.
-      if (cause instanceof RouterError && cause.status >= 400 && cause.status < 500 && cause.status !== 429) {
+      // Any other refusal is final too: asked again, the router would answer the same. Not a
+      // timeout (408) or too many requests (429), which the next look-up may well get past.
+      if (cause instanceof RouterError && cause.status >= 400 && cause.status < 500 && cause.status !== 408 && cause.status !== 429) {
         return "refused";
       }
       return undefined;
@@ -1634,10 +1636,7 @@ export class Session {
       // Newer than the answer to any request asked so far, whenever that arrives.
       this.onCallAsOf = this.askedAbout;
       this.onCallFrames += 1;
-      if (message["on_call"] === false) {
-        // Taken off the call, here or elsewhere: a call started again is the starter's to end.
-        this.voice.tookOff();
-      }
+      this.voice.heard(message["on_call"]);
     }
     if (message.type === "tool_call.finished" || message.type === "tool_ran") {
       // The call is settled: nothing more needs saying about it. Not `tool_result_ignored` or
@@ -1930,14 +1929,14 @@ export class Session {
   }
 
   /**
-   * Whether `socket` was closed by a router going down (1012) on a session opened on a call: it
-   * took the agent off the call, and dialled again it would be reopened in writing, without it.
-   * Decided by how the session opened, as on Swift and Kotlin: a chat moved onto a call since is
-   * carried on in writing.
+   * Whether `socket` was closed by a router going down (1012) on a call the session opened on:
+   * it took the agent off the call, and dialled again it would be reopened in writing, without
+   * it. A chat moved onto a call since is carried on in writing, as on Swift and Kotlin, and so
+   * is one whose call has stopped.
    */
   private restartEndedCall(socket: Socket): boolean {
     const dropped = socket.closedBy;
-    return dropped instanceof SocketClosedError && dropped.code === 1012 && this.openedOnCall;
+    return dropped instanceof SocketClosedError && dropped.code === 1012 && this.openedOnCall && this.fold.state.isOnCall;
   }
 
   /**
@@ -2272,7 +2271,13 @@ export class Voice {
   private readonly sessionId: string;
   private readonly describing: () => (session: Schemas["Session"]) => void;
   private readonly settled: (on: boolean) => Promise<void>;
+  private readonly onCall: () => boolean;
   private putOn: boolean;
+  /**
+   * `start()` was asked and its own `joined` with `on_call` has not been read yet: a `joined`
+   * saying the agent left, read meanwhile, was sent before the router put it on, and is no news.
+   */
+  private joining = false;
 
   /**
    * `describing`, asked as each change goes, takes the session as the router answered it, and
@@ -2284,8 +2289,10 @@ export class Voice {
     describing: () => (session: Schemas["Session"]) => void,
     settled: (on: boolean) => Promise<void> = async () => undefined,
     openedOnCall = false,
+    onCall: () => boolean = () => false,
   ) {
     this.putOn = openedOnCall;
+    this.onCall = onCall;
     this.client = client;
     this.sessionId = sessionId;
     this.describing = describing;
@@ -2302,9 +2309,16 @@ export class Voice {
     return this.putOn;
   }
 
-  /** @internal The agent left the call, whoever stopped it: this client no longer put it there. */
-  tookOff(): void {
-    this.putOn = false;
+  /**
+   * @internal A `joined` said whether the agent is on the call. Taken off it, here or elsewhere,
+   * this client no longer put it there: a call started again is the starter's to end.
+   */
+  heard(onCall: boolean): void {
+    if (onCall) {
+      this.joining = false;
+    } else if (!this.joining) {
+      this.putOn = false;
+    }
   }
 
 
@@ -2314,9 +2328,17 @@ export class Voice {
    */
   async start(): Promise<Schemas["Session"]> {
     const answered = this.describing();
-    const started = await this.client.post("/v1/agents/sessions/{id}/voice", {
-      path: { id: this.sessionId },
-    });
+    // Already on, the router sends no `joined` for this.
+    this.joining = !this.onCall();
+    let started: Schemas["Session"];
+    try {
+      started = await this.client.post("/v1/agents/sessions/{id}/voice", {
+        path: { id: this.sessionId },
+      });
+    } catch (cause) {
+      this.joining = false;
+      throw cause;
+    }
     answered(started);
     this.putOn = true;
     await this.settled(Boolean(started.call_id));
@@ -2331,6 +2353,7 @@ export class Voice {
     });
     answered(stopped);
     this.putOn = false;
+    this.joining = false;
     await this.settled(Boolean(stopped.call_id));
     return stopped;
   }
