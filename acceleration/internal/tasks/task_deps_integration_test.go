@@ -1,6 +1,6 @@
 //go:build integration
 
-package async_test
+package tasks_test
 
 import (
 	"context"
@@ -10,9 +10,9 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
 // LogAgentEvent writes one row to a customer's agent log. It carries only what the row says;
@@ -24,8 +24,8 @@ type LogAgentEvent struct {
 }
 
 func (LogAgentEvent) TaskType() string   { return "example:log_agent_event" }
-func (LogAgentEvent) Queue() async.Queue { return async.QueueMaintenance }
-func (LogAgentEvent) Scope() async.Scope { return async.ScopeShard }
+func (LogAgentEvent) Queue() tasks.Queue { return tasks.QueueMaintenance }
+func (LogAgentEvent) Scope() tasks.Scope { return tasks.ScopeShard }
 
 // AgentLogs is what the handler calls, narrowed to that one call. In a domain it is the
 // service that owns the work; here the store's agent logs are that service.
@@ -56,14 +56,14 @@ func (h logAgentEvent) Handle(ctx context.Context, t LogAgentEvent) error {
 
 // RegisterTasks is a domain's tasks.Register: cmd/router's registerAsyncTasks calls it once,
 // with the dependencies it built.
-func RegisterTasks(reg *async.Registry, deps TaskDeps) {
-	async.Register(reg, logAgentEvent{logs: deps.Logs})
+func RegisterTasks(reg *tasks.Registry, deps TaskDeps) {
+	tasks.Register(reg, logAgentEvent{logs: deps.Logs})
 }
 
 type TaskDepsSuite struct {
 	suite.Suite
 	store *store.Store
-	tasks async.Manager
+	tasks tasks.Manager
 }
 
 func TestTaskDepsSuite(t *testing.T) {
@@ -83,9 +83,9 @@ func (s *TaskDepsSuite) SetupSuite() {
 }
 
 func (s *TaskDepsSuite) SetupTest() {
-	queue := asynctest.New(s.T())
+	queue := taskstest.New(s.T())
 	RegisterTasks(queue.Registry(), TaskDeps{Logs: s.store.AgentLogs})
-	s.tasks = async.NewManager(queue)
+	s.tasks = tasks.NewManager(queue)
 }
 
 func (s *TaskDepsSuite) TestAPublishedTaskWritesThroughWhatItsHandlerWasGiven() {

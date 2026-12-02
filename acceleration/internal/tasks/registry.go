@@ -1,4 +1,4 @@
-package async
+package tasks
 
 import (
 	"context"
@@ -46,29 +46,29 @@ func NewRegistry() *Registry {
 // empty or registered twice, catching wiring mistakes at startup.
 func Register[T Task](r *Registry, h Handler[T]) {
 	if r == nil {
-		panic("async: nil registry")
+		panic("tasks: nil registry")
 	}
 	if h == nil {
-		panic("async: nil handler")
+		panic("tasks: nil handler")
 	}
 	var zero T
 	taskType := zero.TaskType()
 	if taskType == "" {
-		panic("async: cannot register task with empty TaskType()")
+		panic("tasks: cannot register task with empty TaskType()")
 	}
 	scope := zero.Scope()
 	if scope != ScopeShard && scope != ScopeGlobal {
-		panic(fmt.Sprintf("async: task %s has invalid scope %q", taskType, scope))
+		panic(fmt.Sprintf("tasks: task %s has invalid scope %q", taskType, scope))
 	}
 	if !ValidQueue(string(zero.Queue())) {
-		panic(fmt.Sprintf("async: task %s has unknown queue %q", taskType, zero.Queue()))
+		panic(fmt.Sprintf("tasks: task %s has unknown queue %q", taskType, zero.Queue()))
 	}
 
 	raw := func(ctx context.Context, payload []byte, meta Meta) error {
 		var typed T
 		if len(payload) > 0 {
 			if err := json.Unmarshal(payload, &typed); err != nil {
-				return SkipRetry(fmt.Errorf("async: unmarshal %s: %w", taskType, err))
+				return SkipRetry(fmt.Errorf("tasks: unmarshal %s: %w", taskType, err))
 			}
 		}
 		return h.Handle(ctx, typed)
@@ -77,7 +77,7 @@ func Register[T Task](r *Registry, h Handler[T]) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, exists := r.handlers[taskType]; exists {
-		panic(fmt.Sprintf("async: duplicate handler registration for %q", taskType))
+		panic(fmt.Sprintf("tasks: duplicate handler registration for %q", taskType))
 	}
 	r.handlers[taskType] = registeredHandler{
 		scope:   scope,
@@ -94,29 +94,29 @@ func RegisterFunc[T Task](r *Registry, fn func(context.Context, T) error) {
 // RegisterPeriodic registers a cron-scheduled task (standard 5-field cron or "@every 10m").
 func RegisterPeriodic[T Task](r *Registry, spec string, task T, opts ...Option) error {
 	if r == nil {
-		return fmt.Errorf("async: nil registry")
+		return fmt.Errorf("tasks: nil registry")
 	}
 	taskType := task.TaskType()
 	if taskType == "" {
-		return fmt.Errorf("async: cannot register periodic task with empty TaskType()")
+		return fmt.Errorf("tasks: cannot register periodic task with empty TaskType()")
 	}
 	if spec == "" {
-		return fmt.Errorf("async: periodic spec is empty for %s", taskType)
+		return fmt.Errorf("tasks: periodic spec is empty for %s", taskType)
 	}
 	scope := task.Scope()
 	if scope != ScopeShard && scope != ScopeGlobal {
-		return fmt.Errorf("async: periodic task %s has invalid scope %q", taskType, scope)
+		return fmt.Errorf("tasks: periodic task %s has invalid scope %q", taskType, scope)
 	}
 	resolved := ResolveOptions(task, opts...)
 	if !ValidQueue(string(resolved.Queue)) {
-		return fmt.Errorf("async: periodic task %s has unknown queue %q", taskType, resolved.Queue)
+		return fmt.Errorf("tasks: periodic task %s has unknown queue %q", taskType, resolved.Queue)
 	}
 	if !QueueSupportsScope(resolved.Queue, scope) {
-		return fmt.Errorf("async: periodic task %s queue %q does not support scope %q", taskType, resolved.Queue, scope)
+		return fmt.Errorf("tasks: periodic task %s queue %q does not support scope %q", taskType, resolved.Queue, scope)
 	}
 	payload, err := json.Marshal(task)
 	if err != nil {
-		return fmt.Errorf("async: marshal periodic %s: %w", taskType, err)
+		return fmt.Errorf("tasks: marshal periodic %s: %w", taskType, err)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

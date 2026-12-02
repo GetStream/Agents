@@ -1,11 +1,11 @@
-// Package tasks defines typed async tasks for agent simulations.
-package tasks
+// Package simtasks defines typed async tasks for agent simulations.
+package simtasks
 
 import (
 	"context"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
@@ -23,12 +23,12 @@ type RunSimulation struct {
 }
 
 func (RunSimulation) TaskType() string   { return TypeRunSimulation }
-func (RunSimulation) Queue() async.Queue { return async.QueueSimulations }
-func (RunSimulation) Scope() async.Scope { return async.ScopeShard }
-func (RunSimulation) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(runSimulationTimeout),
-		async.WithMaxRetry(runSimulationRetries),
+func (RunSimulation) Queue() tasks.Queue { return tasks.QueueSimulations }
+func (RunSimulation) Scope() tasks.Scope { return tasks.ScopeShard }
+func (RunSimulation) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(runSimulationTimeout),
+		tasks.WithMaxRetry(runSimulationRetries),
 	}
 }
 

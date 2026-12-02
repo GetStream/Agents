@@ -50,7 +50,7 @@ func (s *StartSuite) TestAnAudioRunWithoutSpeechModelsIsRefusedAsNoAudio() {
 	s.Require().NoError(s.db.Simulations.Insert(s.ctx, &simulation))
 	runner := &Runner{store: s.db, logger: slog.New(slog.DiscardHandler), running: map[string]context.CancelFunc{}}
 
-	_, err := runner.Start(s.ctx, nil, simulation.CustomerID, simulation.ID)
+	_, err := runner.Start(s.ctx, simulation.CustomerID, simulation.ID)
 
 	s.True(errors.Is(err, ErrNoAudio), "%v", err)
 }

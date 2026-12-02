@@ -1,11 +1,11 @@
-// Package tasks defines typed async tasks for MCP event subscriptions and deliveries.
-package tasks
+// Package mcptasks defines typed async tasks for MCP event subscriptions and deliveries.
+package mcptasks
 
 import (
 	"context"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
@@ -34,12 +34,12 @@ type HandleEvent struct {
 }
 
 func (HandleEvent) TaskType() string   { return TypeHandleEvent }
-func (HandleEvent) Queue() async.Queue { return async.QueueEvents }
-func (HandleEvent) Scope() async.Scope { return async.ScopeShard }
-func (HandleEvent) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(handleEventTimeout),
-		async.WithMaxRetry(handleEventRetries),
+func (HandleEvent) Queue() tasks.Queue { return tasks.QueueEvents }
+func (HandleEvent) Scope() tasks.Scope { return tasks.ScopeShard }
+func (HandleEvent) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(handleEventTimeout),
+		tasks.WithMaxRetry(handleEventRetries),
 	}
 }
 
@@ -47,12 +47,12 @@ func (HandleEvent) TaskOptions() []async.Option {
 type ReconcileSubscriptions struct{}
 
 func (ReconcileSubscriptions) TaskType() string   { return TypeReconcileSubscriptions }
-func (ReconcileSubscriptions) Queue() async.Queue { return async.QueueWebhooks }
-func (ReconcileSubscriptions) Scope() async.Scope { return async.ScopeGlobal }
-func (ReconcileSubscriptions) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(reconcileTimeout),
-		async.WithMaxRetry(reconcileRetries),
+func (ReconcileSubscriptions) Queue() tasks.Queue { return tasks.QueueWebhooks }
+func (ReconcileSubscriptions) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (ReconcileSubscriptions) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(reconcileTimeout),
+		tasks.WithMaxRetry(reconcileRetries),
 	}
 }
 

@@ -1,13 +1,13 @@
-// Package tasks defines typed async tasks for omnichannel episode closing and summarization.
-package tasks
+// Package omnitasks defines typed async tasks for omnichannel episode closing and summarization.
+package omnitasks
 
 import (
 	"context"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
@@ -36,12 +36,12 @@ type SummarizeEpisode struct {
 }
 
 func (SummarizeEpisode) TaskType() string   { return TypeSummarizeEpisode }
-func (SummarizeEpisode) Queue() async.Queue { return async.QueueMaintenance }
-func (SummarizeEpisode) Scope() async.Scope { return async.ScopeGlobal }
-func (SummarizeEpisode) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(summarizeTimeout),
-		async.WithMaxRetry(summarizeRetries),
+func (SummarizeEpisode) Queue() tasks.Queue { return tasks.QueueMaintenance }
+func (SummarizeEpisode) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (SummarizeEpisode) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(summarizeTimeout),
+		tasks.WithMaxRetry(summarizeRetries),
 	}
 }
 
@@ -49,12 +49,12 @@ func (SummarizeEpisode) TaskOptions() []async.Option {
 type CloseIdleEpisodes struct{}
 
 func (CloseIdleEpisodes) TaskType() string   { return TypeCloseIdleEpisodes }
-func (CloseIdleEpisodes) Queue() async.Queue { return async.QueueMaintenance }
-func (CloseIdleEpisodes) Scope() async.Scope { return async.ScopeGlobal }
-func (CloseIdleEpisodes) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(sweepTimeout),
-		async.WithMaxRetry(sweepRetries),
+func (CloseIdleEpisodes) Queue() tasks.Queue { return tasks.QueueMaintenance }
+func (CloseIdleEpisodes) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (CloseIdleEpisodes) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(sweepTimeout),
+		tasks.WithMaxRetry(sweepRetries),
 	}
 }
 
@@ -94,12 +94,12 @@ type WriteCard struct {
 }
 
 func (WriteCard) TaskType() string   { return TypeWriteCard }
-func (WriteCard) Queue() async.Queue { return async.QueueMedia }
-func (WriteCard) Scope() async.Scope { return async.ScopeShard }
-func (WriteCard) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(writeCardTimeout),
-		async.WithMaxRetry(writeCardRetries),
+func (WriteCard) Queue() tasks.Queue { return tasks.QueueMedia }
+func (WriteCard) Scope() tasks.Scope { return tasks.ScopeShard }
+func (WriteCard) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(writeCardTimeout),
+		tasks.WithMaxRetry(writeCardRetries),
 	}
 }
 

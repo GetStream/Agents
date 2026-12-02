@@ -7,9 +7,9 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	lntasks "github.com/GetStream/Vision-Agents/acceleration/internal/limitnotice/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/limitnotice/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Store is where the notices are kept: *store.Notices.
@@ -27,7 +27,7 @@ type Sender struct {
 	poster      Poster
 	environment string
 	links       Links
-	dispatcher  async.Dispatcher
+	dispatcher  tasks.Dispatcher
 	logger      *slog.Logger
 	every       time.Duration
 
@@ -45,7 +45,7 @@ type SenderOptions struct {
 	Links Links
 	// Dispatcher enqueues notice posting onto the shared async runtime (QueueMaintenance).
 	// When nil, Note posts synchronously and Start sweeps periodically.
-	Dispatcher async.Dispatcher
+	Dispatcher tasks.Dispatcher
 	Logger     *slog.Logger
 }
 
@@ -86,13 +86,13 @@ func (s *Sender) Note(ctx context.Context, notice store.Notice) (written bool, e
 		return written, err
 	}
 	if s.dispatcher != nil {
-		if _, err := async.Enqueue(ctx, s.dispatcher, lntasks.PostNotice{
+		if _, err := tasks.Enqueue(ctx, s.dispatcher, lntasks.PostNotice{
 			OrganizationID: notice.OrganizationID,
 			Kind:           notice.Kind,
 			DedupeKey:      notice.DedupeKey,
 			Payload:        notice.Payload,
-		}, async.WithTaskID("limitnotice:"+notice.OrganizationID+":"+notice.Kind+":"+notice.DedupeKey)); err != nil &&
-			!errors.Is(err, async.ErrTaskIDConflict) && !errors.Is(err, async.ErrDuplicateTask) {
+		}, tasks.WithTaskID("limitnotice:"+notice.OrganizationID+":"+notice.Kind+":"+notice.DedupeKey)); err != nil &&
+			!errors.Is(err, tasks.ErrTaskIDConflict) && !errors.Is(err, tasks.ErrDuplicateTask) {
 			s.logger.Warn("could not enqueue notice task; periodic sweep will post it",
 				"organization", notice.OrganizationID, "kind", notice.Kind, "error", err)
 		}
@@ -120,7 +120,7 @@ func (s *Sender) SendNotice(ctx context.Context, notice store.Notice) error {
 	}
 	text, err := s.message(notice)
 	if err != nil {
-		return async.SkipRetry(err)
+		return tasks.SkipRetry(err)
 	}
 	if err := s.poster.Post(ctx, text); err != nil {
 		return err

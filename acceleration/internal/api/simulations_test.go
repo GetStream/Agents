@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	simulationpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
 // SimulationsSuite covers writing down a conversation to put an agent through, running it,
@@ -43,7 +43,7 @@ func TestSimulationsQueuedSuite(t *testing.T) {
 }
 
 func (s *SimulationsQueuedSuite) SetupSuite() {
-	s.simulationTasks = asynctest.New(s.T(), asynctest.Manual())
+	s.simulationTasks = taskstest.New(s.T(), taskstest.Manual())
 	s.RouterSuite.SetupSuite()
 }
 

@@ -25,19 +25,19 @@ import (
 
 	"github.com/hibiken/asynq"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynqbackend"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
-	urlstasks "github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/search"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/asynqbackend"
 )
 
 // TaskIndex is the task that reads one page into its knowledge base.
@@ -65,14 +65,14 @@ const (
 	sweepBatch = 100
 )
 
-// Options configures a Service. Either Dispatcher (preferred, shared internal/async runtime)
+// Options configures a Service. Either Dispatcher (preferred, shared internal/tasks runtime)
 // or Redis (standalone asynq backend for legacy integration tests) must be provided.
 type Options struct {
 	Store *store.Store
 	// Dispatcher is the shared async dispatcher (preferred). When set, Service registers
 	// no private worker or ticker; the caller wires urlstasks.Register onto the shared
 	// async.Registry.
-	Dispatcher async.Dispatcher
+	Dispatcher tasks.Dispatcher
 	// Redis is the broker used only when Dispatcher is nil (legacy standalone test setup).
 	Redis  asynq.RedisConnOpt
 	Reader search.Reader
@@ -99,7 +99,7 @@ type Options struct {
 // Service is the control plane for the pages a knowledge base is kept filled from.
 type Service struct {
 	store      *store.Store
-	dispatcher async.Dispatcher
+	dispatcher tasks.Dispatcher
 	owned      *asynqbackend.Backend
 	reader     search.Reader
 	publicURL  func(ctx context.Context, raw string) error
@@ -155,13 +155,13 @@ func New(options Options) (*Service, error) {
 	}
 
 	if s.dispatcher == nil {
-		reg := async.NewRegistry()
+		reg := tasks.NewRegistry()
 		_ = urlstasks.Register(reg, urlstasks.Deps{Indexer: s})
 		cfg := config.Defaults().Async
 		cfg.Backend = config.AsyncBackendAsynq
 		cfg.Scope = config.AsyncScopeGlobal
 		cfg.Worker.Enabled = true
-		cfg.Worker.Queues = []string{string(async.QueueKnowledge)}
+		cfg.Worker.Queues = []string{string(tasks.QueueKnowledge)}
 		cfg.Worker.Concurrency = concurrency
 		cfg.Scheduler.Enabled = false
 		prefix := ""
@@ -174,7 +174,7 @@ func New(options Options) (*Service, error) {
 			GlobalRedis:   options.Redis,
 			QueuePrefix:   prefix,
 			CheckInterval: options.CheckInterval,
-			Metrics:       async.NewMetrics(nil),
+			Metrics:       tasks.NewMetrics(nil),
 			Logger:        options.Logger,
 		})
 		if err != nil {
@@ -372,7 +372,7 @@ func ownerOf(task urlstasks.IndexURL) routing.Owner {
 // or under way is enough: the task id is the page, so asking twice before the worker gets to
 // it reads it once. That is what a scheduled refresh wants: the page read, by any read.
 func (s *Service) enqueue(ctx context.Context, page store.KnowledgeURL) error {
-	if err := s.enqueueAs(ctx, page, page.ID); err != nil && !errors.Is(err, async.ErrTaskIDConflict) {
+	if err := s.enqueueAs(ctx, page, page.ID); err != nil && !errors.Is(err, tasks.ErrTaskIDConflict) {
 		return err
 	}
 	return nil
@@ -383,14 +383,14 @@ func (s *Service) enqueue(ctx context.Context, page store.KnowledgeURL) error {
 // A read already under way is not: one more read is queued behind it under :again.
 func (s *Service) readAgain(ctx context.Context, page store.KnowledgeURL) error {
 	err := s.enqueueAs(ctx, page, page.ID)
-	if !errors.Is(err, async.ErrTaskIDConflict) {
+	if !errors.Is(err, tasks.ErrTaskIDConflict) {
 		return err
 	}
-	state, inspectErr := s.dispatcher.TaskState(ctx, async.ScopeGlobal, async.QueueKnowledge, page.ID)
-	if inspectErr != nil || state != async.StateActive {
+	state, inspectErr := s.dispatcher.TaskState(ctx, tasks.ScopeGlobal, tasks.QueueKnowledge, page.ID)
+	if inspectErr != nil || state != tasks.StateActive {
 		return nil
 	}
-	if err := s.enqueueAs(ctx, page, page.ID+againSuffix); err != nil && !errors.Is(err, async.ErrTaskIDConflict) {
+	if err := s.enqueueAs(ctx, page, page.ID+againSuffix); err != nil && !errors.Is(err, tasks.ErrTaskIDConflict) {
 		return err
 	}
 	return nil
@@ -403,8 +403,8 @@ func (s *Service) enqueueAs(ctx context.Context, page store.KnowledgeURL, id str
 	if asked := routing.AttributionFrom(ctx); asked.APIKey != "" {
 		queued.Attribution = &asked
 	}
-	_, err := async.Enqueue(ctx, s.dispatcher, queued, async.WithTaskID(id))
-	if errors.Is(err, async.ErrTaskIDConflict) {
+	_, err := tasks.Enqueue(ctx, s.dispatcher, queued, tasks.WithTaskID(id))
+	if errors.Is(err, tasks.ErrTaskIDConflict) {
 		return err
 	}
 	if err != nil {
@@ -445,8 +445,8 @@ func (s *Service) ProcessIndex(ctx context.Context, payload urlstasks.IndexURL) 
 	}
 	last := false
 	if err != nil {
-		retried, _ := async.RetryCount(ctx)
-		limit, _ := async.MaxRetry(ctx)
+		retried, _ := tasks.RetryCount(ctx)
+		limit, _ := tasks.MaxRetry(ctx)
 		last = retried >= limit
 		s.logger.Warn("could not read a page into a knowledge base",
 			"url", page.URL, "namespace", page.Namespace, "attempt", retried+1, "error", err)
@@ -470,7 +470,7 @@ func (s *Service) ProcessIndex(ctx context.Context, payload urlstasks.IndexURL) 
 	s.logger.Info("read a page into a knowledge base",
 		"url", page.URL, "namespace", page.Namespace,
 		"passages", page.Passages, "replaced", written)
-	async.RecordResult(ctx, page)
+	tasks.RecordResult(ctx, page)
 	return nil
 }
 

@@ -1,12 +1,12 @@
-// Package tasks defines the typed async tasks for uploaded knowledge file ingestion.
-package tasks
+// Package filestasks defines the typed async tasks for uploaded knowledge file ingestion.
+package filestasks
 
 import (
 	"context"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
@@ -26,12 +26,12 @@ type ReadFile struct {
 }
 
 func (ReadFile) TaskType() string   { return TypeReadFile }
-func (ReadFile) Queue() async.Queue { return async.QueueKnowledgeFiles }
-func (ReadFile) Scope() async.Scope { return async.ScopeShard }
-func (ReadFile) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(readTimeout),
-		async.WithMaxRetry(maxRetry),
+func (ReadFile) Queue() tasks.Queue { return tasks.QueueKnowledgeFiles }
+func (ReadFile) Scope() tasks.Scope { return tasks.ScopeShard }
+func (ReadFile) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(readTimeout),
+		tasks.WithMaxRetry(maxRetry),
 	}
 }
 

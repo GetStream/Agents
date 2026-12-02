@@ -11,9 +11,8 @@ import (
 
 	getstream "github.com/GetStream/getstream-go/v5"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
-	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
@@ -24,6 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // askTimeout bounds answering one written message. It is generous compared with a spoken
@@ -259,7 +259,7 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 					Body:        payload,
 				}
 				if err := s.DispatchToShard(r.Context(), place, "", "message webhook", task,
-					async.WithTaskID(chatInboundTaskID(origin.app, event.Message.ID))); err != nil {
+					tasks.WithTaskID(chatInboundTaskID(origin.app, event.Message.ID))); err != nil {
 					s.unrecord(r.Context(), origin, eventType, payload)
 					var apiErr APIError
 					if errors.As(err, &apiErr) {

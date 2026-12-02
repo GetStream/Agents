@@ -43,7 +43,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
@@ -78,6 +77,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tracing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voices"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -350,7 +350,7 @@ type Options struct {
 	// Async dispatches durable background tasks (Stream Chat inbound events, post-call hooks,
 	// notifications, etc.). Nil falls back to legacy inline/SQL paths in unit tests that do
 	// not supply a dispatcher.
-	Async  async.Dispatcher
+	Async  tasks.Dispatcher
 	Logger *slog.Logger
 }
 
@@ -455,7 +455,7 @@ type Server struct {
 	// a task due now is claimed now rather than at the worker's next look.
 	// Set by the process wiring (SetSchedulerKick); nil where no worker runs.
 	kickScheduler func()
-	async         async.Dispatcher
+	async         tasks.Dispatcher
 	asyncSettled  asyncTTLMap // answer markers of queued deliveries, used when s.live is nil (single node, tests)
 	asyncHeard    asyncTTLMap // cached speech-to-text transcripts of queued deliveries, used when s.live is nil
 	mcpEvents     *mcpevents.Service

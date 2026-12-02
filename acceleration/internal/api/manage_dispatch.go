@@ -13,9 +13,9 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
@@ -37,8 +37,8 @@ const (
 
 type internalEnqueueRequest struct {
 	TaskType    string          `json:"task_type"`
-	Queue       async.Queue     `json:"queue"`
-	Scope       async.Scope     `json:"scope"`
+	Queue       tasks.Queue     `json:"queue"`
+	Scope       tasks.Scope     `json:"scope"`
 	TaskID      string          `json:"task_id,omitempty"`
 	MaxRetry    *int            `json:"max_retry,omitempty"`
 	TimeoutMs   int64           `json:"timeout_ms,omitempty"`
@@ -49,8 +49,8 @@ type internalEnqueueRequest struct {
 
 type internalEnqueueResponse struct {
 	ID        string          `json:"id,omitempty"`
-	Queue     async.Queue     `json:"queue"`
-	State     async.TaskState `json:"state,omitempty"`
+	Queue     tasks.Queue     `json:"queue"`
+	State     tasks.TaskState `json:"state,omitempty"`
 	Duplicate bool            `json:"duplicate,omitempty"`
 }
 
@@ -81,25 +81,25 @@ func (s *Server) handleInternalEnqueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Queue == "" {
-		req.Queue = async.QueueEvents
+		req.Queue = tasks.QueueEvents
 	}
-	if !async.ValidQueue(string(req.Queue)) {
+	if !tasks.ValidQueue(string(req.Queue)) {
 		writeError(w, invalidRequest(fmt.Sprintf("unknown queue %q", req.Queue)))
 		return
 	}
 	if req.Scope == "" {
-		req.Scope = async.ScopeShard
+		req.Scope = tasks.ScopeShard
 	}
-	if req.Scope != async.ScopeShard && req.Scope != async.ScopeGlobal {
+	if req.Scope != tasks.ScopeShard && req.Scope != tasks.ScopeGlobal {
 		writeError(w, invalidRequest(fmt.Sprintf("invalid scope %q", req.Scope)))
 		return
 	}
-	if !async.QueueSupportsScope(req.Queue, req.Scope) {
+	if !tasks.QueueSupportsScope(req.Queue, req.Scope) {
 		writeError(w, invalidRequest(fmt.Sprintf("queue %q does not support scope %q", req.Queue, req.Scope)))
 		return
 	}
 
-	opts := async.EnqueueOptions{
+	opts := tasks.EnqueueOptions{
 		Queue:    req.Queue,
 		TaskID:   req.TaskID,
 		MaxRetry: 3,
@@ -136,7 +136,7 @@ func (s *Server) handleInternalEnqueue(w http.ResponseWriter, r *http.Request) {
 	}
 
 	info, err := s.async.EnqueueRaw(r.Context(), req.TaskType, req.Payload, req.Scope, opts)
-	if errors.Is(err, async.ErrTaskIDConflict) || errors.Is(err, async.ErrDuplicateTask) {
+	if errors.Is(err, tasks.ErrTaskIDConflict) || errors.Is(err, tasks.ErrDuplicateTask) {
 		writeJSON(w, internalEnqueueResponse{
 			ID:        req.TaskID,
 			Queue:     req.Queue,
@@ -144,7 +144,7 @@ func (s *Server) handleInternalEnqueue(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if errors.Is(err, async.ErrUnknownTaskType) {
+	if errors.Is(err, tasks.ErrUnknownTaskType) {
 		writeError(w, invalidRequest(fmt.Sprintf("unknown task type %q", req.TaskType)))
 		return
 	}
@@ -163,7 +163,7 @@ func (s *Server) handleInternalEnqueue(w http.ResponseWriter, r *http.Request) {
 
 // DispatchToShard queues task onto the target shard's broker: directly via s.async when the
 // target matches this shard, or via a peer-forwarded RPC to a router in the target shard.
-func (s *Server) DispatchToShard(ctx context.Context, place placement, targetNode string, work string, task async.Task, opts ...async.Option) error {
+func (s *Server) DispatchToShard(ctx context.Context, place placement, targetNode string, work string, task tasks.Task, opts ...tasks.Option) error {
 	if s.async == nil {
 		return stack.Wrap(errors.New("api: async dispatcher is not configured"))
 	}
@@ -178,7 +178,7 @@ func (s *Server) DispatchToShard(ctx context.Context, place placement, targetNod
 	}
 
 	// Remote shard: serialize once and send via peer-forwarded internal RPC.
-	resolved := async.ResolveOptions(task, opts...)
+	resolved := tasks.ResolveOptions(task, opts...)
 	payload, err := json.Marshal(task)
 	if err != nil {
 		return stack.Wrap(fmt.Errorf("api: marshal task %s: %w", task.TaskType(), err))
@@ -201,7 +201,7 @@ func (s *Server) DispatchToShard(ctx context.Context, place placement, targetNod
 	}
 
 	path := internalTaskEnqueuePath
-	if resolved.Queue == async.QueueEvents {
+	if resolved.Queue == tasks.QueueEvents {
 		path = internalEventDispatchPath
 	}
 
@@ -260,9 +260,9 @@ func (s *Server) DispatchToShard(ctx context.Context, place placement, targetNod
 	return errResidencyDown
 }
 
-func enqueueIdempotent(ctx context.Context, d async.Dispatcher, task async.Task, opts ...async.Option) error {
-	_, err := async.Enqueue(ctx, d, task, opts...)
-	if errors.Is(err, async.ErrTaskIDConflict) || errors.Is(err, async.ErrDuplicateTask) {
+func enqueueIdempotent(ctx context.Context, d tasks.Dispatcher, task tasks.Task, opts ...tasks.Option) error {
+	_, err := tasks.Enqueue(ctx, d, task, opts...)
+	if errors.Is(err, tasks.ErrTaskIDConflict) || errors.Is(err, tasks.ErrDuplicateTask) {
 		return nil
 	}
 	return err

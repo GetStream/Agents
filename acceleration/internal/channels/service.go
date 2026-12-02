@@ -17,9 +17,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
-	channelstasks "github.com/GetStream/Vision-Agents/acceleration/internal/channels/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channels/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -28,6 +27,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // runTimeout bounds the turn one message earns.
@@ -74,7 +74,7 @@ type Options struct {
 	Recorder *routing.Recorder
 	// Dispatcher enqueues inbound channel messages onto the shared async runtime so
 	// answering survives restarts instead of running on fire-and-forget goroutines.
-	Dispatcher async.Dispatcher
+	Dispatcher tasks.Dispatcher
 	Logger     *slog.Logger
 }
 
@@ -87,7 +87,7 @@ type Service struct {
 	transport  *http.Client
 	gate       *dlc.Gate
 	recorder   *routing.Recorder
-	dispatcher async.Dispatcher
+	dispatcher tasks.Dispatcher
 	logger     *slog.Logger
 
 	// mu guards answering, keyed by who is writing: two messages from one person are
@@ -221,8 +221,8 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 				Text:      message.Text,
 				Media:     message.Media,
 			}
-			if _, err := async.Enqueue(ctx, s.dispatcher, task,
-				async.WithTaskID("channel-msg:"+account.ID+":"+message.ID)); err != nil && !errors.Is(err, async.ErrTaskIDConflict) {
+			if _, err := tasks.Enqueue(ctx, s.dispatcher, task,
+				tasks.WithTaskID("channel-msg:"+account.ID+":"+message.ID)); err != nil && !errors.Is(err, tasks.ErrTaskIDConflict) {
 				// Release the delivery claim so the provider's retry after 503 is not
 				// dropped as already taken.
 				if forgetErr := s.store.ChannelDeliveries.Forget(context.WithoutCancel(ctx), account.ID, message.ID); forgetErr != nil {
@@ -250,13 +250,13 @@ func (s *Service) AnswerAsyncMessage(ctx context.Context, task channelstasks.Ans
 	line, account, err := s.lineByID(ctx, task.AccountID)
 	if err != nil {
 		if errors.Is(err, errNoLine) || errors.Is(err, errUnopened) {
-			return async.SkipRetry(fmt.Errorf("channels: resolve line for async message: %w", err))
+			return tasks.SkipRetry(fmt.Errorf("channels: resolve line for async message: %w", err))
 		}
 		return fmt.Errorf("channels: resolve line for async message: %w", err)
 	}
 	provider, ok := For(line.Kind, s.transport)
 	if !ok {
-		return async.SkipRetry(fmt.Errorf("channels: unknown channel kind %q", line.Kind))
+		return tasks.SkipRetry(fmt.Errorf("channels: unknown channel kind %q", line.Kind))
 	}
 	msg := Message{
 		Kind:   Kind(task.Kind),

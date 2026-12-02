@@ -1,7 +1,7 @@
-package tasks
+package imgtasks
 
 import (
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Deps supplies the handler dependencies for imagejobs tasks.
@@ -10,11 +10,11 @@ type Deps struct {
 }
 
 // Register binds imagejobs tasks and periodic recovery sweep to reg.
-func Register(reg *async.Registry, deps Deps) {
+func Register(reg *tasks.Registry, deps Deps) {
 	if deps.Processor != nil {
-		async.Register(reg, &DrawImageHandler{Processor: deps.Processor})
-		async.Register(reg, &PostImageHandler{Processor: deps.Processor})
-		async.Register(reg, &ProcessDueHandler{Processor: deps.Processor})
-		async.RegisterPeriodic(reg, "@every 1m", ProcessDue{})
+		tasks.Register(reg, &DrawImageHandler{Processor: deps.Processor})
+		tasks.Register(reg, &PostImageHandler{Processor: deps.Processor})
+		tasks.Register(reg, &ProcessDueHandler{Processor: deps.Processor})
+		tasks.RegisterPeriodic(reg, "@every 1m", ProcessDue{})
 	}
 }

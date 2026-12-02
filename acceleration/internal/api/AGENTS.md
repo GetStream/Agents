@@ -149,13 +149,13 @@ An ID in the request body that refers to nothing is a 400 `validation_failed`.
   may delegate to the new owner; never copy the implementation into both packages.
 - Payload packages contain transport shapes and their schema validation. They do not import
   controllers or the parent `api` package.
-- A controller gets background work through an `async.Manager` (`internal/async`) in its `Deps`,
-  never the async dispatcher. It publishes a task itself only when publishing is all the step
+- A controller gets background work through a `tasks.Manager` (`internal/tasks`) in its `Deps`,
+  never the task dispatcher. It publishes a task itself only when publishing is all the step
   does. When the task sits inside business logic (a condition, an error path, a transaction,
-  undoing a write when the publish fails), the domain service publishes it, and the controller
-  passes the `Manager` on to that service: `simulations/controller.RunSimulation` passes it to
-  `simulation.Runner.Start`. The task, its handler and `Register` live in `<domain>/tasks/`;
-  the handler's dependencies are its `tasks.Deps`, never the controller's (see
+  undoing a write when the publish fails), the domain service holds the `tasks.Manager` and
+  publishes it itself (`simulation.Runner` holds `Tasks` and publishes in `Start`). The task,
+  its handler and `Register` live in `<domain>/tasks/` (named `package <domain>tasks`, e.g.
+  `package simtasks`); the handler's dependencies are its `Deps`, never the controller's (see
   `.claude/skills/go/async.md`, «Task Dependencies»).
 
 ## Validation

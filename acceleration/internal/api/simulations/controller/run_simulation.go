@@ -51,7 +51,7 @@ func (c RunSimulation) Handle(ctx context.Context, in *payload.RunSimulationInpu
 	if _, err := c.Deps.Store().Simulations.Get(ctx, identity.AppID, in.Id); err != nil {
 		return nil, apierr.UnknownOr(err, store.ErrNoSimulation, ErrUnknownSimulation)
 	}
-	run, err := c.Deps.Runner().Start(ctx, c.Deps.Tasks(), identity.AppID, in.Id)
+	run, err := c.Deps.Runner().Start(ctx, identity.AppID, in.Id)
 	switch {
 	case errors.Is(err, store.ErrNoAgentConfig):
 		return nil, apierr.ErrUnknownConfig

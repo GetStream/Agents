@@ -28,13 +28,13 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
-	eftasks "github.com/GetStream/Vision-Agents/acceleration/internal/eventforward/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/webhook"
 )
 
@@ -157,7 +157,7 @@ type Options struct {
 	Activity *activity.Recorder
 	// Dispatcher enqueues webhook delivery work onto the shared async runtime (QueueWebhooks).
 	// When set, wake() dispatches DeliverDue tasks so dedicated async-worker pods deliver them.
-	Dispatcher async.Dispatcher
+	Dispatcher tasks.Dispatcher
 	Logger     *slog.Logger
 }
 
@@ -172,7 +172,7 @@ type Forwarder struct {
 	poll       time.Duration
 	lease      time.Duration
 	activity   *activity.Recorder
-	dispatcher async.Dispatcher
+	dispatcher tasks.Dispatcher
 	logger     *slog.Logger
 
 	// kick wakes the worker: a delivery was queued, or a slot freed.
@@ -474,7 +474,7 @@ func (f *Forwarder) Wake() { f.wake() }
 // wake tells the worker there may be something to send, without waiting.
 func (f *Forwarder) wake() {
 	if f.dispatcher != nil {
-		_, _ = async.Enqueue(context.Background(), f.dispatcher, eftasks.DeliverDue{})
+		_, _ = tasks.Enqueue(context.Background(), f.dispatcher, eftasks.DeliverDue{})
 	}
 	f.kickLocal()
 }
@@ -499,7 +499,7 @@ func (f *Forwarder) DeliverDueOnce(ctx context.Context) error {
 			continue
 		}
 		if again && wait > 0 && wait < time.Minute && f.dispatcher != nil && ctx.Err() == nil {
-			_, _ = async.Enqueue(ctx, f.dispatcher, eftasks.DeliverDue{}, async.WithProcessIn(wait))
+			_, _ = tasks.Enqueue(ctx, f.dispatcher, eftasks.DeliverDue{}, tasks.WithProcessIn(wait))
 		}
 		return nil
 	}

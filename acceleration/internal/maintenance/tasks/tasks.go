@@ -1,12 +1,12 @@
-// Package tasks defines periodic maintenance tasks (pruning, redaction, telephony/DLC/sandbox sweepers).
-package tasks
+// Package mainttasks defines periodic maintenance tasks (pruning, redaction, telephony/DLC/sandbox sweepers).
+package mainttasks
 
 import (
 	"context"
 	"fmt"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
@@ -29,12 +29,12 @@ const (
 type PruneDataChanges struct{}
 
 func (PruneDataChanges) TaskType() string   { return TypePruneDataChanges }
-func (PruneDataChanges) Queue() async.Queue { return async.QueueMaintenance }
-func (PruneDataChanges) Scope() async.Scope { return async.ScopeGlobal }
-func (PruneDataChanges) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(maintenanceTimeout),
-		async.WithMaxRetry(maintenanceRetries),
+func (PruneDataChanges) Queue() tasks.Queue { return tasks.QueueMaintenance }
+func (PruneDataChanges) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (PruneDataChanges) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(maintenanceTimeout),
+		tasks.WithMaxRetry(maintenanceRetries),
 	}
 }
 
@@ -42,12 +42,12 @@ func (PruneDataChanges) TaskOptions() []async.Option {
 type PruneScheduledTasks struct{}
 
 func (PruneScheduledTasks) TaskType() string   { return TypePruneScheduledTasks }
-func (PruneScheduledTasks) Queue() async.Queue { return async.QueueMaintenance }
-func (PruneScheduledTasks) Scope() async.Scope { return async.ScopeGlobal }
-func (PruneScheduledTasks) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(maintenanceTimeout),
-		async.WithMaxRetry(maintenanceRetries),
+func (PruneScheduledTasks) Queue() tasks.Queue { return tasks.QueueMaintenance }
+func (PruneScheduledTasks) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (PruneScheduledTasks) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(maintenanceTimeout),
+		tasks.WithMaxRetry(maintenanceRetries),
 	}
 }
 
@@ -56,12 +56,12 @@ func (PruneScheduledTasks) TaskOptions() []async.Option {
 type RedactToolOutput struct{}
 
 func (RedactToolOutput) TaskType() string   { return TypeRedactToolOutput }
-func (RedactToolOutput) Queue() async.Queue { return async.QueueMaintenance }
-func (RedactToolOutput) Scope() async.Scope { return async.ScopeShard }
-func (RedactToolOutput) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(maintenanceTimeout),
-		async.WithMaxRetry(maintenanceRetries),
+func (RedactToolOutput) Queue() tasks.Queue { return tasks.QueueMaintenance }
+func (RedactToolOutput) Scope() tasks.Scope { return tasks.ScopeShard }
+func (RedactToolOutput) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(maintenanceTimeout),
+		tasks.WithMaxRetry(maintenanceRetries),
 	}
 }
 
@@ -70,12 +70,12 @@ func (RedactToolOutput) TaskOptions() []async.Option {
 type SweepPhone struct{}
 
 func (SweepPhone) TaskType() string   { return TypeSweepPhone }
-func (SweepPhone) Queue() async.Queue { return async.QueueMaintenance }
-func (SweepPhone) Scope() async.Scope { return async.ScopeShard }
-func (SweepPhone) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(maintenanceTimeout),
-		async.WithMaxRetry(maintenanceRetries),
+func (SweepPhone) Queue() tasks.Queue { return tasks.QueueMaintenance }
+func (SweepPhone) Scope() tasks.Scope { return tasks.ScopeShard }
+func (SweepPhone) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(maintenanceTimeout),
+		tasks.WithMaxRetry(maintenanceRetries),
 	}
 }
 
@@ -83,12 +83,12 @@ func (SweepPhone) TaskOptions() []async.Option {
 type SweepPhoneOrders struct{}
 
 func (SweepPhoneOrders) TaskType() string   { return TypeSweepPhoneOrders }
-func (SweepPhoneOrders) Queue() async.Queue { return async.QueueMaintenance }
-func (SweepPhoneOrders) Scope() async.Scope { return async.ScopeGlobal }
-func (SweepPhoneOrders) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(maintenanceTimeout),
-		async.WithMaxRetry(maintenanceRetries),
+func (SweepPhoneOrders) Queue() tasks.Queue { return tasks.QueueMaintenance }
+func (SweepPhoneOrders) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (SweepPhoneOrders) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(maintenanceTimeout),
+		tasks.WithMaxRetry(maintenanceRetries),
 	}
 }
 
@@ -96,12 +96,12 @@ func (SweepPhoneOrders) TaskOptions() []async.Option {
 type SweepCallLegs struct{}
 
 func (SweepCallLegs) TaskType() string   { return TypeSweepCallLegs }
-func (SweepCallLegs) Queue() async.Queue { return async.QueueMaintenance }
-func (SweepCallLegs) Scope() async.Scope { return async.ScopeShard }
-func (SweepCallLegs) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(maintenanceTimeout),
-		async.WithMaxRetry(maintenanceRetries),
+func (SweepCallLegs) Queue() tasks.Queue { return tasks.QueueMaintenance }
+func (SweepCallLegs) Scope() tasks.Scope { return tasks.ScopeShard }
+func (SweepCallLegs) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(maintenanceTimeout),
+		tasks.WithMaxRetry(maintenanceRetries),
 	}
 }
 
@@ -109,12 +109,12 @@ func (SweepCallLegs) TaskOptions() []async.Option {
 type HealOpenLegs struct{}
 
 func (HealOpenLegs) TaskType() string   { return TypeHealOpenLegs }
-func (HealOpenLegs) Queue() async.Queue { return async.QueueMaintenance }
-func (HealOpenLegs) Scope() async.Scope { return async.ScopeShard }
-func (HealOpenLegs) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(2 * time.Minute),
-		async.WithMaxRetry(maintenanceRetries),
+func (HealOpenLegs) Queue() tasks.Queue { return tasks.QueueMaintenance }
+func (HealOpenLegs) Scope() tasks.Scope { return tasks.ScopeShard }
+func (HealOpenLegs) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(2 * time.Minute),
+		tasks.WithMaxRetry(maintenanceRetries),
 	}
 }
 
@@ -122,12 +122,12 @@ func (HealOpenLegs) TaskOptions() []async.Option {
 type PollDLC struct{}
 
 func (PollDLC) TaskType() string   { return TypePollDLC }
-func (PollDLC) Queue() async.Queue { return async.QueueMaintenance }
-func (PollDLC) Scope() async.Scope { return async.ScopeGlobal }
-func (PollDLC) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(maintenanceTimeout),
-		async.WithMaxRetry(maintenanceRetries),
+func (PollDLC) Queue() tasks.Queue { return tasks.QueueMaintenance }
+func (PollDLC) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (PollDLC) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(maintenanceTimeout),
+		tasks.WithMaxRetry(maintenanceRetries),
 	}
 }
 
@@ -135,12 +135,12 @@ func (PollDLC) TaskOptions() []async.Option {
 type SweepDaytonaSecrets struct{}
 
 func (SweepDaytonaSecrets) TaskType() string   { return TypeSweepDaytonaSecrets }
-func (SweepDaytonaSecrets) Queue() async.Queue { return async.QueueMaintenance }
-func (SweepDaytonaSecrets) Scope() async.Scope { return async.ScopeGlobal }
-func (SweepDaytonaSecrets) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(10 * time.Minute),
-		async.WithMaxRetry(maintenanceRetries),
+func (SweepDaytonaSecrets) Queue() tasks.Queue { return tasks.QueueMaintenance }
+func (SweepDaytonaSecrets) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (SweepDaytonaSecrets) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(10 * time.Minute),
+		tasks.WithMaxRetry(maintenanceRetries),
 	}
 }
 
@@ -149,12 +149,12 @@ func (SweepDaytonaSecrets) TaskOptions() []async.Option {
 type DrainLegacyChatInbound struct{}
 
 func (DrainLegacyChatInbound) TaskType() string   { return TypeDrainLegacyChatInbound }
-func (DrainLegacyChatInbound) Queue() async.Queue { return async.QueueMaintenance }
-func (DrainLegacyChatInbound) Scope() async.Scope { return async.ScopeGlobal }
-func (DrainLegacyChatInbound) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(2 * time.Minute),
-		async.WithMaxRetry(maintenanceRetries),
+func (DrainLegacyChatInbound) Queue() tasks.Queue { return tasks.QueueMaintenance }
+func (DrainLegacyChatInbound) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (DrainLegacyChatInbound) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(2 * time.Minute),
+		tasks.WithMaxRetry(maintenanceRetries),
 	}
 }
 
@@ -187,65 +187,65 @@ func everySpec(d time.Duration, fallback string) string {
 }
 
 // Register binds maintenance tasks and their periodic schedules to reg.
-func Register(reg *async.Registry, deps Deps) {
+func Register(reg *tasks.Registry, deps Deps) {
 	if deps.PruneDataChanges != nil {
-		async.RegisterFunc(reg, func(ctx context.Context, _ PruneDataChanges) error {
+		tasks.RegisterFunc(reg, func(ctx context.Context, _ PruneDataChanges) error {
 			return deps.PruneDataChanges(ctx)
 		})
-		_ = async.RegisterPeriodic(reg, "@hourly", PruneDataChanges{})
+		_ = tasks.RegisterPeriodic(reg, "@hourly", PruneDataChanges{})
 	}
 	if deps.PruneScheduledTasks != nil {
-		async.RegisterFunc(reg, func(ctx context.Context, _ PruneScheduledTasks) error {
+		tasks.RegisterFunc(reg, func(ctx context.Context, _ PruneScheduledTasks) error {
 			return deps.PruneScheduledTasks(ctx)
 		})
-		_ = async.RegisterPeriodic(reg, "@hourly", PruneScheduledTasks{})
+		_ = tasks.RegisterPeriodic(reg, "@hourly", PruneScheduledTasks{})
 	}
 	if deps.RedactToolOutput != nil {
-		async.RegisterFunc(reg, func(ctx context.Context, _ RedactToolOutput) error {
+		tasks.RegisterFunc(reg, func(ctx context.Context, _ RedactToolOutput) error {
 			return deps.RedactToolOutput(ctx)
 		})
-		_ = async.RegisterPeriodic(reg, everySpec(deps.RedactToolEvery, "@every 10m"), RedactToolOutput{})
+		_ = tasks.RegisterPeriodic(reg, everySpec(deps.RedactToolEvery, "@every 10m"), RedactToolOutput{})
 	}
 	if deps.SweepPhone != nil {
-		async.RegisterFunc(reg, func(ctx context.Context, _ SweepPhone) error {
+		tasks.RegisterFunc(reg, func(ctx context.Context, _ SweepPhone) error {
 			return deps.SweepPhone(ctx)
 		})
-		_ = async.RegisterPeriodic(reg, everySpec(deps.SweepPhoneEvery, "@every 10m"), SweepPhone{})
+		_ = tasks.RegisterPeriodic(reg, everySpec(deps.SweepPhoneEvery, "@every 10m"), SweepPhone{})
 	}
 	if deps.SweepPhoneOrders != nil {
-		async.RegisterFunc(reg, func(ctx context.Context, _ SweepPhoneOrders) error {
+		tasks.RegisterFunc(reg, func(ctx context.Context, _ SweepPhoneOrders) error {
 			return deps.SweepPhoneOrders(ctx)
 		})
-		_ = async.RegisterPeriodic(reg, everySpec(deps.SweepPhoneEvery, "@every 10m"), SweepPhoneOrders{})
+		_ = tasks.RegisterPeriodic(reg, everySpec(deps.SweepPhoneEvery, "@every 10m"), SweepPhoneOrders{})
 	}
 	if deps.SweepCallLegs != nil {
-		async.RegisterFunc(reg, func(ctx context.Context, _ SweepCallLegs) error {
+		tasks.RegisterFunc(reg, func(ctx context.Context, _ SweepCallLegs) error {
 			return deps.SweepCallLegs(ctx)
 		})
-		_ = async.RegisterPeriodic(reg, everySpec(deps.SweepCallLegsEvery, "@every 10m"), SweepCallLegs{})
+		_ = tasks.RegisterPeriodic(reg, everySpec(deps.SweepCallLegsEvery, "@every 10m"), SweepCallLegs{})
 	}
 	if deps.HealOpenLegs != nil {
-		async.RegisterFunc(reg, func(ctx context.Context, _ HealOpenLegs) error {
+		tasks.RegisterFunc(reg, func(ctx context.Context, _ HealOpenLegs) error {
 			return deps.HealOpenLegs(ctx)
 		})
-		_ = async.RegisterPeriodic(reg, everySpec(deps.HealOpenLegsEvery, "@every 1m"), HealOpenLegs{})
+		_ = tasks.RegisterPeriodic(reg, everySpec(deps.HealOpenLegsEvery, "@every 1m"), HealOpenLegs{})
 	}
 	if deps.PollDLC != nil {
-		async.RegisterFunc(reg, func(ctx context.Context, _ PollDLC) error {
+		tasks.RegisterFunc(reg, func(ctx context.Context, _ PollDLC) error {
 			return deps.PollDLC(ctx)
 		})
-		_ = async.RegisterPeriodic(reg, everySpec(deps.PollDLCEvery, "@every 15m"), PollDLC{})
+		_ = tasks.RegisterPeriodic(reg, everySpec(deps.PollDLCEvery, "@every 15m"), PollDLC{})
 	}
 	if deps.SweepDaytona != nil {
-		async.RegisterFunc(reg, func(ctx context.Context, _ SweepDaytonaSecrets) error {
+		tasks.RegisterFunc(reg, func(ctx context.Context, _ SweepDaytonaSecrets) error {
 			return deps.SweepDaytona(ctx)
 		})
-		_ = async.RegisterPeriodic(reg, everySpec(deps.SweepDaytonaEvery, "@hourly"), SweepDaytonaSecrets{})
+		_ = tasks.RegisterPeriodic(reg, everySpec(deps.SweepDaytonaEvery, "@hourly"), SweepDaytonaSecrets{})
 	}
 	if deps.DrainLegacyChatInbound != nil {
-		async.RegisterFunc(reg, func(ctx context.Context, _ DrainLegacyChatInbound) error {
+		tasks.RegisterFunc(reg, func(ctx context.Context, _ DrainLegacyChatInbound) error {
 			return deps.DrainLegacyChatInbound(ctx)
 		})
-		_ = async.RegisterPeriodic(reg, "@every 1m", DrainLegacyChatInbound{})
+		_ = tasks.RegisterPeriodic(reg, "@every 1m", DrainLegacyChatInbound{})
 	}
 }

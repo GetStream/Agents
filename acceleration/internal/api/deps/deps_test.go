@@ -14,13 +14,13 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
 type ContainerSuite struct {
@@ -47,16 +47,16 @@ func (s *ContainerSuite) TestALayerADeploymentMayLackIsNil() {
 
 // A getter that answered nothing would turn a feature off on a deployment that has it.
 func (s *ContainerSuite) TestALayerIsTheOneThatWasWired() {
-	tasks := async.NewManager(asynctest.New(s.T()))
+	tm := tasks.NewManager(taskstest.New(s.T()))
 	c := Container{
 		SessionManager: new(session.Manager), Database: new(store.Store), StreamClients: new(streamapp.Clients),
-		TaskManager: tasks, Log: slog.New(slog.DiscardHandler),
+		TaskManager: tm, Log: slog.New(slog.DiscardHandler),
 	}
 
 	s.Same(c.SessionManager, c.Sessions())
 	s.Same(c.Database, c.Store())
 	s.Same(c.StreamClients, c.Stream())
-	s.Equal(tasks, c.Tasks())
+	s.Equal(tm, c.Tasks())
 	s.Same(c.Log, c.Logger())
 }
 
@@ -69,10 +69,10 @@ func (s *ContainerSuite) TestContainerImportsOnlyCorePackages() {
 		repoPrefix + "acceleration/internal/api/apierr":      true,
 		repoPrefix + "acceleration/internal/api/reqctx":      true,
 		repoPrefix + "acceleration/internal/api/userteams":   true,
-		repoPrefix + "acceleration/internal/async":           true,
 		repoPrefix + "acceleration/internal/session":         true,
 		repoPrefix + "acceleration/internal/store":           true,
 		repoPrefix + "acceleration/internal/streamapp":       true,
+		repoPrefix + "acceleration/internal/tasks":           true,
 	}
 
 	names, err := filepath.Glob("*.go")

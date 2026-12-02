@@ -1,12 +1,12 @@
-// Package tasks defines the typed async tasks for knowledge URL crawling and periodic refresh.
-package tasks
+// Package urlstasks defines the typed async tasks for knowledge URL crawling and periodic refresh.
+package urlstasks
 
 import (
 	"context"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
@@ -27,12 +27,12 @@ type IndexURL struct {
 }
 
 func (IndexURL) TaskType() string   { return TypeIndexURL }
-func (IndexURL) Queue() async.Queue { return async.QueueKnowledge }
-func (IndexURL) Scope() async.Scope { return async.ScopeGlobal }
-func (IndexURL) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(indexTimeout),
-		async.WithMaxRetry(maxRetry),
+func (IndexURL) Queue() tasks.Queue { return tasks.QueueKnowledge }
+func (IndexURL) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (IndexURL) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(indexTimeout),
+		tasks.WithMaxRetry(maxRetry),
 	}
 }
 

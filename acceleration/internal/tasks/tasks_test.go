@@ -1,4 +1,4 @@
-package async_test
+package tasks_test
 
 import (
 	"context"
@@ -11,9 +11,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynqbackend"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/asynqbackend"
 )
 
 type sampleTask struct {
@@ -22,55 +22,55 @@ type sampleTask struct {
 }
 
 func (sampleTask) TaskType() string   { return "test:sample" }
-func (sampleTask) Queue() async.Queue { return async.QueueEvents }
-func (sampleTask) Scope() async.Scope { return async.ScopeShard }
-func (sampleTask) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithMaxRetry(2),
-		async.WithTimeout(5 * time.Second),
+func (sampleTask) Queue() tasks.Queue { return tasks.QueueEvents }
+func (sampleTask) Scope() tasks.Scope { return tasks.ScopeShard }
+func (sampleTask) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithMaxRetry(2),
+		tasks.WithTimeout(5 * time.Second),
 	}
 }
 
 func TestParseQueuesAndSplitGroups(t *testing.T) {
-	shardQueues, err := async.ParseQueues([]string{"all"}, async.ScopeShard)
+	shardQueues, err := tasks.ParseQueues([]string{"all"}, tasks.ScopeShard)
 	require.NoError(t, err)
-	assert.Contains(t, shardQueues, async.QueueEvents)
-	assert.Contains(t, shardQueues, async.QueueKnowledgeFiles)
-	assert.NotContains(t, shardQueues, async.QueueKnowledge, "global-only queue excluded from shard scope")
+	assert.Contains(t, shardQueues, tasks.QueueEvents)
+	assert.Contains(t, shardQueues, tasks.QueueKnowledgeFiles)
+	assert.NotContains(t, shardQueues, tasks.QueueKnowledge, "global-only queue excluded from shard scope")
 
-	globalQueues, err := async.ParseQueues([]string{"all"}, async.ScopeGlobal)
+	globalQueues, err := tasks.ParseQueues([]string{"all"}, tasks.ScopeGlobal)
 	require.NoError(t, err)
-	assert.Contains(t, globalQueues, async.QueueKnowledge)
-	assert.NotContains(t, globalQueues, async.QueueEvents)
+	assert.Contains(t, globalQueues, tasks.QueueKnowledge)
+	assert.NotContains(t, globalQueues, tasks.QueueEvents)
 
-	weighted, err := async.ParseQueues([]string{"events:20", "knowledge-files:1"}, async.ScopeShard)
+	weighted, err := tasks.ParseQueues([]string{"events:20", "knowledge-files:1"}, tasks.ScopeShard)
 	require.NoError(t, err)
-	assert.Equal(t, map[async.Queue]int{
-		async.QueueEvents:         20,
-		async.QueueKnowledgeFiles: 1,
+	assert.Equal(t, map[tasks.Queue]int{
+		tasks.QueueEvents:         20,
+		tasks.QueueKnowledgeFiles: 1,
 	}, weighted)
 
-	groups := async.SplitQueueGroups(weighted, map[string]int{"knowledge-files": 2}, 16)
+	groups := tasks.SplitQueueGroups(weighted, map[string]int{"knowledge-files": 2}, 16)
 	require.Len(t, groups, 2)
 	assert.Equal(t, "general", groups[0].Name)
 	assert.Equal(t, 16, groups[0].Concurrency)
-	assert.Equal(t, map[async.Queue]int{async.QueueEvents: 20}, groups[0].Queues)
+	assert.Equal(t, map[tasks.Queue]int{tasks.QueueEvents: 20}, groups[0].Queues)
 	assert.Equal(t, "knowledge-files", groups[1].Name)
 	assert.Equal(t, 2, groups[1].Concurrency)
 }
 
 func TestInProcBackendExecutesRetriesAndExportsMetrics(t *testing.T) {
-	reg := async.NewRegistry()
+	reg := tasks.NewRegistry()
 	var attempts atomic.Int32
 	done := make(chan string, 1)
 
-	async.RegisterFunc(reg, func(ctx context.Context, task sampleTask) error {
+	tasks.RegisterFunc(reg, func(ctx context.Context, task sampleTask) error {
 		n := attempts.Add(1)
-		retried, ok := async.RetryCount(ctx)
+		retried, ok := tasks.RetryCount(ctx)
 		assert.True(t, ok)
 		if n == 1 {
 			assert.Equal(t, 0, retried)
-			return async.RetryAfter(errors.New("transient"), 20*time.Millisecond)
+			return tasks.RetryAfter(errors.New("transient"), 20*time.Millisecond)
 		}
 		assert.Equal(t, 1, retried)
 		done <- task.ID
@@ -86,7 +86,7 @@ func TestInProcBackendExecutesRetriesAndExportsMetrics(t *testing.T) {
 	rt, err := asynqbackend.NewRuntime(asynqbackend.RuntimeOptions{
 		Config:     cfg,
 		Registry:   reg,
-		Metrics:    async.NewMetrics(promReg),
+		Metrics:    tasks.NewMetrics(promReg),
 		Registerer: promReg,
 	})
 	require.NoError(t, err)
@@ -96,7 +96,7 @@ func TestInProcBackendExecutesRetriesAndExportsMetrics(t *testing.T) {
 	require.NoError(t, rt.Start(ctx))
 	defer func() { require.NoError(t, rt.Close()) }()
 
-	info, err := async.Enqueue(ctx, rt.Dispatcher(), sampleTask{ID: "abc", Value: 42}, async.WithTaskID("task-abc"))
+	info, err := tasks.Enqueue(ctx, rt.Dispatcher(), sampleTask{ID: "abc", Value: 42}, tasks.WithTaskID("task-abc"))
 	require.NoError(t, err)
 	assert.Equal(t, "task-abc", info.ID)
 
@@ -132,16 +132,16 @@ type simTask struct {
 }
 
 func (simTask) TaskType() string   { return "test:sim" }
-func (simTask) Queue() async.Queue { return async.QueueSimulations }
-func (simTask) Scope() async.Scope { return async.ScopeShard }
+func (simTask) Queue() tasks.Queue { return tasks.QueueSimulations }
+func (simTask) Scope() tasks.Scope { return tasks.ScopeShard }
 
 func TestInProcStartContextCancellationDoesNotCancelRunningTask(t *testing.T) {
-	reg := async.NewRegistry()
+	reg := tasks.NewRegistry()
 	started := make(chan struct{})
 	release := make(chan struct{})
 	finished := make(chan error, 1)
 
-	async.RegisterFunc(reg, func(ctx context.Context, _ sampleTask) error {
+	tasks.RegisterFunc(reg, func(ctx context.Context, _ sampleTask) error {
 		close(started)
 		select {
 		case <-release:
@@ -164,7 +164,7 @@ func TestInProcStartContextCancellationDoesNotCancelRunningTask(t *testing.T) {
 
 	startCtx, cancelStart := context.WithCancel(context.Background())
 	require.NoError(t, rt.Start(startCtx))
-	_, err = async.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "drain-1"})
+	_, err = tasks.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "drain-1"})
 	require.NoError(t, err)
 
 	<-started
@@ -187,17 +187,17 @@ func TestInProcStartContextCancellationDoesNotCancelRunningTask(t *testing.T) {
 }
 
 func TestInProcCappedQueueDoesNotStarveGeneralPool(t *testing.T) {
-	reg := async.NewRegistry()
+	reg := tasks.NewRegistry()
 	simStarted := make(chan struct{}, 2)
 	releaseSim := make(chan struct{})
 	generalRan := make(chan struct{}, 1)
 
-	async.RegisterFunc(reg, func(ctx context.Context, _ simTask) error {
+	tasks.RegisterFunc(reg, func(ctx context.Context, _ simTask) error {
 		simStarted <- struct{}{}
 		<-releaseSim
 		return nil
 	})
-	async.RegisterFunc(reg, func(ctx context.Context, _ sampleTask) error {
+	tasks.RegisterFunc(reg, func(ctx context.Context, _ sampleTask) error {
 		generalRan <- struct{}{}
 		return nil
 	})
@@ -216,11 +216,11 @@ func TestInProcCappedQueueDoesNotStarveGeneralPool(t *testing.T) {
 		_ = rt.Close()
 	}()
 
-	_, err = async.Enqueue(context.Background(), rt.Dispatcher(), simTask{ID: "s1"})
+	_, err = tasks.Enqueue(context.Background(), rt.Dispatcher(), simTask{ID: "s1"})
 	require.NoError(t, err)
 	<-simStarted
 
-	_, err = async.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "g1"})
+	_, err = tasks.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "g1"})
 	require.NoError(t, err)
 
 	select {
@@ -231,13 +231,13 @@ func TestInProcCappedQueueDoesNotStarveGeneralPool(t *testing.T) {
 }
 
 func TestInProcUniqueReleasedOnCompletionAndRefusesUnservedQueue(t *testing.T) {
-	reg := async.NewRegistry()
+	reg := tasks.NewRegistry()
 	ran := make(chan string, 2)
-	async.RegisterFunc(reg, func(_ context.Context, task sampleTask) error {
+	tasks.RegisterFunc(reg, func(_ context.Context, task sampleTask) error {
 		ran <- task.ID
 		return nil
 	})
-	async.RegisterFunc(reg, func(_ context.Context, _ simTask) error {
+	tasks.RegisterFunc(reg, func(_ context.Context, _ simTask) error {
 		return nil
 	})
 
@@ -252,31 +252,31 @@ func TestInProcUniqueReleasedOnCompletionAndRefusesUnservedQueue(t *testing.T) {
 	defer func() { _ = rt.Close() }()
 
 	// Enqueueing to a queue this in-process runtime does not serve must error.
-	_, err = async.Enqueue(context.Background(), rt.Dispatcher(), simTask{ID: "s1"})
+	_, err = tasks.Enqueue(context.Background(), rt.Dispatcher(), simTask{ID: "s1"})
 	require.Error(t, err)
 
 	// Completing a unique task releases its lock immediately (does not wait full TTL).
-	_, err = async.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "u1"}, async.WithUnique(time.Minute))
+	_, err = tasks.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "u1"}, tasks.WithUnique(time.Minute))
 	require.NoError(t, err)
 	assert.Equal(t, "u1", <-ran)
 
-	_, err = async.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "u1"}, async.WithUnique(time.Minute))
+	_, err = tasks.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "u1"}, tasks.WithUnique(time.Minute))
 	require.NoError(t, err)
 	assert.Equal(t, "u1", <-ran)
 }
 
 func TestInProcPeriodicRunsOnStartAndRejectsBadCron(t *testing.T) {
 	t.Run("runs immediately at start", func(t *testing.T) {
-		reg := async.NewRegistry()
+		reg := tasks.NewRegistry()
 		ran := make(chan struct{}, 2)
-		async.RegisterFunc(reg, func(_ context.Context, _ sampleTask) error {
+		tasks.RegisterFunc(reg, func(_ context.Context, _ sampleTask) error {
 			select {
 			case ran <- struct{}{}:
 			default:
 			}
 			return nil
 		})
-		require.NoError(t, async.RegisterPeriodic(reg, "@hourly", sampleTask{}))
+		require.NoError(t, tasks.RegisterPeriodic(reg, "@hourly", sampleTask{}))
 
 		cfg := config.Defaults().Async
 		cfg.Backend = config.AsyncBackendInProcess
@@ -295,9 +295,9 @@ func TestInProcPeriodicRunsOnStartAndRejectsBadCron(t *testing.T) {
 	})
 
 	t.Run("unsupported cron spec fails Start", func(t *testing.T) {
-		reg := async.NewRegistry()
-		async.RegisterFunc(reg, func(_ context.Context, _ sampleTask) error { return nil })
-		require.NoError(t, async.RegisterPeriodic(reg, "*/5 * * * *", sampleTask{}))
+		reg := tasks.NewRegistry()
+		tasks.RegisterFunc(reg, func(_ context.Context, _ sampleTask) error { return nil })
+		require.NoError(t, tasks.RegisterPeriodic(reg, "*/5 * * * *", sampleTask{}))
 
 		cfg := config.Defaults().Async
 		cfg.Backend = config.AsyncBackendInProcess
@@ -312,17 +312,17 @@ func TestInProcPeriodicRunsOnStartAndRejectsBadCron(t *testing.T) {
 }
 
 func TestInProcCancelPreventsRetry(t *testing.T) {
-	reg := async.NewRegistry()
+	reg := tasks.NewRegistry()
 	started := make(chan struct{})
 	proceed := make(chan struct{})
 	var attempts atomic.Int32
 
-	async.RegisterFunc(reg, func(_ context.Context, _ sampleTask) error {
+	tasks.RegisterFunc(reg, func(_ context.Context, _ sampleTask) error {
 		if attempts.Add(1) == 1 {
 			close(started)
 			<-proceed
 		}
-		return async.RetryAfter(errors.New("retry me"), 10*time.Millisecond)
+		return tasks.RetryAfter(errors.New("retry me"), 10*time.Millisecond)
 	})
 
 	cfg := config.Defaults().Async
@@ -334,11 +334,11 @@ func TestInProcCancelPreventsRetry(t *testing.T) {
 	require.NoError(t, rt.Start(context.Background()))
 	defer func() { _ = rt.Close() }()
 
-	_, err = async.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "c1"}, async.WithTaskID("cancel-1"))
+	_, err = tasks.Enqueue(context.Background(), rt.Dispatcher(), sampleTask{ID: "c1"}, tasks.WithTaskID("cancel-1"))
 	require.NoError(t, err)
 
 	<-started
-	require.NoError(t, rt.Dispatcher().Cancel(context.Background(), async.ScopeShard, async.QueueEvents, "cancel-1"))
+	require.NoError(t, rt.Dispatcher().Cancel(context.Background(), tasks.ScopeShard, tasks.QueueEvents, "cancel-1"))
 	close(proceed)
 
 	time.Sleep(80 * time.Millisecond)

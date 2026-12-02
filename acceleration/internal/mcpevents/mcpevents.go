@@ -24,15 +24,15 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
-	mcptasks "github.com/GetStream/Vision-Agents/acceleration/internal/mcpevents/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/mcpevents/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/webhook"
 )
 
@@ -113,7 +113,7 @@ type Options struct {
 	Lease time.Duration
 	// Dispatcher enqueues incoming MCP event runs and subscription reconciliations onto the
 	// shared async runtime. When nil, falls back to local goroutines.
-	Dispatcher async.Dispatcher
+	Dispatcher tasks.Dispatcher
 	Logger     *slog.Logger
 }
 
@@ -128,7 +128,7 @@ type Service struct {
 	dataKeys   *appkeys.Keys
 	publicURL  string
 	lease      time.Duration
-	dispatcher async.Dispatcher
+	dispatcher tasks.Dispatcher
 	logger     *slog.Logger
 
 	// kick wakes the worker: a connection was validated, or a delivery found a subscription
@@ -287,7 +287,7 @@ func (s *Service) add(ctx context.Context, connection store.ConnectorConnection,
 // wake tells the worker there may be something due, without waiting.
 func (s *Service) wake() {
 	if s.dispatcher != nil {
-		_, _ = async.Enqueue(context.Background(), s.dispatcher, mcptasks.ReconcileSubscriptions{}, async.WithUnique(10*time.Second))
+		_, _ = tasks.Enqueue(context.Background(), s.dispatcher, mcptasks.ReconcileSubscriptions{}, tasks.WithUnique(10*time.Second))
 	}
 	select {
 	case s.kick <- struct{}{}:
@@ -734,13 +734,13 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 			s.logger.Error("could not marshal MCP event for async dispatch", "subscription", held.ID, "error", err)
 			return Reply{Status: http.StatusInternalServerError, Body: failure("something went wrong")}
 		}
-		if _, err := async.Enqueue(ctx, s.dispatcher, mcptasks.HandleEvent{
+		if _, err := tasks.Enqueue(ctx, s.dispatcher, mcptasks.HandleEvent{
 			SubscriptionID: held.ID,
 			EventID:        delivered.EventID,
 			EventType:      delivered.Name,
 			Payload:        payload,
-		}, async.WithTaskID("mcpevents:"+held.ID+":"+delivered.EventID)); err != nil &&
-			!errors.Is(err, async.ErrTaskIDConflict) && !errors.Is(err, async.ErrDuplicateTask) {
+		}, tasks.WithTaskID("mcpevents:"+held.ID+":"+delivered.EventID)); err != nil &&
+			!errors.Is(err, tasks.ErrTaskIDConflict) && !errors.Is(err, tasks.ErrDuplicateTask) {
 			if forgetErr := s.store.DeliveriesSeen.Forget(context.WithoutCancel(ctx), store.DeliveryScopeConnectionEvent, store.ConnectionEventKey(held.ID, delivered.EventID)); forgetErr != nil {
 				s.logger.Error("could not release MCP event delivery claim after enqueue failure",
 					"subscription", held.ID, "event", delivered.EventID, "error", forgetErr)
@@ -762,7 +762,7 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 func (s *Service) HandleAsyncEvent(ctx context.Context, task mcptasks.HandleEvent) error {
 	var delivered webhook.Event
 	if err := json.Unmarshal(task.Payload, &delivered); err != nil {
-		return async.SkipRetry(fmt.Errorf("mcpevents: decode event payload: %w", err))
+		return tasks.SkipRetry(fmt.Errorf("mcpevents: decode event payload: %w", err))
 	}
 	sub, err := s.store.ConnectionEventSubscriptions.GetByID(ctx, task.SubscriptionID)
 	if errors.Is(err, store.ErrNoConnectionEventSubscription) {

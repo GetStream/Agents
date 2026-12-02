@@ -1,4 +1,4 @@
-package async
+package tasks
 
 import (
 	"container/heap"
@@ -106,7 +106,7 @@ type InProcBackend struct {
 // NewInProcBackend constructs an in-process worker backend.
 func NewInProcBackend(opts InProcOptions) (*InProcBackend, error) {
 	if opts.Registry == nil {
-		return nil, errors.New("async: registry is required")
+		return nil, errors.New("tasks: registry is required")
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
@@ -173,10 +173,10 @@ func (b *InProcBackend) EnqueueRaw(_ context.Context, taskType string, payload [
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
-		return TaskInfo{}, errors.New("async: in-process backend is closed")
+		return TaskInfo{}, errors.New("tasks: in-process backend is closed")
 	}
 	if !b.cfg.Worker.Enabled || !b.allowed[opts.Queue] {
-		return TaskInfo{}, fmt.Errorf("async: in-process backend does not run queue %q", opts.Queue)
+		return TaskInfo{}, fmt.Errorf("tasks: in-process backend does not run queue %q", opts.Queue)
 	}
 
 	now := time.Now()
@@ -348,7 +348,7 @@ func (b *InProcBackend) collectPeriodicsLocked() ([]scheduledPeriodic, error) {
 		for _, entry := range b.registry.Periodics(sc) {
 			interval, ok := parseSimpleInterval(entry.Spec)
 			if !ok {
-				return nil, fmt.Errorf("async: unsupported periodic spec %q for %s in in_process mode (want @every, @hourly, or @daily)",
+				return nil, fmt.Errorf("tasks: unsupported periodic spec %q for %s in in_process mode (want @every, @hourly, or @daily)",
 					entry.Spec, entry.TaskType)
 			}
 			out = append(out, scheduledPeriodic{entry: entry, interval: interval})
@@ -504,7 +504,7 @@ func (b *InProcBackend) runOne(parent context.Context, item *inProcTask) {
 	handler, _, _, ok := b.registry.Lookup(item.taskType)
 	var err error
 	if !ok {
-		err = SkipRetry(fmt.Errorf("async: no handler registered for %q", item.taskType))
+		err = SkipRetry(fmt.Errorf("tasks: no handler registered for %q", item.taskType))
 	} else {
 		meta := Meta{
 			TaskID:   item.id,
@@ -615,7 +615,7 @@ func (b *InProcBackend) Healthy(_ context.Context) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
-		return errors.New("async: in-process backend is closed")
+		return errors.New("tasks: in-process backend is closed")
 	}
 	return nil
 }
@@ -672,7 +672,7 @@ func (b *InProcBackend) StopWorkers() error {
 		if taskCancel != nil {
 			taskCancel()
 		}
-		return fmt.Errorf("async: in-process shutdown timed out after %s with %d tasks running", timeout, b.Running())
+		return fmt.Errorf("tasks: in-process shutdown timed out after %s with %d tasks running", timeout, b.Running())
 	}
 }
 

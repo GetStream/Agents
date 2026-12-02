@@ -1,11 +1,11 @@
-// Package tasks defines typed async tasks for asynchronous image generation and posting.
-package tasks
+// Package imgtasks defines typed async tasks for asynchronous image generation and posting.
+package imgtasks
 
 import (
 	"context"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
@@ -32,12 +32,12 @@ type DrawImage struct {
 }
 
 func (DrawImage) TaskType() string   { return TypeDrawImage }
-func (DrawImage) Queue() async.Queue { return async.QueueImageDraw }
-func (DrawImage) Scope() async.Scope { return async.ScopeGlobal }
-func (DrawImage) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(drawTimeout),
-		async.WithMaxRetry(drawRetries),
+func (DrawImage) Queue() tasks.Queue { return tasks.QueueImageDraw }
+func (DrawImage) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (DrawImage) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(drawTimeout),
+		tasks.WithMaxRetry(drawRetries),
 	}
 }
 
@@ -47,12 +47,12 @@ type PostImage struct {
 }
 
 func (PostImage) TaskType() string   { return TypePostImage }
-func (PostImage) Queue() async.Queue { return async.QueueImagePost }
-func (PostImage) Scope() async.Scope { return async.ScopeGlobal }
-func (PostImage) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(postTimeout),
-		async.WithMaxRetry(postRetries),
+func (PostImage) Queue() tasks.Queue { return tasks.QueueImagePost }
+func (PostImage) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (PostImage) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(postTimeout),
+		tasks.WithMaxRetry(postRetries),
 	}
 }
 
@@ -60,12 +60,12 @@ func (PostImage) TaskOptions() []async.Option {
 type ProcessDue struct{}
 
 func (ProcessDue) TaskType() string   { return TypeProcessDue }
-func (ProcessDue) Queue() async.Queue { return async.QueueImageDraw }
-func (ProcessDue) Scope() async.Scope { return async.ScopeGlobal }
-func (ProcessDue) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(dueTimeout),
-		async.WithMaxRetry(dueRetries),
+func (ProcessDue) Queue() tasks.Queue { return tasks.QueueImageDraw }
+func (ProcessDue) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (ProcessDue) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(dueTimeout),
+		tasks.WithMaxRetry(dueRetries),
 	}
 }
 

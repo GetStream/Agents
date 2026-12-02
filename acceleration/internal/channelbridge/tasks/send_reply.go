@@ -1,13 +1,13 @@
-// Package tasks defines typed async tasks for the external channel bridge.
-package tasks
+// Package bridgetasks defines typed async tasks for the external channel bridge.
+package bridgetasks
 
 import (
 	"context"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
@@ -31,12 +31,12 @@ type SendReply struct {
 }
 
 func (SendReply) TaskType() string   { return TypeSendReply }
-func (SendReply) Queue() async.Queue { return async.QueueWebhooks }
-func (SendReply) Scope() async.Scope { return async.ScopeGlobal }
-func (SendReply) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(sendReplyTimeout),
-		async.WithMaxRetry(sendReplyRetries),
+func (SendReply) Queue() tasks.Queue { return tasks.QueueWebhooks }
+func (SendReply) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (SendReply) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(sendReplyTimeout),
+		tasks.WithMaxRetry(sendReplyRetries),
 	}
 }
 

@@ -1,13 +1,13 @@
-// Package tasks defines typed async tasks for limit notices and cost anomaly sweeps.
-package tasks
+// Package lntasks defines typed async tasks for limit notices and cost anomaly sweeps.
+package lntasks
 
 import (
 	"context"
 	"encoding/json"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
@@ -34,12 +34,12 @@ type PostNotice struct {
 }
 
 func (PostNotice) TaskType() string   { return TypePostNotice }
-func (PostNotice) Queue() async.Queue { return async.QueueMaintenance }
-func (PostNotice) Scope() async.Scope { return async.ScopeGlobal }
-func (PostNotice) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(postNoticeTimeout),
-		async.WithMaxRetry(postNoticeRetries),
+func (PostNotice) Queue() tasks.Queue { return tasks.QueueMaintenance }
+func (PostNotice) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (PostNotice) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(postNoticeTimeout),
+		tasks.WithMaxRetry(postNoticeRetries),
 	}
 }
 
@@ -57,12 +57,12 @@ func (p PostNotice) Notice() store.Notice {
 type SweepNotices struct{}
 
 func (SweepNotices) TaskType() string   { return TypeSweepNotices }
-func (SweepNotices) Queue() async.Queue { return async.QueueMaintenance }
-func (SweepNotices) Scope() async.Scope { return async.ScopeGlobal }
-func (SweepNotices) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(sweepTimeout),
-		async.WithMaxRetry(sweepRetries),
+func (SweepNotices) Queue() tasks.Queue { return tasks.QueueMaintenance }
+func (SweepNotices) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (SweepNotices) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(sweepTimeout),
+		tasks.WithMaxRetry(sweepRetries),
 	}
 }
 
@@ -70,12 +70,12 @@ func (SweepNotices) TaskOptions() []async.Option {
 type CheckAnomalies struct{}
 
 func (CheckAnomalies) TaskType() string   { return TypeCheckAnomalies }
-func (CheckAnomalies) Queue() async.Queue { return async.QueueMaintenance }
-func (CheckAnomalies) Scope() async.Scope { return async.ScopeGlobal }
-func (CheckAnomalies) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(sweepTimeout),
-		async.WithMaxRetry(sweepRetries),
+func (CheckAnomalies) Queue() tasks.Queue { return tasks.QueueMaintenance }
+func (CheckAnomalies) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (CheckAnomalies) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(sweepTimeout),
+		tasks.WithMaxRetry(sweepRetries),
 	}
 }
 

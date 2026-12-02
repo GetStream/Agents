@@ -13,15 +13,15 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/google/uuid"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
-	omnitasks "github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // How the closer runs (T55, AI-884). The design sets none of these; each is a choice.
@@ -81,7 +81,7 @@ type CloserOptions struct {
 	Lease          time.Duration
 	SummaryTimeout time.Duration
 	// Dispatcher enqueues episode summarization onto the shared async runtime (QueueMaintenance).
-	Dispatcher async.Dispatcher
+	Dispatcher tasks.Dispatcher
 	// Logger is slog.Default when nil.
 	Logger *slog.Logger
 }
@@ -110,7 +110,7 @@ type Closer struct {
 	holder string
 	// timeout bounds one summary.
 	timeout    time.Duration
-	dispatcher async.Dispatcher
+	dispatcher tasks.Dispatcher
 	logger     *slog.Logger
 
 	ctx     context.Context
@@ -240,12 +240,12 @@ func (c *Closer) finish(ctx context.Context, closed, left []store.ClosedEpisode)
 				}
 			}
 			if c.dispatcher != nil {
-				if _, err := async.Enqueue(ctx, c.dispatcher, omnitasks.SummarizeEpisode{
+				if _, err := tasks.Enqueue(ctx, c.dispatcher, omnitasks.SummarizeEpisode{
 					Episode:     episode,
 					Author:      author,
 					Attribution: routing.AttributionFrom(ctx),
-				}, async.WithTaskID("omnichannel:summarize:"+episode.ID)); err != nil &&
-					!errors.Is(err, async.ErrTaskIDConflict) && !errors.Is(err, async.ErrDuplicateTask) {
+				}, tasks.WithTaskID("omnichannel:summarize:"+episode.ID)); err != nil &&
+					!errors.Is(err, tasks.ErrTaskIDConflict) && !errors.Is(err, tasks.ErrDuplicateTask) {
 					c.logger.Warn("could not enqueue episode summary; falling back inline", "episode", episode.ID, "error", err)
 					c.summarize(ctx, episode, author)
 				}

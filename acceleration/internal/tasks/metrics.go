@@ -1,4 +1,4 @@
-package async
+package tasks
 
 import (
 	"context"
@@ -121,7 +121,7 @@ func Execute(
 	start := time.Now()
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("async: panic in %s: %v", meta.TaskType, r)
+			err = fmt.Errorf("tasks: panic in %s: %v", meta.TaskType, r)
 			logger.Error("async task panicked",
 				"task_type", meta.TaskType,
 				"queue", meta.Queue,

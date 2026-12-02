@@ -25,12 +25,10 @@ import (
 	"github.com/redis/rueidis"
 	"github.com/stretchr/testify/suite"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynqbackend"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/campaign"
 	chathooks "github.com/GetStream/Vision-Agents/acceleration/internal/chat"
-	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -38,6 +36,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/asynqbackend"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/redisready"
 )
@@ -106,9 +106,9 @@ func (s *DrainSuite) TestTheDrainWaitsForAScheduledDeliveryInFlight() {
 }
 
 func (s *DrainSuite) TestTheDrainWaitsForAChatAnswerInFlight() {
-	reg := async.NewRegistry()
+	reg := tasks.NewRegistry()
 	release := make(chan struct{})
-	async.RegisterFunc(reg, func(ctx context.Context, _ chatinboundtasks.DispatchMessage) error {
+	tasks.RegisterFunc(reg, func(ctx context.Context, _ chatinboundtasks.DispatchMessage) error {
 		select {
 		case <-release:
 		case <-ctx.Done():
@@ -124,7 +124,7 @@ func (s *DrainSuite) TestTheDrainWaitsForAChatAnswerInFlight() {
 	s.Require().NoError(rt.Start(s.ctx))
 	s.T().Cleanup(func() { _ = rt.Close() })
 
-	_, err = async.Enqueue(s.ctx, rt.Dispatcher(), chatinboundtasks.DispatchMessage{
+	_, err = tasks.Enqueue(s.ctx, rt.Dispatcher(), chatinboundtasks.DispatchMessage{
 		StreamAppPK: 1, MessageID: "message-" + uuid.NewString(), Deployment: true, Body: []byte(`{}`),
 	})
 	s.Require().NoError(err)

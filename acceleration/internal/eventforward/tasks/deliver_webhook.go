@@ -1,11 +1,11 @@
-// Package tasks defines typed async tasks for outbound customer webhook forwarding.
-package tasks
+// Package eftasks defines typed async tasks for outbound customer webhook forwarding.
+package eftasks
 
 import (
 	"context"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
@@ -23,12 +23,12 @@ type DeliverDue struct {
 }
 
 func (DeliverDue) TaskType() string   { return TypeDeliverDue }
-func (DeliverDue) Queue() async.Queue { return async.QueueWebhooks }
-func (DeliverDue) Scope() async.Scope { return async.ScopeGlobal }
-func (DeliverDue) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(deliverDueTimeout),
-		async.WithMaxRetry(deliverDueRetries),
+func (DeliverDue) Queue() tasks.Queue { return tasks.QueueWebhooks }
+func (DeliverDue) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (DeliverDue) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(deliverDueTimeout),
+		tasks.WithMaxRetry(deliverDueRetries),
 	}
 }
 

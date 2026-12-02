@@ -16,13 +16,13 @@ import (
 	"github.com/redis/rueidis"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound"
-	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // chatInboundPath is where Stream Chat delivers the messages written in agent channels
@@ -241,7 +241,7 @@ func (s *Server) queueChatInboundAsync(ctx context.Context, origin hookOrigin, d
 		APIKey:      origin.apiKey,
 		Body:        body,
 	}
-	return s.DispatchToShard(ctx, place, "", "chat inbound", task, async.WithTaskID(chatInboundTaskID(origin.app, delivery.Message.ID)))
+	return s.DispatchToShard(ctx, place, "", "chat inbound", task, tasks.WithTaskID(chatInboundTaskID(origin.app, delivery.Message.ID)))
 }
 
 // DrainLegacyChatInbound drains any rows left in the legacy chat_inbound Postgres queue
@@ -292,7 +292,7 @@ func (s *Server) DrainLegacyChatInbound(ctx context.Context) error {
 func (s *Server) AnswerAsyncChatInbound(ctx context.Context, task chatinboundtasks.DispatchMessage) error {
 	var event chatInbound
 	if err := json.Unmarshal(task.Body, &event); err != nil {
-		return async.SkipRetry(fmt.Errorf("api: read async chat inbound message: %w", err))
+		return tasks.SkipRetry(fmt.Errorf("api: read async chat inbound message: %w", err))
 	}
 	queued := queuedChatInbound{
 		StreamApp:  task.StreamAppPK,

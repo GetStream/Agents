@@ -1,11 +1,11 @@
-// Package tasks defines the typed async tasks for Stream Chat inbound message dispatching.
-package tasks
+// Package chatinboundtasks defines the typed async tasks for Stream Chat inbound message dispatching.
+package chatinboundtasks
 
 import (
 	"context"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 const (
@@ -28,12 +28,12 @@ type DispatchMessage struct {
 }
 
 func (DispatchMessage) TaskType() string   { return TypeDispatchMessage }
-func (DispatchMessage) Queue() async.Queue { return async.QueueEvents }
-func (DispatchMessage) Scope() async.Scope { return async.ScopeShard }
-func (DispatchMessage) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(dispatchTimeout),
-		async.WithMaxRetry(dispatchRetries),
+func (DispatchMessage) Queue() tasks.Queue { return tasks.QueueEvents }
+func (DispatchMessage) Scope() tasks.Scope { return tasks.ScopeShard }
+func (DispatchMessage) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(dispatchTimeout),
+		tasks.WithMaxRetry(dispatchRetries),
 	}
 }
 

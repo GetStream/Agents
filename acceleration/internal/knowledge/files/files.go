@@ -26,13 +26,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynqbackend"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/blob"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/extract"
-	filestasks "github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/files/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/files/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocrrouter"
@@ -40,6 +38,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/asynqbackend"
 )
 
 // TaskRead is the task that reads one uploaded file into its knowledge base.
@@ -86,13 +86,13 @@ type Reader interface {
 	Read(ctx context.Context, request ocrrouter.Request) (ocrrouter.Reading, error)
 }
 
-// Options configures a Service. Either Dispatcher (preferred, shared internal/async runtime)
+// Options configures a Service. Either Dispatcher (preferred, shared internal/tasks runtime)
 // or Redis (standalone test setup) must be set. Everything else but OCR is required.
 type Options struct {
 	Store *store.Store
 	// Dispatcher is the shared async dispatcher (preferred). When set, Service owns no
 	// private asynq.Server; the caller registers filestasks.Register on the shared Registry.
-	Dispatcher async.Dispatcher
+	Dispatcher tasks.Dispatcher
 	// Redis is the broker used only when Dispatcher is nil (standalone test setup).
 	Redis asynq.RedisConnOpt
 	// Bucket keeps a file until it is read.
@@ -119,7 +119,7 @@ type Options struct {
 // Service takes uploads and processes ReadFile tasks.
 type Service struct {
 	store      *store.Store
-	dispatcher async.Dispatcher
+	dispatcher tasks.Dispatcher
 	owned      *asynqbackend.Backend
 	bucket     *blob.Bucket
 	extractor  *extract.Extractor
@@ -164,15 +164,15 @@ func New(options Options) (*Service, error) {
 	}
 
 	if s.dispatcher == nil {
-		reg := async.NewRegistry()
+		reg := tasks.NewRegistry()
 		filestasks.Register(reg, filestasks.Deps{Reader: s})
 		cfg := config.Defaults().Async
 		cfg.Backend = config.AsyncBackendAsynq
 		cfg.Scope = config.AsyncScopeShard
 		cfg.Worker.Enabled = true
-		cfg.Worker.Queues = []string{string(async.QueueKnowledgeFiles)}
+		cfg.Worker.Queues = []string{string(tasks.QueueKnowledgeFiles)}
 		cfg.Worker.Concurrency = concurrency
-		cfg.Worker.QueueConcurrency = map[string]int{string(async.QueueKnowledgeFiles): concurrency}
+		cfg.Worker.QueueConcurrency = map[string]int{string(tasks.QueueKnowledgeFiles): concurrency}
 		cfg.Scheduler.Enabled = false
 		prefix := ""
 		if options.Queue != "" && options.Queue != defaultQueue {
@@ -184,7 +184,7 @@ func New(options Options) (*Service, error) {
 			ShardRedis:    options.Redis,
 			QueuePrefix:   prefix,
 			CheckInterval: options.CheckInterval,
-			Metrics:       async.NewMetrics(nil),
+			Metrics:       tasks.NewMetrics(nil),
 			Logger:        options.Logger,
 		})
 		if err != nil {
@@ -309,7 +309,7 @@ func (s *Service) enqueue(ctx context.Context, document store.KnowledgeDocument)
 	if asked := routing.AttributionFrom(ctx); asked.APIKey != "" {
 		queued.Attribution = &asked
 	}
-	if _, err := async.Enqueue(ctx, s.dispatcher, queued, async.WithTaskID(document.ObjectKey)); err != nil {
+	if _, err := tasks.Enqueue(ctx, s.dispatcher, queued, tasks.WithTaskID(document.ObjectKey)); err != nil {
 		return stack.Wrap(fmt.Errorf("files: queue a read of %s: %w", document.Source, err))
 	}
 	return nil
@@ -373,12 +373,12 @@ func (s *Service) ProcessRead(ctx context.Context, payload filestasks.ReadFile) 
 		s.logger.Info("read a file into a knowledge base",
 			"source", document.Source, "namespace", document.Namespace,
 			"pages", document.Pages, "passages", document.Passages)
-		async.RecordResult(ctx, document)
+		tasks.RecordResult(ctx, document)
 		return nil
 	}
 
-	retried, _ := async.RetryCount(ctx)
-	limit, _ := async.MaxRetry(ctx)
+	retried, _ := tasks.RetryCount(ctx)
+	limit, _ := tasks.MaxRetry(ctx)
 	var cannot *unreadable
 	var refused *unpaid
 	last := errors.As(err, &cannot) || retried >= limit

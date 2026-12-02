@@ -32,7 +32,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/billable"
@@ -97,6 +96,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/telnyxsig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tracing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/cartesia"
@@ -844,7 +844,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	// Build the shared async task runtime early so every subsystem receives its Dispatcher.
 	// Handlers and periodic tasks are registered once all services exist, then started before
 	// serving traffic (or standalone in `router async-worker`).
-	asyncReg := async.NewRegistry()
+	asyncReg := tasks.NewRegistry()
 	asyncRuntime, err := buildAsyncRuntime(settings, liveClient, asyncReg, workerOnly, logger)
 	if err != nil {
 		return err
@@ -1362,6 +1362,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			TTS:      streams.TTS,
 			STT:      streams.STT,
 			Activity: activityRecord,
+			Tasks:    tasks.NewManager(asyncDispatcher),
 			Logger:   logger,
 		})
 		if err != nil {
@@ -2355,7 +2356,7 @@ func buildKnowledgeURLsWithAsync(
 	pgStore *store.Store,
 	redis config.Redis,
 	shared rueidis.Client,
-	dispatcher async.Dispatcher,
+	dispatcher tasks.Dispatcher,
 	base *metered.Knowledge,
 	limits ingest.Limits,
 	logger *slog.Logger,
@@ -2410,7 +2411,7 @@ func buildKnowledgeFilesWithAsync(
 	pgStore *store.Store,
 	redis config.Redis,
 	shared rueidis.Client,
-	dispatcher async.Dispatcher,
+	dispatcher tasks.Dispatcher,
 	base *metered.Knowledge,
 	bucket *blob.Bucket,
 	scans files.Reader,

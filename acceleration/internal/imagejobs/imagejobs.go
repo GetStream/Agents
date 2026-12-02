@@ -41,15 +41,15 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/google/uuid"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagegen"
-	imgtasks "github.com/GetStream/Vision-Agents/acceleration/internal/imagejobs/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/imagejobs/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagerouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Lease is how far a claim pushes a job's next attempt: the longest draw, imagerouter.Deadline,
@@ -168,7 +168,7 @@ type Options struct {
 	// UntakenWait is how long a draw no provider took waits. Zero is untakenWait. Tests shorten it.
 	UntakenWait time.Duration
 	// Dispatcher enqueues image draw/post tasks onto the shared async runtime.
-	Dispatcher async.Dispatcher
+	Dispatcher tasks.Dispatcher
 	Logger     *slog.Logger
 }
 
@@ -180,7 +180,7 @@ type Service struct {
 	poll        time.Duration
 	postBackoff []time.Duration
 	untakenWait time.Duration
-	dispatcher  async.Dispatcher
+	dispatcher  tasks.Dispatcher
 	logger      *slog.Logger
 
 	// kick wakes the loop: a job was queued, or a slot freed.
@@ -245,9 +245,9 @@ func (s *Service) Queue(ctx context.Context, request Request) (bool, error) {
 		return false, err
 	}
 	if s.dispatcher != nil && queued {
-		if _, err := async.Enqueue(ctx, s.dispatcher, imgtasks.DrawImage{JobID: job.ID},
-			async.WithTaskID("imagejobs:draw:"+job.ID)); err != nil &&
-			!errors.Is(err, async.ErrTaskIDConflict) && !errors.Is(err, async.ErrDuplicateTask) {
+		if _, err := tasks.Enqueue(ctx, s.dispatcher, imgtasks.DrawImage{JobID: job.ID},
+			tasks.WithTaskID("imagejobs:draw:"+job.ID)); err != nil &&
+			!errors.Is(err, tasks.ErrTaskIDConflict) && !errors.Is(err, tasks.ErrDuplicateTask) {
 			s.logger.Warn("could not enqueue image job async task; periodic sweep will pick it up", "job", job.ID, "error", err)
 		}
 	}
@@ -275,7 +275,7 @@ func (s *Service) ProcessDueOnce(ctx context.Context) error {
 			continue
 		}
 		if s.dispatcher != nil && wait > 0 && wait < look && ctx.Err() == nil {
-			_, _ = async.Enqueue(ctx, s.dispatcher, imgtasks.ProcessDue{}, async.WithProcessIn(wait))
+			_, _ = tasks.Enqueue(ctx, s.dispatcher, imgtasks.ProcessDue{}, tasks.WithProcessIn(wait))
 		}
 		return nil
 	}

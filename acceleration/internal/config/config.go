@@ -230,7 +230,7 @@ const (
 )
 
 // AsyncQueueNames are the canonical queue names accepted by async.worker.queues and
-// async.worker.queue_concurrency. Kept in sync with internal/async/queues.go.
+// async.worker.queue_concurrency. Kept in sync with internal/tasks/queues.go.
 var AsyncQueueNames = []string{
 	"events",
 	"webhooks",
@@ -1277,7 +1277,7 @@ func (c Config) validate() error {
 	return c.validateShard()
 }
 
-// asyncQueueScopes mirrors internal/async.QueueCatalog for config validation without an import cycle.
+// asyncQueueScopes mirrors internal/tasks.QueueCatalog for config validation without an import cycle.
 var asyncQueueScopes = map[string]struct{ shard, global bool }{
 	"events":          {shard: true},
 	"webhooks":        {shard: true, global: true},

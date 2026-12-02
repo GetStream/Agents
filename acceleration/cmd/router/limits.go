@@ -9,11 +9,11 @@ import (
 	"github.com/redis/rueidis"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/limitnotice"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 	usageservice "github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
@@ -91,7 +91,7 @@ func noticeSender(settings config.Config, db *store.Store, logger *slog.Logger) 
 	return noticeSenderWithAsync(settings, db, nil, logger)
 }
 
-func noticeSenderWithAsync(settings config.Config, db *store.Store, dispatcher async.Dispatcher, logger *slog.Logger) *limitnotice.Sender {
+func noticeSenderWithAsync(settings config.Config, db *store.Store, dispatcher tasks.Dispatcher, logger *slog.Logger) *limitnotice.Sender {
 	options, ok := noticeSenderOptions(settings, db, logger)
 	if !ok {
 		return nil
