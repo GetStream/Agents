@@ -1181,6 +1181,34 @@ void main() {
         expect(toldAtClose, isTrue);
       });
 
+      test('is not run when it arrives while the session closes', () async {
+        final ran = <String>[];
+        final chat = await agents.chat(
+          SessionOptions(
+            tools: [
+              AgentTool(
+                name: 'fast',
+                description: 'Fast.',
+                run: (_) async {
+                  ran.add('fast');
+                  return 'fast';
+                },
+              ),
+            ],
+          ),
+        );
+        final socket = await router.socket();
+        socket.onClose = () async {
+          socket.send('{"type":"tool_call","id":"c1","name":"fast","arguments":"{}"}');
+          await pumpEventQueue();
+          await socket.close(1000, 'the session ended');
+        };
+
+        await chat.close();
+
+        expect(ran, isEmpty);
+      });
+
       test('tells the tool when the session detaches', () async {
         final chat = await agents.chat(SessionOptions(tools: [waiting()]));
         final socket = await router.socket();

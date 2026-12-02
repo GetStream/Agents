@@ -629,6 +629,7 @@ final class AgentSession {
   }
 
   Future<void> _hangUp() async {
+    _cancelRunning();
     await _socket?.close();
     await _pump?.cancel();
     _stopped(null);
@@ -857,8 +858,9 @@ final class AgentSession {
     // Answered by this session from here on, also once it has finished and left `_running`:
     // the same call sent again afterwards is not run again.
     _answered.add(call.id);
-    // Cancelled while the person's answer to it was on its way.
-    if (_cancelled.contains(call.id)) {
+    // Cancelled while the person's answer to it was on its way, or asked for as the session
+    // closes: nothing could send what it returns.
+    if (_cancelled.contains(call.id) || _phase == _Phase.closing || _phase == _Phase.closed) {
       return;
     }
     _reply(call, () async {
