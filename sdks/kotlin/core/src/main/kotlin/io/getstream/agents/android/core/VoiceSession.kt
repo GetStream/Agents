@@ -8,6 +8,8 @@ import io.getstream.video.android.core.Call
 import io.getstream.video.android.core.CameraDirection
 import io.getstream.video.android.core.StreamVideo
 import io.getstream.video.android.core.StreamVideoBuilder
+import io.getstream.video.android.core.logging.HttpLoggingLevel
+import io.getstream.video.android.core.logging.LoggingLevel
 import io.getstream.video.android.core.notifications.internal.service.DefaultCallConfigurations
 import io.getstream.video.android.core.permission.android.StreamPermissionCheck
 import io.getstream.video.android.core.socket.common.token.TokenProvider
@@ -389,6 +391,9 @@ public class VoiceSession private constructor(
             user = User(id = credentials.user.id, name = credentials.user.name),
             token = credentials.token,
             tokenProvider = refresh,
+            // Video logs every request's URL by default, the key in its query included, in release
+            // builds too. Its own log level is left as it is.
+            loggingLevel = LoggingLevel(httpLoggingLevel = HttpLoggingLevel.NONE),
             permissionCheck = VoicePermissions,
         ).build().also { builtHere = it }
     }
