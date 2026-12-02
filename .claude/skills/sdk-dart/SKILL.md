@@ -97,10 +97,11 @@ id.
 - `rtc`: `agents.useVideo(client)` and `VoiceSession.join()`, which joins the
   session's `callType:callId`. Leaving disposes nothing.
 - Dart has no overloading, hence `useChat` and `useVideo` rather than Kotlin's `use`. A
-  missing key is an `ArgumentError` and no user set a `StateError`. A client connected as
-  somebody other than the user set is a `ConfigurationException`, refused by `session.chat()`
-  (thrown) and `VoiceSession.join()` (in `VoiceState.failure`) rather than at hand-over, since
-  the user can change after it.
+  missing key is an `ArgumentError` and no user set a `StateError` from `session.chat()`. A
+  client connected as somebody other than the user set is a `ConfigurationException`, refused by
+  `session.chat()` (thrown) and `VoiceSession.join()` rather than at hand-over, since the user
+  can change after it. `join()` throws nothing: a missing key or user is a
+  `ConfigurationException` in `VoiceState.failure` too, since an app calls `join()` unawaited.
 - Chat connects `stream.User(id, name, image)` and video `User.regular(userId, name, image)`,
   so both show the user's name and picture.
 
@@ -205,8 +206,9 @@ Which to throw (agreed 2026-12-01):
   data, another client's state, timing.
 - An `ArgumentError` for a value the caller wrote that is never valid (a constructor with no key,
   a region name, a filter only a backend may send), thrown before any I/O.
-- A `StateError` for a call order that is always wrong: a request, chat or call before
-  `setUser`, a command before `start()` or on an unwatched session.
+- A `StateError` for a call order that is always wrong: a request or chat before `setUser`, a
+  command before `start()` or on an unwatched session. `VoiceSession.join()` is the exception:
+  it throws nothing, and publishes even those as a `ConfigurationException`.
 - Every published `failure` (`AgentSession`, `Conversation`, `VoiceState`) is an
   `AgentsException?`. `AgentsException.reporting(error)` (`@internal`) is the one mapping: an
   `AgentsException` as it is, anything else a `TransportException` holding it.

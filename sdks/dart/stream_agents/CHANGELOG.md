@@ -6,9 +6,10 @@
   take no `userId` or `token`: build the client once, then `setUser(StreamUser(id:, name:,
   image:), token:)` names the user, `setGuest(guest)` acts as a guest and `clearUser()` signs
   out. `withUser` and `withGuest` are removed. `StreamCredentials.userId` is now `user.id`, and
-  `Backend.userId` is `backend.user?.id`. A request, a chat or a call with no user set is a
+  `Backend.userId` is `backend.user?.id`. A request or a chat with no user set is a
   `StateError` rather than an `ArgumentError`. A chat on a Stream client connected as somebody
-  else throws a `ConfigurationException`, and a call sets `VoiceState.failure` to one.
+  else throws a `ConfigurationException`. A call with no user set, or on a client connected as
+  somebody else, sets `VoiceState.failure` to one.
 - The HTTP client is the `Backend`'s: `Backend(httpClient:)` takes it, `StreamAgents(httpClient:)`
   hands it on, and `StreamAgents.withBackend(backend)` no longer takes one. `close()` closes it
   when the SDK made it.
@@ -112,9 +113,11 @@
   the refusal at runtime: `session.chat()` on a session that keeps no transcript or on a client
   connected as somebody else; a Stream client let go while it opens; `guestUser` on a router that
   admits no anonymous callers; `decideShown`'s refusals; an empty id; and
-  `responses.rewind('')`. Catch `ConfigurationException` (or `AgentsException`) there instead. A
-  video client connected as somebody else, or let go while it opens, no longer makes
-  `VoiceSession.join` throw: it sets `VoiceState.failure`.
+  `responses.rewind('')`. Catch `ConfigurationException` (or `AgentsException`) there instead.
+  `VoiceSession.join` no longer throws: no user set, no Stream key and no client handed over, a
+  video client connected as somebody else or one let go while it opens each set
+  `VoiceState.failure` to a `ConfigurationException`, where `join` threw a `StateError` or an
+  `ArgumentError`.
 
 🔄 Changed
 

@@ -141,7 +141,9 @@ void main() {
     test('joining needs the Stream app\'s key, which a customer id alone is not', () async {
       final voice = await VoiceSession.attach(agents, 'voice-1');
 
-      await expectLater(voice.join(), throwsArgumentError);
+      await voice.join();
+
+      expect(voice.state.value.failure, isA<ConfigurationException>());
 
       expect(voice.call, isNull);
       await voice.end();
@@ -184,7 +186,9 @@ void main() {
         ..clearUser();
       final voice = await VoiceSession.attach(keyed, 'voice-1');
 
-      await expectLater(voice.join(), throwsStateError);
+      await voice.join();
+
+      expect(voice.state.value.failure, isA<ConfigurationException>());
 
       expect(voice.call, isNull);
       await voice.end();

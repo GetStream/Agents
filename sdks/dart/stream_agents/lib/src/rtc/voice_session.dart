@@ -129,12 +129,12 @@ final class VoiceSession {
   /// through it, as [setCameraEnabled] says.
   ///
   /// It joins on the client handed over with `useVideo`, or else on one built from the
-  /// agents' key, user and token, which every voice session then shares. Without a key there is
-  /// nothing to join with, which is an [ArgumentError], and with no user set it throws a
-  /// [StateError]. A client connected as somebody other than the user `setUser` named joins
-  /// nothing, since the call is not theirs, and nor does a built client disconnected while it
-  /// opens, by signing out, another user or [StreamAgents.disconnect]: both set
-  /// [VoiceState.failure] to a [ConfigurationException].
+  /// agents' key, user and token, which every voice session then shares. Why a join failed is
+  /// [VoiceState.failure] rather than thrown. With no user set, or with no key and no client handed
+  /// over, it joins nothing and that is a [ConfigurationException]. So is a client connected as
+  /// somebody other than the user `setUser` named, since the call is not theirs, and a built
+  /// client disconnected while it opens, by signing out, another user or
+  /// [StreamAgents.disconnect].
   ///
   /// A join while one is under way, or once joined, does nothing. After [leave] or [end] it
   /// joins nothing and sets [VoiceState.failure] to a [ConfigurationException]; start or attach
@@ -375,6 +375,13 @@ final class VoiceSession {
 
   Future<video.StreamVideo> _client() async {
     final backend = session.backend;
+    // ignore: invalid_use_of_internal_member
+    if (backend.user == null || backend.apiKey.isEmpty && !backend.gave(_kind)) {
+      throw const ConfigurationException(
+        '$_kind connects to Stream rather than to the router, so it needs the app\'s Stream key '
+        'and a user: build StreamAgents with apiKey and call setUser',
+      );
+    }
     final client = await backend.shared<video.StreamVideo>(
       _kind,
       // `create` rather than the singleton constructor: a library installing Stream Video's
@@ -399,7 +406,7 @@ final class VoiceSession {
     // With nobody set, the client is still the last user's, who signed out.
     final user =
         backend.user ??
-        (throw StateError(
+        (throw ConfigurationException(
           'the video client is connected as ${client.currentUser.id} but no user is set: '
           'connect it as the same user, or the call is somebody else\'s',
         ));

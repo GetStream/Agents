@@ -378,6 +378,10 @@ final class Backend {
     _given[kind] = client;
   }
 
+  /// Whether the app handed over its own Stream client of this [kind] with [give].
+  @internal
+  bool gave(String kind) => _given.containsKey(kind);
+
   /// The Stream client of this [kind]: the one the app gave, or the current user's.
   ///
   /// The current user's is the one for this key, already built or built now by [open].
