@@ -1,0 +1,690 @@
+# The auth matrix every SDK's live suite runs: one case per row of the auth-refactor
+# factory's matrix (.factory/auth-refactor/refactor-api.md §3), keyed by its ID.
+#
+# A runner reads AUTH_IT_STAGE and, for each case, picks `target` when the stage is at or
+# after `since`, and `today` before it. Each of those is a list of variants; a variant runs
+# when AUTH_IT_MODE is in its `modes`. A case or variant with `skip` is reported as skipped
+# with that reason, never as passed.
+#
+# Fields
+#   id, section, title  the matrix row.
+#   runs                L (local), S (staging): where the row runs. AUTH_IT_ENV picks.
+#   since               the stage the target behaviour lands in (T1..T5).
+#   needs               what the row needs beyond AUTH_IT_URL and the app's credentials:
+#                         gateway         AUTH_IT_URL is the gateway (proxy mode);
+#                         router_direct   AUTH_IT_ROUTER_URL, the router with no gateway;
+#                         fixture:<name>  AUTH_IT_FIXTURE_<NAME>_API_KEY (and _SECRET), a
+#                                         second app set up for the row (staging: by a person);
+#                         restart         starting the router with other settings: not over HTTP;
+#                         unit            covered by the router's own unit tests only.
+#   gap                 on staging the row is a known gap (guests through the gateway): it
+#                       asserts the gateway fails closed and is reported apart from pass/fail.
+#   steps               requests, run in order:
+#     as        the credential (see below)
+#     app       a fixture name: use that app's key and secret instead of the main app's
+#     method, path, body   the request; ${name} is replaced by a captured value
+#     transport http (default) or ws: a WebSocket handshake, whose 101 is its success
+#     expect    a status, a list of statuses, or `authorized` (anything but 401 and 403)
+#     capture   {name: json_field}: keep a field of the JSON response for later steps
+#     same      {json_field: name}: the field equals what was captured as name
+#     differs   {json_field: name}: the field differs from what was captured as name
+#     differs_literal {json_field: value}: the field differs from value
+#     header    a response header that must be present
+#     repeat    send the step this many times, each expected to match
+#   A variant may carry its own `needs`, added to the case's.
+#   heavy               uses up something that does not come back soon (a rate limit): runs
+#                       only with AUTH_IT_HEAVY=1.
+#
+# Credentials (`as`), built per mode by the runner
+#   server            the app's backend: proxy, a token with no user_id signed with the app
+#                     secret; api_key, a token with server: true and Stream-Auth-Type:
+#                     server; noauth, only the customer id
+#   server_for:<u>    server, acting for user <u> (X-Stream-User-Id today, a user_id claim
+#                     on a server token from T2)
+#   user:<u>          an end user's token naming <u> (stream-auth-type: jwt)
+#   guest:<u>         the same with role: guest, signed by the app
+#   anonymous         a client with no user: proxy, stream-auth-type: anonymous; api_key, a
+#                     signed token with no user_id and no server claim
+#   token:${name}     a token captured from an earlier step, presented as an end user's
+#   none              the key and nothing else (no token)
+#   unknown_key       a key no app has, with an otherwise valid token
+#   bad_signature     a token signed with the wrong secret
+#   alg_none          an unsigned token (alg: none)
+#   expired           a token whose exp has passed
+#   forged_headers    no credential; the gateway's own headers written by the caller
+#
+# Line references were checked against Vision-Agents 18162be98 and chat 2016836087.
+version: 1
+
+routes:
+  # Routes the cases use, named so a route that moves is changed in one place.
+  server_only: &server_only /v1/agents/configs      # listAgentConfigs: not x-client-accessible
+  client: &client /v1/agents/sessions/query         # querySessions: x-client-accessible
+  sessions: &sessions /v1/agents/sessions
+  guests: &guests /v1/agents/guests
+  claim: &claim /v1/agents/guests/claim
+
+cases:
+  # ---------------------------------------------------------------- A. Modes
+  - id: M1
+    section: modes
+    title: noauth starts without DEVELOPMENT=true
+    runs: [L]
+    since: T2
+    needs: [restart]
+    today:
+      - modes: [noauth]
+        skip: starts (acceleration/internal/auth/auth.go:320 asks for nothing; cmd/router reads no DEVELOPMENT gate)
+    target:
+      - modes: [noauth]
+        skip: refuses to start; checked by starting the router, not over HTTP
+
+  - id: M2
+    section: modes
+    title: noauth with a kind claim of each of the four kinds
+    runs: [L]
+    since: T2
+    today:
+      # Every caller is the backend: the kind and the user are not read (auth.go:310-331).
+      - modes: [noauth]
+        steps:
+          - {as: user:u1, method: GET, path: *server_only, expect: 200}
+          - {as: anonymous, method: GET, path: *server_only, expect: 200}
+    target:
+      - modes: [noauth]
+        steps:
+          - {as: server, method: GET, path: *server_only, expect: 200}
+          - {as: user:u1, method: GET, path: *server_only, expect: 403}
+          - {as: guest:g1, method: GET, path: *server_only, expect: 403}
+          - {as: anonymous, method: GET, path: *server_only, expect: 403}
+
+  - id: M3
+    section: modes
+    title: api_key with a valid token
+    runs: [L]
+    since: T2
+    today:
+      # HS256 with the sealed app secret (auth.go:441-447).
+      - modes: [api_key]
+        steps:
+          - {as: server, method: GET, path: *server_only, expect: 200}
+    target:
+      - modes: [api_key]
+        skip: ES256 against the key's public key; the runner signs ES256 from AUTH_IT_SIGNER=es256-pem once T2 lands
+
+  - id: M4
+    section: modes
+    title: api_key refuses an unknown key, a bad signature, alg none and an expired token
+    runs: [L]
+    since: T2
+    today:
+      - modes: [api_key]
+        steps:
+          - {as: unknown_key, method: GET, path: *server_only, expect: 401}
+          - {as: bad_signature, method: GET, path: *server_only, expect: 401}
+          - {as: alg_none, method: GET, path: *server_only, expect: 401}
+          - {as: expired, method: GET, path: *server_only, expect: 401}
+          - {as: none, method: GET, path: *server_only, expect: 401}
+    target:
+      - modes: [api_key]
+        steps:
+          - {as: unknown_key, method: GET, path: *server_only, expect: 401}
+          - {as: bad_signature, method: GET, path: *server_only, expect: 401}
+          - {as: alg_none, method: GET, path: *server_only, expect: 401}
+          - {as: expired, method: GET, path: *server_only, expect: 401}
+          - {as: none, method: GET, path: *server_only, expect: 401}
+
+  - id: M5
+    section: modes
+    title: proxy verifies the gateway's signing key across a kid rotation
+    runs: [L, S]
+    since: T2
+    needs: [gateway]
+    today:
+      - modes: [proxy]
+        skip: the gateway writes unsigned headers; nothing to rotate
+    target:
+      - modes: [proxy]
+        skip: needs a second gateway kid (a person adds it in T2); the runner gains the step then
+
+  - id: M6
+    section: modes
+    title: proxy with forged gateway headers sent straight to the router
+    runs: [L]
+    since: T2
+    needs: [router_direct]
+    today:
+      # Believed: the router trusts X-Stream-App-Id and Stream-Auth-Type (auth.go:355-420).
+      - modes: [proxy]
+        steps:
+          - {as: forged_headers, method: GET, path: *server_only, expect: authorized}
+    target:
+      - modes: [proxy]
+        steps:
+          - {as: forged_headers, method: GET, path: *server_only, expect: 401}
+
+  - id: M7
+    section: modes
+    title: custom backend with a nil or injected authenticator
+    runs: [L]
+    since: T2
+    needs: [unit]
+    target:
+      - modes: [proxy, api_key, noauth]
+        skip: router unit tests (a nil authenticator refuses to start; the injected one answers)
+
+  # ---------------------------------------------------------------- B. Kinds
+  - id: K1
+    section: kinds
+    title: the backend reaches a server-only route and the server socket
+    runs: [L, S]
+    since: T2
+    today: &k1
+      - modes: [proxy, api_key, noauth]
+        steps:
+          - {as: server, method: GET, path: *server_only, expect: 200}
+          - {as: server, transport: ws, method: GET, path: /v1/dispatch, expect: authorized}
+    target: *k1
+
+  - id: K2
+    section: kinds
+    title: the backend acting for u1 opens a session that u1 then reads
+    runs: [L, S]
+    since: T2
+    today: &k2
+      - modes: [proxy, api_key]
+        steps:
+          - {as: server_for:u1, method: POST, path: *sessions, body: {incognito: true}, expect: [200, 201], capture: {s1: id}}
+          - {as: user:u1, method: GET, path: "/v1/agents/sessions/${s1}", expect: 200}
+          - {as: server, method: DELETE, path: "/v1/agents/sessions/${s1}", expect: [200, 204, 404]}
+    target: *k2
+
+  - id: K3
+    section: kinds
+    title: an end user reaches the client routes and the session socket
+    runs: [L, S]
+    since: T2
+    today: &k3
+      - modes: [proxy, api_key]
+        steps:
+          - {as: user:u1, method: POST, path: *client, body: {}, expect: 200}
+          - {as: user:u1, method: POST, path: *sessions, body: {incognito: true}, expect: [200, 201], capture: {s1: id}}
+          - {as: user:u1, transport: ws, method: GET, path: "/v1/agents/sessions/${s1}/events", expect: authorized}
+          - {as: user:u1, method: DELETE, path: "/v1/agents/sessions/${s1}", expect: [200, 204, 404]}
+    target: *k3
+
+  - id: K4
+    section: kinds
+    title: an end user is refused a server-only route
+    runs: [L, S]
+    since: T1
+    today: &k4
+      # withServerSide (acceleration/internal/api/server.go:1394): 403, not 401.
+      - modes: [proxy, api_key]
+        steps:
+          - {as: user:u1, method: GET, path: *server_only, expect: 403}
+          - {as: user:u1, method: POST, path: *claim, body: {guest_id: guest-x, user_id: u1}, expect: 403}
+    target: *k4
+
+  - id: K5
+    section: kinds
+    title: one user cannot read another's session, nor a guest or anonymous caller a user's
+    runs: [L, S]
+    since: T1
+    today: &k5
+      # The row's owner is checked with Kind.Reaches and a miss reads as unknown (sessions.go:609).
+      - modes: [proxy, api_key]
+        steps:
+          - {as: user:u1, method: POST, path: *sessions, body: {incognito: true}, expect: [200, 201], capture: {s1: id}}
+          - {as: user:u2, method: GET, path: "/v1/agents/sessions/${s1}", expect: 404}
+          - {as: guest:u1, method: GET, path: "/v1/agents/sessions/${s1}", expect: 404}
+          - {as: user:u1, method: DELETE, path: "/v1/agents/sessions/${s1}", expect: [200, 204, 404]}
+      - modes: [api_key]
+        steps:
+          - {as: user:u1, method: POST, path: *sessions, body: {incognito: true}, expect: [200, 201], capture: {s1: id}}
+          - {as: anonymous, method: GET, path: "/v1/agents/sessions/${s1}", expect: 404}
+          - {as: user:u1, method: DELETE, path: "/v1/agents/sessions/${s1}", expect: [200, 204, 404]}
+    target: *k5
+
+  - id: K6
+    section: kinds
+    title: an app-signed guest reaches client routes and is refused the claim
+    runs: [L, S]
+    since: T2
+    gap: true
+    today: &k6
+      - modes: [api_key, proxy]
+        steps:
+          - {as: guest:g1, method: POST, path: *client, body: {}, expect: 200}
+          - {as: guest:g1, method: POST, path: *claim, body: {guest_id: g1, user_id: u1}, expect: 403}
+    target: *k6
+
+  - id: K7
+    section: kinds
+    title: a guest the router minted is a guest
+    runs: [L, S]
+    since: T2
+    gap: true
+    today:
+      # The minted token carries no role (guests.go:325), so it reads as an authenticated
+      # user; the router knows it by its row. Client routes work, server-only ones do not.
+      - modes: [api_key, proxy]
+        steps:
+          - {as: user:minter, method: POST, path: *guests, body: {}, expect: [200, 201], capture: {g: token}}
+          - {as: "token:${g}", method: POST, path: *client, body: {}, expect: 200}
+          - {as: "token:${g}", method: POST, path: *claim, body: {guest_id: x, user_id: u1}, expect: 403}
+    target:
+      - modes: [api_key]
+        steps:
+          - {as: none, method: POST, path: *guests, body: {}, expect: 201, capture: {g: token}}
+          - {as: "token:${g}", method: POST, path: *client, body: {}, expect: 200}
+          - {as: "token:${g}", method: POST, path: *claim, body: {guest_id: x, user_id: u1}, expect: 403}
+      - modes: [proxy]
+        skip: the gateway mints guests through chat (Q9), a known gap until then
+
+  - id: K8
+    section: kinds
+    title: an anonymous caller on a client route, direct api_key
+    runs: [L]
+    since: T2
+    today: &k8
+      # A signed token naming no user is anonymous (auth.go:491-494); admitted unless the app
+      # refuses anonymous callers (Levels).
+      - modes: [api_key]
+        steps:
+          - {as: anonymous, method: POST, path: *client, body: {}, expect: 200}
+          - {as: anonymous, app: no_guests_no_anonymous, method: POST, path: *client, body: {}, expect: 403}
+    target: *k8
+
+  - id: K9
+    section: kinds
+    title: anonymous through the gateway on any route but the guest mint
+    runs: [L, S]
+    since: T2
+    needs: [gateway]
+    today: &k9
+      # chat projects/stream-accelerate/proxy.go:788.
+      - modes: [proxy]
+        steps:
+          - {as: anonymous, method: POST, path: *client, body: {}, expect: 401}
+          - {as: anonymous, method: GET, path: *server_only, expect: 401}
+    target: *k9
+
+  - id: K10
+    section: kinds
+    title: an app that turns guests off refuses a guest token, a minted guest and a new mint
+    runs: [L, S]
+    since: T2
+    gap: true
+    needs: [fixture:no_guests_no_anonymous]
+    today: &k10
+      - modes: [api_key, proxy]
+        steps:
+          - {as: guest:g1, app: no_guests_no_anonymous, method: POST, path: *client, body: {}, expect: 403}
+          - {as: user:minter, app: no_guests_no_anonymous, method: POST, path: *guests, body: {}, expect: 403}
+    target: *k10
+
+  # ---------------------------------------------------------------- C. Guests and anonymous calls
+  - id: G1
+    section: guests
+    title: a page mints a guest with the key alone, direct api_key
+    runs: [L]
+    since: T2
+    today:
+      # Key and token are both required (auth.go:431).
+      - modes: [api_key]
+        steps:
+          - {as: none, method: POST, path: *guests, body: {}, expect: 401}
+    target:
+      - modes: [api_key]
+        steps:
+          - {as: none, method: POST, path: *guests, body: {}, expect: 201}
+
+  - id: G2
+    section: guests
+    title: a page mints a guest through the gateway
+    runs: [L, S]
+    since: T2
+    needs: [gateway]
+    gap: true
+    today:
+      - modes: [proxy]
+        steps:
+          - {as: anonymous, method: POST, path: *guests, body: {}, expect: 401}
+    target:
+      # Known gap: the gateway answers 501 until it mints through chat (Q9).
+      - modes: [proxy]
+        steps:
+          - {as: anonymous, method: POST, path: *guests, body: {}, expect: 501}
+
+  - id: G2b
+    section: guests
+    title: the guest mint sent straight to a proxy-mode router
+    runs: [L]
+    since: T2
+    needs: [router_direct]
+    today:
+      - modes: [proxy]
+        steps:
+          - {as: forged_headers, method: POST, path: *guests, body: {}, expect: authorized}
+    target:
+      - modes: [proxy]
+        steps:
+          - {as: forged_headers, method: POST, path: *guests, body: {}, expect: [401, 404, 501]}
+
+  - id: G2c
+    section: guests
+    title: a custom backend without MintGuest
+    runs: [L]
+    since: T2
+    needs: [unit]
+    target:
+      - modes: [proxy, api_key, noauth]
+        skip: router unit test (501)
+
+  - id: G3
+    section: guests
+    title: an unknown or expired key, or a suspended app, on the mint
+    runs: [L, S]
+    since: T2
+    today:
+      - modes: [api_key, proxy]
+        steps:
+          - {as: unknown_key, method: POST, path: *guests, body: {}, expect: 401}
+      # chat proxy.go:692 (expired key: 401), :695 (suspended: 403); the router answers a
+      # suspended organization with a permission error (internal/api/money.go:44).
+      - modes: [api_key, proxy]
+        needs: [fixture:suspended]
+        steps:
+          - {as: user:minter, app: suspended, method: POST, path: *guests, body: {}, expect: 403}
+      - modes: [proxy]
+        needs: [fixture:expired_key]
+        steps:
+          - {as: user:minter, app: expired_key, method: POST, path: *guests, body: {}, expect: 401}
+    target:
+      - modes: [api_key, proxy]
+        steps:
+          - {as: unknown_key, method: POST, path: *guests, body: {}, expect: 401}
+      - modes: [api_key, proxy]
+        needs: [fixture:suspended]
+        steps:
+          - {as: none, app: suspended, method: POST, path: *guests, body: {}, expect: 403}
+      - modes: [proxy]
+        needs: [fixture:expired_key]
+        steps:
+          - {as: none, app: expired_key, method: POST, path: *guests, body: {}, expect: 401}
+
+  - id: G4
+    section: guests
+    title: the 61st mint from one address within the hour
+    runs: [L]
+    since: T2
+    heavy: true
+    today:
+      # guestsPerAddress (guests.go:51), with Retry-After (guests.go:130). Uses up the address's
+      # mints for the hour, so it runs only with AUTH_IT_HEAVY=1.
+      - modes: [api_key]
+        steps:
+          - {as: user:minter, method: POST, path: *guests, body: {}, expect: [200, 201], repeat: 60}
+          - {as: user:minter, method: POST, path: *guests, body: {}, expect: 429, header: Retry-After}
+    target:
+      - modes: [api_key]
+        steps:
+          - {as: none, method: POST, path: *guests, body: {}, expect: 201, repeat: 60}
+          - {as: none, method: POST, path: *guests, body: {}, expect: 429, header: Retry-After}
+
+  - id: G5
+    section: guests
+    title: the backend refreshes a guest by id
+    runs: [L, S]
+    since: T2
+    gap: true
+    today: &g5
+      - modes: [api_key, proxy]
+        steps:
+          - {as: user:minter, method: POST, path: *guests, body: {}, expect: [200, 201], capture: {g: id}}
+          - {as: server, method: POST, path: *guests, body: {id: "${g}"}, expect: [200, 201], same: {id: g}}
+    target: *g5
+
+  - id: G6
+    section: guests
+    title: a guest refreshes with its own valid token; the secret is not rotated
+    runs: [L, S]
+    since: T2
+    gap: true
+    today: &g6
+      - modes: [api_key, proxy]
+        steps:
+          - {as: user:minter, method: POST, path: *guests, body: {}, expect: [200, 201], capture: {g: id, t: token, r: refresh_secret}}
+          - {as: "token:${t}", method: POST, path: *guests, body: {id: "${g}"}, expect: [200, 201], same: {id: g, refresh_secret: r}}
+    target: *g6
+
+  - id: G7
+    section: guests
+    title: a guest refreshes by id and refresh_secret with no Authorization
+    runs: [L, S]
+    since: T2
+    gap: true
+    today:
+      # Needs a token today: any end user's will do, and the secret rotates.
+      - modes: [api_key]
+        steps:
+          - {as: user:minter, method: POST, path: *guests, body: {}, expect: [200, 201], capture: {g: id, r: refresh_secret}}
+          - {as: none, method: POST, path: *guests, body: {id: "${g}", refresh_secret: "${r}"}, expect: 401}
+          - {as: user:other, method: POST, path: *guests, body: {id: "${g}", refresh_secret: "${r}"}, expect: [200, 201], same: {id: g}, differs: {refresh_secret: r}}
+    target:
+      - modes: [api_key]
+        steps:
+          - {as: none, method: POST, path: *guests, body: {}, expect: 201, capture: {g: id, r: refresh_secret}}
+          - {as: none, method: POST, path: *guests, body: {id: "${g}", refresh_secret: "${r}"}, expect: [200, 201], same: {id: g}, differs: {refresh_secret: r}}
+
+  - id: G8
+    section: guests
+    title: a spent secret, an unknown id or a reserved id mints a new guest
+    runs: [L, S]
+    since: T2
+    gap: true
+    today: &g8
+      # redeemGuestSecret (guests.go:270): anything unproven is a new guest.
+      - modes: [api_key, proxy]
+        steps:
+          - {as: user:minter, method: POST, path: *guests, body: {}, expect: [200, 201], capture: {g: id, r: refresh_secret}}
+          - {as: user:other, method: POST, path: *guests, body: {id: "${g}", refresh_secret: "${r}"}, expect: [200, 201]}
+          - {as: user:other, method: POST, path: *guests, body: {id: "${g}", refresh_secret: "${r}"}, expect: [200, 201], differs: {id: g}}
+          - {as: user:other, method: POST, path: *guests, body: {id: guest-00000000000000000000000000000000}, expect: [200, 201], differs_literal: {id: guest-00000000000000000000000000000000}}
+          - {as: user:other, method: POST, path: *guests, body: {id: "!reserved"}, expect: [200, 201], differs_literal: {id: "!reserved"}}
+    target: *g8
+
+  - id: G9
+    section: guests
+    title: a guest uses HTTP and the socket, and is refused the claim
+    runs: [L, S]
+    since: T2
+    gap: true
+    today: &g9
+      - modes: [api_key, proxy]
+        steps:
+          - {as: user:minter, method: POST, path: *guests, body: {}, expect: [200, 201], capture: {t: token}}
+          - {as: "token:${t}", method: POST, path: *sessions, body: {incognito: true}, expect: [200, 201], capture: {s1: id}}
+          - {as: "token:${t}", transport: ws, method: GET, path: "/v1/agents/sessions/${s1}/events", expect: authorized}
+          - {as: "token:${t}", method: POST, path: *claim, body: {guest_id: x, user_id: u1}, expect: 403}
+    target: *g9
+
+  - id: G10
+    section: guests
+    title: the backend claims a guest; a repeat is idempotent; a different user 409; itself or a reserved id 400
+    runs: [L, S]
+    since: T2
+    gap: true
+    today: &g10
+      # claimGuestUser (guests.go:361).
+      - modes: [api_key, proxy]
+        steps:
+          - {as: user:minter, method: POST, path: *guests, body: {}, expect: [200, 201], capture: {g: id}}
+          - {as: server, method: POST, path: *claim, body: {guest_id: "${g}", user_id: claimer-1}, expect: 200}
+          - {as: server, method: POST, path: *claim, body: {guest_id: "${g}", user_id: claimer-1}, expect: 200}
+          - {as: server, method: POST, path: *claim, body: {guest_id: "${g}", user_id: claimer-2}, expect: 409}
+          - {as: server, method: POST, path: *claim, body: {guest_id: "${g}", user_id: "${g}"}, expect: 400}
+          - {as: server, method: POST, path: *claim, body: {guest_id: "${g}", user_id: "!reserved"}, expect: 400}
+    target: *g10
+
+  - id: G11
+    section: guests
+    title: a client, guest or anonymous caller is refused the claim
+    runs: [L, S]
+    since: T2
+    gap: true
+    today: &g11
+      - modes: [api_key, proxy]
+        steps:
+          - {as: user:u1, method: POST, path: *claim, body: {guest_id: x, user_id: u1}, expect: 403}
+          - {as: guest:g1, method: POST, path: *claim, body: {guest_id: g1, user_id: u1}, expect: 403}
+      - modes: [api_key]
+        steps:
+          - {as: anonymous, method: POST, path: *claim, body: {guest_id: x, user_id: u1}, expect: 403}
+    target: *g11
+
+  # ---------------------------------------------------------------- D. Gateway guardrails
+  - id: P1
+    section: gateway
+    title: "!anon, a reserved ! id and a blank user_id are refused"
+    runs: [L, S]
+    since: T2
+    needs: [gateway]
+    today: &p1
+      # chat proxy.go:711 (blank), :718 (!anon), :726 (reserved).
+      - modes: [proxy]
+        steps:
+          - {as: "user:!anon", method: POST, path: *client, body: {}, expect: 401}
+          - {as: "user:!reserved", method: POST, path: *client, body: {}, expect: 401}
+          - {as: "user: ", method: POST, path: *client, body: {}, expect: 401}
+    target: *p1
+
+  - id: P2
+    section: gateway
+    title: a call-scoped, chat-guest, revoked or req-mismatched token is refused
+    runs: [L]
+    since: T2
+    needs: [gateway]
+    today: &p2
+      # chat proxy.go:735 (chat guest), :745 (call-scoped), :811 (req). Each needs a token
+      # chat itself issued or revoked, which the runner does not make.
+      - modes: [proxy]
+        skip: needs tokens chat issued (POST /guest, call-scoped) or revoked; chat's proxy_test.go covers them
+    target: *p2
+
+  - id: P3
+    section: gateway
+    title: the caller's own Authorization, X-Stream-* and manage headers never reach the router
+    runs: [L]
+    since: T2
+    needs: [gateway, unit]
+    target:
+      - modes: [proxy]
+        skip: chat proxy_test.go (the headers the router sees are not observable from outside)
+
+  - id: P4
+    section: gateway
+    title: usage categories only from tokens signed with the app secret
+    runs: [L]
+    since: T2
+    needs: [gateway, unit]
+    target:
+      - modes: [proxy]
+        skip: chat proxy_test.go
+
+  - id: P5
+    section: gateway
+    title: X-Stream-Client appears in the router's access log
+    runs: [L, S]
+    since: T2
+    needs: [gateway]
+    target:
+      - modes: [proxy]
+        skip: read from the router's log (localdev logs agents-router), not over HTTP
+
+  # ---------------------------------------------------------------- E. Management, webhooks, consent
+  - id: X1
+    section: manage
+    title: /v1/manage/status by scope, kid rotation and claim checks
+    runs: [L, S]
+    since: T3
+    today:
+      - modes: [proxy, api_key, noauth]
+        skip: guarded by X-Manage-Key today; the manage JWT lands in T3
+    target:
+      - modes: [proxy, api_key, noauth]
+        skip: the runner gains manage-token steps in T3
+
+  - id: X2
+    section: manage
+    title: /v1/manage/activity with activity:read
+    runs: [L, S]
+    since: T3
+    target:
+      - modes: [proxy, api_key, noauth]
+        skip: T3
+
+  - id: X3
+    section: manage
+    title: the old /v1/ops paths are gone
+    runs: [L, S]
+    since: T3
+    target:
+      - modes: [proxy, api_key, noauth]
+        steps:
+          - {as: none, method: GET, path: /v1/ops/status, expect: 404}
+
+  - id: X4
+    section: manage
+    title: agent.sync upserts the organization and the app
+    runs: [L, S]
+    since: T1
+    target:
+      - modes: [proxy]
+        skip: checked through GET /v1/manage/organizations/{id} once the T1 upsert endpoint exists
+
+  - id: X4b
+    section: manage
+    title: a staff KYC change reaches the router at commit
+    runs: [L, S]
+    since: T3
+    target:
+      - modes: [proxy]
+        skip: Ampere-driven; T3
+
+  - id: X5
+    section: manage
+    title: Ampere and Volt work against the new manage API
+    runs: [L, S]
+    since: T3
+    target:
+      - modes: [proxy]
+        skip: Ampere and Volt suites; T3
+
+  - id: X6
+    section: webhooks
+    title: webhooks verify their own signature and refuse an oversized body
+    runs: [L, S]
+    since: T4
+    target:
+      - modes: [proxy, api_key, noauth]
+        skip: T4
+
+  - id: X7
+    section: consent
+    title: consent routes on the consent listener only
+    runs: [L, S]
+    since: T1
+    target:
+      - modes: [proxy, api_key, noauth]
+        skip: needs AUTH_IT_CONSENT_URL; the listener lands in T1 and the old routes go in T4
+
+  - id: X8
+    section: consent
+    title: the OAuth authorization email field drives the owner check
+    runs: [L]
+    since: T2
+    target:
+      - modes: [proxy, api_key]
+        skip: T2
