@@ -3612,9 +3612,10 @@ llm:
     # prefers it. The million-token context is shared between input and output, and the
     # API reports 32,768 output tokens a response, half the 65,536 Google's docs give.
     #
-    # Caching is implicit only. These are Google's introductory rates, and they double on
-    # 1 December 2026 to $4 in, $0.20 cached and $20 out, thinking billed as output. Google
-    # do not use paid-tier traffic to improve their products and log it "for a limited
+    # Caching is implicit only. $4 in, $0.20 cached and $20 out per 1M tokens, flat across
+    # the context, thinking billed as output, since Google's introductory rates of $2, $0.10
+    # and $10 ended on 30 November 2026 (aistudio.google.com/docs/pricing, read 2026-12-02).
+    # Google do not use paid-tier traffic to improve their products and log it "for a limited
     # period of time" with no figure, with no zero-retention path on the Developer API.
     - provider: gemini
       model: gemini-4-argon
@@ -3679,11 +3680,10 @@ llm:
     # is for work nobody waits on. The same unified 1M-token context as Argon, and the API
     # reports 32,768 output tokens a response.
     #
-    # Caching is implicit only. $2 in, $0.10 cached and $10 out per 1M tokens, flat across
-    # the context, thinking billed as output, are Google's introductory rates through 30
-    # November 2026; from 1 December they double to $4, $0.20 and $20
-    # (aistudio.google.com/docs/pricing, read 2026-11-22). The data terms are the paid
-    # Developer API's, as for Argon above.
+    # Caching is implicit only. $4 in, $0.20 cached and $20 out per 1M tokens, flat across
+    # the context, thinking billed as output, since Google's introductory rates of $2, $0.10
+    # and $10 ended on 30 November 2026 (aistudio.google.com/docs/pricing, read 2026-12-02).
+    # The data terms are the paid Developer API's, as for Argon above.
     - provider: gemini
       model: gemini-4-carbon
       description: "Google's strongest Gemini 4, for the hardest reasoning. Reads images, thinks longest and is slow to answer."
