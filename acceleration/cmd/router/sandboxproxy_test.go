@@ -682,7 +682,8 @@ func TestAConnectThatExpectsA100ContinueIsAnsweredWithoutItsBody(t *testing.T) {
 
 // TestAConnectThatPromisesABodyStillOpensItsTunnel is the control, the values of base 09e7f0084:
 // a CONNECT the proxy tunnels is taken over, and the read deadline the router sets for a body it
-// never reads does not cut the tunnel, whatever the body timeout. The test waits past stalledBodyWait. The 5 bytes the CONNECT promises never come.
+// never reads does not cut the tunnel, whatever the body timeout.
+// The test waits past stalledBodyWait. The 5 bytes the CONNECT promises never come.
 func TestAConnectThatPromisesABodyStillOpensItsTunnel(t *testing.T) {
 	proxy := newListenedProxy(t, "")
 	conn, err := net.Dial("tcp", proxy.address)
@@ -772,8 +773,7 @@ func TestTheProxyServerIdlesOutAfterTheProxysKeepAliveTimeout(t *testing.T) {
 // (https://curl.se/libcurl/c/CURLOPT_MAXAGE_CONN.html).
 func TestTheProxyServerOutlastsEverySandboxClientsIdleLimitByDefault(t *testing.T) {
 	caCert, caKey := newCA(t)
-	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), Logger: slog.New(slog.DiscardHandler),
-		BodyTimeout: stalledBodyWait})
+	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), Logger: slog.New(slog.DiscardHandler)})
 	require.NoError(t, err)
 	served := make(chan *http.Server, 1)
 
@@ -792,8 +792,7 @@ func TestTheProxyServerOutlastsEverySandboxClientsIdleLimitByDefault(t *testing.
 // is waited for. 192.0.2.1 is TEST-NET-1 (RFC 5737), on no interface of this host.
 func TestAnAddressThatCannotBeListenedOnStillFailsTheStart(t *testing.T) {
 	caCert, caKey := newCA(t)
-	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), Logger: slog.New(slog.DiscardHandler),
-		BodyTimeout: stalledBodyWait})
+	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), Logger: slog.New(slog.DiscardHandler)})
 	require.NoError(t, err)
 
 	_, _, err = serveSandboxProxy(proxy, "192.0.2.1:8091", 0, "", true, func(*http.Server, net.Listener) {}, slog.New(slog.DiscardHandler))
@@ -809,8 +808,7 @@ func TestAHeldAddressFailsTheStartWithoutAnOverlapAsOnBase(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = holder.Close() })
 	caCert, caKey := newCA(t)
-	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), Logger: slog.New(slog.DiscardHandler),
-		BodyTimeout: stalledBodyWait})
+	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), Logger: slog.New(slog.DiscardHandler)})
 	require.NoError(t, err)
 
 	_, _, err = serveSandboxProxy(proxy, holder.Addr().String(), 0, "", false, func(*http.Server, net.Listener) {},
@@ -1339,8 +1337,7 @@ func TestAnInheritedDescriptorThatIsNoSocketFailsTheStart(t *testing.T) {
 	fd, err := syscall.Dup(int(file.Fd()))
 	require.NoError(t, err)
 	caCert, caKey := newCA(t)
-	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), Logger: slog.New(slog.DiscardHandler),
-		BodyTimeout: stalledBodyWait})
+	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), Logger: slog.New(slog.DiscardHandler)})
 	require.NoError(t, err)
 
 	_, _, err = serveSandboxProxy(proxy, freeAddress(t), fd, "", true, func(*http.Server, net.Listener) {},
@@ -1361,8 +1358,7 @@ func TestAnInheritedProxySocketIsHandedOverEvenWithoutAnInheritedPublicOne(t *te
 	fd, err := syscall.Dup(int(file.Fd()))
 	require.NoError(t, err)
 	caCert, caKey := newCA(t)
-	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), Logger: slog.New(slog.DiscardHandler),
-		BodyTimeout: stalledBodyWait})
+	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), Logger: slog.New(slog.DiscardHandler)})
 	require.NoError(t, err)
 	served := make(chan error, 1)
 	stop, handOver, err := serveSandboxProxy(proxy, ":8091", fd, "", false, func(server *http.Server, listener net.Listener) {

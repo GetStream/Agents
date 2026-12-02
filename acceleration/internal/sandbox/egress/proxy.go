@@ -321,8 +321,9 @@ func (p *Proxy) KeepAliveTimeout() time.Duration {
 	return p.keepAliveTimeout
 }
 
-// BodyTimeout is how long a request body may take to arrive before the proxy stops waiting for it. A
-// grant's tunnel gets the same limit, and so does the router's listener for a request it refuses.
+// BodyTimeout is how long a request body may take to arrive before the proxy stops waiting for it. The
+// router's listener allows it as a deadline on the whole drain of a request it refuses; a grant's
+// tunnel allows it for each wait on a read.
 func (p *Proxy) BodyTimeout() time.Duration {
 	return p.bodyTimeout
 }
