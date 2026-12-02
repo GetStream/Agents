@@ -188,6 +188,12 @@ void main() {
       expect(session.shownToolCall([reply('a1', name: '"name":"",')], 'c1'), isNull);
     });
 
+    test('finds nothing while no user is signed in', () {
+      agents.clearUser();
+
+      expect(session.shownToolCall([reply('a1', target: '')], 'c1'), isNull);
+    });
+
     test('finds nothing for another call', () {
       expect(session.shownToolCall([reply('a1')], 'c2'), isNull);
     });

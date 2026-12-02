@@ -2821,6 +2821,47 @@ void main() {
         });
       });
 
+      group('signed out or replaced while its socket opens', () {
+        late StreamAgents keyed;
+        late AgentSession held;
+
+        /// A session for ada whose token is handed over only once [change] ran, as a sign-out
+        /// or another sign-in landing while the socket is on its way.
+        void openAs(void Function() change) {
+          keyed = StreamAgents(url: router.url, apiKey: 'key')
+            ..setUser(
+              const StreamUser(id: 'ada'),
+              token: () async {
+                change();
+                return 'token-ada';
+              },
+            );
+          addTearDown(keyed.close);
+          held = AgentSession(
+            Session(id: 's1', createdAt: DateTime.utc(2026)),
+            backend: keyed.backend,
+            sessions: keyed.sessions,
+          );
+          router.refuseSockets = true;
+        }
+
+        test('a socket refused after another user signed in is not dialled again', () async {
+          openAs(() => keyed.setUser(const StreamUser(id: 'bob'), token: () async => 'token-bob'));
+
+          await expectLater(held.start(), throwsA(isA<TransportException>()));
+
+          expect(router.upgrades.map((upgrade) => upgrade.query['token']), ['token-ada']);
+        });
+
+        test('a socket refused after the user signed out is not dialled again', () async {
+          openAs(() => keyed.clearUser());
+
+          await expectLater(held.start(), throwsA(isA<TransportException>()));
+
+          expect(router.upgrades.map((upgrade) => upgrade.query['token']), ['token-ada']);
+        });
+      });
+
       group('refused while a fresh token is asked for', () {
         late AgentSession held;
         late Completer<String> fresh;
