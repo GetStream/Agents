@@ -1340,8 +1340,13 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			return err
 		}
 	}
+	// Closed after the sessions that write to it have shut down (deferred before them).
+	agentLog := agentLogFor(pgStore, logger)
+	if agentLog != nil {
+		defer agentLog.Close()
+	}
 	sessions, err := buildSessions(settings, streams, pgStore, configs, liveClient, usageWriter, directory, telephony, base, finding, judging, floor, streamClients,
-		sessionConnectors, prices, policies, customerKeys, drawings, logger)
+		sessionConnectors, prices, policies, customerKeys, drawings, agentLog, logger)
 	if err != nil {
 		return err
 	}
@@ -1610,9 +1615,10 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		}
 		defer forwarder.Close()
 		options.EventForwarder = forwarder
-		options.ConnectorEvents = forwarder
 		warned.Store(forwarder)
 	}
+	connectorEvents, unanswered := connectorEventPublishers(forwarder)
+	options.ConnectorEvents = connectorEvents
 	// A nil *resolver.Resolver in the interface would not be a nil interface, so the absence
 	// stays absent, and the events endpoint takes no events without it.
 	var bridge *channelbridge.Bridge
@@ -1631,9 +1637,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			Store: pgStore, Stream: streamClients, Schemes: connectors.Schemes, Transports: connectorTransports,
 			Resolver: connectorResolver, Gate: dlcGate, Tasks: taskManager, Logger: logger,
 		}
-		if forwarder != nil {
-			bridgeOptions.Unanswered = forwarder.Unanswered()
-		}
+		bridgeOptions.Unanswered = unanswered
 		bridge, err = channelbridge.New(bridgeOptions)
 		if err != nil {
 			return err
@@ -2319,6 +2323,7 @@ func buildSessions(
 	policies *policy.Enforcer,
 	keys routing.CustomerKeys,
 	drawings *imagejobs.Service,
+	agentLog *session.AgentLog,
 	logger *slog.Logger,
 ) (*session.Manager, error) {
 	if streams.LLM == nil {
@@ -2364,6 +2369,7 @@ func buildSessions(
 		Logger:             logger,
 		Edge:               edgeFor(stream),
 		Transcript:         transcriptFor(settings.Agent.ChatTimings),
+		AgentLog:           agentLogPublisher(agentLog),
 		Directory:          directory,
 		// The session's dispatcher shares the validate endpoint's transports, so each
 		// connection has one outbound client in the router.

@@ -109,10 +109,9 @@ type Settings struct {
 	// Now says which UTC day and month the spend hard limit and budgets are counted in;
 	// time.Now.
 	Now func() time.Time
-	// Notified is called once a warning that an organization's credit is running out has been
-	// queued for its stream destinations, so whatever sends them looks at once. Nil leaves them
-	// to its next look.
-	Notified func()
+	// BalanceNotices takes the warnings that an organization's credit is running out
+	// (NewBalanceNotices). Nil warns nobody.
+	BalanceNotices publish.DurablePublisher[BalanceWarning]
 	// LimitHit is told of every refusal of an organization at its credit, Stream's spend hard
 	// limit or its own spend limits, and in shadow of every one that would have been, on the
 	// admission's goroutine: it must not block. Nil tells nobody.

@@ -189,7 +189,6 @@ type Session struct {
 	// the work the session starts on its own (a hang-up, a voicemail, its close) is traced
 	// and attributed under it.
 	ctx     context.Context
-	logs    *logRecorder
 	id      string
 	spec    Spec
 	created time.Time
@@ -2634,8 +2633,11 @@ func (s *Session) conversation() []spoken {
 }
 
 // usePublishers gives the session its publishers: its log row first, then its watchers.
-func (s *Session) usePublishers() {
-	s.logOnly = logPublisher{s}
+func (s *Session) usePublishers(agentLog func(*Session) publish.Publisher[Event]) {
+	s.logOnly = noLog{}
+	if agentLog != nil {
+		s.logOnly = agentLog(s)
+	}
 	s.events = publish.Fanout[Event]{s.logOnly, watcherPublisher{s}}
 }
 

@@ -97,6 +97,8 @@ type ManagerOptions struct {
 	Edge EdgeFactory
 	// Transcript is optional.
 	Transcript TranscriptFactory
+	// AgentLog is the publisher of a session's agent-log rows (AgentLog.For). Nil writes none.
+	AgentLog func(*Session) publish.Publisher[Event]
 	// Memory is optional. Without it every session starts knowing nothing.
 	Memory *metered.Memory
 	// MemoryMoves paces moving a claimed guest's memories (MoveGuestMemories). Zero is
@@ -204,7 +206,6 @@ type Manager struct {
 	hookPinsMu sync.Mutex
 	hookPins   map[string]hookPinned
 
-	logs          *logRecorder
 	conversations *persistent.Service
 	options       ManagerOptions
 	logger        *slog.Logger
@@ -302,7 +303,6 @@ func NewManager(options ManagerOptions) (*Manager, error) {
 	// written is the recorder behind records, which titles are written through too.
 	var written *sessionRecorder
 	if options.Store != nil {
-		manager.logs = newLogRecorder(options.Store, options.Logger)
 		// Read only: the phone service's keeper is what counts calls, so this one names no vendors.
 		manager.outcomes = outcome.NewKeeper(options.Store, time.Now, nil, options.Logger)
 		written = newSessionRecorder(options.Store, options.Logger)
@@ -376,7 +376,6 @@ func (m *Manager) newSession(ctx context.Context, spec Spec, conv *persistent.Co
 	held.Documents = nil
 	created := &Session{
 		ctx:       context.WithoutCancel(ctx),
-		logs:      m.logs,
 		persisted: conv,
 		id:        spec.ID,
 		spec:      held,
@@ -394,7 +393,7 @@ func (m *Manager) newSession(ctx context.Context, spec Spec, conv *persistent.Co
 		skills:        skills,
 		moving:        make(chan struct{}, 1),
 	}
-	created.usePublishers()
+	created.usePublishers(m.options.AgentLog)
 	if spec.Text {
 		created.modality = store.ModalityText
 		created.runtimeMode = store.ModalityText
@@ -2298,7 +2297,6 @@ func (m *Manager) Shutdown() error {
 	if m.calls != nil {
 		m.reviews.Close()
 		m.records.Close()
-		m.logs.close()
 	}
 	if m.invocations != nil {
 		m.invocations.Close()

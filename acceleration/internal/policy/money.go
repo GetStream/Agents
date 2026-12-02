@@ -213,8 +213,8 @@ type money struct {
 	kick, kickLimits, kickGrants chan struct{}
 	// due is the warnings the last pass found due that the notices loop has not taken yet, and
 	// kickNotices wakes it.
-	due         []notice
-	notices     publish.DurablePublisher[notice]
+	due         []BalanceWarning
+	notices     publish.DurablePublisher[BalanceWarning]
 	kickNotices chan struct{}
 	// ctx is the loops', which the first reads an admission waits on run under too (reads);
 	// stopping says stop has begun, after which no first read starts.
@@ -370,9 +370,7 @@ func (m *money) start(e *Enforcer) {
 	}
 	m.kick, m.kickLimits, m.kickGrants = make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
 	m.kickNotices = make(chan struct{}, 1)
-	if e.config != nil {
-		m.notices = balanceNotices{db: e.config, notified: e.settings.Notified, logger: e.logger}
-	}
+	m.notices = e.settings.BalanceNotices
 	ctx, cancel := context.WithCancel(context.Background())
 	m.ctx, m.cancel = ctx, cancel
 	m.firstSlots = make(chan struct{}, firstBatches)
@@ -527,11 +525,11 @@ func (m *money) pass(ctx context.Context) {
 
 // landed keeps the standings a pass read, lets go of the holds they count, and returns the
 // warnings now due.
-func (m *money) landed(keys []string, standings map[string]usage.Standing, landed map[string]time.Time, unread map[string]bool, readFrom time.Time) []notice {
+func (m *money) landed(keys []string, standings map[string]usage.Standing, landed map[string]time.Time, unread map[string]bool, readFrom time.Time) []BalanceWarning {
 	now := time.Now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var due []notice
+	var due []BalanceWarning
 	for _, key := range keys {
 		acct := m.accounts[key]
 		if acct == nil {

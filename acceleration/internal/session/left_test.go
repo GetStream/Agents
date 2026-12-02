@@ -110,7 +110,7 @@ func (s *SessionSuite) TestALateLeftOfTheAgentACallRefusedIsNotToldToAWatcherOnc
 	// first one reads as the conversation over, though it was still going.
 	s.manages()
 	logs := make(chan store.AgentLog, 64)
-	s.manager.logs = &logRecorder{queue: logs, store: &store.Store{}}
+	s.manager.options.AgentLog = queuedLog(logs)
 	created := s.writes(Spec{})
 	events := s.watches(created)
 	s.opens = refusedEdge{newQuietEdge()}

@@ -5,6 +5,7 @@ package policy
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
@@ -103,7 +104,9 @@ func (s *PolicySuite) TestCrossingLowSendsOneEventAcrossTwoRouters() {
 
 func (s *PolicySuite) TestAQueuedWarningWakesWhatSendsIt() {
 	var woken atomic.Int32
-	enforcer := s.billed(func(settings *Settings) { settings.Notified = func() { woken.Add(1) } })
+	enforcer := s.billed(func(settings *Settings) {
+		settings.BalanceNotices = NewBalanceNotices(s.store, func() { woken.Add(1) }, slog.Default())
+	})
 	destination := s.streamDestination(s.app)
 	s.warnable(10_000_000, enforcer)
 

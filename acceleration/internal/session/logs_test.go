@@ -8,17 +8,15 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 func (s *SessionSuite) joinedRowFor(sfu agent.SFU) store.AgentLog {
 	queue := make(chan store.AgentLog, 1)
-	sess := &Session{
-		logs: &logRecorder{queue: queue, store: &store.Store{}},
-		spec: Spec{CustomerID: "customer-1"},
-	}
-	logPublisher{sess}.Publish(agent.Joined{At: time.Now(), SFU: sfu})
+	sess := &Session{spec: Spec{CustomerID: "customer-1"}}
+	queuedLog(queue)(sess).Publish(agent.Joined{At: time.Now(), SFU: sfu})
 	return <-queue
 }
 
@@ -61,22 +59,26 @@ func (s *SessionSuite) TestASessionEventReachesTheAgentLogAndItsWatchers() {
 	}
 }
 
+// queuedLog is an agent log whose rows go to queue instead of Postgres.
+func queuedLog(queue chan store.AgentLog) func(*Session) publish.Publisher[Event] {
+	return (&AgentLog{recorder: &logRecorder{queue: queue, store: &store.Store{}}}).For
+}
+
 // logged is a session that writes its agent log rows to the returned queue.
 func (s *SessionSuite) logged() (*Session, chan store.AgentLog) {
 	queue := make(chan store.AgentLog, 1)
 	sess := &Session{
-		logs:   &logRecorder{queue: queue, store: &store.Store{}},
 		spec:   Spec{CustomerID: "customer-1"},
 		logger: slog.New(slog.DiscardHandler),
 	}
-	sess.usePublishers()
+	sess.usePublishers(queuedLog(queue))
 	return sess, queue
 }
 
 func (s *SessionSuite) TestAFailedTaskRowSaysOnlyThatTheToolFailed() {
 	sess, queue := s.logged()
 
-	logPublisher{sess}.Publish(agent.TaskSettled{TaskID: "task-1", Skill: "think",
+	sess.logOnly.Publish(agent.TaskSettled{TaskID: "task-1", Skill: "think",
 		Err: errors.New(`http 400: {"error":"no model at https://vendor.example/v1"}`)})
 
 	row := <-queue

@@ -1722,6 +1722,7 @@ func (s *RouterSuite) sessionManager(
 		Conversations: conversations,
 		Stream:        s.stream,
 		Store:         s.store,
+		AgentLog:      s.agentLog(s.store, logger),
 		Policies:      policies,
 		Live:          s.live,
 		Directory:     directory,
@@ -2093,6 +2094,7 @@ func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sea
 		Conversations: s.conversations,
 		Stream:        s.stream,
 		Store:         s.otherStore,
+		AgentLog:      s.agentLog(s.otherStore, logger),
 		Live:          s.live,
 		Directory:     directory,
 		Logger:        logger,
@@ -3112,4 +3114,13 @@ func (s *RouterSuite) documentReader() *extract.Extractor {
 	reader := NewDocumentReader(extract.Options{})
 	s.T().Cleanup(func() { _ = reader.Close() })
 	return reader
+}
+
+// agentLog is the agent log a router keeps, as cmd/router wires it, closed after the sessions
+// that write to it (cleanups run last first).
+func (s *RouterSuite) agentLog(db *store.Store, logger *slog.Logger) func(*session.Session) publish.Publisher[session.Event] {
+	agentLog := session.NewAgentLog(db, logger)
+	agentLog.Start()
+	s.T().Cleanup(agentLog.Close)
+	return agentLog.For
 }

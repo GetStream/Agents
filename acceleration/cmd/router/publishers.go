@@ -1,0 +1,93 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/limitnotice"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+)
+
+// This file wires every receiver of the router's outbound events, so one place lists them.
+// One more stays inside internal/session: the session's watchers, which sockets and the relay
+// join through Session.Watch, with the session's own lock, cursor and replay.
+//
+// Each function returns a nil interface for a receiver the deployment lacks, never a nil
+// pointer inside a non-nil interface.
+
+// connectorEventPublishers is where a provider app's events go on to the customer's event
+// destinations: events for every delivery, unanswered for one the agent did not answer.
+func connectorEventPublishers(forwarder *eventforward.Forwarder) (events, unanswered publish.DurablePublisher[eventforward.Event]) {
+	if forwarder == nil {
+		return nil, nil
+	}
+	return forwarder, forwarder.Unanswered()
+}
+
+// balanceNoticePublisher is where the warnings that an organization's credit is running out
+// go: a notice row and a delivery per stream destination, then notified wakes the forwarder.
+func balanceNoticePublisher(db *store.Store, notified func(), logger *slog.Logger) publish.DurablePublisher[policy.BalanceWarning] {
+	if db == nil {
+		return nil
+	}
+	return policy.NewBalanceNotices(db, notified, logger)
+}
+
+// limitHitPublisher is where a refusal at a money limit goes: the operator's Slack channel.
+func limitHitPublisher(notices *limitnotice.Notifier) publish.Publisher[policy.LimitHit] {
+	if notices == nil {
+		return nil
+	}
+	return notices
+}
+
+// agentLogFor is the process's agent log: what sessions did, as rows the SSE logs stream reads.
+// Nil without Postgres. The caller closes it after the sessions have shut down.
+func agentLogFor(db *store.Store, logger *slog.Logger) *session.AgentLog {
+	if db == nil {
+		return nil
+	}
+	agentLog := session.NewAgentLog(db, logger)
+	agentLog.Start()
+	return agentLog
+}
+
+// agentLogPublisher is where each session's agent-log rows go: nil writes none.
+func agentLogPublisher(agentLog *session.AgentLog) func(*session.Session) publish.Publisher[session.Event] {
+	if agentLog == nil {
+		return nil
+	}
+	return agentLog.For
+}
+
+// transcriptFor writes a session's transcript in the Stream app it is pinned to, with the
+// client already held for that app. timings has each reply carry how long its turn took, which
+// is for a developer and not for a customer.
+func transcriptFor(timings bool) session.TranscriptFactory {
+	return func(_ context.Context, spec session.Spec, stream streamapp.Bound, logger *slog.Logger) (session.Transcript, error) {
+		if stream.Client == nil {
+			return nil, errNoStreamApp
+		}
+		// The same reading the session's episode card names (Spec.TranscriptChannel).
+		channelType, channel := spec.ConversationChannel()
+		return chatlog.New(chatlog.Options{
+			AgentID:      spec.AgentID,
+			Channel:      channel,
+			ChannelType:  channelType,
+			Opened:       spec.PersistConversation,
+			CustomerID:   spec.CustomerID,
+			Team:         spec.ChannelTeam,
+			Agent:        chatlog.User{ID: spec.UserID, Name: spec.UserName},
+			VisibleTools: spec.VisibleTools,
+			Timings:      timings,
+			Client:       stream.Client,
+			Logger:       logger,
+		})
+	}
+}
