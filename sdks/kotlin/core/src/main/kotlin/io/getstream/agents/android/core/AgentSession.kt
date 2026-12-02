@@ -584,8 +584,8 @@ public class AgentSession internal constructor(
      * [on] handlers and the tool calls still running. Then the router is told, over the socket
      * while it is carrying the conversation, and over HTTP when it is not, such as before
      * [start], while it starts or is opened again, after [detach], or once the socket stopped.
-     * A socket the router has sent nothing on for one of its healthcheck intervals may be gone
-     * unnoticed, so the router is told over both.
+     * A socket the router has sent nothing on for one and a half of its healthcheck intervals, a
+     * healthcheck missed, may be gone unnoticed, so the router is told over both.
      * A question being asked again once the socket was, and an attempt to open it again, are
      * over first, since the router carries an ended conversation on when it is asked something
      * or watched again. Telling it is a best
@@ -602,9 +602,10 @@ public class AgentSession internal constructor(
         // Not cancellable, so a caller that goes away while closing still lets go of all of it.
         val told = withContext(NonCancellable) {
             askingAgain?.join()
-            // A socket the router has said nothing on for a healthcheck interval may be gone
-            // without anything here having heard: a close sent on it would be taken without
-            // ever arriving, so the session is stopped over HTTP as well.
+            // A socket the router has missed a healthcheck on may be gone without anything here
+            // having heard: a close sent on it would be taken without ever arriving, so the
+            // session is stopped over HTTP as well. Should the close arrive after all, the router
+            // answers that stop with a 404, which is not warned about below.
             val quiet = socket?.isQuiet == true
             val sent = socket != null && was == Phase.Connected && try {
                 socket.send(Command.Close)

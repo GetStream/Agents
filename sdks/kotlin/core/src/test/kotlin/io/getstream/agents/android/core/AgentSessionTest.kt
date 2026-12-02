@@ -2387,8 +2387,8 @@ class AgentSessionTest {
         val chat = agents.chat()
         router.script.send(healthcheck(1_000))
         until { router.handshakes.size == 1 }
-        // Past one interval with nothing read, short of the three that would drop it.
-        delay(1_500)
+        // Past a healthcheck missed with nothing read, short of the three that would drop it.
+        delay(2_000)
         assertTrue(chat.isConnected.value)
 
         chat.close()
@@ -2403,10 +2403,14 @@ class AgentSessionTest {
     }
 
     @Test
-    fun `closing a socket whose healthchecks keep coming stops the session over it alone`() = runBlocking {
+    fun `closing a socket whose healthcheck is a little late stops the session over it alone`() = runBlocking {
         val chat = agents.chat()
         router.script.send(healthcheck(1_000))
-        delay(200)
+        // Read once the frame after it is: the interval is known from here on.
+        router.script.send(Script.Send("""{"type":"responding","turn_id":"t1"}"""))
+        until { chat.conversation.value.state == Conversation.State.Responding }
+        // The next healthcheck is due, and a little late: not a missed one.
+        delay(1_100)
 
         chat.close()
 
