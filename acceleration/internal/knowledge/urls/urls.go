@@ -65,15 +65,14 @@ const (
 	sweepBatch = 100
 )
 
-// Options configures a Service. Either Dispatcher (preferred, shared internal/tasks runtime)
+// Options configures a Service. Either Tasks (preferred, shared internal/tasks runtime)
 // or Redis (standalone asynq backend for legacy integration tests) must be provided.
 type Options struct {
 	Store *store.Store
-	// Dispatcher is the shared async dispatcher (preferred). When set, Service registers
-	// no private worker or ticker; the caller wires urlstasks.Register onto the shared
-	// async.Registry.
-	Dispatcher tasks.Dispatcher
-	// Redis is the broker used only when Dispatcher is nil (legacy standalone test setup).
+	// Tasks is the shared task manager (preferred). When set, Service registers no private
+	// worker or ticker; the caller wires urlstasks.Register onto the shared tasks.Registry.
+	Tasks tasks.Manager
+	// Redis is the broker used only when Tasks is nil (legacy standalone test setup).
 	Redis  asynq.RedisConnOpt
 	Reader search.Reader
 	// PublicURL checks a page's url when it is added and before each read. Nil is
@@ -98,16 +97,16 @@ type Options struct {
 
 // Service is the control plane for the pages a knowledge base is kept filled from.
 type Service struct {
-	store      *store.Store
-	dispatcher tasks.Dispatcher
-	owned      *asynqbackend.Backend
-	reader     search.Reader
-	publicURL  func(ctx context.Context, raw string) error
-	knowledge  *metered.Knowledge
-	chunkSize  int
-	limits     ingest.Limits
-	sweep      time.Duration
-	logger     *slog.Logger
+	store     *store.Store
+	tasks     tasks.Manager
+	owned     *asynqbackend.Backend
+	reader    search.Reader
+	publicURL func(ctx context.Context, raw string) error
+	knowledge *metered.Knowledge
+	chunkSize int
+	limits    ingest.Limits
+	sweep     time.Duration
+	logger    *slog.Logger
 	// stop ends the standalone refresh ticker when owned != nil.
 	stop  chan struct{}
 	swept chan struct{}
@@ -118,8 +117,8 @@ func New(options Options) (*Service, error) {
 	if options.Store == nil {
 		return nil, errors.New("urls: a store is required")
 	}
-	if options.Dispatcher == nil && options.Redis == nil {
-		return nil, errors.New("urls: a dispatcher or redis to queue the reads on is required")
+	if options.Tasks == nil && options.Redis == nil {
+		return nil, errors.New("urls: a task manager or redis to queue the reads on is required")
 	}
 	if options.Reader == nil {
 		return nil, errors.New("urls: something has to read the pages")
@@ -143,18 +142,18 @@ func New(options Options) (*Service, error) {
 	}
 
 	s := &Service{
-		store:      options.Store,
-		dispatcher: options.Dispatcher,
-		reader:     options.Reader,
-		publicURL:  options.PublicURL,
-		knowledge:  options.Knowledge,
-		chunkSize:  options.ChunkSize,
-		limits:     options.Limits,
-		sweep:      every,
-		logger:     options.Logger,
+		store:     options.Store,
+		tasks:     options.Tasks,
+		reader:    options.Reader,
+		publicURL: options.PublicURL,
+		knowledge: options.Knowledge,
+		chunkSize: options.ChunkSize,
+		limits:    options.Limits,
+		sweep:     every,
+		logger:    options.Logger,
 	}
 
-	if s.dispatcher == nil {
+	if s.tasks == nil {
 		reg := tasks.NewRegistry()
 		_ = urlstasks.Register(reg, urlstasks.Deps{Indexer: s})
 		cfg := config.Defaults().Async
@@ -181,13 +180,13 @@ func New(options Options) (*Service, error) {
 			return nil, err
 		}
 		s.owned = backend
-		s.dispatcher = backend
+		s.tasks = tasks.NewManager(backend)
 	}
 	return s, nil
 }
 
 // Start starts the standalone worker if Service owns one. When wired onto the shared
-// asynqbackend.Runtime via Options.Dispatcher, Start is a no-op because the shared runtime owns
+// asynqbackend.Runtime via Options.Tasks, Start is a no-op because the shared runtime owns
 // worker startup and periodic refresh scheduling.
 func (s *Service) Start() error {
 	if s.owned == nil {
@@ -386,7 +385,7 @@ func (s *Service) readAgain(ctx context.Context, page store.KnowledgeURL) error 
 	if !errors.Is(err, tasks.ErrTaskIDConflict) {
 		return err
 	}
-	state, inspectErr := s.dispatcher.TaskState(ctx, tasks.ScopeGlobal, tasks.QueueKnowledge, page.ID)
+	state, inspectErr := s.tasks.State(ctx, urlstasks.IndexURL{}, page.ID)
 	if inspectErr != nil || state != tasks.StateActive {
 		return nil
 	}
@@ -396,14 +395,14 @@ func (s *Service) readAgain(ctx context.Context, page store.KnowledgeURL) error 
 	return nil
 }
 
-// enqueueAs queues a read of the page under id, and returns async.ErrTaskIDConflict when a
+// enqueueAs queues a read of the page under id, and returns tasks.ErrTaskIDConflict when a
 // task holds that id already.
 func (s *Service) enqueueAs(ctx context.Context, page store.KnowledgeURL, id string) error {
 	queued := urlstasks.IndexURL{CustomerID: page.CustomerID, ID: page.ID}
 	if asked := routing.AttributionFrom(ctx); asked.APIKey != "" {
 		queued.Attribution = &asked
 	}
-	_, err := tasks.Enqueue(ctx, s.dispatcher, queued, tasks.WithTaskID(id))
+	_, err := s.tasks.Publish(ctx, queued, tasks.WithTaskID(id))
 	if errors.Is(err, tasks.ErrTaskIDConflict) {
 		return err
 	}

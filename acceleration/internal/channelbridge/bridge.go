@@ -247,10 +247,10 @@ type Options struct {
 	// (eventforward.Forwarder.ForwardUnanswered), for a queued message the worker gave up. Nil
 	// forwards nothing.
 	Unanswered func(ctx context.Context, event eventforward.Event) error
-	// Dispatcher enqueues outbound reply deliveries on the shared async runtime. When nil,
+	// Tasks enqueues outbound reply deliveries on the shared async runtime. When nil,
 	// Reply falls back to an untracked local goroutine (legacy tests).
-	Dispatcher tasks.Dispatcher
-	Logger     *slog.Logger
+	Tasks  tasks.Manager
+	Logger *slog.Logger
 }
 
 // defaultRetryBackoff is a choice, not a vendor's figure: three more sends within about 45 s,
@@ -271,10 +271,10 @@ type Bridge struct {
 	// omni-channel.
 	cards *omnichannel.Cards
 	// retries are the waits before each send of a reply again (Options.RetryBackoff).
-	retries    []time.Duration
-	gate       *dlc.Gate
-	dispatcher tasks.Dispatcher
-	logger     *slog.Logger
+	retries []time.Duration
+	gate    *dlc.Gate
+	tasks   tasks.Manager
+	logger  *slog.Logger
 
 	// inboundRetries, inboundPoll and unanswered are the worker's (Options).
 	inboundRetries []time.Duration
@@ -349,9 +349,9 @@ func New(options Options) (*Bridge, error) {
 		resolver:   options.Resolver,
 		cards:      cards,
 		retries:    retries,
-		gate:       options.Gate,
-		dispatcher: options.Dispatcher,
-		logger:     logger,
+		gate:    options.Gate,
+		tasks:   options.Tasks,
+		logger:  logger,
 		held:       map[string]chan conversation.FinishedReply{},
 
 		inboundRetries:  inboundRetries,
@@ -517,7 +517,7 @@ func (b *Bridge) Reply(reply conversation.FinishedReply) {
 		held <- reply
 		return
 	}
-	if b.dispatcher != nil {
+	if b.tasks != nil {
 		task := bridgetasks.SendReply{
 			Customer:  reply.Customer,
 			CID:       reply.CID,
@@ -530,7 +530,7 @@ func (b *Bridge) Reply(reply conversation.FinishedReply) {
 		if reply.MessageID != "" {
 			opts = append(opts, tasks.WithTaskID("channelbridge:reply:"+reply.MessageID))
 		}
-		_, err := tasks.Enqueue(context.Background(), b.dispatcher, task, opts...)
+		_, err := b.tasks.Publish(context.Background(), task, opts...)
 		if err == nil || errors.Is(err, tasks.ErrTaskIDConflict) || errors.Is(err, tasks.ErrDuplicateTask) {
 			return
 		}

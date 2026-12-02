@@ -86,14 +86,14 @@ type Reader interface {
 	Read(ctx context.Context, request ocrrouter.Request) (ocrrouter.Reading, error)
 }
 
-// Options configures a Service. Either Dispatcher (preferred, shared internal/tasks runtime)
+// Options configures a Service. Either Tasks (preferred, shared internal/tasks runtime)
 // or Redis (standalone test setup) must be set. Everything else but OCR is required.
 type Options struct {
 	Store *store.Store
-	// Dispatcher is the shared async dispatcher (preferred). When set, Service owns no
-	// private asynq.Server; the caller registers filestasks.Register on the shared Registry.
-	Dispatcher tasks.Dispatcher
-	// Redis is the broker used only when Dispatcher is nil (standalone test setup).
+	// Tasks is the shared task manager (preferred). When set, Service owns no private
+	// asynq.Server; the caller registers filestasks.Register on the shared Registry.
+	Tasks tasks.Manager
+	// Redis is the broker used only when Tasks is nil (standalone test setup).
 	Redis asynq.RedisConnOpt
 	// Bucket keeps a file until it is read.
 	Bucket *blob.Bucket
@@ -118,16 +118,16 @@ type Options struct {
 
 // Service takes uploads and processes ReadFile tasks.
 type Service struct {
-	store      *store.Store
-	dispatcher tasks.Dispatcher
-	owned      *asynqbackend.Backend
-	bucket     *blob.Bucket
-	extractor  *extract.Extractor
-	knowledge  *metered.Knowledge
-	ocr        Reader
-	chunkSize  int
-	limits     ingest.Limits
-	logger     *slog.Logger
+	store     *store.Store
+	tasks     tasks.Manager
+	owned     *asynqbackend.Backend
+	bucket    *blob.Bucket
+	extractor *extract.Extractor
+	knowledge *metered.Knowledge
+	ocr       Reader
+	chunkSize int
+	limits    ingest.Limits
+	logger    *slog.Logger
 }
 
 // New validates the options and returns a Service.
@@ -135,8 +135,8 @@ func New(options Options) (*Service, error) {
 	switch {
 	case options.Store == nil:
 		return nil, errors.New("files: a store is required")
-	case options.Dispatcher == nil && options.Redis == nil:
-		return nil, errors.New("files: a dispatcher or redis to queue the reads on is required")
+	case options.Tasks == nil && options.Redis == nil:
+		return nil, errors.New("files: a task manager or redis to queue the reads on is required")
 	case options.Bucket == nil:
 		return nil, errors.New("files: a bucket to keep the files in is required")
 	case options.Extractor == nil:
@@ -152,18 +152,18 @@ func New(options Options) (*Service, error) {
 	}
 
 	s := &Service{
-		store:      options.Store,
-		dispatcher: options.Dispatcher,
-		bucket:     options.Bucket,
-		extractor:  options.Extractor,
-		knowledge:  options.Knowledge,
-		ocr:        options.OCR,
-		chunkSize:  options.ChunkSize,
-		limits:     options.Limits,
-		logger:     options.Logger,
+		store:     options.Store,
+		tasks:     options.Tasks,
+		bucket:    options.Bucket,
+		extractor: options.Extractor,
+		knowledge: options.Knowledge,
+		ocr:       options.OCR,
+		chunkSize: options.ChunkSize,
+		limits:    options.Limits,
+		logger:    options.Logger,
 	}
 
-	if s.dispatcher == nil {
+	if s.tasks == nil {
 		reg := tasks.NewRegistry()
 		filestasks.Register(reg, filestasks.Deps{Reader: s})
 		cfg := config.Defaults().Async
@@ -191,13 +191,13 @@ func New(options Options) (*Service, error) {
 			return nil, err
 		}
 		s.owned = backend
-		s.dispatcher = backend
+		s.tasks = tasks.NewManager(backend)
 	}
 	return s, nil
 }
 
 // Start begins reading queued files when Service owns a standalone worker (test mode).
-// When wired via Options.Dispatcher, the shared asynqbackend.Runtime owns worker lifecycle.
+// When wired via Options.Tasks, the shared asynqbackend.Runtime owns worker lifecycle.
 func (s *Service) Start() error {
 	if s.owned == nil {
 		return nil
@@ -309,7 +309,7 @@ func (s *Service) enqueue(ctx context.Context, document store.KnowledgeDocument)
 	if asked := routing.AttributionFrom(ctx); asked.APIKey != "" {
 		queued.Attribution = &asked
 	}
-	if _, err := tasks.Enqueue(ctx, s.dispatcher, queued, tasks.WithTaskID(document.ObjectKey)); err != nil {
+	if _, err := s.tasks.Publish(ctx, queued, tasks.WithTaskID(document.ObjectKey)); err != nil {
 		return stack.Wrap(fmt.Errorf("files: queue a read of %s: %w", document.Source, err))
 	}
 	return nil

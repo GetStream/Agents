@@ -170,10 +170,16 @@ func ResolveOptions(task Task, opts ...Option) EnqueueOptions {
 	return resolved
 }
 
+// RawEnqueuer submits pre-serialized tasks by wire name and raw JSON payload.
+// Only peer-forwarded shard dispatch uses it; application code uses Manager.
+type RawEnqueuer interface {
+	EnqueueRaw(ctx context.Context, taskType string, payload []byte, scope Scope, opts EnqueueOptions) (TaskInfo, error)
+}
+
 // Dispatcher enqueues and inspects async tasks. Both production backends (asynq,
 // in_process) and taskstest.Runner implement this interface.
 type Dispatcher interface {
-	EnqueueRaw(ctx context.Context, taskType string, payload []byte, scope Scope, opts EnqueueOptions) (TaskInfo, error)
+	RawEnqueuer
 	TaskState(ctx context.Context, scope Scope, queue Queue, taskID string) (TaskState, error)
 	Cancel(ctx context.Context, scope Scope, queue Queue, taskID string) error
 	Close() error

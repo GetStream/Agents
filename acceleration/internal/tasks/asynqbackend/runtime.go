@@ -42,6 +42,7 @@ type Runtime struct {
 	cfg        config.Async
 	registry   *tasks.Registry
 	backend    backend
+	manager    tasks.Manager
 	collector  *tasks.QueueDepthCollector
 	registerer prometheus.Registerer
 }
@@ -90,6 +91,7 @@ func NewRuntime(opts RuntimeOptions) (*Runtime, error) {
 		cfg:        opts.Config,
 		registry:   opts.Registry,
 		backend:    b,
+		manager:    tasks.NewManager(b),
 		collector:  tasks.NewQueueDepthCollector(b),
 		registerer: opts.Registerer,
 	}
@@ -99,7 +101,15 @@ func NewRuntime(opts RuntimeOptions) (*Runtime, error) {
 	return rt, nil
 }
 
-// Dispatcher returns the Dispatcher to inject into services that enqueue tasks.
+// Manager returns the typed task manager backed by this runtime.
+func (r *Runtime) Manager() tasks.Manager {
+	if r == nil {
+		return nil
+	}
+	return r.manager
+}
+
+// Dispatcher returns the underlying Dispatcher (used for raw peer-forwarded enqueue and backend tests).
 func (r *Runtime) Dispatcher() tasks.Dispatcher { return r.backend }
 
 // Registry returns the task registry for registering handlers before Start.

@@ -30,7 +30,8 @@ func TestInternalEnqueueAcceptsOnlyPeerForwardedRequests(t *testing.T) {
 	srv, err := NewServer(Options{
 		Routers:   map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		ManageKey: "secret-manage-key",
-		Async:     tr,
+		Tasks:     tasks.NewManager(tr),
+		RawTasks:  tr,
 	})
 	require.NoError(t, err)
 	h := srv.Handler()
@@ -138,7 +139,7 @@ func TestChatInboundInMemoryFenceAndHeardCache(t *testing.T) {
 	tr := taskstest.New(t, taskstest.Manual())
 	srv, err := NewServer(Options{
 		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Async:   tr,
+		Tasks:   tasks.NewManager(tr),
 	})
 	require.NoError(t, err)
 

@@ -29,6 +29,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
@@ -639,9 +640,9 @@ func (s *CallHooksSuite) TestADeliveryThatFailsBesideALiveAgentCountsNoRefusal()
 func (s *RouterSuite) queuesMessages() *taskstest.Runner {
 	runner := taskstest.New(s.T())
 	chatinboundtasks.Register(runner.Registry(), chatinboundtasks.Deps{Dispatcher: s.router})
-	original := s.router.async
-	s.router.async = runner
-	s.T().Cleanup(func() { s.router.async = original })
+	original := s.router.tasks
+	s.router.tasks = tasks.NewManager(runner)
+	s.T().Cleanup(func() { s.router.tasks = original })
 	return runner
 }
 

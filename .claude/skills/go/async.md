@@ -194,10 +194,11 @@ _, err := c.tasks.Publish(ctx, omnitasks.SummarizeEpisode{
 }, tasks.WithTaskID("omnichannel:summarize:"+episode.ID))
 ```
 
-New code publishes through `tasks.Manager` (`tasks.NewManager(dispatcher)`). Code that still
-holds a `tasks.Dispatcher` calls `tasks.Enqueue`, which `Publish` wraps. `internal/tasks`
-does not import asynq: the Redis backend and `Runtime` live in `internal/tasks/asynqbackend`,
-which only `cmd/router` and tests build.
+New and existing domain services publish, inspect, and cancel tasks through `tasks.Manager`
+(`asyncRuntime.Manager()` or `tasks.NewManager(dispatcher)`). `tasks.RawEnqueuer` is reserved
+for peer-forwarded shard dispatch (`/internal/tasks/enqueue`). `internal/tasks` does not import
+asynq: the Redis backend and `Runtime` live in `internal/tasks/asynqbackend`, which only
+`cmd/router` and tests build.
 
 ---
 

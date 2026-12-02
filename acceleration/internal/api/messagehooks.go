@@ -238,7 +238,7 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if written && s.acting(r.Context(), origin, eventType, payload) {
-			if s.async != nil && event.Message.ID != "" && !node.Forwarded(r.Context()) {
+			if s.tasks != nil && event.Message.ID != "" && !node.Forwarded(r.Context()) {
 				var place placement
 				if origin.customer != "" && s.routesByShard(r.Context()) {
 					var failure APIError

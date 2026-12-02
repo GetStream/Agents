@@ -167,9 +167,9 @@ type Options struct {
 	PostBackoff []time.Duration
 	// UntakenWait is how long a draw no provider took waits. Zero is untakenWait. Tests shorten it.
 	UntakenWait time.Duration
-	// Dispatcher enqueues image draw/post tasks onto the shared async runtime.
-	Dispatcher tasks.Dispatcher
-	Logger     *slog.Logger
+	// Tasks enqueues image draw/post tasks onto the shared async runtime.
+	Tasks  tasks.Manager
+	Logger *slog.Logger
 }
 
 // Service queues the pictures agents are asked for and, once started, draws and posts them.
@@ -180,7 +180,7 @@ type Service struct {
 	poll        time.Duration
 	postBackoff []time.Duration
 	untakenWait time.Duration
-	dispatcher  tasks.Dispatcher
+	tasks       tasks.Manager
 	logger      *slog.Logger
 
 	// kick wakes the loop: a job was queued, or a slot freed.
@@ -202,7 +202,7 @@ func New(options Options) (*Service, error) {
 	}
 	s := &Service{
 		store: options.Store, images: options.Images, lease: options.Lease, poll: options.Poll,
-		postBackoff: options.PostBackoff, untakenWait: options.UntakenWait, dispatcher: options.Dispatcher,
+		postBackoff: options.PostBackoff, untakenWait: options.UntakenWait, tasks: options.Tasks,
 		logger: options.Logger, kick: make(chan struct{}, 1),
 		drawing: make(chan struct{}, drawSlots), posting: make(chan struct{}, postSlots),
 	}
@@ -244,8 +244,8 @@ func (s *Service) Queue(ctx context.Context, request Request) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if s.dispatcher != nil && queued {
-		if _, err := tasks.Enqueue(ctx, s.dispatcher, imgtasks.DrawImage{JobID: job.ID},
+	if s.tasks != nil && queued {
+		if _, err := s.tasks.Publish(ctx, imgtasks.DrawImage{JobID: job.ID},
 			tasks.WithTaskID("imagejobs:draw:"+job.ID)); err != nil &&
 			!errors.Is(err, tasks.ErrTaskIDConflict) && !errors.Is(err, tasks.ErrDuplicateTask) {
 			s.logger.Warn("could not enqueue image job async task; periodic sweep will pick it up", "job", job.ID, "error", err)
@@ -274,8 +274,8 @@ func (s *Service) ProcessDueOnce(ctx context.Context) error {
 		if claimed > 0 {
 			continue
 		}
-		if s.dispatcher != nil && wait > 0 && wait < look && ctx.Err() == nil {
-			_, _ = tasks.Enqueue(ctx, s.dispatcher, imgtasks.ProcessDue{}, tasks.WithProcessIn(wait))
+		if s.tasks != nil && wait > 0 && wait < look && ctx.Err() == nil {
+			_, _ = s.tasks.Publish(ctx, imgtasks.ProcessDue{}, tasks.WithProcessIn(wait))
 		}
 		return nil
 	}

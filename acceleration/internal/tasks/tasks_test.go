@@ -344,3 +344,40 @@ func TestInProcCancelPreventsRetry(t *testing.T) {
 	time.Sleep(80 * time.Millisecond)
 	assert.Equal(t, int32(1), attempts.Load(), "cancelled task must not be re-enqueued")
 }
+
+func TestRuntimeManagerPublishesInspectsAndCancels(t *testing.T) {
+	reg := tasks.NewRegistry()
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	tasks.RegisterFunc(reg, func(_ context.Context, _ sampleTask) error {
+		close(started)
+		<-release
+		return nil
+	})
+
+	cfg := config.Defaults().Async
+	cfg.Backend = config.AsyncBackendInProcess
+	cfg.Scheduler.Enabled = false
+
+	rt, err := asynqbackend.NewRuntime(asynqbackend.RuntimeOptions{Config: cfg, Registry: reg})
+	require.NoError(t, err)
+	require.NoError(t, rt.Start(t.Context()))
+	defer func() { _ = rt.Close() }()
+
+	mgr := rt.Manager()
+	require.NotNil(t, mgr)
+	require.Equal(t, mgr, rt.Manager(), "Runtime.Manager returns the same shared instance")
+
+	id, err := mgr.Publish(t.Context(), sampleTask{ID: "m1"}, tasks.WithTaskID("mgr-1"))
+	require.NoError(t, err)
+	require.Equal(t, "mgr-1", id)
+
+	<-started
+	state, err := mgr.State(t.Context(), sampleTask{}, "mgr-1")
+	require.NoError(t, err)
+	require.Equal(t, tasks.StateActive, state)
+
+	require.NoError(t, mgr.Cancel(t.Context(), sampleTask{}, "mgr-1"))
+	close(release)
+}

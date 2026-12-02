@@ -80,8 +80,8 @@ type CloserOptions struct {
 	Every          time.Duration
 	Lease          time.Duration
 	SummaryTimeout time.Duration
-	// Dispatcher enqueues episode summarization onto the shared async runtime (QueueMaintenance).
-	Dispatcher tasks.Dispatcher
+	// Tasks enqueues episode summarization onto the shared async runtime (QueueMaintenance).
+	Tasks tasks.Manager
 	// Logger is slog.Default when nil.
 	Logger *slog.Logger
 }
@@ -109,9 +109,9 @@ type Closer struct {
 	// holder is this closer, which the episodes it leases name.
 	holder string
 	// timeout bounds one summary.
-	timeout    time.Duration
-	dispatcher tasks.Dispatcher
-	logger     *slog.Logger
+	timeout time.Duration
+	tasks   tasks.Manager
+	logger  *slog.Logger
 
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -143,7 +143,7 @@ func NewCloser(options CloserOptions) (*Closer, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Closer{
 		store: options.Store, stream: options.Stream, llm: options.LLM, idle: options.IdleAfter,
-		every: every, lease: lease, holder: uuid.NewString(), timeout: timeout, dispatcher: options.Dispatcher,
+		every: every, lease: lease, holder: uuid.NewString(), timeout: timeout, tasks: options.Tasks,
 		logger: logger, ctx: ctx, cancel: cancel,
 	}, nil
 }
@@ -239,8 +239,8 @@ func (c *Closer) finish(ctx context.Context, closed, left []store.ClosedEpisode)
 					c.logger.Error("could not set an episode's card ended", "episode", episode.ID, "error", err)
 				}
 			}
-			if c.dispatcher != nil {
-				if _, err := tasks.Enqueue(ctx, c.dispatcher, omnitasks.SummarizeEpisode{
+			if c.tasks != nil {
+				if _, err := c.tasks.Publish(ctx, omnitasks.SummarizeEpisode{
 					Episode:     episode,
 					Author:      author,
 					Attribution: routing.AttributionFrom(ctx),

@@ -262,15 +262,15 @@ func (s *Server) endedPhoneCall(r *http.Request, origin hookOrigin, event callEv
 }
 
 // logCallSites reads where Stream ran an ended phone call and keeps it as a call_sites row.
-// When s.async is configured, it enqueues a durable task onto QueueMaintenance so the HTTP
+// When s.tasks is configured, it enqueues a durable task onto QueueMaintenance so the HTTP
 // pod does not hold a 2-minute sleeping goroutine across restarts.
 func (s *Server) logCallSites(ctx context.Context, call endedCall) {
-	if s.async != nil {
+	if s.tasks != nil {
 		var opts []tasks.Option
 		if call.callID != "" && call.streamSession != "" {
 			opts = append(opts, tasks.WithTaskID("call-sites:"+call.callID+":"+call.streamSession))
 		}
-		if _, err := tasks.Enqueue(ctx, s.async, LogCallSitesTask{
+		if _, err := s.tasks.Publish(ctx, LogCallSitesTask{
 			CustomerID:    call.customer,
 			AppID:         call.app,
 			CallType:      call.callType,

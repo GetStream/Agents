@@ -203,8 +203,8 @@ func (s *Server) receiveChatInbound(w http.ResponseWriter, r *http.Request) {
 // queueChatInbound dispatches a Stream Chat delivery onto the owning shard's events queue
 // (via local asynq or peer-forwarded internal RPC) with TaskID deduplication.
 func (s *Server) queueChatInbound(ctx context.Context, origin hookOrigin, delivery chatInbound, body []byte) error {
-	if s.async == nil {
-		return stack.Wrap(errors.New("api: no async dispatcher configured to queue Stream Chat deliveries"))
+	if s.tasks == nil {
+		return stack.Wrap(errors.New("api: no task manager configured to queue Stream Chat deliveries"))
 	}
 	return s.queueChatInboundAsync(ctx, origin, delivery, body)
 }
@@ -248,7 +248,7 @@ func (s *Server) queueChatInboundAsync(ctx context.Context, origin hookOrigin, d
 // (written by older pods before a rolling deploy) into the shared async events queue and
 // prunes expired rows.
 func (s *Server) DrainLegacyChatInbound(ctx context.Context) error {
-	if s.store == nil || s.async == nil {
+	if s.store == nil || s.tasks == nil {
 		return nil
 	}
 	const batchSize = 50

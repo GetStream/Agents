@@ -27,7 +27,7 @@ type Sender struct {
 	poster      Poster
 	environment string
 	links       Links
-	dispatcher  tasks.Dispatcher
+	tasks       tasks.Manager
 	logger      *slog.Logger
 	every       time.Duration
 
@@ -43,10 +43,10 @@ type SenderOptions struct {
 	Environment string
 	// Links are the pages a message links to.
 	Links Links
-	// Dispatcher enqueues notice posting onto the shared async runtime (QueueMaintenance).
+	// Tasks enqueues notice posting onto the shared async runtime (QueueMaintenance).
 	// When nil, Note posts synchronously and Start sweeps periodically.
-	Dispatcher tasks.Dispatcher
-	Logger     *slog.Logger
+	Tasks  tasks.Manager
+	Logger *slog.Logger
 }
 
 // NewSender returns a Sender that keeps notices in the options' store and posts them to its
@@ -58,7 +58,7 @@ func NewSender(options SenderOptions) *Sender {
 	}
 	return &Sender{
 		store: options.Store, poster: options.Poster, environment: options.Environment, links: options.Links,
-		dispatcher: options.Dispatcher, logger: logger, every: sweepEvery,
+		tasks: options.Tasks, logger: logger, every: sweepEvery,
 	}
 }
 
@@ -79,14 +79,14 @@ func (s *Sender) Close() {
 }
 
 // Note writes the notice and, when this call wrote it, posts it (or enqueues a PostNotice
-// task when Dispatcher is configured). written says it did.
+// task when Tasks is configured). written says it did.
 func (s *Sender) Note(ctx context.Context, notice store.Notice) (written bool, err error) {
 	written, err = s.store.Insert(ctx, &notice)
 	if err != nil || !written {
 		return written, err
 	}
-	if s.dispatcher != nil {
-		if _, err := tasks.Enqueue(ctx, s.dispatcher, lntasks.PostNotice{
+	if s.tasks != nil {
+		if _, err := s.tasks.Publish(ctx, lntasks.PostNotice{
 			OrganizationID: notice.OrganizationID,
 			Kind:           notice.Kind,
 			DedupeKey:      notice.DedupeKey,

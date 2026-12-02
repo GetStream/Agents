@@ -106,8 +106,8 @@ func (s *Server) chatEpisode(ctx context.Context, origin hookOrigin, event messa
 	if !opened.New {
 		return
 	}
-	if s.async != nil {
-		if _, err := tasks.Enqueue(ctx, s.async, omnitasks.WriteCard{
+	if s.tasks != nil {
+		if _, err := s.tasks.Publish(ctx, omnitasks.WriteCard{
 			Episode:   opened.Episode,
 			Contact:   opened.Contact,
 			AgentName: opened.AgentName,

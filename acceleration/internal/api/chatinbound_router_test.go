@@ -526,7 +526,9 @@ func (d *chatInbounds) newAsyncRuntime(router *RouterSuite, start bool) *asynqba
 		Logger:   slog.New(slog.DiscardHandler),
 	})
 	router.Require().NoError(err)
-	router.router.async = &countingAsyncDispatcher{Dispatcher: rt.Dispatcher(), count: &d.queuedCount}
+	counting := &countingAsyncDispatcher{Dispatcher: rt.Dispatcher(), count: &d.queuedCount}
+	router.router.tasks = tasks.NewManager(counting)
+	router.router.rawTasks = counting
 	if start {
 		router.Require().NoError(rt.Start(context.Background()))
 	}

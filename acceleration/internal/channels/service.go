@@ -72,23 +72,23 @@ type Options struct {
 	// Recorder files every message that arrives and every one sent as a row, priced by its
 	// channel, direction and country. Nil records none.
 	Recorder *routing.Recorder
-	// Dispatcher enqueues inbound channel messages onto the shared async runtime so
-	// answering survives restarts instead of running on fire-and-forget goroutines.
-	Dispatcher tasks.Dispatcher
-	Logger     *slog.Logger
+	// Tasks enqueues inbound channel messages onto the shared async runtime so answering
+	// survives restarts instead of running on fire-and-forget goroutines.
+	Tasks  tasks.Manager
+	Logger *slog.Logger
 }
 
 // Service answers what arrives on an app's channels.
 type Service struct {
-	store      *store.Store
-	sessions   *session.Manager
-	secrets    *auth.Sealer
-	dataKeys   *appkeys.Keys
-	transport  *http.Client
-	gate       *dlc.Gate
-	recorder   *routing.Recorder
-	dispatcher tasks.Dispatcher
-	logger     *slog.Logger
+	store     *store.Store
+	sessions  *session.Manager
+	secrets   *auth.Sealer
+	dataKeys  *appkeys.Keys
+	transport *http.Client
+	gate      *dlc.Gate
+	recorder  *routing.Recorder
+	tasks     tasks.Manager
+	logger    *slog.Logger
 
 	// mu guards answering, keyed by who is writing: two messages from one person are
 	// answered one after the other, since both carry on the same conversation.
@@ -131,9 +131,9 @@ func New(options Options) (*Service, error) {
 		dataKeys:   options.DataKeys,
 		transport:  options.Transport,
 		gate:       options.Gate,
-		recorder:   options.Recorder,
-		dispatcher: options.Dispatcher,
-		logger:     options.Logger,
+		recorder:  options.Recorder,
+		tasks:     options.Tasks,
+		logger:    options.Logger,
 		turns:      map[string]*holder{},
 		ctx:        ctx,
 		cancel:     cancel,
@@ -208,7 +208,7 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 		if message.Text == "" {
 			continue
 		}
-		if s.dispatcher != nil {
+		if s.tasks != nil {
 			task := channelstasks.AnswerMessage{
 				AccountID: account.ID,
 				Kind:      string(message.Kind),
@@ -221,7 +221,7 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 				Text:      message.Text,
 				Media:     message.Media,
 			}
-			if _, err := tasks.Enqueue(ctx, s.dispatcher, task,
+			if _, err := s.tasks.Publish(ctx, task,
 				tasks.WithTaskID("channel-msg:"+account.ID+":"+message.ID)); err != nil && !errors.Is(err, tasks.ErrTaskIDConflict) {
 				// Release the delivery claim so the provider's retry after 503 is not
 				// dropped as already taken.

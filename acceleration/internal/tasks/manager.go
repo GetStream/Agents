@@ -2,13 +2,16 @@ package tasks
 
 import "context"
 
-// Manager publishes tasks and cancels them. A controller or a domain service holds it
-// instead of a Dispatcher.
+// Manager publishes, inspects, and cancels typed tasks. A controller or a domain service
+// holds it instead of a Dispatcher.
 type Manager interface {
 	// Publish queues t and returns its id. A task already queued under the same id
 	// (WithTaskID) fails with ErrTaskIDConflict, and a unique one (WithUnique) with
 	// ErrDuplicateTask.
 	Publish(ctx context.Context, t Task, opts ...Option) (string, error)
+	// State reports the lifecycle state of a previously queued task. t only names the kind
+	// of task, whose scope and queue say where to look; its fields are not read.
+	State(ctx context.Context, t Task, id string) (TaskState, error)
 	// Cancel removes a queued task, or stops a running one. t only names the kind of task,
 	// whose scope and queue say where to look; its fields are not read.
 	Cancel(ctx context.Context, t Task, id string) error
@@ -33,6 +36,10 @@ func (m manager) Publish(ctx context.Context, t Task, opts ...Option) (string, e
 		return "", err
 	}
 	return info.ID, nil
+}
+
+func (m manager) State(ctx context.Context, t Task, id string) (TaskState, error) {
+	return m.dispatcher.TaskState(ctx, t.Scope(), ResolveOptions(t).Queue, id)
 }
 
 func (m manager) Cancel(ctx context.Context, t Task, id string) error {

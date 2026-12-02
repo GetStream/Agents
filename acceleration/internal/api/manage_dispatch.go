@@ -62,7 +62,7 @@ func (s *Server) handleInternalEnqueue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, notFound("no such route"))
 		return
 	}
-	if s.async == nil {
+	if s.rawTasks == nil {
 		writeError(w, unavailable("this router has no async dispatcher, so it cannot take the task; send it to a router in the shard that runs async tasks"))
 		return
 	}
@@ -135,7 +135,7 @@ func (s *Server) handleInternalEnqueue(w http.ResponseWriter, r *http.Request) {
 		opts.UniqueTTL = time.Duration(req.UniqueMs) * time.Millisecond
 	}
 
-	info, err := s.async.EnqueueRaw(r.Context(), req.TaskType, req.Payload, req.Scope, opts)
+	info, err := s.rawTasks.EnqueueRaw(r.Context(), req.TaskType, req.Payload, req.Scope, opts)
 	if errors.Is(err, tasks.ErrTaskIDConflict) || errors.Is(err, tasks.ErrDuplicateTask) {
 		writeJSON(w, internalEnqueueResponse{
 			ID:        req.TaskID,
@@ -161,11 +161,11 @@ func (s *Server) handleInternalEnqueue(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// DispatchToShard queues task onto the target shard's broker: directly via s.async when the
+// DispatchToShard queues task onto the target shard's broker: directly via s.tasks when the
 // target matches this shard, or via a peer-forwarded RPC to a router in the target shard.
 func (s *Server) DispatchToShard(ctx context.Context, place placement, targetNode string, work string, task tasks.Task, opts ...tasks.Option) error {
-	if s.async == nil {
-		return stack.Wrap(errors.New("api: async dispatcher is not configured"))
+	if s.tasks == nil {
+		return stack.Wrap(errors.New("api: task manager is not configured"))
 	}
 	here := ""
 	if s.directory != nil {
@@ -174,7 +174,7 @@ func (s *Server) DispatchToShard(ctx context.Context, place placement, targetNod
 
 	// Fast path: local shard (or single-shard deployment).
 	if len(place.shards) == 0 || (len(place.shards) == 1 && (place.shards[0] == "" || place.shards[0] == here)) {
-		return enqueueIdempotent(ctx, s.async, task, opts...)
+		return enqueueIdempotent(ctx, s.tasks, task, opts...)
 	}
 
 	// Remote shard: serialize once and send via peer-forwarded internal RPC.
@@ -207,13 +207,13 @@ func (s *Server) DispatchToShard(ctx context.Context, place placement, targetNod
 
 	for _, shard := range place.shards {
 		if shard == "" || shard == here {
-			return enqueueIdempotent(ctx, s.async, task, opts...)
+			return enqueueIdempotent(ctx, s.tasks, task, opts...)
 		}
 		if s.directory == nil || s.forwarder == nil {
 			if place.strict {
 				return errResidencyDown
 			}
-			return enqueueIdempotent(ctx, s.async, task, opts...)
+			return enqueueIdempotent(ctx, s.tasks, task, opts...)
 		}
 		address := targetNode
 		if address == "" {
@@ -222,7 +222,7 @@ func (s *Server) DispatchToShard(ctx context.Context, place placement, targetNod
 			if lookupErr != nil || address == "" {
 				if !place.strict {
 					s.doneHere(shard, work, address, lookupErr)
-					return enqueueIdempotent(ctx, s.async, task, opts...)
+					return enqueueIdempotent(ctx, s.tasks, task, opts...)
 				}
 				s.logger.Warn("no node of target shard available for async dispatch",
 					"shard", shard, "task_type", task.TaskType(), "error", lookupErr)
@@ -248,7 +248,7 @@ func (s *Server) DispatchToShard(ctx context.Context, place placement, targetNod
 		}
 		if !place.strict {
 			s.doneHere(shard, work, address, rpcErr)
-			return enqueueIdempotent(ctx, s.async, task, opts...)
+			return enqueueIdempotent(ctx, s.tasks, task, opts...)
 		}
 		if status.Code(rpcErr) != codes.Unavailable {
 			s.logger.Warn("target shard rejected async dispatch",
@@ -260,8 +260,8 @@ func (s *Server) DispatchToShard(ctx context.Context, place placement, targetNod
 	return errResidencyDown
 }
 
-func enqueueIdempotent(ctx context.Context, d tasks.Dispatcher, task tasks.Task, opts ...tasks.Option) error {
-	_, err := tasks.Enqueue(ctx, d, task, opts...)
+func enqueueIdempotent(ctx context.Context, m tasks.Manager, task tasks.Task, opts ...tasks.Option) error {
+	_, err := m.Publish(ctx, task, opts...)
 	if errors.Is(err, tasks.ErrTaskIDConflict) || errors.Is(err, tasks.ErrDuplicateTask) {
 		return nil
 	}
