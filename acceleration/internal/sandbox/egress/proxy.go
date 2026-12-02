@@ -268,6 +268,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 		return
 	}
+	untime(hijacked)
 	early, _ := buffered.Reader.Peek(buffered.Reader.Buffered())
 	p.tunnel(&readFirst{Conn: conn, first: bytes.NewReader(early)},
 		tunnel{credential: credential, host: host, label: label, session: record.Session})
@@ -298,6 +299,7 @@ func (p *Proxy) passthrough(w http.ResponseWriter, r *http.Request, credential, 
 		_ = upstream.Close()
 		return
 	}
+	untime(hijacked)
 	count(otherHost, http.MethodConnect, decisionBlind, http.StatusOK)
 	tunnelsOpen.Inc()
 	defer tunnelsOpen.Dec()
@@ -333,12 +335,6 @@ func (p *Proxy) KeepAliveTimeout() time.Duration {
 // tunnel allows it for each wait on a read.
 func (p *Proxy) BodyTimeout() time.Duration {
 	return p.bodyTimeout
-}
-
-// SendTimeout is how long a write to the sandbox may wait for the sandbox to take a byte. The router's listener
-// allows it for each refusal it writes, after the body timeout; a grant's tunnel allows it for each write.
-func (p *Proxy) SendTimeout() time.Duration {
-	return p.sendTimeout
 }
 
 // idleTunnel is the idle deadline of a blind tunnel's two ends. Each byte either end sends moves
