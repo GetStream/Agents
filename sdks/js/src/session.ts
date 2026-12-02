@@ -55,6 +55,9 @@ const BUFFERED_EVENTS = 256;
  */
 const ASK_AGAIN_WITHIN_MS = 5 * 60_000;
 
+/** How long `close()` lets a question being asked again reach the router before giving it up. */
+const ASK_AGAIN_CLOSE_WAIT_MS = 2_000;
+
 /** The states a question is over in, which it is never moved out of. */
 const SETTLED: ReadonlySet<string> = new Set(["completed", "cancelled", "interrupted", "failed"]);
 
@@ -283,6 +286,8 @@ export class Session {
   network: Network = deviceNetwork;
   /** @internal The shortest healthcheck interval taken at the router's word. Tests lower it. */
   healthcheckFloorMs: number = HEALTHCHECK_INTERVAL_MS.min;
+  /** @internal How long `close()` lets a question being asked again reach the router. Tests lower it. */
+  askAgainCloseWaitMs: number = ASK_AGAIN_CLOSE_WAIT_MS;
 
   /**
    * Undefined for a conversation that is read and written to over HTTP rather than watched
@@ -318,8 +323,8 @@ export class Session {
    * came back may ask once more. Undefined once it has been, so it is asked again only once.
    */
   private question: { readonly text: string; readonly options: CreateResponseOptions & { requestId: string }; readonly at: number } | undefined;
-  /** The question being asked again, which closing waits for. */
-  private askingAgain: Promise<void> | undefined;
+  /** The question being asked again, which closing waits for a while, and what gives it up. */
+  private askingAgain: { readonly done: Promise<void>; readonly stop: AbortController } | undefined;
   /** Dials in a row that did not get a lasting socket back, which the next wait grows with. */
   private attempts = 0;
   /**
@@ -1217,7 +1222,7 @@ export class Session {
     }
     // A question being asked again would otherwise reach the router after the stop, and carry
     // on the conversation that was just ended.
-    await this.askingAgain;
+    await this.letAskingAgainLand();
     // A socket that went quiet may be gone without a word, and a close written into it would
     // never arrive: the router is told over HTTP instead.
     if (this.socket && this.writable(this.socket)) {
@@ -1504,18 +1509,41 @@ export class Session {
     this.question = undefined;
     const options = { ...question.options, requestId: crypto.randomUUID() };
     this.awaiting = options.requestId;
+    const stop = new AbortController();
     // Nobody waits on this request to be told it failed: the reply stays interrupted, as the
     // transcript already shows, and the person can ask again.
-    const asking = createResponse(this.client, this.id, question.text, options).then(
+    const done = createResponse(this.client, this.id, question.text, options, { signal: stop.signal }).then(
       () => undefined,
       () => undefined,
     );
+    const asking = { done, stop };
     this.askingAgain = asking;
-    void asking.finally(() => {
+    void done.finally(() => {
       if (this.askingAgain === asking) {
         this.askingAgain = undefined;
       }
     });
+  }
+
+  /**
+   * Lets a question being asked again reach the router before the session is stopped, so the
+   * router does not carry on the conversation just ended, but waits no longer than
+   * `askAgainCloseWaitMs`: a router still down would otherwise hold `close()` for every retry
+   * of the request. Past that the request is given up.
+   */
+  private async letAskingAgainLand(): Promise<void> {
+    const asking = this.askingAgain;
+    if (!asking) {
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, this.askAgainCloseWaitMs);
+    });
+    await Promise.race([asking.done, late]);
+    clearTimeout(timer);
+    asking.stop.abort();
+    await asking.done;
   }
 
   /** Reads one socket until it closes, telling `watchdog` of everything that arrives. */

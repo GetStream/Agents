@@ -11,6 +11,8 @@ type Frame = Record<string, unknown>;
 
 const CONNECTED: ConnectionState = Object.freeze({ kind: "connected" });
 const ENDED: ConnectionState = Object.freeze({ kind: "disconnected", reason: "ended" });
+/** A session with the agent on a call, the only place what was typed is heard back. */
+const ON_CALL: Partial<Schemas["Session"]> = { call_id: "agent:s1" };
 
 describe("SessionFold", () => {
   /** A fold of a session with no call, whose participant turns are named `p1`, `p2` and on. */
@@ -244,7 +246,7 @@ describe("SessionFold", () => {
 
   describe("turns", () => {
     it("confirms what was typed when the call echoes it, and says who", () => {
-      const into = fold();
+      const into = fold(ON_CALL);
       into.apply({ type: "said", id: "mine", text: "book it" }, 5);
       into.apply({ type: "frame", frame: { type: "heard", text: "book it", participant: { id: "c1", user_id: "u1", name: "Ada" } } }, 6);
       assert.deepEqual(into.state.turns, [
@@ -258,7 +260,7 @@ describe("SessionFold", () => {
     });
 
     it("adds a turn for typed words heard later, once an echo no longer confirms them", () => {
-      const into = fold();
+      const into = fold(ON_CALL);
       into.apply({ type: "said", id: "mine", text: "yes" });
       into.apply({ type: "frame", frame: { type: "heard", text: "yes" } });
       into.apply({ type: "frame", frame: { type: "heard", text: "yes" } });
@@ -268,7 +270,7 @@ describe("SessionFold", () => {
     it("shows each of two questions typed on a call once, when both are typed before either comes back", () => {
       // The router hears a typed question back before answering it; matched against the last
       // turn alone, the first echo would find the second question there and add a line.
-      const into = fold();
+      const into = fold(ON_CALL);
       into.apply({ type: "said", id: "q1", text: "book a table" });
       into.apply({ type: "said", id: "q2", text: "for two" });
       into.apply({ type: "frame", frame: { type: "heard", text: "book a table" } });
@@ -285,7 +287,7 @@ describe("SessionFold", () => {
     });
 
     it("shows a question once when its reply begins before the echo, and the echo carries a note after a blank line", () => {
-      const into = fold();
+      const into = fold(ON_CALL);
       into.apply({ type: "said", id: "q1", text: "pick this one" });
       into.apply({ type: "frame", frame: { type: "responding", turn_id: "t0" } });
       into.apply({ type: "frame", frame: { type: "heard", text: "pick this one\n\n(the person chose Lisbon)" } });
@@ -293,7 +295,7 @@ describe("SessionFold", () => {
     });
 
     it("keeps the same words typed twice on a call as two questions, each settled by its own echo", () => {
-      const into = fold();
+      const into = fold(ON_CALL);
       into.apply({ type: "said", id: "q1", text: "again" });
       into.apply({ type: "said", id: "q2", text: "again" });
       into.apply({ type: "frame", frame: { type: "heard", text: "again" } });
@@ -312,6 +314,25 @@ describe("SessionFold", () => {
       into.apply({ type: "frame", frame: { type: "responded", turn_id: "t1", text: "Done." } });
       into.apply({ type: "frame", frame: { type: "heard", text: "yes" } });
       assert.deepEqual(into.state.turns.map((turn) => turn.id), ["q1", "t1", "p1"]);
+    });
+
+    it("shows words said on a call that match a question typed in writing that was never answered", () => {
+      // The screen refused the question, so no `responding` names it; voice starts afterwards.
+      const into = fold();
+      into.apply({ type: "said", id: "q1", text: "cancel it" });
+      into.apply({ type: "frame", frame: { type: "error", error: "Refused", code: "prompt_injection" } });
+      into.apply({ type: "session", session: { id: "s1", call_id: "agent:s1" } as Schemas["Session"] });
+      into.apply({ type: "frame", frame: { type: "heard", text: "cancel it" } });
+      assert.deepEqual(into.state.turns.map((turn) => turn.id), ["q1", "p1"]);
+    });
+
+    it("shows words said on a later call that match a question typed on a call that ended before its echo", () => {
+      const into = fold(ON_CALL);
+      into.apply({ type: "said", id: "q1", text: "cancel it" });
+      into.apply({ type: "session", session: { id: "s1", call_id: "" } as Schemas["Session"] });
+      into.apply({ type: "session", session: { id: "s1", call_id: "agent:s1" } as Schemas["Session"] });
+      into.apply({ type: "frame", frame: { type: "heard", text: "cancel it" } });
+      assert.deepEqual(into.state.turns.map((turn) => turn.id), ["q1", "p1"]);
     });
 
     it("shows a line the agent says as written, such as its greeting on a call, as a finished turn", () => {

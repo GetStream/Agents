@@ -425,6 +425,29 @@ describe("a guest from a store", () => {
     assert.equal(router.requestsTo("GET", "/v1/agents/sessions/sess_1").length, 1);
   });
 
+  it("leaves the app's own ask for a guest to mint one when a renewal it waited on was refused", async () => {
+    let answer: (reply: { body: unknown }) => void = () => undefined;
+    router.serve("POST", "/v1/agents/guests", (_, calls) =>
+      calls === 0
+        ? new Promise((resolve) => (answer = resolve))
+        : { body: { id: "g2", token: "fresh", expires_at: LATER, refresh_secret: "t1" } },
+    );
+    await api.setUser(await api.guestUser({}, store));
+    const renewing = api.get("/v1/agents/sessions/{id}", { path: { id: "sess_1" } });
+    await until(() => router.requestsTo("POST", "/v1/agents/guests").length === 1);
+    // The day runs out meanwhile, so the app's own guestUser() means to renew too, and shares it.
+    stored = JSON.stringify({ id: "g1", token: "old", expires_at: "2000-01-01T00:00:00Z", refresh_secret: "s1" });
+
+    const asking = api.guestUser({}, store);
+    forgetGuest(store);
+    answer({ body: { id: "g1", token: "new", expires_at: LATER, refresh_secret: "s2" } });
+
+    await assert.rejects(renewing, ConfigurationError);
+    const guest = await asking;
+    assert.equal(guest.id, "g2", "the renewal's refusal was about the guest it renewed, not this ask");
+    assert.equal(router.requestsTo("POST", "/v1/agents/guests").length, 2);
+  });
+
   it("keeps the token they were minted with when they came from no store", async () => {
     await api.setUser({ id: "g1", token: "old", expires_at: LATER } as Guest);
 

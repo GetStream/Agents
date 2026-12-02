@@ -215,8 +215,10 @@ export class Responses {
     const takeBack = this.asked?.(text, asking);
     let arrived = false;
     try {
-      return await createResponse(this.client, this.sessionId, text, asking, () => {
-        arrived = true;
+      return await createResponse(this.client, this.sessionId, text, asking, {
+        arrived: () => {
+          arrived = true;
+        },
       });
     } catch (cause) {
       if (!arrived) {
@@ -409,14 +411,15 @@ function recorded(ref: ResponseRef, done: string): string {
  * Creates a response under `options.requestId`, or under a fresh one.
  *
  * Not exported from the package: a dispatch worker answering an inbound message calls it with
- * that message's own request id, so the answer lands on it.
+ * that message's own request id, so the answer lands on it. `sending.arrived` hears once the
+ * router may have acted on it (see `onArrival`), and `sending.signal` gives it up.
  */
 export async function createResponse(
   client: Client,
   sessionId: string,
   text: string,
   options: CreateResponseOptions & { replaces?: string } = {},
-  arrived?: () => void,
+  sending: { arrived?: () => void; signal?: AbortSignal } = {},
 ): Promise<AgentResponse> {
   const id = options.requestId || crypto.randomUUID();
   let resent = false;
@@ -427,7 +430,8 @@ export async function createResponse(
     ...onRetry(() => {
       resent = true;
     }),
-    ...(arrived ? onArrival(arrived) : {}),
+    ...(sending.arrived ? onArrival(sending.arrived) : {}),
+    ...(sending.signal ? { signal: sending.signal } : {}),
     body: {
       text,
       ...(options.images?.length ? { images: options.images } : {}),

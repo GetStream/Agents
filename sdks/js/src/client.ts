@@ -501,6 +501,9 @@ export class Client {
       if (stops.length > 0) {
         request.signal = anySignal(stops);
       }
+      // Read before the request goes: a network that drops while it is on its way may have
+      // carried it, and saying offline by the time it fails proves nothing.
+      const offline = (globalThis as { navigator?: { onLine?: boolean } }).navigator?.onLine === false;
       try {
         const response = await this.backend.request(url.toString(), request);
         // A refusal is the router not acting on it, whatever it was refused for.
@@ -509,7 +512,7 @@ export class Client {
         }
         return response;
       } catch (cause) {
-        if (!neverConnected(cause)) {
+        if (!offline && !neverConnected(cause)) {
           arrived?.();
         }
         // The caller's own abort is theirs to see as it is: reported as a router that could
@@ -647,7 +650,8 @@ export function onArrival(heard: () => void): Record<never, never> {
 
 /**
  * The failure codes of a connection that never opened, as Node names them: nothing was sent.
- * A browser names none, so one there counts as never sent only while it says it is offline.
+ * A browser names none, so one there counts as never sent only when it said it was offline as
+ * the request started.
  */
 const NEVER_CONNECTED: ReadonlySet<string> = new Set([
   "ECONNREFUSED",
@@ -672,9 +676,6 @@ const HANDSHAKE_FAILED = ["ERR_SSL_", "ERR_TLS_"];
 
 /** Whether a failed fetch never opened its connection, so the router cannot have seen it. */
 function neverConnected(cause: unknown): boolean {
-  if ((globalThis as { navigator?: { onLine?: boolean } }).navigator?.onLine === false) {
-    return true;
-  }
   for (let at: unknown = cause; at instanceof Object; at = (at as { cause?: unknown }).cause) {
     const code = (at as { code?: unknown }).code;
     if (typeof code === "string" && (NEVER_CONNECTED.has(code) || HANDSHAKE_FAILED.some((prefix) => code.startsWith(prefix)))) {

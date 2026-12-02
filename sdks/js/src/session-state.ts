@@ -215,6 +215,13 @@ export class SessionFold {
         }
         break;
     }
+    if (!this.current.isOnCall && (this.unconfirmed.size > 0 || this.echoed.length > 0)) {
+      // Only a call hears what was typed back. Off one, a question typed in writing, or one whose
+      // call ended before it came back, is never echoed, and left waiting it would be taken for
+      // words said in the same words on a call later.
+      this.unconfirmed.clear();
+      this.echoed = [];
+    }
     this.act();
   }
 

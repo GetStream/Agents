@@ -19,7 +19,13 @@ export const ANONYMOUS_GUEST_REFUSED =
 /** How long the cookie a guest is remembered in lasts, in days. */
 const COOKIE_DAYS = 30;
 
-const refreshing = new WeakMap<GuestStore, Map<string, Promise<Guest>>>();
+/** A guest being minted or renewed for a store, and whether a refused token's renewal asked for it. */
+interface Minting {
+  readonly minting: Promise<Guest>;
+  readonly renewing: boolean;
+}
+
+const refreshing = new WeakMap<GuestStore, Map<string, Minting>>();
 const browserStores = new WeakMap<object, Map<string, GuestStore>>();
 /** The store each guest `guestUser` handed back came from, which `setUser` renews them through. */
 const storesOf = new WeakMap<Guest, GuestStore>();
@@ -127,13 +133,15 @@ export function guestTokens(client: Client, guest: Guest): (() => Promise<string
  * The guest remembered in `store`, renewed or minted when it has to be. `renewing` names a guest
  * whose token was refused: one still holding it is renewed whatever its expiry says, one holding
  * another was renewed since and is handed back, and one no longer there was forgotten, which is
- * refused rather than answered with somebody new.
+ * refused rather than answered with somebody new. `share` is whether to wait on a mint for the
+ * same guest already under way rather than start one.
  */
 async function obtain(
   client: Client,
   options: GuestUserOptions,
   store: GuestStore | undefined,
   renewing: Renewing | undefined,
+  share = true,
 ): Promise<Guest> {
   const usable = (guest: Guest | undefined): boolean =>
     guest !== undefined && !expired(guest) && guest.token !== renewing?.refused;
@@ -151,9 +159,15 @@ async function obtain(
     pending = new Map();
     refreshing.set(store, pending);
   }
-  const heldRefresh = pending?.get(key);
-  if (heldRefresh) {
-    return heldRefresh;
+  const shared = share ? pending?.get(key) : undefined;
+  if (shared) {
+    if (renewing || !shared.renewing) {
+      return shared.minting;
+    }
+    // A renewal refuses what only matters to the guest it renews, such as one forgotten or one
+    // with no secret to renew with. An ask of the app's own still waits for it, so the secret is
+    // never spent twice, and then asks for itself if it was refused.
+    return shared.minting.catch(() => obtain(client, options, store, undefined, false));
   }
   const mint = async (): Promise<Guest> => {
     // Read again, now that this tab holds the lock: another tab may have renewed the guest
@@ -198,11 +212,14 @@ async function obtain(
   // where nothing else shares the store, this page's own sharing is all there is.
   const locks = store && !options.fresh ? locksOf(globalThis) : undefined;
   const minting = locks ? locks.request(`${GUEST_STORAGE_KEY}:${key}`, mint) : mint();
-  pending?.set(key, minting);
+  const entry: Minting = { minting, renewing: renewing !== undefined };
+  pending?.set(key, entry);
   try {
     return await minting;
   } finally {
-    pending?.delete(key);
+    if (pending?.get(key) === entry) {
+      pending.delete(key);
+    }
   }
 }
 

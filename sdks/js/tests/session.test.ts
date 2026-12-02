@@ -802,7 +802,7 @@ describe("Session", () => {
   });
 
   it("shows the same words heard again, from the same person or another, since only a typed question waits for its echo", () => {
-    const conversation = new Folded(true);
+    const conversation = new Folded(true, { call_id: "agent:s1" });
     const john = { id: "p1", user_id: "john", name: "John" };
     const jane = { id: "p2", user_id: "jane", name: "Jane" };
 
@@ -2645,6 +2645,49 @@ describe("Session", () => {
     });
 
     await assert.rejects(responses.create("Plan a weekend in Lisbon"), RouterError);
+
+    assert.deepEqual(shown, []);
+  });
+
+  /** Runs `body` with the browser saying it is online or not, as `online()` answers each time it is read. */
+  async function withOnLine<T>(online: () => boolean, body: () => Promise<T>): Promise<T> {
+    const navigator = (globalThis as { navigator: object }).navigator;
+    Object.defineProperty(navigator, "onLine", { configurable: true, get: online });
+    try {
+      return await body();
+    } finally {
+      delete (navigator as { onLine?: boolean }).onLine;
+    }
+  }
+
+  /** A `Responses` that shows what it asks in `shown`, as a session's transcript does. */
+  function showing(url: string): { responses: Responses; shown: string[] } {
+    const shown: string[] = [];
+    const responses = new Responses(new Client({ url, customerId: "local", maxRetries: 0 }), "sess_1", (text) => {
+      shown.push(text);
+      return () => shown.splice(shown.indexOf(text), 1);
+    });
+    return { responses, shown };
+  }
+
+  it("keeps a typed question whose network dropped on its way, though the browser says offline by the time it fails", async () => {
+    let online = true;
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", () => {
+      online = false;
+      return { drop: true };
+    });
+    const { responses, shown } = showing(router.url);
+
+    await withOnLine(() => online, () => assert.rejects(responses.create("Plan a weekend in Lisbon"), RouterError));
+
+    assert.deepEqual(shown, ["Plan a weekend in Lisbon"], "the router had it, and its reply may still come");
+  });
+
+  it("takes a typed question back out when the browser said it was offline as it was asked", async () => {
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", { drop: true });
+    const { responses, shown } = showing(router.url);
+
+    await withOnLine(() => false, () => assert.rejects(responses.create("Plan a weekend in Lisbon"), RouterError));
 
     assert.deepEqual(shown, []);
   });

@@ -11,9 +11,10 @@ export class Folded {
   private readonly fold: SessionFold;
   private named = 0;
 
-  constructor(connected = true) {
+  /** `session` is the session as opened: one with a `call_id` has the agent on a call. */
+  constructor(connected = true, session: Partial<Schemas["Session"]> = {}) {
     const connection: ConnectionState = connected ? { kind: "connected" } : { kind: "disconnected", reason: "unwatched" };
-    this.fold = new SessionFold({ session: { id: "s1" } as Schemas["Session"], connection });
+    this.fold = new SessionFold({ session: { id: "s1", ...session } as Schemas["Session"], connection });
   }
 
   /** The state as the frames so far leave it. */

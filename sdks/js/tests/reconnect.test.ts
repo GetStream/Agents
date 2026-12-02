@@ -630,6 +630,27 @@ describe("Session reconnecting", () => {
     await closing;
   });
 
+  it("closes without waiting out a question asked again that the router never answers", async () => {
+    router.serve("POST", "/v1/agents/sessions/sess_1/responses", (_, calls) =>
+      calls === 0 ? { body: { id: "resp_1" } } : new Promise(() => undefined),
+    );
+    const [session, first] = await opened();
+    session.askAgainCloseWaitMs = 100;
+    await session.responses.create("Book the 9:40");
+    const askedId = (router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses")[0]?.body as { request_id: string }).request_id;
+    first.socket.terminate();
+    const second = await router.socket();
+    second.send({ type: "resumed", cursor: "c9", complete: false, command: { request_id: askedId, state: "interrupted" } });
+    await until(() => router.requestsTo("POST", "/v1/agents/sessions/sess_1/responses").length === 2);
+
+    // A router still down after its restart would otherwise hold close() for every retry.
+    const started = Date.now();
+    const told = second.next();
+    await session.close();
+    assert.ok(Date.now() - started < 2_000, "close() waited out the unanswered question");
+    assert.deepEqual(await told, { type: "close" });
+  });
+
   it("waits for the network rather than dialling without one, and dials as soon as it is back", async () => {
     const network = new TestNetwork();
     const [session, first] = await opened({ reconnect: { ...QUICK, baseDelayMs: 60_000, maxDelayMs: 60_000 } });
