@@ -3,6 +3,7 @@ package io.getstream.agents.android.core
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -11,6 +12,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -19,6 +21,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -1058,6 +1061,41 @@ class VisionAgentsTest {
 
         assertEquals("s2", Json.parseToJsonElement(store.read()!!).jsonObject["refresh_secret"]?.jsonPrimitive?.content)
         assertTrue(answered.isFailure, "the request went through as the guest signed out")
+        keyed.close()
+    }
+
+    @Test
+    fun `another user set while a guest is renewed does not leave the request waiting for good`() = runBlocking {
+        val file = FileGuestStore(File(Files.createTempDirectory("guest").toFile(), "guest.json"))
+        file.write("""{"id":"guest-1","token":"old","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s1"}""")
+        router.answer = {
+            when {
+                it.method == "POST" ->
+                    Reply(201, """{"id":"guest-1","token":"new","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s2"}""")
+                it.header("Authorization") == "Bearer old" -> Reply(401, envelope("authentication", "unauthenticated", "expired"))
+                else -> Reply(200, sessionJson())
+            }
+        }
+        val keyed = StreamAgents(url = router.url, apiKey = "key")
+        // Somebody else signs in at the moment the renewal reads the store: after the token was
+        // asked for, holding its lock, and before the renewal is sent.
+        val signIn = AtomicReference<(() -> Unit)?>(null)
+        val store = object : GuestStore by file {
+            override fun read(): String? {
+                signIn.getAndSet(null)?.invoke()
+                return file.read()
+            }
+        }
+        keyed.setUser(keyed.guestUser(store = store))
+        signIn.set { keyed.setUser(User("jane"), "jane-token") }
+
+        // Before the fix the renewal asked for Jane's token, waiting on the lock it held.
+        val failure = assertFailsWith<AgentsException.Configuration> { withTimeout(5.seconds) { keyed.sessions.get("s1") } }
+
+        assertTrue("signed out" in failure.message.orEmpty(), failure.message)
+        val renewal = router.requests.single { it.method == "POST" }
+        assertEquals("anonymous", renewal.header("Stream-Auth-Type"), "the guest's renewal went as somebody else")
+        assertEquals("s2", Json.parseToJsonElement(file.read()!!).jsonObject["refresh_secret"]?.jsonPrimitive?.content)
         keyed.close()
     }
 

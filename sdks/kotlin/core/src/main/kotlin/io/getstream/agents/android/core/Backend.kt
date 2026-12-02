@@ -520,6 +520,10 @@ public class Backend(
      */
     private fun tokenFor(guest: Guest): TokenProvider {
         val store = guestStores[guest.id] ?: return TokenProvider { guest.token }
+        // Decided now, for a guest with a store, rather than from whoever is set when the token
+        // is renewed: this is asked holding the token lock, and a user set meanwhile would make
+        // the renewal ask for that user's token, waiting on the lock it holds, for good.
+        val anonymously = customerId.isEmpty() && apiKey.isNotEmpty()
         // The token handed out last, null until the first is: asked again, it is the one refused.
         val handed = AtomicReference<String?>(null)
         return TokenProvider {
@@ -528,7 +532,7 @@ public class Backend(
                 handed.set(guest.token)
                 return@TokenProvider guest.token
             }
-            val renewed = guest(GuestOptions(), store, refused)
+            val renewed = guest(GuestOptions(), store, refused, anonymously)
             // Signed out while it was renewed: the store keeps the renewal, the request does not.
             if (identity?.user?.id != guest.id) {
                 throw AgentsException.Configuration("guest ${guest.id} was signed out while their token was renewed")
