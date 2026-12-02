@@ -116,7 +116,6 @@ void main() {
         expect(kept.said, contains('Ada'));
 
         final fork = await session.fork(ForkOptions(responseId: kept.id));
-        opened.add(fork);
         expect(fork.id, isNot(session.id));
         expect((await agents.sessions.get(fork.id)).forkedFrom, session.id);
         expect((await session.responses.list()).items, hasLength(2));

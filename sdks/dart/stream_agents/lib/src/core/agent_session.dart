@@ -528,27 +528,12 @@ final class AgentSession {
   /// Unpins this conversation, and returns [session] as it now is.
   Future<Session> unpin() => update(pinned: false);
 
-  /// Continues this conversation as a new session, leaving this one as it was.
+  /// Continues this conversation as a new session held in writing, leaving this one as it was.
   ///
-  /// The fork keeps this session's tools as they are now, those added since it opened and not
-  /// those removed, as the router gives it them: they are here in this process, and a
-  /// conversation continued without them would offer the model tools it cannot run. One whose
-  /// adding or removing got no answer that settles it is unsettled in the fork too, so the
-  /// fork's own next change of it settles it. It is returned unstarted.
-  ///
-  /// It waits for a change of tools under way, so the router and the fork are given the same
-  /// ones, and that change waits for the reply in progress and every call it made. So do not
-  /// wait for this from inside one of this session's tools while its tools are changing: it
-  /// waits for that call.
-  Future<AgentSession> fork([ForkOptions options = const ForkOptions()]) => _oneAtATime(
-    () async => AgentSession(
-      await _sessions.fork(id, options),
-      backend: _backend,
-      sessions: _sessions,
-      tools: _tools.values.toList(),
-      watch: _watch,
-    ).._unsettled.addAll(_unsettled),
-  );
+  /// Follow the fork with [Sessions.attach], passing the tools it should answer: this session's
+  /// tools are not carried over. Forking an incognito session is refused, since nothing was
+  /// recorded to fork from.
+  Future<Session> fork([ForkOptions options = const ForkOptions()]) => _sessions.fork(id, options);
 
   /// Stops the session and closes the socket. Safe to call more than once, and while
   /// [start] is still opening it.
@@ -664,9 +649,8 @@ final class AgentSession {
     _unsettled.remove(name);
   }
 
-  /// Runs one change of tools at a time, in the order they were asked for, and a fork between
-  /// them, so the fork is given the tools the router gives it. A handler is put in place
-  /// before the router is asked and taken back when it refuses, so two changes interleaved
+  /// Runs one change of tools at a time, in the order they were asked for. A handler is put in
+  /// place before the router is asked and taken back when it refuses, so two changes interleaved
   /// across their requests could take back what the other put in place.
   Future<T> _oneAtATime<T>(Future<T> Function() change) {
     final changed = _changingTools.then((_) => change());

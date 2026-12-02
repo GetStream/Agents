@@ -181,9 +181,12 @@ turn's id is the `id` of an `AgentResponse`, not the `turnId` a socket event car
 ```dart
 final turns = (await session.responses.list()).items;
 await session.responses.rewind(turns.first.id);
-final branch = await session.fork(ForkOptions(responseId: turns.first.id));
-await branch.start();
+final fork = await session.fork(ForkOptions(responseId: turns.first.id));
+final branch = await agents.sessions.attach(fork.id);
 ```
+
+`fork` returns the new `Session` without following it: `sessions.attach` does, and takes the
+`tools:` the branch should answer, since the original's are not carried over.
 
 A text or voice session is kept in Stream Chat unless it is `incognito`, and a conversation
 kept there cannot be rewound, since its transcript would bring the turns back; fork it at the

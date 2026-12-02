@@ -1992,7 +1992,6 @@ void main() {
     group('tools given while it runs', () {
       const adding = 'POST /v1/agents/sessions/s1/tools';
       const withdrawing = 'DELETE /v1/agents/sessions/s1/tools/reserve_table';
-      const forking = 'POST /v1/agents/sessions/s1/fork';
       final taken = Answer(409, errorJson('conflict', 'tool_exists', 'reserve_table is taken'));
       final noTool = Answer(404, errorJson('not_found', 'tool_not_found', 'no such tool'));
       final now = AgentTool(name: 'now', description: 'The time.', run: (_) async => 'noon');
@@ -2226,81 +2225,6 @@ void main() {
         await expectLater(first, throwsA(isA<RouterException>()));
         await second;
         expect(await reserved(socket), 'Reserved elsewhere.');
-        await chat.close();
-      });
-
-      test('a fork is given them as they are now, as the router gives it them', () async {
-        router
-          ..answer(adding, const Answer(204))
-          ..answer(withdrawing, const Answer(204))
-          ..answer(forking, Answer(201, sessionJson(id: 's2')));
-        final chat = await agents.chat(SessionOptions(tools: [now, reserve('here')]));
-        await chat.addTools([
-          AgentTool(name: 'cancel_table', description: 'Cancel.', run: (_) async => 'Cancelled.'),
-        ]);
-        await chat.removeTool('reserve_table');
-
-        final fork = await chat.fork();
-        await fork.start();
-        final socket = await router.socket(1);
-
-        expect(await reserved(socket), isNull);
-        socket.send('{"type":"tool_call","id":"c3","name":"cancel_table","arguments":"{}"}');
-        expect((await socket.next())['output'], 'Cancelled.');
-        await fork.close();
-        await chat.close();
-      });
-
-      test('a fork withdraws a name the session never settled before another takes it', () async {
-        const forkAdding = 'POST /v1/agents/sessions/s2/tools';
-        const forkWithdrawing = 'DELETE /v1/agents/sessions/s2/tools/reserve_table';
-        // The router never added it, so the fork it copies has none either.
-        router
-          ..answer(adding, const Answer.hangUp())
-          ..answer(withdrawing, noTool)
-          ..answer(forking, Answer(201, sessionJson(id: 's2')))
-          ..answer(forkWithdrawing, noTool)
-          ..answer(forkAdding, const Answer(204));
-        final chat = await agents.chat(SessionOptions(tools: [now]));
-        await expectLater(chat.addTools([reserve('here')]), throwsA(isA<TransportException>()));
-        final fork = await chat.fork();
-        // Settled in the session, the name is still the fork's to settle.
-        await chat.removeTool('reserve_table');
-
-        await fork.start();
-        await fork.addTools([reserve('elsewhere')]);
-
-        expect(
-          [
-            for (final request in router.arrived)
-              if (request.path.startsWith('/v1/agents/sessions/s2/tools'))
-                '${request.method} ${request.path}',
-          ],
-          [forkWithdrawing, forkAdding],
-        );
-        expect(await reserved(await router.socket(1)), 'Reserved elsewhere.');
-        await fork.close();
-        await chat.close();
-      });
-
-      test('a fork waits for a change under way, so it has none the router refused', () async {
-        final answered = Completer<void>();
-        router
-          ..answer(adding, taken)
-          ..hold(adding, answered.future)
-          ..answer(forking, Answer(201, sessionJson(id: 's2')));
-        final chat = await agents.chat(SessionOptions(tools: [now]));
-
-        final added = chat.addTools([reserve('here')]);
-        final forked = chat.fork();
-        await until(() => router.arrived.any((request) => request.path.endsWith('/tools')));
-        answered.complete();
-
-        await expectLater(added, throwsA(isA<RouterException>()));
-        final fork = await forked;
-        await fork.start();
-        expect(await reserved(await router.socket(1)), isNull);
-        await fork.close();
         await chat.close();
       });
     });
@@ -3068,22 +2992,15 @@ void main() {
       await chat.close();
     });
 
-    test('a fork keeps the tools, since they are here in this process', () async {
+    test('a fork branches this session at the response asked for', () async {
       router.answer('POST /v1/agents/sessions/s1/fork', Answer(201, sessionJson(id: 's2')));
-      final chat = await agents.chat(
-        SessionOptions(
-          tools: [AgentTool(name: 'now', description: 'The time.', run: (_) async => 'noon')],
-        ),
-      );
+      final chat = await agents.chat();
 
       final fork = await chat.fork(const ForkOptions(responseId: 'r1'));
-      await fork.start();
-      final socket = await router.socket(1);
-      socket.send('{"type":"tool_call","id":"c1","name":"now","arguments":"{}"}');
 
       expect(fork.id, 's2');
-      expect((await socket.next())['output'], 'noon');
-      await fork.close();
+      expect(router.arrived.last.path, '/v1/agents/sessions/s1/fork');
+      expect(router.arrived.last.json, {'response_id': 'r1'});
       await chat.close();
     });
   });
