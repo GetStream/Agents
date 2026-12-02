@@ -1341,10 +1341,14 @@ func (s *ConnectorsSuite) listAs(client *testClient, q string) ConnectorPage {
 }
 
 // walkList gives visit the raw answer of every page of the list matching q, the largest the
-// API allows.
+// API allows. A list that never ends fails the test after maxWalkPages pages, so a cursor bug
+// does not hang the package until its timeout.
 func (s *ConnectorsSuite) walkList(client *testClient, q string, visit func(raw []byte)) {
+	// maxWalkPages is far above what the list needs: a run has under 1,000 built-ins, 200 to a page.
+	const maxWalkPages = 100
 	cursor := ""
-	for {
+	for pages := 0; ; pages++ {
+		s.Require().Less(pages, maxWalkPages, "the list does not end")
 		status, raw := client.call(http.MethodGet,
 			"/v1/agents/connectors?limit=200&q="+url.QueryEscape(q)+"&cursor="+url.QueryEscape(cursor), nil)
 		s.Require().Equal(http.StatusOK, status)
