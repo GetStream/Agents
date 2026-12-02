@@ -96,8 +96,7 @@
   speech-to-speech session, or the retry of a request id already taken), and it used to read
   every turn in the session as that one's. Read `items()` with no id for the whole session, or
   follow `session.events()`.
-- `StreamAgents.attach` is now `Sessions.attach`: `agents.sessions.attach(id, tools:, start:)`,
-  or `agents.agent(name).sessions.attach(...)`.
+- `StreamAgents.attach` is now `Sessions.attach`: `agents.sessions.attach(id, tools:, start:)`.
 - `Sessions.stop(id)` is now `Sessions.close(id)`. It still stops the session, and
   `AgentSession.close()` still closes one held here.
 - `Sessions.query` and `search` take a `SessionFilter` rather than a map:
@@ -108,11 +107,10 @@
 - `TokenProvider` is no longer exported: `setUser(user, token:)` takes a
   `Future<String> Function()`, written as a closure as before. `stream_video` exports a
   `TokenProvider` class, which an app naming the type had to hide.
-- `Command` and its cases (`SayCommand`, `InterruptCommand`, `ToolResultCommand`,
-  `ToolApprovalCommand`, `CloseCommand`), `SessionSocket` and `RefusedUpgrade` are no longer
-  exported, and `Backend.socketUri` is `@internal`: follow a session with `AgentSession`, whose
-  `interrupt`, `decide`, `decideShown`, `declineLogin` and `close` send them. `stream_chat`
-  exports a `Command` of its own.
+- `Command` and its cases (`InterruptCommand`, `ToolResultCommand`, `ToolApprovalCommand`,
+  `CloseCommand`) and `SessionSocket` are no longer exported, and `Backend.socketUri` is
+  `@internal`: follow a session with `AgentSession`, whose `interrupt`, `decide`, `decideShown`,
+  `declineLogin` and `close` send them. `stream_chat` exports a `Command` of its own.
 - `LiveValueController` is no longer exported: state is read through `LiveValue`, and only the
   SDK writes it.
 - `AgentSession.say` is removed. The router refuses `say` from a user's, a guest's or an
@@ -176,7 +174,6 @@
   screen following a conversation something else holds.
 - `StreamAgents.scheduledTasks` - list, change, pause, resume and delete the user's scheduled tasks.
 - `session.interrupt(requestId:)` - stops only the reply answering that request.
-- `session.say(text, interrupt: true)` - stops what the agent is saying first.
 - `session.addTools` and `session.removeTool` - change a running session's tools.
 - `AgentTool.typed` - a tool whose arguments its `fromJson` reads into a class of yours.
 - `ToolCallState.displayTitle` and `title` - what a call is doing: its latest progress update

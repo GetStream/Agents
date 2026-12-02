@@ -222,29 +222,22 @@ agents.setGuest(guest);
 final found = await agents.sessions.search('refund');
 final support = agents.agent('support').sessions;
 
-// The router's own filter, as it goes on the wire: project_id, agent, text, $and and $or.
+const billingOrReturns = SessionFilter.or([
+  SessionFilter.projectId('billing'),
+  SessionFilter.projectId('returns'),
+]);
 final pinnedFirst = await support.query(
-  filter: {
-    r'$or': [
-      {'project_id': 'billing'},
-      {'project_id': 'returns'},
-    ],
-  },
+  filter: billingOrReturns,
   sort: const [SessionSort(field: 'pinned'), SessionSort(field: 'last_message_at')],
   limit: 20,
 );
 final more = await support.query(
-  filter: {
-    r'$or': [
-      {'project_id': 'billing'},
-      {'project_id': 'returns'},
-    ],
-  },
+  filter: billingOrReturns,
   sort: const [SessionSort(field: 'pinned'), SessionSort(field: 'last_message_at')],
   limit: 20,
   cursor: pinnedFirst.nextCursor,
 );
-final refunds = await support.search('refund', filter: {'project_id': 'billing'});
+final refunds = await support.search('refund', filter: const SessionFilter.projectId('billing'));
 
 final pinned = await agents.sessions.pin(found.items.first.id); // pinned.pinnedAt is set
 await agents.sessions.unpin(pinned.id);
@@ -266,11 +259,11 @@ token, which it does a day after minting, so a long-running app keeps working. L
 at a time: ask again with the page's `nextCursor`, which is null on the last one.
 
 A query is ordered by when the agent last answered, newest first, unless `sort` says otherwise:
-`last_message_at` either way, `pinned` to list the pinned conversations first (alone, or followed
-by `last_message_at`), or `relevance` when the filter has `text`. A cursor only continues the
-filter and sort it came from. Filtering on `review_score` or `user_id` and sorting by
-`review_score` are a backend's: here they throw an `ArgumentError` before anything is sent, as
-does a key the router would refuse.
+`last_message_at` either way, or `pinned` to list the pinned conversations first (alone, or
+followed by `last_message_at`). A cursor only continues the filter and sort it came from. A
+`SessionFilter` is `projectId`, `projectIdIn` or `agent`, put together with `and` and `or`;
+words are searched for with `search`. Sorting by `review_score` is a backend's: here it throws
+an `ArgumentError` before anything is sent.
 
 ## What is deliberately not here
 
