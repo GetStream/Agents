@@ -97,7 +97,7 @@ func serveSandboxProxy(proxy *egress.Proxy, addr string, fd int, publicURL strin
 	// ErrorLog: a failed handshake is the router's log line, as in a tunnel, not the std log's.
 	// IdleTimeout: a sandbox's connection that sends no next request is closed, as a grant's
 	// tunnel's is; a CONNECT tunnel is hijacked and has its own idle limit in the proxy.
-	server := &http.Server{Handler: proxy, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: proxy.KeepAliveTimeout(),
+	server := &http.Server{Handler: withoutBodies(proxy), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: proxy.KeepAliveTimeout(),
 		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelInfo)}
 	// mu orders a listen while waiting against the hand-over, so a router done with the
 	// address never takes it.
@@ -190,6 +190,23 @@ func serveSandboxProxy(proxy *egress.Proxy, addr string, fd int, publicURL strin
 		return stop, func() {}, nil
 	}
 	return stop, func() { finish(true) }, nil
+}
+
+// withoutBodies is next for a request whose body the proxy never reads, since a sandbox sends
+// CONNECT, which has none. net/http reads up to 256 KiB of a body the handler left unread: before
+// the answer to a request that is not CONNECT, and after the answer to a CONNECT that is refused.
+// Nothing limits that read in time, so a body that stops arriving would hold the connection and
+// its goroutine. A read deadline that has already passed makes the read fail at once, so the
+// answer goes out with Connection: close and the connection is closed. A body that arrived whole
+// is still read, and its connection kept. A CONNECT that is tunnelled is hijacked, which clears
+// the deadline.
+func withoutBodies(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength != 0 {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // secretSweeper sweeps the Daytona secrets a crashed router left behind, in the deployment's
