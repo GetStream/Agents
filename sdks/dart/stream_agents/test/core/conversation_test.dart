@@ -32,12 +32,6 @@ AgentEvent respondingTo(String prompt, {required String turn}) => frame(
   '"participant":{"id":"caller","user_id":"","name":""},"prompt":${jsonEncode(prompt)}}',
 );
 
-/// The reply to [prompt], said on a call by somebody, beginning.
-AgentEvent respondingToSpoken(String prompt, {required String turn}) => frame(
-  '{"type":"responding","turn_id":"$turn",'
-  '"participant":{"id":"p1","user_id":"u1","name":"Alice"},"prompt":${jsonEncode(prompt)}}',
-);
-
 /// [typed] with the note the router adds after a blank line for what was done in a card.
 String cardNote(String typed) =>
     '$typed\n\n(They did this in the openui UI of your earlier reply "Two tables are free '
@@ -247,47 +241,6 @@ void main() {
       expect(typedOrHeard(conversation), ['table by the window']);
     });
 
-    test('a question never heard back is not what somebody says on a call later', () {
-      final conversation = const Conversation()
-          .said('yes')
-          .apply(heardBy('Alice', 'hi'))
-          .apply(respondingToSpoken('hi', turn: 't1'))
-          .apply(frame('{"type":"responded","turn_id":"t1","text":"Hello."}'))
-          .apply(heardBy('Alice', 'yes'));
-
-      expect(typedOrHeard(conversation), ['yes', 'hi', 'yes']);
-    });
-
-    test('the reply to somebody on the call does not answer a question typed in their words', () {
-      final conversation = const Conversation()
-          .apply(heardBy('Alice', 'sounds good'))
-          .said('sounds good')
-          .apply(respondingToSpoken('sounds good', turn: 't1'))
-          .apply(heardTyped('sounds good'))
-          .apply(respondingTo('sounds good', turn: 't2'));
-
-      expect(typedOrHeard(conversation), ['sounds good', 'sounds good']);
-    });
-
-    test('a question with a blank line in it is not taken for an earlier one and a note', () {
-      final conversation = const Conversation()
-          .said('book')
-          .said('book\n\nfor two')
-          .apply(heardTyped('book\n\nfor two'))
-          .apply(heardTyped('book'));
-
-      expect(typedOrHeard(conversation), ['book', 'book\n\nfor two']);
-    });
-
-    test('a card note sent with no words typed is not shown as a line', () {
-      final conversation = const Conversation()
-          .said('')
-          .apply(heardTyped(cardNote('')))
-          .apply(respondingTo(cardNote(''), turn: 't1'));
-
-      expect(typedOrHeard(conversation), ['']);
-    });
-
     test('words that only begin like a typed question are a line of their own', () {
       final conversation = const Conversation()
           .said('book')
@@ -300,12 +253,6 @@ void main() {
       final asked = const Conversation().said('what are your hours');
 
       expect(asked.withoutTurn(asked.turns.single.id), const Conversation());
-    });
-
-    test('a question taken back after its echo leaves the conversation as it was', () {
-      final echoed = const Conversation().said('cancel it').apply(heardTyped('cancel it'));
-
-      expect(echoed.withoutTurn(echoed.turns.single.id), const Conversation());
     });
 
     test('a delegated skill is named while it runs', () {

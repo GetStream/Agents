@@ -190,8 +190,6 @@
   one, began before the router heard it back, and the same words typed twice showed three times.
   Each now shows once. A question that carries what the person did in a card is still the one
   they typed, and one answered in writing is not taken for the same words said later on a call.
-  A line somebody says on the call in the words of a question typed here is no longer taken for
-  its echo.
 
 ## 0.7.0
 

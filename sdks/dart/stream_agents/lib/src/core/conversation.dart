@@ -435,11 +435,11 @@ final class Conversation {
   /// One the router answers without hearing it back, as a text session does, is heard by then.
   final Set<String> _unheard;
 
-  /// The typed questions heard back whose `responding` has not come yet, by turn id and words.
+  /// The words of the typed questions heard back whose `responding` has not come yet.
   ///
   /// On a call the router hears a typed question back before it answers it, so that
   /// `responding` is not another question of the same words being answered unheard.
-  final List<_Echo> _echoed;
+  final List<String> _echoed;
 
   /// Whatever the caller typed, shown before the router has confirmed hearing it.
   ///
@@ -465,12 +465,6 @@ final class Conversation {
         if (turn.id != id) turn,
     ],
     unheard: _unheard.contains(id) ? ({..._unheard}..remove(id)) : null,
-    echoed: _echoed.any((echo) => echo.turnId == id)
-        ? [
-            for (final echo in _echoed)
-              if (echo.turnId != id) echo,
-          ]
-        : null,
   );
 
   /// The conversation with this state instead.
@@ -488,13 +482,13 @@ final class Conversation {
         // What was typed is already here, so its echo is only marked heard. A call
         // transcribes what was spoken, which is the first anyone hears of it, and the same
         // words said twice are two lines.
-        final typed = _typed(event) ? _typedAndUnheard(event.text) : null;
+        final typed = _typedAndUnheard(event.text);
         if (typed != null) {
           return _with(
             state: _resting,
             failure: null,
             unheard: {..._unheard}..remove(typed),
-            echoed: [..._echoed, (turnId: typed, words: event.text.trim())],
+            echoed: [..._echoed, event.text.trim()],
           );
         }
         return _with(
@@ -515,7 +509,7 @@ final class Conversation {
         return withState(ConversationState.listening);
 
       case AgentEventKind.responding:
-        return _answering(event)
+        return _answering(_text(event['prompt']))
             ._with(
               turns: [
                 ...turns,
@@ -702,49 +696,37 @@ final class Conversation {
   ///
   /// Not only the last turn: a second question can be typed, or a reply begun, before the first
   /// is heard back. The router hears back and answers a question as typed, but for a note it adds
-  /// after a blank line, such as what the person did in a card. A question of exactly these words
-  /// comes first, since a question typed with a blank line in it reads like an earlier one with a
-  /// note. What was typed is shown trimmed but sent as typed, so [text] is compared trimmed, and
-  /// space typed around the question is skipped before the note.
+  /// after a blank line, such as what the person did in a card. What was typed is shown trimmed
+  /// but sent as typed, so [text] is compared trimmed, and space typed before the note is skipped.
   String? _typedAndUnheard(String text) {
     final words = text.trim();
-    final waiting = [
-      for (final turn in turns)
-        if (!turn.speaker.isAgent && _unheard.contains(turn.id)) turn,
-    ];
-    for (final turn in waiting) {
-      if (turn.text == words) {
-        return turn.id;
-      }
-    }
-    for (final turn in waiting) {
-      final from = turn.text.isEmpty ? text : text.trimLeft();
-      if (from.startsWith(turn.text) && _noteAfter.hasMatch(from.substring(turn.text.length))) {
+    for (final turn in turns) {
+      if (!turn.speaker.isAgent &&
+          _unheard.contains(turn.id) &&
+          (words == turn.text ||
+              words.startsWith(turn.text) &&
+                  _noteAfter.hasMatch(words.substring(turn.text.length)))) {
         return turn.id;
       }
     }
     return null;
   }
 
-  /// Whether [event] is about words typed here, which the router gives the participant `caller`.
-  static bool _typed(AgentEvent event) => event.participant?.id == 'caller';
-
   /// The blank line the router puts between a typed question and a note it adds, after any space
   /// typed at the end of the question.
   static final _noteAfter = RegExp(r'^\s*\n\n');
 
-  /// This conversation with the typed question the `responding` [event] answers.
+  /// This conversation with the question [prompt] being answered.
   ///
   /// An echo of it heard back is used up, or else the oldest typed question of those words is
   /// answered without one, so a line said later in the same words is not taken for its echo. A
-  /// reply to somebody heard on the call, or one carrying on after its tools, answers no typed
-  /// question.
-  Conversation _answering(AgentEvent event) {
-    final words = _text(event['prompt']).trim();
-    if (words.isEmpty || !_typed(event)) {
+  /// reply carrying on after its tools names no question.
+  Conversation _answering(String prompt) {
+    final words = prompt.trim();
+    if (words.isEmpty) {
       return this;
     }
-    final echo = _echoed.indexWhere((echo) => echo.words == words);
+    final echo = _echoed.indexOf(words);
     if (echo != -1) {
       return _with(echoed: [..._echoed]..removeAt(echo));
     }
@@ -890,7 +872,7 @@ final class Conversation {
     List<_Delegation>? delegated,
     Set<String>? cut,
     Set<String>? unheard,
-    List<_Echo>? echoed,
+    List<String>? echoed,
   }) => Conversation._(
     turns ?? this.turns,
     state ?? this.state,
@@ -939,9 +921,6 @@ extension on TurnUI {
 
 /// A skill the agent handed work to, by the task the router named.
 typedef _Delegation = ({String task, String skill});
-
-/// A typed question heard back, by its turn id and the words heard.
-typedef _Echo = ({String turnId, String words});
 
 /// What a turn's UI was written to.
 typedef _PendingUI = ({String format, String? version, String mode, String raw});
