@@ -1744,6 +1744,29 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a start cancelled during the handshake closes the socket once it opens, and nothing on it is read`() = runBlocking {
+        val upgrade = CompletableDeferred<Unit>()
+        router.holdHandshake = upgrade
+        val chat = AgentSession(agents.backend, agents.sessions.get("s1"), emptyList())
+        val seen = CopyOnWriteArrayList<AgentEvent>()
+        val reading = launch(start = CoroutineStart.UNDISPATCHED) { chat.events().collect { seen += it } }
+        val starting = launch { chat.start() }
+        until { router.handshakes.isNotEmpty() }
+
+        starting.cancelAndJoin()
+        router.script.send(Script.Send("""{"type":"responding","turn_id":"t1","prompt":"Still there?"}"""))
+        upgrade.complete(Unit)
+
+        // Ktor opens the socket on the client's scope, so cancelling the caller alone left it open.
+        until { router.socketsClosed.isNotEmpty() }
+        assertEquals(CloseReason.Codes.GOING_AWAY.code, router.socketsClosed.single()?.code)
+        assertTrue(seen.isEmpty(), "a socket nobody started reached the events: $seen")
+        assertFalse(chat.isConnected.value)
+        reading.cancel()
+        chat.close()
+    }
+
+    @Test
     fun `a session whose opening is cancelled while its socket connects is stopped, not left running`() = runBlocking {
         router.holdHandshake = CompletableDeferred()
         val opening = launch { agents.voice() }

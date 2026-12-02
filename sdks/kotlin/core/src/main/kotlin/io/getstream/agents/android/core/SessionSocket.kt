@@ -21,11 +21,13 @@ import kotlin.time.TimeSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.ClosedSendChannelException
+import kotlinx.coroutines.completeWith
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.serialization.json.JsonPrimitive
@@ -227,13 +229,40 @@ internal class SessionSocket(
         return AgentsException.SocketClosed(0, opening.lost.getCompleted()).also { dropped = it }
     }
 
-    /** Dials the socket with the headers held now, and what the router said if it refuses. */
+    /**
+     * Dials the socket with the headers held now, and what the router said if it refuses.
+     *
+     * Ktor opens the socket on the client's own scope and only waits for it here, so a caller
+     * cancelled during the handshake stops waiting while the socket goes on opening, and once
+     * open nothing would read or close it. So the dial is handed its own coroutine on the client,
+     * and a socket it opens after the caller went away is closed, going away rather than
+     * normally, as the caller may only have let go of the session.
+     */
     private suspend fun connect(resuming: List<Pair<String, String>>): DefaultClientWebSocketSession {
         val headers = backend.headers()
         val url = backend.socketUrl("v1", "agents", "sessions", sessionId, "events", query = query + resuming)
+        val client = backend.http()
+        val dialled = CompletableDeferred<DefaultClientWebSocketSession>()
+        client.launch {
+            val ws = runCatching {
+                client.webSocketSession(url) {
+                    headers.forEach { (name, value) -> header(name, value) }
+                }
+            }
+            if (!dialled.completeWith(ws)) ws.getOrNull()?.close(CloseReason(CloseReason.Codes.GOING_AWAY, ""))
+        }
         return try {
-            backend.http().webSocketSession(url) {
-                headers.forEach { (name, value) -> header(name, value) }
+            try {
+                dialled.await()
+            } catch (e: CancellationException) {
+                // Given up on: the dial closes what it opens from now on. One that opened just as
+                // the caller went away was handed over too late to be read, and is closed here.
+                if (!dialled.completeExceptionally(e)) {
+                    @OptIn(ExperimentalCoroutinesApi::class) // getCompleted, read only once it has completed.
+                    val ws = runCatching { dialled.getCompleted() }.getOrNull()
+                    ws?.let { client.launch { it.close(CloseReason(CloseReason.Codes.GOING_AWAY, "")) } }
+                }
+                throw e
             }
         } catch (e: HandshakeRefused) {
             throw e.failure
