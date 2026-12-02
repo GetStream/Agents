@@ -42,7 +42,7 @@ AgentResponse responseOf(api.AgentResponse wire) => AgentResponse(
   id: wire.id,
   sessionId: wire.sessionId,
   said: wire.said ?? '',
-  status: ResponseStatus(wire.status),
+  status: AgentResponseStatus(wire.status),
   error: wire.error ?? '',
   createdAt: wire.createdAt,
   finishedAt: wire.finishedAt,
@@ -51,7 +51,7 @@ AgentResponse responseOf(api.AgentResponse wire) => AgentResponse(
 ResponseItem itemOf(api.AgentResponseItem wire) => ResponseItem(
   responseId: wire.responseId,
   ordinal: wire.ordinal,
-  kind: ItemKind(wire.kind),
+  kind: ResponseItemKind(wire.kind),
   text: wire.text ?? '',
   toolName: wire.toolName ?? '',
   payload: wire.payload ?? const {},

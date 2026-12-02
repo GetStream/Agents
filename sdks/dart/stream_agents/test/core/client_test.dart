@@ -97,7 +97,7 @@ void main() {
         id: 'r1',
         sessionId: 's1',
         createdAt: at,
-        status: ResponseStatus.running,
+        status: AgentResponseStatus.running,
         said: said,
         finishedAt: finishedAt,
       );
@@ -1428,7 +1428,7 @@ void main() {
           );
 
       expect(response.id, 'r1');
-      expect(response.status, ResponseStatus.running);
+      expect(response.status, AgentResponseStatus.running);
       expect(router.last('POST /v1/agents/sessions/s1/responses').json, {
         'request_id': matches(RegExp(r'^[0-9a-f]{32}$')),
         'text': 'What is my name?',
@@ -1533,7 +1533,7 @@ void main() {
       final turns = await agents.sessions.responses('s1').list(limit: 5, cursor: 'c');
 
       expect(turns.items.map((turn) => turn.id), ['r1', 'r2']);
-      expect(turns.items.last.status, ResponseStatus.cancelled);
+      expect(turns.items.last.status, AgentResponseStatus.cancelled);
       expect(turns.items.first.finishedAt, DateTime.utc(2026, 9, 24, 15, 54, 57, 500));
       expect(turns.nextCursor, 'n');
       expect(router.last('GET /v1/agents/sessions/s1/responses').query, {
@@ -1550,7 +1550,7 @@ void main() {
 
       final turns = await agents.sessions.responses('s1').list();
 
-      expect(turns.items.single.status, const ResponseStatus('paused'));
+      expect(turns.items.single.status, const AgentResponseStatus('paused'));
     });
 
     test('keeps an item kind it has never heard of by its name', () async {
@@ -1566,7 +1566,7 @@ void main() {
 
       final items = await agents.sessions.responses('s1').unwind(responseId: 'r1').toList();
 
-      expect(items.single.kind, const ItemKind('image'));
+      expect(items.single.kind, const ResponseItemKind('image'));
     });
 
     test('unwinds every item a page at a time, following the cursor to the last', () async {
@@ -1587,7 +1587,11 @@ void main() {
           .unwind(responseId: 'r1', pageSize: 2)
           .toList();
 
-      expect(items.map((item) => item.kind), [ItemKind.said, ItemKind.toolCall, ItemKind.toolCall]);
+      expect(items.map((item) => item.kind), [
+        ResponseItemKind.said,
+        ResponseItemKind.toolCall,
+        ResponseItemKind.toolCall,
+      ]);
       expect(router.arrived.map((request) => request.query), [
         {'response_id': 'r1', 'limit': '2'},
         {'response_id': 'r1', 'limit': '2', 'cursor': 'c2'},

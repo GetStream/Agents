@@ -97,14 +97,16 @@
   every turn in the session as that one's. Read `items()` with no id for the whole session, or
   follow `session.events()`.
 - `AgentEventKind`, `ToolCallStatus`, `SessionState`, `SessionMode`, `SessionModality`,
-  `ResponseStatus`, `ItemKind`, `ScheduledTaskState`, `ScheduledTaskCreatedBy`,
+  `AgentResponseStatus`, `ResponseItemKind`, `ScheduledTaskState`, `ScheduledTaskCreatedBy`,
   `ScheduledTaskRunTrigger` and `ScheduledTaskRunState` are extension types that implement
   `String` rather than enums: each value is the router's name for it. A value the router added
   after this SDK shipped keeps its name, where it used to read as `unknown` (an event kind as
   null). `unknown`, `values` (and so `values.byName`), `name` and `index` are gone, as is `wire`
   on `AgentEventKind` and `ToolCallStatus`: compare with the constants
-  (`status == ResponseStatus.completed`), use the value itself where its name is wanted, and give
-  a `switch` over one a `default` case.
+  (`status == AgentResponseStatus.completed`), use the value itself where its name is wanted,
+  and give a `switch` over one a `default` case.
+- `ResponseStatus` is now `AgentResponseStatus`, and `ItemKind` is now `ResponseItemKind`, after
+  the types they belong to (`AgentResponse.status`, `ResponseItem.kind`).
 - `AgentEvent.kind` is never null: an event with no constant has `AgentEventKind(type)`. Where
   `kind == null` picked out events the SDK had no name for, compare `kind` with the kinds handled.
 - `ResponseItem.type` is removed: `item.kind` is the same string.
@@ -146,7 +148,7 @@
 - `AgentEventKind.said`, `speaking`, `modelCall`, `toolApprovalIgnored`, `toolResultIgnored`,
   `connectorUnavailable`, `resumed` and `healthcheck` - name frames the router already sends,
   which `kind` used to read as null.
-- `ResponseStatus.refused` - a turn the prompt injection screen refused, which used to read as
+- `AgentResponseStatus.refused` - a turn the prompt injection screen refused, which used to read as
   `unknown`.
 - `AgentEventKind(name)` and the other open types' constructors - name a value with no constant,
   such as `chat.on(const AgentEventKind('added_later'), handler)`.
