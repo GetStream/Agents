@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -676,4 +677,57 @@ func (s *SocketEdgeSuite) TestBlockedPublishAudioReturnsErrLeftWhenSendFailsImme
 		s.Require().ErrorIs(err, ErrLeft)
 		s.Require().NoError(edge.Leave())
 	}
+}
+
+func (s *SocketEdgeSuite) TestPauseHoldsSpeechAndResumeContinuesWithoutClearingBuffer() {
+	var _ agent.PausablePlayout = (*Edge)(nil)
+
+	pubDone := make(chan error, 1)
+	go func() { pubDone <- s.edge.PublishAudio(speech(time.Second)) }()
+	s.Require().Eventually(func() bool { return s.sentMs() >= 20 }, 2*time.Second, 5*time.Millisecond)
+
+	s.edge.PauseSpeech()
+	s.edge.PauseSpeech()
+	atPause := -1
+	s.Require().Eventually(func() bool {
+		cur := s.sentMs()
+		if cur == atPause {
+			return true
+		}
+		atPause = cur
+		return false
+	}, time.Second, chunkDuration+5*time.Millisecond)
+	s.Require().Less(atPause, 1000)
+	s.True(s.edge.SpeechPending())
+	s.Never(func() bool { return s.sentMs() > atPause }, 80*time.Millisecond, 5*time.Millisecond)
+
+	s.edge.ResumeSpeech()
+	s.edge.ResumeSpeech()
+	select {
+	case err := <-pubDone:
+		s.Require().NoError(err)
+	case <-time.After(3 * time.Second):
+		s.Require().Fail("PublishAudio did not finish after resume")
+	}
+	s.Require().Eventually(func() bool { return s.sentMs() >= 1000 && !s.edge.SpeechPending() }, 2*time.Second, 5*time.Millisecond)
+	s.mu.Lock()
+	s.Zero(s.cleared)
+	s.mu.Unlock()
+}
+
+func (s *SocketEdgeSuite) TestDropSpeechWhilePausedClearsPauseAndAllowsNextReply() {
+	s.Require().NoError(s.edge.PublishAudio(speech(200 * time.Millisecond)))
+	s.Require().Eventually(func() bool { return s.sentMs() >= 20 }, 2*time.Second, 5*time.Millisecond)
+
+	s.edge.PauseSpeech()
+	s.edge.DropSpeech()
+	s.False(s.edge.SpeechPending())
+	s.mu.Lock()
+	cleared := s.cleared
+	s.mu.Unlock()
+	atDrop := s.sentMs()
+	s.Equal(1, cleared)
+
+	s.Require().NoError(s.edge.PublishAudio(speech(60 * time.Millisecond)))
+	s.Require().Eventually(func() bool { return s.sentMs() >= atDrop+60 }, 2*time.Second, 5*time.Millisecond)
 }

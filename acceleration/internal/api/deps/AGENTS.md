@@ -8,7 +8,7 @@ Every command below runs from `acceleration/`.
 
 - **Keep `Container` to core process-wide components only.** Do not add feature- or resource-specific services (such as audio floor, DLC, voices, knowledge, campaigns, simulations, connectors, phone, or channels) to `Container`; embed `deps.Container` in that resource's own `Deps` struct instead. `TestContainerImportsOnlyCorePackages` enforces the package allowlist.
 - **This package does not import `internal/api`, any resource package, or `humabind`.** `TestContainerImportsOnlyCorePackages` checks every repo import of this package.
-- **`Logger` panics when unwired; deployment layers (`Sessions`, `Store`, `Stream`) return nil.** Whether a deployment layer is required depends on the operation, not the layer itself (for example, `querySessions` runs without `SessionManager`, while `createSession` guards its route with `humabind.Require`). `go test ./internal/api/deps -run 'TestContainerSuite/(TestAMissingLoggerPanicsAndIsNamed|TestALayerADeploymentMayLackIsNil)' -v` checks this.
+- **`Logger` panics when unwired; deployment layers (`Sessions`, `Store`, `Stream`, `Tasks`) return nil.** Whether a deployment layer is required depends on the operation, not the layer itself (for example, `querySessions` runs without `SessionManager`, while `createSession` guards its route with `humabind.Require`). `go test ./internal/api/deps -run 'TestContainerSuite/(TestAMissingLoggerPanicsAndIsNamed|TestALayerADeploymentMayLackIsNil)' -v` checks this.
 
 ## Tests
 

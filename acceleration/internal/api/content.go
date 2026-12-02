@@ -82,7 +82,7 @@ func partsFromWire(wires []wirePart) ([]llm.ContentPart, error) {
 			}
 			parts = append(parts, llm.ContentPart{Image: &image})
 		default:
-			return nil, fmt.Errorf("unknown content part type %q", wire.Type)
+			return nil, fmt.Errorf("unknown content part type %q", echoedID(wire.Type))
 		}
 	}
 	return parts, nil

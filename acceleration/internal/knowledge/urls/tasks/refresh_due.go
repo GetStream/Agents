@@ -1,24 +1,24 @@
-package tasks
+package urlstasks
 
 import (
 	"context"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // RefreshDue sweeps subscribed URLs that are due for periodic re-indexing and enqueues
 // an IndexURL task for each one.
 type RefreshDue struct{}
 
-func (RefreshDue) TaskType() string   { return TypeRefreshDue }
-func (RefreshDue) Queue() async.Queue { return async.QueueMaintenance }
-func (RefreshDue) Scope() async.Scope { return async.ScopeGlobal }
-func (RefreshDue) TaskOptions() []async.Option {
-	return []async.Option{
-		async.WithTimeout(time.Minute),
-		async.WithMaxRetry(1),
-		async.WithUnique(55 * time.Second),
+func (RefreshDue) TaskType() tasks.TaskType { return TypeRefreshDue }
+func (RefreshDue) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (RefreshDue) Scope() tasks.Scope       { return tasks.ScopeGlobal }
+func (RefreshDue) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(time.Minute),
+		tasks.WithMaxRetry(1),
+		tasks.WithUnique(55 * time.Second),
 	}
 }
 

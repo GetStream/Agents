@@ -1,11 +1,11 @@
-// Package async provides the unified background task and event-dispatching framework for
+// Package tasks provides the unified background task and event-dispatching framework for
 // acceleration/, built on asynq (Redis) with an in-process worker backend for local
-// development and deterministic test helpers in internal/async/asynctest.
+// development and deterministic test helpers in internal/tasks/taskstest.
 //
 // Every async task is a JSON-serializable Go struct implementing Task, placed in a
 // `tasks/` subpackage of the domain package that owns it. Payloads must never contain
 // secrets or large binary blobs; pass row IDs or object keys instead.
-package async
+package tasks
 
 import (
 	"context"
@@ -13,12 +13,16 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/hibiken/asynq"
 )
 
 // Queue identifies a logical async work queue.
 type Queue string
+
+// TaskType identifies a registered background task on the wire, e.g. "chatinbound:dispatch_message".
+type TaskType string
+
+// String returns the wire name of t.
+func (t TaskType) String() string { return string(t) }
 
 // Scope identifies whether a task runs on the owning shard's Redis or the global Redis.
 type Scope string
@@ -35,7 +39,7 @@ const (
 // Task is implemented by every typed background task struct.
 type Task interface {
 	// TaskType returns the stable wire identifier, e.g. "chatinbound:dispatch_message".
-	TaskType() string
+	TaskType() TaskType
 	// Queue returns the default queue for this task, e.g. QueueEvents.
 	Queue() Queue
 	// Scope returns ScopeShard or ScopeGlobal.
@@ -76,7 +80,7 @@ const (
 type TaskInfo struct {
 	ID            string
 	Queue         Queue
-	Type          string
+	Type          TaskType
 	State         TaskState
 	MaxRetry      int
 	Retried       int
@@ -172,60 +176,68 @@ func ResolveOptions(task Task, opts ...Option) EnqueueOptions {
 	return resolved
 }
 
+// RawEnqueuer submits pre-serialized tasks by wire name and raw JSON payload.
+// Only peer-forwarded shard dispatch uses it; application code uses Manager.
+type RawEnqueuer interface {
+	EnqueueRaw(ctx context.Context, taskType TaskType, payload []byte, scope Scope, opts EnqueueOptions) (TaskInfo, error)
+}
+
 // Dispatcher enqueues and inspects async tasks. Both production backends (asynq,
-// in_process) and asynctest.Runner implement this interface.
+// in_process) and taskstest.Runner implement this interface.
 type Dispatcher interface {
-	EnqueueRaw(ctx context.Context, taskType string, payload []byte, scope Scope, opts EnqueueOptions) (TaskInfo, error)
-	TaskState(ctx context.Context, scope Scope, queue Queue, taskID string) (TaskState, error)
-	Cancel(ctx context.Context, scope Scope, queue Queue, taskID string) error
+	RawEnqueuer
+	TaskState(ctx context.Context, taskType TaskType, taskID string) (TaskState, error)
+	Cancel(ctx context.Context, taskType TaskType, taskID string) error
 	Close() error
 }
 
 // Enqueue serializes task to JSON and submits it to d with resolved options.
 func Enqueue[T Task](ctx context.Context, d Dispatcher, task T, opts ...Option) (TaskInfo, error) {
 	if d == nil {
-		return TaskInfo{}, errors.New("async: dispatcher is nil")
+		return TaskInfo{}, errors.New("tasks: dispatcher is nil")
 	}
 	if task.TaskType() == "" {
-		return TaskInfo{}, errors.New("async: task type is empty")
+		return TaskInfo{}, errors.New("tasks: task type is empty")
 	}
 	resolved := ResolveOptions(task, opts...)
 	if !ValidQueue(string(resolved.Queue)) {
-		return TaskInfo{}, fmt.Errorf("async: unknown queue %q for task %s", resolved.Queue, task.TaskType())
+		return TaskInfo{}, fmt.Errorf("tasks: unknown queue %q for task %s", resolved.Queue, task.TaskType())
 	}
 	scope := task.Scope()
 	if scope != ScopeShard && scope != ScopeGlobal {
-		return TaskInfo{}, fmt.Errorf("async: invalid scope %q for task %s", scope, task.TaskType())
+		return TaskInfo{}, fmt.Errorf("tasks: invalid scope %q for task %s", scope, task.TaskType())
 	}
 	payload, err := json.Marshal(task)
 	if err != nil {
-		return TaskInfo{}, fmt.Errorf("async: marshal %s: %w", task.TaskType(), err)
+		return TaskInfo{}, fmt.Errorf("tasks: marshal %s: %w", task.TaskType(), err)
 	}
 	return d.EnqueueRaw(ctx, task.TaskType(), payload, scope, resolved)
 }
 
 var (
 	// ErrDuplicateTask is returned when a unique task is already enqueued.
-	ErrDuplicateTask = asynq.ErrDuplicateTask
+	ErrDuplicateTask = errors.New("tasks: task already exists")
 	// ErrTaskIDConflict is returned when a task with the same TaskID is already queued/active.
-	ErrTaskIDConflict = asynq.ErrTaskIDConflict
-	// ErrUnknownTaskType is returned when EnqueueRaw receives a taskType with no registered handler.
-	ErrUnknownTaskType = errors.New("async: unknown task type")
+	ErrTaskIDConflict = errors.New("tasks: task ID conflicts with another task")
+	// ErrUnknownTaskType is returned when an operation names a taskType with no registered handler.
+	ErrUnknownTaskType = errors.New("tasks: unknown task type")
 	// ErrTaskNotFound is returned when inspecting or cancelling an unknown task ID.
-	ErrTaskNotFound = asynq.ErrTaskNotFound
+	ErrTaskNotFound = errors.New("tasks: task not found")
+
+	errSkipRetry = errors.New("skip retry for the task")
 )
 
-// SkipRetry marks err as permanent so neither asynq nor the in-process runner retries it.
+// SkipRetry marks err as permanent so no backend retries it.
 func SkipRetry(err error) error {
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("%w: %w", err, asynq.SkipRetry)
+	return fmt.Errorf("%w: %w", err, errSkipRetry)
 }
 
-// IsSkipRetry reports whether err was marked permanent via SkipRetry or asynq.SkipRetry.
+// IsSkipRetry reports whether err was marked permanent via SkipRetry.
 func IsSkipRetry(err error) bool {
-	return errors.Is(err, asynq.SkipRetry)
+	return errors.Is(err, errSkipRetry)
 }
 
 type retryAfterError struct {
@@ -255,10 +267,10 @@ func RetryDelayOf(err error) (time.Duration, bool) {
 }
 
 // Meta holds per-attempt execution metadata injected into handler contexts across all
-// backends (asynq, in_process, and asynctest).
+// backends (asynq, in_process, and taskstest).
 type Meta struct {
 	TaskID   string
-	TaskType string
+	TaskType TaskType
 	Queue    Queue
 	Scope    Scope
 	Retried  int
@@ -280,12 +292,12 @@ func MetaFrom(ctx context.Context) (Meta, bool) {
 }
 
 // RetryCount returns how many times the current task has already been retried (0 on first
-// attempt). Works uniformly across asynq, in_process, and asynctest.
+// attempt). Works uniformly across asynq, in_process, and taskstest.
 func RetryCount(ctx context.Context) (int, bool) {
 	if m, ok := MetaFrom(ctx); ok {
 		return m.Retried, true
 	}
-	return asynq.GetRetryCount(ctx)
+	return 0, false
 }
 
 // MaxRetry returns the configured max retry limit for the current task.
@@ -293,25 +305,22 @@ func MaxRetry(ctx context.Context) (int, bool) {
 	if m, ok := MetaFrom(ctx); ok {
 		return m.MaxRetry, true
 	}
-	return asynq.GetMaxRetry(ctx)
+	return 0, false
 }
 
 // TaskID returns the current task's ID, if available.
 func TaskID(ctx context.Context) string {
-	if m, ok := MetaFrom(ctx); ok && m.TaskID != "" {
-		return m.TaskID
-	}
-	id, _ := asynq.GetTaskID(ctx)
-	return id
+	m, _ := MetaFrom(ctx)
+	return m.TaskID
 }
 
-// WithResultRecorder installs a callback used by asynctest to capture a handler's result.
+// WithResultRecorder installs a callback used by taskstest to capture a handler's result.
 func WithResultRecorder(ctx context.Context, fn func(any)) context.Context {
 	return context.WithValue(ctx, resultKey{}, fn)
 }
 
 // RecordResult records an optional structured result from a task handler so tests using
-// asynctest can inspect task results directly without re-querying storage. It is a no-op
+// taskstest can inspect task results directly without re-querying storage. It is a no-op
 // in production.
 func RecordResult(ctx context.Context, value any) {
 	if fn, ok := ctx.Value(resultKey{}).(func(any)); ok && fn != nil {

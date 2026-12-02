@@ -1,5 +1,5 @@
 // Package fish implements the stt.STT contract on top of Fish Audio's realtime
-// transcriber, transcribe-stream-1.
+// transcribers, transcribe-stream-1 and transcribe-stream-2.
 //
 // Every message either way is one MessagePack map in a binary frame. The session is set
 // up by a config message, which Start sends and then waits for session_started to accept.
@@ -37,7 +37,8 @@ import (
 // ProviderName is the stable name used in routing config and stats.
 const ProviderName = "fish"
 
-// DefaultModel is Fish's realtime transcriber.
+// DefaultModel is Fish's first realtime transcriber, and the one the server opens for a
+// model header it does not know.
 const DefaultModel = "transcribe-stream-1"
 
 // DefaultURL is the realtime transcription socket.
@@ -179,9 +180,13 @@ type serverMessage struct {
 	Message     string `msgpack:"message"`
 	Recoverable bool   `msgpack:"recoverable"`
 	RequestID   string `msgpack:"request_id"`
+	// Config is the settings in effect, on session_started.
+	Config struct {
+		Model string `msgpack:"model"`
+	} `msgpack:"config"`
 }
 
-// STT is one transcribe-stream-1 session.
+// STT is one realtime transcription session.
 type STT struct {
 	options Options
 	keys    *keypool.Pool
@@ -432,6 +437,11 @@ func (s *STT) handshake() error {
 	}
 	switch message.Type {
 	case eventSessionStarted:
+		// The server opens a model header it does not know on transcribe-stream-1 rather
+		// than refusing it, which would transcribe and bill one model as another.
+		if message.Config.Model != s.options.Model {
+			return stack.Wrap(fmt.Errorf("fish: asked for %s and the session opened on %s", s.options.Model, message.Config.Model))
+		}
 		s.logger.Debug("session started", "request_id", message.RequestID)
 		return nil
 	case eventError:

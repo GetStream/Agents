@@ -300,7 +300,7 @@ func newLoggedListenedProxy(t *testing.T, publicURL string, logger *slog.Logger)
 	proxy, err := egress.New(egress.Options{Store: sandboxStore(redis), CACert: []byte(caCert), CAKey: []byte(caKey),
 		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, network, host.Listener.Addr().String())
-		}, Logger: slog.New(slog.DiscardHandler)})
+		}, Logger: slog.New(slog.DiscardHandler), BodyTimeout: stalledBodyWait})
 	require.NoError(t, err)
 	credential := "w15tlsl-" + egress.NewCredential()
 	require.NoError(t, sandboxStore(redis).Put(context.Background(), credential,
@@ -488,7 +488,8 @@ func TestAnHTTPOrNoPublicURLServesThePlainProxyAsOnBase(t *testing.T) {
 func serveBareProxy(t *testing.T, address string, overlap bool) (stop func() error, handOver func()) {
 	t.Helper()
 	caCert, caKey := newCA(t)
-	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), Logger: slog.New(slog.DiscardHandler)})
+	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), Logger: slog.New(slog.DiscardHandler),
+		BodyTimeout: stalledBodyWait})
 	require.NoError(t, err)
 	stop, handOver, err = serveSandboxProxy(proxy, address, 0, "", overlap, func(server *http.Server, listener net.Listener) {
 		_ = server.Serve(listener)
@@ -509,6 +510,205 @@ func servesProxy(address string) bool {
 	}
 	_ = response.Body.Close()
 	return response.StatusCode == http.StatusMethodNotAllowed
+}
+
+// stalledBodyWait is the body timeout the tests give the proxy in place of the 60 s it has by
+// default, so a body that stops arriving ends within a test.
+const stalledBodyWait = 500 * time.Millisecond
+
+// stalledRequest sends head and then the first bytes of a body that never finishes, to a bare
+// proxy on address, and gives the reader of the connection once the proxy has answered. The
+// answer must come once stalledBodyWait has passed, so the connection's deadline is the test's
+// failure: past it the proxy has waited for the body without a limit.
+func stalledRequest(t *testing.T, address, head, sent string) (*http.Response, *bufio.Reader) {
+	t.Helper()
+	conn, err := net.Dial("tcp", address)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+	_, err = io.WriteString(conn, head+"\r\n\r\n"+sent)
+	require.NoError(t, err)
+	reader := bufio.NewReader(conn)
+	response, err := http.ReadResponse(reader, nil)
+	require.NoError(t, err, "the proxy waited for the rest of the request body without a limit")
+	return response, reader
+}
+
+// requireClosed is that the proxy closes the connection after its answer, instead of holding it
+// for the rest of a body: net/http reads up to 256 KiB of a body the handler did not read, after
+// the answer as well as before it.
+func requireClosed(t *testing.T, response *http.Response, reader *bufio.Reader) {
+	t.Helper()
+	_, err := io.Copy(io.Discard, response.Body)
+	require.NoError(t, err)
+	_, err = reader.ReadByte()
+	require.ErrorIs(t, err, io.EOF, "the proxy held the connection for the rest of the request body")
+}
+
+// TestARequestThatIsNotConnectIsAnsweredWhileItsBodyIsStalled: the bodies are cut at 10 of the
+// 1000 bytes they promise, and the proxy answers 405 and closes once its body timeout has passed.
+func TestARequestThatIsNotConnectIsAnsweredWhileItsBodyIsStalled(t *testing.T) {
+	address := freeAddress(t)
+	stop, _ := serveBareProxy(t, address, false)
+	t.Cleanup(func() { _ = stop() })
+
+	response, reader := stalledRequest(t, address,
+		"POST http://example.com/ HTTP/1.1\r\nHost: example.com\r\nContent-Length: 1000", "0123456789")
+
+	require.Equal(t, http.StatusMethodNotAllowed, response.StatusCode)
+	require.Equal(t, http.MethodConnect, response.Header.Get("Allow"))
+	requireClosed(t, response, reader)
+}
+
+// TestAChunkedRequestThatIsNotConnectIsAnsweredWhileItsBodyIsStalled: a body with no length
+// is read to its last chunk, which never comes, until the body timeout.
+func TestAChunkedRequestThatIsNotConnectIsAnsweredWhileItsBodyIsStalled(t *testing.T) {
+	address := freeAddress(t)
+	stop, _ := serveBareProxy(t, address, false)
+	t.Cleanup(func() { _ = stop() })
+
+	response, reader := stalledRequest(t, address,
+		"PUT http://example.com/ HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked", "5\r\nhello\r\n")
+
+	require.Equal(t, http.StatusMethodNotAllowed, response.StatusCode)
+	requireClosed(t, response, reader)
+}
+
+// TestAConnectWithoutACredentialIsAnsweredWhileItsBodyIsStalled: the 407 is one of the
+// refusals that come before the proxy reads anything, as the 405 does.
+func TestAConnectWithoutACredentialIsAnsweredWhileItsBodyIsStalled(t *testing.T) {
+	address := freeAddress(t)
+	stop, _ := serveBareProxy(t, address, false)
+	t.Cleanup(func() { _ = stop() })
+
+	response, reader := stalledRequest(t, address,
+		"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nContent-Length: 1000", "0123456789")
+
+	require.Equal(t, http.StatusProxyAuthRequired, response.StatusCode)
+	requireClosed(t, response, reader)
+}
+
+// TestARefusedRequestWhoseBodyArrivesInTimeKeepsItsConnectionAsOnBase is the control, the values
+// of base 09e7f0084: a request that is not CONNECT is answered 405 and its connection is kept, a
+// body that arrives within the body timeout read and thrown away, so a request after it is
+// answered on the same connection. The rows are a body in one write, a body of more than the 4 KiB
+// net/http reads with the head, and a body whose bytes follow the head 30 ms later.
+func TestARefusedRequestWhoseBodyArrivesInTimeKeepsItsConnectionAsOnBase(t *testing.T) {
+	address := freeAddress(t)
+	stop, _ := serveBareProxy(t, address, false)
+	t.Cleanup(func() { _ = stop() })
+	const head = "POST http://example.com/ HTTP/1.1\r\nHost: example.com\r\nContent-Length: %d\r\n\r\n"
+	for name, parts := range map[string][]string{
+		"5 bytes in the head's write":  {fmt.Sprintf(head, 5) + "hello"},
+		"10000 bytes in one write":     {fmt.Sprintf(head, 10000) + strings.Repeat("x", 10000)},
+		"5 bytes 30 ms after the head": {fmt.Sprintf(head, 5), "hello"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn, err := net.Dial("tcp", address)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = conn.Close() })
+			require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+			reader := bufio.NewReader(conn)
+			for i, part := range parts {
+				if i > 0 {
+					time.Sleep(30 * time.Millisecond)
+				}
+				_, err = io.WriteString(conn, part)
+				require.NoError(t, err)
+			}
+			for _, next := range []string{"", "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n"} {
+				_, err = io.WriteString(conn, next)
+				require.NoError(t, err)
+				response, err := http.ReadResponse(reader, nil)
+				require.NoError(t, err)
+				require.Equal(t, http.StatusMethodNotAllowed, response.StatusCode)
+				require.False(t, response.Close, "the connection was closed after a body that arrived in time")
+				_, err = io.Copy(io.Discard, response.Body)
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+// connectHead is a CONNECT to target with the sandbox's credential and a body of length bytes
+// promised.
+func (l listenedProxy) connectHead(target string, length int) string {
+	return fmt.Sprintf("CONNECT %[1]s HTTP/1.1\r\nHost: %[1]s\r\nProxy-Authorization: Basic %[2]s\r\nContent-Length: %[3]d",
+		target, base64.StdEncoding.EncodeToString([]byte("sbx:"+l.credential)), length)
+}
+
+// TestAConnectToAHostTheSandboxHasNoRuleForIsAnsweredWhileItsBodyIsStalled: a refusal that comes
+// after the proxy has read the sandbox's record is answered as the 407 is.
+func TestAConnectToAHostTheSandboxHasNoRuleForIsAnsweredWhileItsBodyIsStalled(t *testing.T) {
+	proxy := newListenedProxy(t, "")
+
+	response, reader := stalledRequest(t, proxy.address, proxy.connectHead("other.example:443", 1000), "0123456789")
+
+	require.Equal(t, http.StatusForbidden, response.StatusCode)
+	requireClosed(t, response, reader)
+}
+
+// TestAConnectWithoutACredentialOnTheTLSListenerIsAnsweredWhileItsBodyIsStalled: the TLS listener
+// answers a refused CONNECT whose body stalls as the plain one does.
+func TestAConnectWithoutACredentialOnTheTLSListenerIsAnsweredWhileItsBodyIsStalled(t *testing.T) {
+	proxy := newListenedProxy(t, tlsPublicURL)
+	conn, err := tls.Dial("tcp", proxy.address, &tls.Config{InsecureSkipVerify: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+	_, err = io.WriteString(conn, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nContent-Length: 1000\r\n\r\n0123456789")
+	require.NoError(t, err)
+	reader := bufio.NewReader(conn)
+	response, err := http.ReadResponse(reader, nil)
+	require.NoError(t, err, "the proxy waited for the rest of the request body without a limit")
+
+	require.Equal(t, http.StatusProxyAuthRequired, response.StatusCode)
+	requireClosed(t, response, reader)
+}
+
+// TestAConnectThatExpectsA100ContinueIsAnsweredWithoutItsBody: the client waits for a 100 before
+// it sends the body, so no byte of it comes, and the 407 closes the connection.
+func TestAConnectThatExpectsA100ContinueIsAnsweredWithoutItsBody(t *testing.T) {
+	address := freeAddress(t)
+	stop, _ := serveBareProxy(t, address, false)
+	t.Cleanup(func() { _ = stop() })
+
+	response, reader := stalledRequest(t, address,
+		"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nExpect: 100-continue\r\nContent-Length: 1000", "")
+
+	require.Equal(t, http.StatusProxyAuthRequired, response.StatusCode)
+	requireClosed(t, response, reader)
+}
+
+// TestAConnectThatPromisesABodyStillOpensItsTunnel is the control, the values of base 09e7f0084:
+// a CONNECT the proxy tunnels is taken over, and the read deadline the router sets for a body it
+// never reads does not cut the tunnel, whatever the body timeout.
+// The test waits past stalledBodyWait. The 5 bytes the CONNECT promises never come.
+func TestAConnectThatPromisesABodyStillOpensItsTunnel(t *testing.T) {
+	proxy := newListenedProxy(t, "")
+	conn, err := net.Dial("tcp", proxy.address)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+	_, err = io.WriteString(conn, proxy.connectHead("example.com:443", 5)+"\r\n\r\n")
+	require.NoError(t, err)
+	reader := bufio.NewReader(conn)
+	response, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, response.StatusCode)
+
+	// A pause past the deadline the router set (stalledBodyWait), then a TLS request through the tunnel.
+	time.Sleep(2 * stalledBodyWait)
+	require.Zero(t, reader.Buffered())
+	secure := tls.Client(conn, &tls.Config{InsecureSkipVerify: true, ServerName: "example.com"})
+	require.NoError(t, secure.Handshake())
+	_, err = io.WriteString(secure, "GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+	require.NoError(t, err)
+	answer, err := http.ReadResponse(bufio.NewReader(secure), nil)
+	require.NoError(t, err)
+	body, err := io.ReadAll(answer.Body)
+	require.NoError(t, err)
+	require.Equal(t, "200 hello", fmt.Sprintf("%d %s", answer.StatusCode, body))
 }
 
 // TestTheProxyServerIdlesOutAfterTheProxysKeepAliveTimeout is the router proxy's keep-alive

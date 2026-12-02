@@ -1,7 +1,7 @@
 # Async Processing & Event Dispatching Guide
 
 Read this when you need to run work in the background, for example after an HTTP request or a
-webhook. It says when to use an `asynq` task (`internal/async`) and when another tool fits, how
+webhook. It says when to use an `asynq` task (`internal/tasks`) and when another tool fits, how
 to add a task, and how to test a task and the code that enqueues it.
 
 ## 1. Decision Guide: When to Use `asynq` vs. When Not To
@@ -10,8 +10,8 @@ Choose the concurrency mechanism based on durability, latency, and coupling:
 
 | Pattern                                         | When to use it                                                                                                                    | When NOT to use it                                                                           |
 |-------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------|
-| **`asynq` task** (`internal/async`)             | Work that an HTTP request, webhook, or session callback starts, when it writes to the database or calls an external API and needs retries or backoff. On `asynq` (Redis), work survives pod restarts and can be offloaded to `router async-worker`. | Sub-second audio/video streaming, live WebRTC/WebSocket I/O, or high-rate (>1,000/s) telemetry batching. |
-| **Periodic task** (`async.RegisterPeriodic`)    | Recurring maintenance, pruning, sweeps, or polling external APIs every few minutes or hours. On `asynq` (Redis), runs are deduplicated across replicas via unique windows; on `in_process`, each process runs its own ticks. | Sub-minute liveness heartbeats or process-local cache refreshes. |
+| **`asynq` task** (`internal/tasks`)             | Work that an HTTP request, webhook, or session callback starts, when it writes to the database or calls an external API and needs retries or backoff. On `asynq` (Redis), work survives pod restarts and can be offloaded to `router async-worker`. | Sub-second audio/video streaming, live WebRTC/WebSocket I/O, or high-rate (>1,000/s) telemetry batching. |
+| **Periodic task** (`tasks.RegisterPeriodic`)    | Recurring maintenance, pruning, sweeps, or polling external APIs every few minutes or hours. On `asynq` (Redis), runs are deduplicated across replicas via unique windows; on `in_process`, each process runs its own ticks. | Sub-minute liveness heartbeats or process-local cache refreshes. |
 | **Bounded channel + single writer goroutine**   | High-throughput ordered or batched writers where in-memory aggregation is intentional, with fixed buffer capacity, explicit drop/backpressure metrics, and deterministic `Close(ctx)` drain. | Durable user-facing work or arbitrary background fan-out. |
 | **Live-connection goroutines** (`goroutine.Go`) | Driving an active real-time media or WebSocket session, or process-local heartbeats/caches tied to this process's lifetime. | Anything triggered by an HTTP request or webhook that outlives the request. |
 | **Fire-and-forget `go func()`**                 | **Never** for work with side effects, DB writes, or network I/O triggered from HTTP handlers, webhooks, or session callbacks. | Always forbidden: drops work on crash, bypasses concurrency limits and shutdown drain, leaks goroutines in tests, and hides errors. |
@@ -42,13 +42,13 @@ Examples by pattern:
 2. **Forward/backward compatible JSON.** Always tag every exported field with explicit `json`
    tags; newly added fields must have safe zero values during rolling deploys.
 3. **Handlers must be idempotent.** `asynq` guarantees at-least-once delivery. Use
-   `async.WithTaskID(...)` / `async.WithUnique(...)` plus durable idempotency keys
+   `tasks.WithTaskID(...)` / `tasks.WithUnique(...)` plus durable idempotency keys
    (deterministic message IDs, `deliveries_seen`, Redis `SET NX` markers, `ON CONFLICT DO NOTHING`).
 4. **Distinguish permanent vs. retryable errors.** Wrap permanent failures (invalid input,
-   4xx HTTP errors) in `async.SkipRetry(err)`. Use `async.RetryAfter(err, d)` when you need
+   4xx HTTP errors) in `tasks.SkipRetry(err)`. Use `tasks.RetryAfter(err, d)` when you need
    a custom backoff (e.g. per-destination fairness or per-thread FIFO lock).
 5. **Respect shard isolation.** Any task touching shard Postgres or a shard bucket MUST declare
-   `Scope() async.Scope { return async.ScopeShard }` and be enqueued on the owning shard's
+   `Scope() tasks.Scope { return tasks.ScopeShard }` and be enqueued on the owning shard's
    Redis (locally or via the peer-forwarded internal shard RPC).
 6. **Expect deleted or changed rows at write time.** A handler that writes after a long step
    (crawl, OCR, LLM call) can find its rows deleted or changed since it read them, for
@@ -57,7 +57,7 @@ Examples by pattern:
    - Make the last write conditional on the row the handler read
      (`UPDATE ... WHERE id = ? AND object_key = ?`). `Update(ctx, *X)` returns `ErrNoX` for a
      deleted row, but overwrites changed columns.
-   - If no row matches, return `nil`. A deleted row is not a failure: `async.SkipRetry` logs
+   - If no row matches, return `nil`. A deleted row is not a failure: `tasks.SkipRetry` logs
      it as "failed permanently".
 
 ---
@@ -104,31 +104,50 @@ async:
 ## 3. Code Organization & Task-as-Struct Pattern
 
 Every domain package that owns async work places its tasks in a dedicated `tasks/` subpackage
-(one `.go` file per task plus `register.go`):
+named `package <domain>tasks` (one `.go` file per task plus `register.go`):
 
 ```
 internal/<domain>/
   service.go              # Enqueues tasks by importing internal/<domain>/tasks
   tasks/
-    do_something.go       # Task struct + Handler struct + Handle(ctx, task)
-    register.go           # Register(reg *async.Registry, deps Deps)
+    do_something.go       # package <domain>tasks: Task struct + Handler struct + Handle(ctx, task)
+    register.go           # Register(reg *tasks.Registry, deps Deps)
 ```
 
 Keep `<domain>/tasks` free of import cycles by defining narrow dependency interfaces in
-`tasks/` and wiring them in `cmd/router` via `domaintasks.Register(reg, deps)`.
+`tasks/` and wiring them in `cmd/router` via `<domain>tasks.Register(reg, deps)`.
+
+### Task Dependencies
+
+A task and its handler get what they need in different ways:
+
+- The task struct carries only IDs and small values. It travels through Redis.
+- The handler gets its dependencies once, at startup, through `<domain>tasks.Deps`.
+  `registerAsyncTasks` in `cmd/router/async_worker.go` builds them and calls
+  `<domain>tasks.Register(reg, <domain>tasks.Deps{...})`.
+- Each field of `Deps` is a narrow interface declared in `tasks/`, with only the methods the
+  handler calls (`Executor`, `Processor`, `Closer`). Wire it with the domain service that owns
+  the work. The handler holds no business logic and does not reach past that service into
+  `*store.Store`.
+- The code that publishes the task never sees the handler's dependencies. It holds a
+  `tasks.Manager` and nothing else.
+
+`internal/tasks/task_deps_integration_test.go` shows the whole path against Postgres: a
+handler is registered with what it writes through, a task is published through
+`tasks.Manager`, and the row it wrote is read back.
 
 ### Defining a Task (`internal/omnichannel/tasks/tasks.go`)
 
 ```go
-package tasks
+package omnitasks
 
 import (
     "context"
     "time"
 
-    "github.com/GetStream/Vision-Agents/acceleration/internal/async"
     "github.com/GetStream/Vision-Agents/acceleration/internal/routing"
     "github.com/GetStream/Vision-Agents/acceleration/internal/store"
+    "github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 type SummarizeEpisode struct {
@@ -137,13 +156,13 @@ type SummarizeEpisode struct {
     Attribution routing.Attribution `json:"attribution,omitempty"`
 }
 
-func (SummarizeEpisode) TaskType() string   { return "omnichannel:summarize_episode" }
-func (SummarizeEpisode) Queue() async.Queue { return async.QueueMaintenance }
-func (SummarizeEpisode) Scope() async.Scope { return async.ScopeGlobal }
-func (SummarizeEpisode) TaskOptions() []async.Option {
-    return []async.Option{
-        async.WithTimeout(2 * time.Minute),
-        async.WithMaxRetry(3),
+func (SummarizeEpisode) TaskType() tasks.TaskType { return "omnichannel:summarize_episode" }
+func (SummarizeEpisode) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (SummarizeEpisode) Scope() tasks.Scope       { return tasks.ScopeGlobal }
+func (SummarizeEpisode) TaskOptions() []tasks.Option {
+    return []tasks.Option{
+        tasks.WithTimeout(2 * time.Minute),
+        tasks.WithMaxRetry(3),
     }
 }
 
@@ -163,46 +182,52 @@ func (h *SummarizeEpisodeHandler) Handle(ctx context.Context, task SummarizeEpis
 
 ```go
 // In internal/omnichannel/tasks/register.go:
-func Register(reg *async.Registry, deps Deps) {
-    async.Register(reg, &SummarizeEpisodeHandler{Closer: deps.Closer})
+func Register(reg *tasks.Registry, deps Deps) {
+    tasks.Register(reg, &SummarizeEpisodeHandler{Closer: deps.Closer})
 }
 
-// In caller F():
-_, err := async.Enqueue(ctx, c.dispatcher, omnitasks.SummarizeEpisode{
+// In caller F(), which holds a tasks.Manager:
+_, err := c.tasks.Publish(ctx, omnitasks.SummarizeEpisode{
     Episode:     episode,
     Author:      author,
     Attribution: routing.AttributionFrom(ctx),
-}, async.WithTaskID("omnichannel:summarize:"+episode.ID))
+}, tasks.WithTaskID("omnichannel:summarize:"+episode.ID))
 ```
+
+New and existing domain services publish, inspect, and cancel tasks through `tasks.Manager`
+(`asyncRuntime.Manager()` or `tasks.NewManager(dispatcher)`). `tasks.RawEnqueuer` is reserved
+for peer-forwarded shard dispatch (`/internal/tasks/enqueue`). `internal/tasks` does not import
+asynq: the Redis backend and `Runtime` live in `internal/tasks/asynqbackend`, which only
+`cmd/router` and tests build.
 
 ---
 
-## 4. Testing Tasks and Callers (`internal/async/asynctest`)
+## 4. Testing Tasks and Callers (`internal/tasks/taskstest`)
 
-Use `internal/async/asynctest` instead of spawning Redis servers, polling, or `time.Sleep`.
+Use `internal/tasks/taskstest` instead of spawning Redis servers, polling, or `time.Sleep`.
 
 ### Testing Caller `F()` (Awaited by Default)
 
-`asynctest.New(t)` runs in **Eager mode** by default: when `F()` enqueues task `T()`, the
+`taskstest.New(t)` runs in **Eager mode** by default: when `F()` enqueues task `T()`, the
 runner JSON-round-trips `T()`, runs its registered handler inline on a detached context,
 awaits completion before `Enqueue` returns (unless the task is delayed via `WithProcessIn` /
 `WithProcessAt`), and records the typed arguments, options, error, and optional result.
 
 ```go
 func TestSummarizeEpisodeEnqueuesAndRuns(t *testing.T) {
-    tr := asynctest.New(t)
+    tr := taskstest.New(t)
     omnitasks.Register(tr.Registry(), omnitasks.Deps{Closer: fakeCloser})
 
-    _, err := async.Enqueue(ctx, tr, omnitasks.SummarizeEpisode{
+    _, err := tasks.Enqueue(ctx, tr, omnitasks.SummarizeEpisode{
         Episode: store.ClosedEpisode{Episode: store.Episode{ID: "ep-1"}},
         Author:  "agent-1",
     })
     require.NoError(t, err)
 
-    recs := asynctest.Recorded[omnitasks.SummarizeEpisode](tr)
+    recs := taskstest.Recorded[omnitasks.SummarizeEpisode](tr)
     require.Len(t, recs, 1)
     assert.Equal(t, "ep-1", recs[0].Args.Episode.ID)
-    assert.Equal(t, async.QueueMaintenance, recs[0].Queue)
+    assert.Equal(t, tasks.QueueMaintenance, recs[0].Queue)
     assert.True(t, recs[0].Ran)
     assert.NoError(t, recs[0].Err)
 }
@@ -212,10 +237,10 @@ func TestSummarizeEpisodeEnqueuesAndRuns(t *testing.T) {
 
 ```go
 func TestTaskRetriesOnTransientError(t *testing.T) {
-    tr := asynctest.New(t, asynctest.Manual())
+    tr := taskstest.New(t, taskstest.Manual())
     omnitasks.Register(tr.Registry(), omnitasks.Deps{Closer: flakyCloser})
 
-    _, err := async.Enqueue(ctx, tr, omnitasks.SummarizeEpisode{
+    _, err := tasks.Enqueue(ctx, tr, omnitasks.SummarizeEpisode{
         Episode: store.ClosedEpisode{Episode: store.Episode{ID: "ep-1"}},
     })
     require.NoError(t, err)
@@ -228,7 +253,7 @@ func TestTaskRetriesOnTransientError(t *testing.T) {
     tr.Advance(30 * time.Second)
     require.NoError(t, tr.Drain(ctx))
 
-    recs := asynctest.Recorded[omnitasks.SummarizeEpisode](tr)
+    recs := taskstest.Recorded[omnitasks.SummarizeEpisode](tr)
     require.Len(t, recs, 2)
     assert.NoError(t, recs[1].Err)
 }
@@ -240,12 +265,12 @@ When a unit test only wants to assert that `F()` enqueued `T()` with the right a
 without running `T()`:
 
 ```go
-tr := asynctest.New(t, asynctest.RecordOnly(omnitasks.SummarizeEpisode{}))
+tr := taskstest.New(t, taskstest.RecordOnly(omnitasks.SummarizeEpisode{}))
 ```
 
-### Redis Integration Tests (`asynctest.Redis`)
+### Redis Integration Tests
 
-When testing real `asynq` behavior (Redis Cluster `MOVED`, `TaskID` uniqueness, shutdown drain),
-use `asynctest.Redis(t, redisCfg, sharedClient, reg)`. It isolates every test with a unique
-queue prefix (`test-<hex>:`) rather than colliding on Redis DB numbers and cleans up all
-queues automatically on `t.Cleanup`.
+Tests of real `asynq` behavior (Redis Cluster `MOVED`, `TaskID` uniqueness, shutdown drain)
+live beside the backend, in `internal/tasks/asynqbackend/asynq_integration_test.go`. Its
+`startRedisBackend(t, addr, reg)` isolates every test with a unique queue prefix rather than
+colliding on Redis DB numbers, and deletes the queues on `t.Cleanup`.

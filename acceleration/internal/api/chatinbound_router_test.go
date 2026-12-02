@@ -17,16 +17,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
-	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
-	omnitasks "github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/asynqbackend"
 )
 
 // ChatInboundSuite is Stream Chat delivering the messages written in agent channels to a
@@ -490,11 +491,11 @@ type chatInbounds struct {
 }
 
 type countingAsyncDispatcher struct {
-	async.Dispatcher
+	tasks.Dispatcher
 	count *atomic.Int64
 }
 
-func (c *countingAsyncDispatcher) EnqueueRaw(ctx context.Context, taskType string, payload []byte, scope async.Scope, opts async.EnqueueOptions) (async.TaskInfo, error) {
+func (c *countingAsyncDispatcher) EnqueueRaw(ctx context.Context, taskType tasks.TaskType, payload []byte, scope tasks.Scope, opts tasks.EnqueueOptions) (tasks.TaskInfo, error) {
 	info, err := c.Dispatcher.EnqueueRaw(ctx, taskType, payload, scope, opts)
 	if err == nil && taskType == chatinboundtasks.TypeDispatchMessage {
 		c.count.Add(1)
@@ -509,9 +510,9 @@ func (d *chatInbounds) keys(router *RouterSuite) {
 	router.chatInboundKeys = []ed25519.PublicKey{public(d.current), public(d.previous)}
 }
 
-func (d *chatInbounds) newAsyncRuntime(router *RouterSuite, start bool) *async.Runtime {
+func (d *chatInbounds) newAsyncRuntime(router *RouterSuite, start bool) *asynqbackend.Runtime {
 	d.queuedCount.Store(0)
-	reg := async.NewRegistry()
+	reg := tasks.NewRegistry()
 	chatinboundtasks.Register(reg, chatinboundtasks.Deps{Dispatcher: router.router})
 	omnitasks.Register(reg, omnitasks.Deps{Cards: router.router.ChatCards()})
 	cfg := config.Defaults().Async
@@ -519,13 +520,15 @@ func (d *chatInbounds) newAsyncRuntime(router *RouterSuite, start bool) *async.R
 	cfg.Worker.Enabled = true
 	cfg.Worker.Queues = []string{"all"}
 	cfg.Scheduler.Enabled = false
-	rt, err := async.New(async.RuntimeOptions{
+	rt, err := asynqbackend.NewRuntime(asynqbackend.RuntimeOptions{
 		Config:   cfg,
 		Registry: reg,
 		Logger:   slog.New(slog.DiscardHandler),
 	})
 	router.Require().NoError(err)
-	router.router.async = &countingAsyncDispatcher{Dispatcher: rt.Dispatcher(), count: &d.queuedCount}
+	counting := &countingAsyncDispatcher{Dispatcher: rt.Dispatcher(), count: &d.queuedCount}
+	router.router.tasks = tasks.NewManager(counting)
+	router.router.rawTasks = counting
 	if start {
 		router.Require().NoError(rt.Start(context.Background()))
 	}

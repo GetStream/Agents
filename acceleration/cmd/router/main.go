@@ -32,7 +32,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/billable"
@@ -97,6 +96,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/telnyxsig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tracing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/cartesia"
@@ -841,16 +841,16 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		holds = liveClient.Redis()
 	}
 
-	// Build the shared async task runtime early so every subsystem receives its Dispatcher.
+	// Build the shared async task runtime early so every subsystem receives its Manager.
 	// Handlers and periodic tasks are registered once all services exist, then started before
 	// serving traffic (or standalone in `router async-worker`).
-	asyncReg := async.NewRegistry()
+	asyncReg := tasks.NewRegistry()
 	asyncRuntime, err := buildAsyncRuntime(settings, liveClient, asyncReg, workerOnly, logger)
 	if err != nil {
 		return err
 	}
 	defer asyncRuntime.Close()
-	asyncDispatcher := asyncRuntime.Dispatcher()
+	taskManager := asyncRuntime.Manager()
 
 	// The forwarder that sends the policies' warnings is made after them, once connectors are.
 	var warned atomic.Pointer[eventforward.Forwarder]
@@ -860,7 +860,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		}
 	}
 	// The sender posts the notices of the limits and the cost anomaly check, so it closes after both.
-	sender := noticeSenderWithAsync(settings, pgStore, asyncDispatcher, logger)
+	sender := noticeSenderWithTasks(settings, pgStore, taskManager, logger)
 	if sender != nil {
 		defer sender.Close()
 	}
@@ -1326,7 +1326,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	// whichever router claims them, where there is an image router to draw with.
 	var drawings *imagejobs.Service
 	if pgStore != nil && streams.Image != nil {
-		if drawings, err = imagejobs.New(imagejobs.Options{Store: pgStore, Images: streams.Image, Dispatcher: asyncDispatcher, Logger: logger}); err != nil {
+		if drawings, err = imagejobs.New(imagejobs.Options{Store: pgStore, Images: streams.Image, Tasks: taskManager, Logger: logger}); err != nil {
 			return err
 		}
 	}
@@ -1359,11 +1359,11 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			LLM:      streams.LLM,
 			// Speech is what an audio simulation needs and a text one does not, so it is
 			// passed where it exists rather than required.
-			TTS:        streams.TTS,
-			STT:        streams.STT,
-			Activity:   activityRecord,
-			Dispatcher: asyncDispatcher,
-			Logger:     logger,
+			TTS:      streams.TTS,
+			STT:      streams.STT,
+			Activity: activityRecord,
+			Tasks:    taskManager,
+			Logger:   logger,
 		})
 		if err != nil {
 			return err
@@ -1389,7 +1389,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	// Keeping a knowledge base filled from a url needs a row, a base and a crawler.
 	// Missing any of those, the url paths say so rather than storing a subscription
 	// nothing would ever honour.
-	pages, err := buildKnowledgeURLsWithAsync(pgStore, settings.Redis, holds, asyncDispatcher, base, knowledgeLimits(settings.Knowledge), logger)
+	pages, err := buildKnowledgeURLsWithTasks(pgStore, settings.Redis, holds, taskManager, base, knowledgeLimits(settings.Knowledge), logger)
 	if err != nil {
 		return err
 	}
@@ -1417,7 +1417,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	if liveClient != nil {
 		shardHolds = liveClient.ShardRedis()
 	}
-	uploads, err := buildKnowledgeFilesWithAsync(pgStore, shardRedis(settings.Redis), shardHolds, asyncDispatcher, base, knowledgeBucket, scans,
+	uploads, err := buildKnowledgeFilesWithTasks(pgStore, shardRedis(settings.Redis), shardHolds, taskManager, base, knowledgeBucket, scans,
 		knowledgeLimits(settings.Knowledge), logger)
 	if err != nil {
 		return err
@@ -1582,7 +1582,8 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		DashboardURL:          settings.DashboardURL,
 		Auth:                  authenticator,
 		Release:               release,
-		Async:                 asyncDispatcher,
+		Tasks:                 taskManager,
+		RawTasks:              asyncRuntime.Dispatcher(),
 		Logger:                logger,
 	}
 	// A provider app's events go on to the customer's event destinations, whose secrets are
@@ -1592,7 +1593,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	if connectorSecrets != nil && pgStore != nil {
 		// The activity record closes after it, so a forward it ends while it drains is counted.
 		forwarder, err = eventforward.New(eventforward.Options{
-			Store: pgStore, Secrets: connectorSecrets, DataKeys: connectorDataKeys, Activity: activityRecord, Dispatcher: asyncDispatcher, Logger: logger,
+			Store: pgStore, Secrets: connectorSecrets, DataKeys: connectorDataKeys, Activity: activityRecord, Tasks: taskManager, Logger: logger,
 		})
 		if err != nil {
 			return err
@@ -1617,7 +1618,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		// internal/channels' do.
 		bridgeOptions := channelbridge.Options{
 			Store: pgStore, Stream: streamClients, Schemes: connectors.Schemes, Transports: connectorTransports,
-			Resolver: connectorResolver, Gate: dlcGate, Dispatcher: asyncDispatcher, Logger: logger,
+			Resolver: connectorResolver, Gate: dlcGate, Tasks: taskManager, Logger: logger,
 		}
 		if forwarder != nil {
 			bridgeOptions.Unanswered = forwarder.ForwardUnanswered
@@ -1651,7 +1652,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		strings.HasPrefix(settings.PublicURL, "https://") {
 		mcpEventsService, err = mcpevents.New(mcpevents.Options{
 			Store: pgStore, Sessions: sessions, Registry: connectors, Transports: connectorTransports,
-			Secrets: connectorSecrets, DataKeys: connectorDataKeys, PublicURL: settings.PublicURL, Dispatcher: asyncDispatcher, Logger: logger,
+			Secrets: connectorSecrets, DataKeys: connectorDataKeys, PublicURL: settings.PublicURL, Tasks: taskManager, Logger: logger,
 		})
 		if err != nil {
 			return err
@@ -1664,7 +1665,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	if pgStore != nil && streams.LLM != nil {
 		episodeCloser, err = omnichannel.NewCloser(omnichannel.CloserOptions{
 			Store: pgStore, Stream: streamClients, LLM: streams.LLM, IdleAfter: settings.Episodes.IdleAfter,
-			Dispatcher: asyncDispatcher, Logger: logger,
+			Tasks: taskManager, Logger: logger,
 		})
 		if err != nil {
 			return err
@@ -1706,10 +1707,10 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 				Sessions:   sessions,
 				Secrets:    options.Secrets,
 				DataKeys:   connectorDataKeys,
-				Gate:       dlcGate,
-				Recorder:   phoneRecorder,
-				Dispatcher: asyncDispatcher,
-				Logger:     logger,
+				Gate:     dlcGate,
+				Recorder: phoneRecorder,
+				Tasks:    taskManager,
+				Logger:   logger,
 			})
 			if err != nil {
 				return err
@@ -2349,21 +2350,21 @@ func buildKnowledgeURLs(
 	limits ingest.Limits,
 	logger *slog.Logger,
 ) (*urls.Service, error) {
-	return buildKnowledgeURLsWithAsync(pgStore, redis, shared, nil, base, limits, logger)
+	return buildKnowledgeURLsWithTasks(pgStore, redis, shared, nil, base, limits, logger)
 }
 
-func buildKnowledgeURLsWithAsync(
+func buildKnowledgeURLsWithTasks(
 	pgStore *store.Store,
 	redis config.Redis,
 	shared rueidis.Client,
-	dispatcher async.Dispatcher,
+	taskManager tasks.Manager,
 	base *metered.Knowledge,
 	limits ingest.Limits,
 	logger *slog.Logger,
 ) (*urls.Service, error) {
-	if pgStore == nil || (shared == nil && dispatcher == nil) || base == nil {
+	if pgStore == nil || (shared == nil && taskManager == nil) || base == nil {
 		logger.Debug("not serving knowledge urls",
-			"database", pgStore != nil, "redis", shared != nil, "async", dispatcher != nil, "knowledge", base != nil)
+			"database", pgStore != nil, "redis", shared != nil, "async", taskManager != nil, "knowledge", base != nil)
 		return nil, nil
 	}
 
@@ -2374,14 +2375,14 @@ func buildKnowledgeURLsWithAsync(
 	}
 
 	opts := urls.Options{
-		Store:      pgStore,
-		Dispatcher: dispatcher,
-		Reader:     reader,
-		Knowledge:  base,
-		Limits:     limits,
-		Logger:     logger,
+		Store:     pgStore,
+		Tasks:     taskManager,
+		Reader:    reader,
+		Knowledge: base,
+		Limits:    limits,
+		Logger:    logger,
 	}
-	if dispatcher == nil && shared != nil {
+	if taskManager == nil && shared != nil {
 		opts.Redis = queueRedis(redis, shared)
 	}
 	return urls.New(opts)
@@ -2404,36 +2405,36 @@ func buildKnowledgeFiles(
 	limits ingest.Limits,
 	logger *slog.Logger,
 ) (*files.Service, error) {
-	return buildKnowledgeFilesWithAsync(pgStore, redis, shared, nil, base, bucket, scans, limits, logger)
+	return buildKnowledgeFilesWithTasks(pgStore, redis, shared, nil, base, bucket, scans, limits, logger)
 }
 
-func buildKnowledgeFilesWithAsync(
+func buildKnowledgeFilesWithTasks(
 	pgStore *store.Store,
 	redis config.Redis,
 	shared rueidis.Client,
-	dispatcher async.Dispatcher,
+	taskManager tasks.Manager,
 	base *metered.Knowledge,
 	bucket *blob.Bucket,
 	scans files.Reader,
 	limits ingest.Limits,
 	logger *slog.Logger,
 ) (*files.Service, error) {
-	if pgStore == nil || (shared == nil && dispatcher == nil) || base == nil || bucket == nil {
+	if pgStore == nil || (shared == nil && taskManager == nil) || base == nil || bucket == nil {
 		logger.Debug("not taking knowledge files",
-			"database", pgStore != nil, "redis", shared != nil, "async", dispatcher != nil, "knowledge", base != nil, "bucket", bucket != nil)
+			"database", pgStore != nil, "redis", shared != nil, "async", taskManager != nil, "knowledge", base != nil, "bucket", bucket != nil)
 		return nil, nil
 	}
 	opts := files.Options{
-		Store:      pgStore,
-		Dispatcher: dispatcher,
-		Bucket:     bucket,
-		Extractor:  extract.New(extract.Options{Logger: logger}),
-		Knowledge:  base,
-		OCR:        scans,
-		Limits:     limits,
-		Logger:     logger,
+		Store:     pgStore,
+		Tasks:     taskManager,
+		Bucket:    bucket,
+		Extractor: extract.New(extract.Options{Logger: logger}),
+		Knowledge: base,
+		OCR:       scans,
+		Limits:    limits,
+		Logger:    logger,
 	}
-	if dispatcher == nil && shared != nil {
+	if taskManager == nil && shared != nil {
 		opts.Redis = queueRedis(redis, shared)
 	}
 	return files.New(opts)

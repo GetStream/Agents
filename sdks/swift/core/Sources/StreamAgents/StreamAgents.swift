@@ -81,9 +81,13 @@ public struct SessionOptions: Sendable {
     /// What a session remembers about the user `setUser` named. It is always theirs: a device
     /// recalls nobody else's.
     public struct Memory: Sendable, Hashable {
-        /// Your own labels, which narrow what is recalled. They cannot widen it past the user.
+        /// Your own labels, which narrow what is recalled. They cannot widen it past the user, and
+        /// since a device may set them or leave them out, they keep none of the user's other
+        /// memories out of reach: memories a user must not reach across groups, such as
+        /// workspaces, need a user id per group, which your backend names.
         public var filter: [String: String]
-        /// Separates two of your apps sharing one memory account.
+        /// Narrows what is recalled to one of your apps sharing a memory account. As with
+        /// `filter`, a device may leave it out, so it keeps nothing of the user's out of reach.
         public var appID: String?
 
         public init(filter: [String: String] = [:], appID: String? = nil) {

@@ -12,6 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Container is what one process runs on. The fields have longer names than the getters, since a Go type cannot have a
@@ -23,6 +24,7 @@ type Container struct {
 	Database       *store.Store
 	StreamClients  *streamapp.Clients
 	UserTeams      *userteams.Resolver
+	TaskManager    tasks.Manager
 	Log            *slog.Logger
 }
 
@@ -53,6 +55,11 @@ func (c Container) Store() *store.Store {
 // Stream is the Stream clients, or nil on a deployment that has none.
 func (c Container) Stream() *streamapp.Clients {
 	return c.StreamClients
+}
+
+// Tasks is the background task manager, or nil on a deployment that has no queue.
+func (c Container) Tasks() tasks.Manager {
+	return c.TaskManager
 }
 
 // Logger is the process's logger. It panics when there is none.

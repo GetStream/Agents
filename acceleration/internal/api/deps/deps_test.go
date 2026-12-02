@@ -19,6 +19,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
 type ContainerSuite struct {
@@ -34,24 +36,27 @@ func (s *ContainerSuite) TestAMissingLoggerPanicsAndIsNamed() {
 	s.PanicsWithValue("deps: the logger is not wired: set Container.Log", func() { Container{}.Logger() })
 }
 
-// A deployment may run without sessions, a database or Stream. A panic here would break operations that handle nil
-// (such as querySessions on a models-only node).
+// A deployment may run without sessions, a database, Stream or a task queue. A panic here would break operations that
+// handle nil (such as querySessions on a models-only node).
 func (s *ContainerSuite) TestALayerADeploymentMayLackIsNil() {
 	s.Nil(Container{}.Sessions())
 	s.Nil(Container{}.Store())
 	s.Nil(Container{}.Stream())
+	s.Nil(Container{}.Tasks())
 }
 
 // A getter that answered nothing would turn a feature off on a deployment that has it.
 func (s *ContainerSuite) TestALayerIsTheOneThatWasWired() {
+	tm := tasks.NewManager(taskstest.New(s.T()))
 	c := Container{
 		SessionManager: new(session.Manager), Database: new(store.Store), StreamClients: new(streamapp.Clients),
-		Log: slog.New(slog.DiscardHandler),
+		TaskManager: tm, Log: slog.New(slog.DiscardHandler),
 	}
 
 	s.Same(c.SessionManager, c.Sessions())
 	s.Same(c.Database, c.Store())
 	s.Same(c.StreamClients, c.Stream())
+	s.Equal(tm, c.Tasks())
 	s.Same(c.Log, c.Logger())
 }
 
@@ -67,6 +72,7 @@ func (s *ContainerSuite) TestContainerImportsOnlyCorePackages() {
 		repoPrefix + "acceleration/internal/session":         true,
 		repoPrefix + "acceleration/internal/store":           true,
 		repoPrefix + "acceleration/internal/streamapp":       true,
+		repoPrefix + "acceleration/internal/tasks":           true,
 	}
 
 	names, err := filepath.Glob("*.go")

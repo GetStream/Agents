@@ -18,9 +18,8 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chat"
-	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
@@ -30,6 +29,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
 // A hook carries no credential, so it names no client: each is counted as the API's.
@@ -636,12 +637,12 @@ func (s *CallHooksSuite) TestADeliveryThatFailsBesideALiveAgentCountsNoRefusal()
 
 // queuesMessages has the router queue message hooks, as it does when it runs the async worker,
 // and answer each one before the hook is answered.
-func (s *RouterSuite) queuesMessages() *asynctest.Runner {
-	runner := asynctest.New(s.T())
+func (s *RouterSuite) queuesMessages() *taskstest.Runner {
+	runner := taskstest.New(s.T())
 	chatinboundtasks.Register(runner.Registry(), chatinboundtasks.Deps{Dispatcher: s.router})
-	original := s.router.async
-	s.router.async = runner
-	s.T().Cleanup(func() { s.router.async = original })
+	original := s.router.tasks
+	s.router.tasks = tasks.NewManager(runner)
+	s.T().Cleanup(func() { s.router.tasks = original })
 	return runner
 }
 

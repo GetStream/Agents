@@ -1,4 +1,4 @@
-package async
+package asynqbackend
 
 import (
 	"context"
@@ -10,24 +10,25 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // RuntimeOptions wires a Runtime from config.Async.
 type RuntimeOptions struct {
 	Config        config.Async
-	Registry      *Registry
+	Registry      *tasks.Registry
 	GlobalRedis   asynq.RedisConnOpt
 	ShardRedis    asynq.RedisConnOpt
 	QueuePrefix   string
 	CheckInterval time.Duration
-	Metrics       *Metrics
+	Metrics       *tasks.Metrics
 	Registerer    prometheus.Registerer
 	Logger        *slog.Logger
 }
 
 type backend interface {
-	Dispatcher
-	DepthProvider
+	tasks.Dispatcher
+	tasks.DepthProvider
 	Start(ctx context.Context) error
 	StopClaiming()
 	StopWorkers() error
@@ -39,28 +40,29 @@ type backend interface {
 // Prometheus queue-depth collector, and worker lifecycle.
 type Runtime struct {
 	cfg        config.Async
-	registry   *Registry
+	registry   *tasks.Registry
 	backend    backend
-	collector  *QueueDepthCollector
+	manager    tasks.Manager
+	collector  *tasks.QueueDepthCollector
 	registerer prometheus.Registerer
 }
 
-// New builds a Runtime from opts.Config.Backend ("asynq" or "in_process").
-func New(opts RuntimeOptions) (*Runtime, error) {
+// NewRuntime builds a Runtime from opts.Config.Backend ("asynq" or "in_process").
+func NewRuntime(opts RuntimeOptions) (*Runtime, error) {
 	if opts.Registry == nil {
-		opts.Registry = NewRegistry()
+		opts.Registry = tasks.NewRegistry()
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
 	if opts.Metrics == nil {
-		opts.Metrics = DefaultMetrics()
+		opts.Metrics = tasks.DefaultMetrics()
 	}
 	var b backend
 	var err error
 	switch opts.Config.Backend {
 	case "", config.AsyncBackendAsynq:
-		b, err = NewAsynqBackend(AsynqOptions{
+		b, err = New(Options{
 			Config:        opts.Config,
 			Registry:      opts.Registry,
 			GlobalRedis:   opts.GlobalRedis,
@@ -71,14 +73,14 @@ func New(opts RuntimeOptions) (*Runtime, error) {
 			Logger:        opts.Logger,
 		})
 	case config.AsyncBackendInProcess:
-		b, err = NewInProcBackend(InProcOptions{
+		b, err = tasks.NewInProcBackend(tasks.InProcOptions{
 			Config:   opts.Config,
 			Registry: opts.Registry,
 			Metrics:  opts.Metrics,
 			Logger:   opts.Logger,
 		})
 	default:
-		return nil, fmt.Errorf("async: unsupported backend %q (want %s or %s)",
+		return nil, fmt.Errorf("tasks: unsupported backend %q (want %s or %s)",
 			opts.Config.Backend, config.AsyncBackendAsynq, config.AsyncBackendInProcess)
 	}
 	if err != nil {
@@ -89,7 +91,8 @@ func New(opts RuntimeOptions) (*Runtime, error) {
 		cfg:        opts.Config,
 		registry:   opts.Registry,
 		backend:    b,
-		collector:  NewQueueDepthCollector(b),
+		manager:    tasks.NewManager(b),
+		collector:  tasks.NewQueueDepthCollector(b),
 		registerer: opts.Registerer,
 	}
 	if rt.registerer != nil {
@@ -98,11 +101,19 @@ func New(opts RuntimeOptions) (*Runtime, error) {
 	return rt, nil
 }
 
-// Dispatcher returns the Dispatcher to inject into services that enqueue tasks.
-func (r *Runtime) Dispatcher() Dispatcher { return r.backend }
+// Manager returns the typed task manager backed by this runtime.
+func (r *Runtime) Manager() tasks.Manager {
+	if r == nil {
+		return nil
+	}
+	return r.manager
+}
+
+// Dispatcher returns the underlying Dispatcher (used for raw peer-forwarded enqueue and backend tests).
+func (r *Runtime) Dispatcher() tasks.Dispatcher { return r.backend }
 
 // Registry returns the task registry for registering handlers before Start.
-func (r *Runtime) Registry() *Registry { return r.registry }
+func (r *Runtime) Registry() *tasks.Registry { return r.registry }
 
 // Backend returns the active backend name ("asynq" or "in_process").
 func (r *Runtime) Backend() string { return r.cfg.Backend }

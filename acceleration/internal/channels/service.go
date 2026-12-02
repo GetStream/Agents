@@ -17,9 +17,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
-	channelstasks "github.com/GetStream/Vision-Agents/acceleration/internal/channels/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channels/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -28,6 +27,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // runTimeout bounds the turn one message earns.
@@ -72,23 +72,23 @@ type Options struct {
 	// Recorder files every message that arrives and every one sent as a row, priced by its
 	// channel, direction and country. Nil records none.
 	Recorder *routing.Recorder
-	// Dispatcher enqueues inbound channel messages onto the shared async runtime so
-	// answering survives restarts instead of running on fire-and-forget goroutines.
-	Dispatcher async.Dispatcher
-	Logger     *slog.Logger
+	// Tasks enqueues inbound channel messages onto the shared async runtime so answering
+	// survives restarts instead of running on fire-and-forget goroutines.
+	Tasks  tasks.Manager
+	Logger *slog.Logger
 }
 
 // Service answers what arrives on an app's channels.
 type Service struct {
-	store      *store.Store
-	sessions   *session.Manager
-	secrets    *auth.Sealer
-	dataKeys   *appkeys.Keys
-	transport  *http.Client
-	gate       *dlc.Gate
-	recorder   *routing.Recorder
-	dispatcher async.Dispatcher
-	logger     *slog.Logger
+	store     *store.Store
+	sessions  *session.Manager
+	secrets   *auth.Sealer
+	dataKeys  *appkeys.Keys
+	transport *http.Client
+	gate      *dlc.Gate
+	recorder  *routing.Recorder
+	tasks     tasks.Manager
+	logger    *slog.Logger
 
 	// mu guards answering, keyed by who is writing: two messages from one person are
 	// answered one after the other, since both carry on the same conversation.
@@ -131,9 +131,9 @@ func New(options Options) (*Service, error) {
 		dataKeys:   options.DataKeys,
 		transport:  options.Transport,
 		gate:       options.Gate,
-		recorder:   options.Recorder,
-		dispatcher: options.Dispatcher,
-		logger:     options.Logger,
+		recorder:  options.Recorder,
+		tasks:     options.Tasks,
+		logger:    options.Logger,
 		turns:      map[string]*holder{},
 		ctx:        ctx,
 		cancel:     cancel,
@@ -208,7 +208,7 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 		if message.Text == "" {
 			continue
 		}
-		if s.dispatcher != nil {
+		if s.tasks != nil {
 			task := channelstasks.AnswerMessage{
 				AccountID: account.ID,
 				Kind:      string(message.Kind),
@@ -221,8 +221,8 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 				Text:      message.Text,
 				Media:     message.Media,
 			}
-			if _, err := async.Enqueue(ctx, s.dispatcher, task,
-				async.WithTaskID("channel-msg:"+account.ID+":"+message.ID)); err != nil && !errors.Is(err, async.ErrTaskIDConflict) {
+			if _, err := s.tasks.Publish(ctx, task,
+				tasks.WithTaskID("channel-msg:"+account.ID+":"+message.ID)); err != nil && !errors.Is(err, tasks.ErrTaskIDConflict) {
 				// Release the delivery claim so the provider's retry after 503 is not
 				// dropped as already taken.
 				if forgetErr := s.store.ChannelDeliveries.Forget(context.WithoutCancel(ctx), account.ID, message.ID); forgetErr != nil {
@@ -250,13 +250,13 @@ func (s *Service) AnswerAsyncMessage(ctx context.Context, task channelstasks.Ans
 	line, account, err := s.lineByID(ctx, task.AccountID)
 	if err != nil {
 		if errors.Is(err, errNoLine) || errors.Is(err, errUnopened) {
-			return async.SkipRetry(fmt.Errorf("channels: resolve line for async message: %w", err))
+			return tasks.SkipRetry(fmt.Errorf("channels: resolve line for async message: %w", err))
 		}
 		return fmt.Errorf("channels: resolve line for async message: %w", err)
 	}
 	provider, ok := For(line.Kind, s.transport)
 	if !ok {
-		return async.SkipRetry(fmt.Errorf("channels: unknown channel kind %q", line.Kind))
+		return tasks.SkipRetry(fmt.Errorf("channels: unknown channel kind %q", line.Kind))
 	}
 	msg := Message{
 		Kind:   Kind(task.Kind),

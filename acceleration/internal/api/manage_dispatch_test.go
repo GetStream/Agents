@@ -11,17 +11,17 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
-	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
 func TestInternalEnqueueAcceptsOnlyPeerForwardedRequests(t *testing.T) {
-	tr := asynctest.New(t, asynctest.Manual())
+	tr := taskstest.New(t, taskstest.Manual())
 	var received []chatinboundtasks.DispatchMessage
-	async.RegisterFunc(tr.Registry(), func(ctx context.Context, task chatinboundtasks.DispatchMessage) error {
+	tasks.RegisterFunc(tr.Registry(), func(ctx context.Context, task chatinboundtasks.DispatchMessage) error {
 		received = append(received, task)
 		return nil
 	})
@@ -30,7 +30,8 @@ func TestInternalEnqueueAcceptsOnlyPeerForwardedRequests(t *testing.T) {
 	srv, err := NewServer(Options{
 		Routers:   map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		ManageKey: "secret-manage-key",
-		Async:     tr,
+		Tasks:     tasks.NewManager(tr),
+		RawTasks:  tr,
 	})
 	require.NoError(t, err)
 	h := srv.Handler()
@@ -43,8 +44,8 @@ func TestInternalEnqueueAcceptsOnlyPeerForwardedRequests(t *testing.T) {
 	require.NoError(t, err)
 	body, err := json.Marshal(internalEnqueueRequest{
 		TaskType: chatinboundtasks.TypeDispatchMessage,
-		Queue:    async.QueueEvents,
-		Scope:    async.ScopeShard,
+		Queue:    tasks.QueueEvents,
+		Scope:    tasks.ScopeShard,
 		TaskID:   "chatinbound:101:msg-1",
 		Payload:  payload,
 	})
@@ -84,7 +85,7 @@ func TestInternalEnqueueAcceptsOnlyPeerForwardedRequests(t *testing.T) {
 
 	var enqueueResp internalEnqueueResponse
 	require.NoError(t, json.Unmarshal(resp.Body, &enqueueResp))
-	assert.Equal(t, async.QueueEvents, enqueueResp.Queue)
+	assert.Equal(t, tasks.QueueEvents, enqueueResp.Queue)
 	assert.False(t, enqueueResp.Duplicate)
 	assert.Equal(t, 1, tr.PendingCount())
 
@@ -101,8 +102,8 @@ func TestInternalEnqueueAcceptsOnlyPeerForwardedRequests(t *testing.T) {
 	// Unknown task type -> 400
 	unknownBody, err := json.Marshal(internalEnqueueRequest{
 		TaskType: "no:such_task",
-		Queue:    async.QueueEvents,
-		Scope:    async.ScopeShard,
+		Queue:    tasks.QueueEvents,
+		Scope:    tasks.ScopeShard,
 		Payload:  []byte(`{}`),
 	})
 	require.NoError(t, err)
@@ -116,8 +117,8 @@ func TestInternalEnqueueAcceptsOnlyPeerForwardedRequests(t *testing.T) {
 	tooMany := 99
 	badOptsBody, err := json.Marshal(internalEnqueueRequest{
 		TaskType: chatinboundtasks.TypeDispatchMessage,
-		Queue:    async.QueueEvents,
-		Scope:    async.ScopeShard,
+		Queue:    tasks.QueueEvents,
+		Scope:    tasks.ScopeShard,
 		MaxRetry: &tooMany,
 		Payload:  payload,
 	})
@@ -135,10 +136,10 @@ func TestInternalEnqueueAcceptsOnlyPeerForwardedRequests(t *testing.T) {
 }
 
 func TestChatInboundInMemoryFenceAndHeardCache(t *testing.T) {
-	tr := asynctest.New(t, asynctest.Manual())
+	tr := taskstest.New(t, taskstest.Manual())
 	srv, err := NewServer(Options{
 		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Async:   tr,
+		Tasks:   tasks.NewManager(tr),
 	})
 	require.NoError(t, err)
 
