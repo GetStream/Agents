@@ -107,7 +107,7 @@ func (s *ForwarderSuite) TestAForwardWhoseSenderDiesEveryTimeIsGivenUpAfterItsAt
 	s.Require().NoError(err)
 	customer := s.destinationOf(stopped, target.URL)
 	s.Require().NoError(stopped.Publish(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"dies":1}`)}))
-	// Make it due one minute ago. Forward sets the due time with the clock of this process, but
+	// Make it due one minute ago. Publish sets the due time with the clock of this process, but
 	// the claims compare it with Postgres's clock, which can be a little behind.
 	_, err = s.store.GlobalDB().ExecContext(s.ctx, `UPDATE connector_event_deliveries SET next_attempt_at = now() - interval '1 minute'
 		WHERE destination_id IN (SELECT id FROM connector_event_destinations WHERE customer_id = ?)`, customer)
@@ -313,7 +313,7 @@ func (s *ForwarderSuite) TestAForwardQueuedBeforeTheForwarderStartedIsSent() {
 }
 
 // The review of #778: router B starts and finds nothing queued; then router A queues a
-// forward and stops before it sends it, so no Forward and no finished send wakes B. B looks
+// forward and stops before it sends it, so no Publish and no finished send wakes B. B looks
 // again a lease after its last look and sends it. Here the lease is 200 ms; the bound, 2 s, is
 // far over that and the 10 ms poll, and far under forever, which is what B waited before.
 func (s *ForwarderSuite) TestAnIdleRouterSendsAForwardAnotherRouterLeftQueued() {

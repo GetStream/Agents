@@ -1211,7 +1211,7 @@ func (s *Session) FollowUp(ctx context.Context, id, text string, images []llm.Im
 
 // followUp is FollowUp under commandMu, with asked changing this reply alone. It returns the
 // follow-up's receipt and the id the turn was recorded as, as RespondCommand does. accepted
-// broadcasts the receipt before the turn starts, as RespondCommand does for a command.
+// publishes the receipt before the turn starts, as RespondCommand does for a command.
 func (s *Session) followUp(ctx context.Context, id, text string, images []llm.ImagePart, asked options.LLM, accepted bool) (persistent.CommandReceipt, string, error) {
 	if s.persisted == nil {
 		return persistent.CommandReceipt{}, "", stack.Wrap(errors.New("a follow-up needs a persistent text conversation"))
@@ -2658,7 +2658,7 @@ func (p watcherPublisher) Publish(event Event) {
 
 // askingPerson is the calls still waiting for the person to allow them, on the step of the
 // conversation's reply, each with its command as askTool sends it. It is read without s.mu,
-// since the conversation broadcasts to the session under its own lock.
+// since the conversation publishes to the session under its own lock.
 func (s *Session) askingPerson() []ToolCall {
 	if s.persisted == nil || s.tools == nil {
 		return nil

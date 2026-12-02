@@ -23,7 +23,7 @@ func (s *ServerOptionsSuite) TestAServerWithAForwarderButNoConnectorEventsPublis
 		Routers:        map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		EventForwarder: &eventforward.Forwarder{},
 	})
-	s.Require().Error(err)
+	s.Require().ErrorContains(err, "must be set together")
 }
 
 func (s *ServerOptionsSuite) TestAServerWithAConnectorEventsPublisherButNoForwarderIsRefused() {
@@ -31,7 +31,7 @@ func (s *ServerOptionsSuite) TestAServerWithAConnectorEventsPublisherButNoForwar
 		Routers:         map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		ConnectorEvents: &eventforward.Forwarder{},
 	})
-	s.Require().Error(err)
+	s.Require().ErrorContains(err, "must be set together")
 }
 
 func (s *ServerOptionsSuite) TestAServerWithBothOrNeitherForwarderStarts() {

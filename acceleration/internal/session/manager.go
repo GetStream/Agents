@@ -837,7 +837,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		runner = connectors
 		connectors.askIn(conv, created.chose)
 		connectors.approvals.changed = created.trackToolCall
-		connectors.stepUps = newStepUps(m.options.Connectors.Consents, created.events.Publish, m.logger)
+		connectors.stepUps = newStepUps(m.options.Connectors.Consents, func(e Event) { created.events.Publish(e) }, m.logger)
 		created.connectors = connectors
 		created.closers = append(created.closers, connectors.Close, connectors.closeLogins)
 	}

@@ -583,7 +583,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		return nil, errors.New("api: at least one router is required")
 	}
 	if (options.EventForwarder == nil) != (options.ConnectorEvents == nil) {
-		return nil, errors.New("api: EventForwarder and ConnectorEvents are both set or both absent")
+		return nil, errors.New("api: EventForwarder and ConnectorEvents must be set together")
 	}
 	for modality, router := range options.Routers {
 		if router == nil {
