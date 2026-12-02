@@ -11,8 +11,8 @@ import (
 // maxKeptBodies is how much request body the proxy keeps in memory across every tunnel at once, 64 MiB: a sixteenth
 // of the router container's 1 GiB memory limit (infra/charts/accelerate/values.yaml:402 in GetStream/chat, master
 // deaa400660; its goMemLimit, :406, is 900 MiB). A tunnel's body counts from before it is read, by its declared
-// length (maxResentBody when it has none), until its request is answered, so a sandbox that stalls its bodies pins
-// no more than this. Past it a body streams, as it did before AI-3463.
+// length (maxResentBody when it has none), until its request has gone to the host or is answered, so a sandbox that
+// stalls its bodies pins no more than this. Past it a body streams, as it did before AI-3463.
 const maxKeptBodies = 64 << 20
 
 // maxResentBody is the most of a request's body the proxy keeps to send it again, 1 MiB: what it already holds of
@@ -20,18 +20,17 @@ const maxKeptBodies = 64 << 20
 // host as it comes.
 const maxResentBody = 1 << 20
 
-// resendable keeps r's body in memory when it is maxResentBody at most and the proxy's budget of kept bodies
-// (maxKeptBodies) has room for it, and gives r a GetBody that hands out those bytes again. An HTTP/2 host that sends
-// GOAWAY names the last request it processed (RFC 9113 section 6.8), and Go's transport sends a later one again on a
-// new connection only when its body has a GetBody or is empty (shouldRetryRequest,
-// net/http/internal/http2/transport.go, go1.27.0): without it the sandbox gets a 502. The kept bytes and the budget
-// share go back once the request has gone to the host (keptBody). The returned func gives the share back too: the
-// caller runs it when the request is done, on every path, so a request that never reaches the host gives it back.
-//
-// A request with a GetBody already (a check kept its body, as the GraphQL, SQL and LFS ones do), a larger body, one
-// cut short, or one the budget has no room for goes on as it came, the bytes read first, and with no GetBody. The
-// trailer stays as the checks before left it: reading a body to its end fills r.Trailer, which ReverseProxy sends
-// on, and no trailer the proxy did not check may reach the host.
+// resendable keeps r's body in memory, with a GetBody that hands the bytes out again, when the body is at most
+// maxResentBody and the budget of kept bodies (maxKeptBodies) has room for it. After an HTTP/2 GOAWAY, Go's transport
+// sends a later request again on a new connection only if its body has a GetBody or is empty (RFC 9113 section 6.8;
+// shouldRetryRequest in net/http/internal/http2/transport.go, go1.27.0), and without one the sandbox gets a 502.
+// The bytes and the budget share go back once the request has gone to the host (keptBody). The returned func gives
+// the share back too: the caller runs it on every path, so a request that never reaches the host gives it back.
+// A request goes on as it came, with no GetBody, when it has one already (the GraphQL, SQL and LFS checks keep their
+// body), or its body is larger, was cut short, or finds no room in the budget. A larger body, or one cut short, gives
+// its share back once the transport has closed it (rest).
+// The trailer stays as the checks left it, because reading a body to its end fills r.Trailer and no trailer the
+// proxy did not check may reach the host.
 func (p *Proxy) resendable(r *http.Request) (release func()) {
 	release = func() {}
 	if r.GetBody != nil {
@@ -62,16 +61,16 @@ func (p *Proxy) resendable(r *http.Request) (release func()) {
 // round trip has returned.
 var errGivenBack = errors.New("egress: the kept request body was given back after the request went to the host")
 
-// keptBody is a request body held in memory so the transport can send it again (GetBody). It drops its bytes and runs
-// release, which gives back its budget share, once the request has gone to the host: the round trip has returned, so
-// no retry asks for the bytes again (sent), and the transport has closed every copy it was given. A sandbox that reads
-// a long answer slowly then holds neither while the answer streams.
+// keptBody is a request body held in memory so the transport can send it again (GetBody). Once the request has gone
+// to the host, it drops the bytes and runs release, which gives back the budget share, so a sandbox that reads a long
+// answer slowly does not hold them while the answer streams. The request has gone to the host when its round trip
+// has returned, so no retry asks for the bytes again, and the transport has closed every copy it got from GetBody.
 type keptBody struct {
 	mu      sync.Mutex
 	bytes   []byte
 	release func()
 	open    int
-	// sent is a round trip that returned; given is the bytes dropped.
+	// sent is true once the round trip has returned; given is true once the bytes are dropped.
 	sent, given bool
 }
 
