@@ -43,6 +43,43 @@ class RecoveryTest {
     }
 
     @Test
+    fun `cellular coming back and then wifi opens the socket once, on wifi`() {
+        recovery.on(Signal.NetworkAvailable(WIFI))
+        recovery.on(Signal.NetworkLost(WIFI))
+
+        // Airplane mode off: cellular is the default first, and Wi-Fi takes its place seconds later.
+        assertEquals(Decision.Settle, recovery.on(Signal.NetworkAvailable(CELLULAR, metered = true)))
+        assertFalse(recovery.mayTry(onCall = false), "the socket was opened on cellular, to be let go for wifi")
+        val wifi = recovery.on(Signal.NetworkAvailable(WIFI))
+
+        assertEquals(Decision.Wake, wifi, "wifi taking cellular's place let a socket go that was never opened")
+        assertTrue(recovery.mayTry(onCall = false))
+        assertEquals(Decision.None, recovery.on(Signal.Settled), "a late end of the wait woke the session again")
+    }
+
+    @Test
+    fun `cellular coming back alone opens the socket once the network has settled`() {
+        recovery.on(Signal.NetworkAvailable(WIFI))
+        recovery.on(Signal.NetworkLost(WIFI))
+
+        assertEquals(Decision.Settle, recovery.on(Signal.NetworkAvailable(CELLULAR, metered = true)))
+        assertEquals(Decision.None, recovery.on(Signal.NetworkAvailable(CELLULAR, metered = true)))
+        assertEquals(Decision.Wake, recovery.on(Signal.Settled))
+        assertTrue(recovery.mayTry(onCall = false))
+        // Wi-Fi coming later is a move like any other.
+        assertEquals(Decision.LetGo, recovery.on(Signal.NetworkAvailable(WIFI)))
+    }
+
+    @Test
+    fun `wifi coming back opens the socket at once`() {
+        recovery.on(Signal.NetworkAvailable(WIFI))
+        recovery.on(Signal.NetworkLost(WIFI))
+
+        assertEquals(Decision.Wake, recovery.on(Signal.NetworkAvailable(WIFI)))
+        assertTrue(recovery.mayTry(onCall = false))
+    }
+
+    @Test
     fun `the default moving to another network lets the socket go and opens it again at once`() {
         recovery.on(Signal.NetworkAvailable(WIFI))
 

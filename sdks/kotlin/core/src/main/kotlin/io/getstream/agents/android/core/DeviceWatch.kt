@@ -3,6 +3,7 @@ package io.getstream.agents.android.core
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -23,6 +24,12 @@ import kotlin.time.Duration.Companion.seconds
  * socket and the router is better told it went.
  */
 private val BACKGROUND_GRACE = 10.seconds
+
+/**
+ * How long a socket waits, once the network came back metered, for Wi-Fi to take its place: on an
+ * emulator and on phones that held both, Wi-Fi followed cellular three to four seconds later.
+ */
+private val NETWORK_SETTLE = 5.seconds
 
 /**
  * Hands [recovery] what Android says of the default network and of the app going to the
@@ -48,12 +55,15 @@ internal class DeviceWatch(
     private var watchingNetwork = false
 
     private val network = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = act(recovery.on(Recovery.Signal.NetworkAvailable(network)))
+        override fun onAvailable(network: Network) =
+            act(recovery.on(Recovery.Signal.NetworkAvailable(network, metered = isMetered(network))))
 
         override fun onLost(network: Network) = act(recovery.on(Recovery.Signal.NetworkLost(network)))
     }
 
     private val graceOver = Runnable { act(recovery.on(Recovery.Signal.GraceOver)) }
+
+    private val settled = Runnable { act(recovery.on(Recovery.Signal.Settled)) }
 
     private val app = object : DefaultLifecycleObserver {
         override fun onStart(owner: LifecycleOwner) {
@@ -97,6 +107,7 @@ internal class DeviceWatch(
                 onMain {
                     ProcessLifecycleOwner.get().lifecycle.removeObserver(app)
                     main.removeCallbacks(graceOver)
+                    main.removeCallbacks(settled)
                 }
             }
             if (watchingNetwork) {
@@ -115,7 +126,20 @@ internal class DeviceWatch(
         if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
     }
 
+    /** Whether [network] is one the user pays for by use. Not known, it is taken for not. */
+    private fun isMetered(network: Network): Boolean = try {
+        connectivity?.getNetworkCapabilities(network)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
+    } catch (_: RuntimeException) {
+        false
+    }
+
     private fun act(decision: Recovery.Decision) {
+        if (decision == Recovery.Decision.Settle) {
+            main.removeCallbacks(settled)
+            main.postDelayed(settled, NETWORK_SETTLE.inWholeMilliseconds)
+            return
+        }
         if (decision == Recovery.Decision.TimeGrace) {
             main.removeCallbacks(graceOver)
             main.postDelayed(graceOver, BACKGROUND_GRACE.inWholeMilliseconds)
