@@ -185,6 +185,30 @@ class ConversationTest {
         }
     }
 
+    /**
+     * What the person did in a card goes to the router with their words, and it hears back and
+     * answers both, the note after a blank line. That is still the question typed.
+     */
+    @Test
+    fun `a question carrying what the person did in a card is still the one typed`() {
+        val told = """Book Kaneo\n\n(They did this in the openui UI of your earlier reply \"Two tables are free tonight.\": book, with {\"place\":\"kaneo\"})"""
+        for (onACall in listOf(true, false)) {
+            var conversation = Conversation().said("Book Kaneo")
+            if (onACall) conversation = conversation.after(heardTyped(told))
+            conversation = conversation.after(
+                respondingTo(told, "t1"),
+                """{"type":"responded","turn_id":"t1","text":"Booked."}""",
+                """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"Book Kaneo"}""",
+            )
+
+            assertEquals(
+                listOf("Book Kaneo", "Book Kaneo"),
+                conversation.turns.filterNot { it.isAgent }.map { it.text },
+                if (onACall) "heard back on a call" else "answered in writing",
+            )
+        }
+    }
+
     @Test
     fun `the same words typed twice on a call show twice`() {
         val conversation = Conversation()

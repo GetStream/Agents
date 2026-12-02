@@ -533,17 +533,23 @@ public class Conversation private constructor(
     }
 
     /**
-     * The oldest question typed here, not heard back yet, of these words. Not only the last
+     * The oldest question typed here, not heard back yet, that [text] is. Not only the last
      * turn: a second question can be typed, or a reply begun, before the first is heard back.
+     * The router hears back and answers a question as typed, but for a note it adds after a
+     * blank line, such as what the person did in a card.
      */
     private fun typedAndUnheard(text: String): String? =
-        turns.firstOrNull { it.speaker is Turn.Speaker.Person && it.id in unheard && it.text == text }?.id
+        turns.firstOrNull {
+            it.speaker is Turn.Speaker.Person && it.id in unheard && (text == it.text || text.startsWith(it.text + "\n\n"))
+        }?.id
 
     /**
      * This conversation with the question [prompt] being answered: an echo of it heard back is
      * used up, or else the oldest typed question of those words is answered without one.
      */
     private fun answering(prompt: String): Conversation {
+        // A reply carrying on after its tools names no question.
+        if (prompt.isEmpty()) return this
         val index = echoed.indexOf(prompt)
         if (index >= 0) {
             return Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed.filterIndexed { i, _ -> i != index })
