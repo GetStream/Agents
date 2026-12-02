@@ -13,6 +13,8 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -55,6 +57,12 @@ private val FIRST_RETRY = 1.seconds
 
 /** The longest wait between two attempts to open a dropped socket again. */
 private val LAST_RETRY = 25.seconds
+
+/**
+ * How long a socket stays open to count as having worked, so that the next drop starts the waits
+ * over, at once: one healthcheck interval. One dropped sooner is one more failure.
+ */
+private val STEADY_AFTER = 10.seconds
 
 /**
  * How long after it was asked a question the router stopped answering on its way down is still
@@ -167,6 +175,17 @@ public class AgentSession internal constructor(
 
     /** The opening of the socket followed, which a socket let go of here is let go of for. Held with [lifecycle]. */
     private var opening = 0
+
+    /** When the socket followed opened: how long it stayed open says whether it was working. */
+    @Volatile private var openedAt: TimeMark? = null
+
+    /**
+     * The wait before the next attempt to open a dropped socket again, kept from one drop to the
+     * next and started over only after a socket that stayed open [STEADY_AFTER], so a router that
+     * takes the socket and closes it at once is asked again less and less often. Only the read
+     * loop uses it.
+     */
+    private var retryWait = Duration.ZERO
 
     /** The read loop, which closing waits for, so that no attempt to reopen the socket outlives it. */
     @Volatile private var following: Job? = null
@@ -307,6 +326,7 @@ public class AgentSession internal constructor(
             connected.value = true
             opening = socket.openings
         }
+        openedAt = TimeSource.Monotonic.markNow()
         letGoIfAway()
         following = scope.launch { follow(events, resumable) }
     }
@@ -719,9 +739,10 @@ public class AgentSession internal constructor(
      * ending, and returns its events: null once there is nothing more to follow, because the
      * router refused it for good, which stops following the conversation, or the session was
      * closed or let go of. A refusal of a token that expired was tried once more with a fresh one,
-     * and a rate limit, a 5xx or no answer at all are tried again. The first attempt is at once
-     * and the waits between the rest grow, from [FIRST_RETRY] to [LAST_RETRY], each cut to a
-     * random point in its second half. With the device watched, no attempt is made while the
+     * and a rate limit, a 5xx or no answer at all are tried again. The waits between attempts grow,
+     * from [FIRST_RETRY] to [LAST_RETRY], each cut to a random point in its second half, and
+     * carry on from one drop to the next: only a socket that stayed open [STEADY_AFTER] starts
+     * them over, with the first attempt at once. With the device watched, no attempt is made while the
      * network is gone or the app is in the background, unless a call keeps it running, and
      * either coming back cuts the wait short.
      *
@@ -737,16 +758,18 @@ public class AgentSession internal constructor(
             connected.value = false
         }
         val recovery = synchronized(lifecycle) { watch?.recovery }
-        var wait = Duration.ZERO
+        // A socket that stayed open a while was working, so this starts over from no failures,
+        // at once. One dropped soon after it opened is one more failure, and waits longer.
+        if (openedAt?.let { it.elapsedNow() >= STEADY_AFTER } != false) retryWait = Duration.ZERO
         while (true) {
             // Somewhere in the second half of the wait, so phones a restart dropped together
             // don't all ask again at the same moment.
-            val pause = wait * Random.nextDouble(0.5, 1.0)
+            val pause = retryWait * Random.nextDouble(0.5, 1.0)
             if (recovery == null) delay(pause) else recovery.pause(pause)
             // None while the network is gone or the app is in the background, unless a call keeps
             // it running: the first after either is back is at once.
             recovery?.untilMayTry { onCall }
-            wait = (wait * 2).coerceIn(FIRST_RETRY, LAST_RETRY)
+            retryWait = (retryWait * 2).coerceIn(FIRST_RETRY, LAST_RETRY)
             val events = try {
                 socket.open(resuming())
             } catch (e: AgentsException.Http) {
@@ -770,6 +793,7 @@ public class AgentSession internal constructor(
                 opening = socket.openings
                 kept.values.toList()
             }
+            openedAt = TimeSource.Monotonic.markNow()
             letGoIfAway()
             again.forEach { send(it) }
             return events

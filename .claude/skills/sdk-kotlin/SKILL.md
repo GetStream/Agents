@@ -59,8 +59,10 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   closes it with 1001 and ends its flow with `SocketClosed` 0, so it reads as a drop), it reopens with the cursor and the `request_id` of the last
   question asked through `responses`, until it opens, a 4xx refuses it (`SessionSocket.open`
   tries a 401 once more with a fresh token; a 429 is not a refusal), or the session is closed or
-  detached. No time limit. The waits are the SDK's own: at once, then 1 s doubling to 25 s, from
-  zero on every reconnect, each wait cut to a random point in its second half (jitter). With a `Context` (`StreamAgents(..., context)`, kept
+  detached. No time limit. The waits are the SDK's own: at once, then 1 s doubling to 25 s, kept
+  from one drop to the next (`retryWait`) and started over only after a socket stayed open
+  `STEADY_AFTER`, 10 s (one healthcheck interval), so a router that takes the socket and closes
+  it at once is asked less and less often; each wait cut to a random point in its second half (jitter). With a `Context` (`StreamAgents(..., context)`, kept
   as `Backend.appContext`), `start()` makes a `DeviceWatch` before the socket opens, which
   registers `ConnectivityManager.registerDefaultNetworkCallback`, observes
   `ProcessLifecycleOwner` (added and removed on the main thread), and hands what they say to

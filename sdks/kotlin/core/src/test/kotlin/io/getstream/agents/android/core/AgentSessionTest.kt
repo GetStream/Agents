@@ -2040,19 +2040,36 @@ class AgentSessionTest {
     }
 
     @Test
-    fun `a socket that drops again is opened again at once, however long the last time took`() = runBlocking {
+    fun `a socket that drops after it stayed open a while is opened again at once, however long the last time took`() = runBlocking {
         val chat = agents.chat()
         router.refuseHandshake = Reply(503, envelope("api", "unavailable", "restarting"))
         router.refuseOnce = true
         router.script.send(Script.Close(1012, "the router is restarting"))
         until { chat.isConnected.value && router.handshakes.size == 3 }
+        // One healthcheck interval: a socket open that long was working.
+        delay(10_500)
 
         val took = kotlin.time.measureTime {
             router.script.send(Script.Close(1012, "the router is restarting"))
             until { router.handshakes.size == 4 }
         }
 
-        assertTrue(took < 800.milliseconds, "the second reconnect waited $took")
+        assertTrue(took < 800.milliseconds, "the reconnect after a working socket waited $took")
+        chat.close()
+    }
+
+    @Test
+    fun `a router that takes the socket and closes it at once is asked again less and less often`() = runBlocking {
+        val chat = agents.chat()
+        // Every socket from here on is closed as soon as it opens.
+        repeat(200) { router.script.send(Script.Close(1011, "the session's node went away")) }
+
+        delay(3_000)
+
+        // At once, then about 1 s and 2 s: a wait started over on every accepted socket would
+        // have dialled every one of them.
+        assertTrue(router.handshakes.size in 2..6, "dialled ${router.handshakes.size} times in 3 s")
+        assertNull(chat.failure.value)
         chat.close()
     }
 
