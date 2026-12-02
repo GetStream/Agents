@@ -186,11 +186,20 @@ type generationConf struct {
 // serverMessage is a frame sent by ElevenLabs.
 type serverMessage struct {
 	// Audio is base64-encoded PCM in the requested output format.
-	Audio     string `json:"audio"`
-	ContextID string `json:"contextId"`
-	IsFinal   bool   `json:"isFinal"`
-	Error     string `json:"error"`
-	Message   string `json:"message"`
+	Audio               string     `json:"audio"`
+	ContextID           string     `json:"contextId"`
+	IsFinal             bool       `json:"isFinal"`
+	Alignment           *alignment `json:"alignment"`
+	NormalizedAlignment *alignment `json:"normalizedAlignment"`
+	Error               string     `json:"error"`
+	Message             string     `json:"message"`
+}
+
+// alignment is the per-character timing ElevenLabs sends alongside audio chunks.
+type alignment struct {
+	Chars           []string  `json:"chars"`
+	CharStartTimes  []float64 `json:"charStartTimesMs"`
+	CharDurationsMs []float64 `json:"charDurationsMs"`
 }
 
 // maxTerminalIDs bounds the set of recently interrupted or disconnected utterance IDs
@@ -963,9 +972,56 @@ func (t *TTS) handleMessage(sock *socket, message serverMessage) {
 	if message.Audio != "" {
 		t.handleAudio(sock, message)
 	}
+	if align := alignmentOf(message); align != nil {
+		if current, ok := t.lookup(sock, message.ContextID); ok {
+			if words := wordsFromAlignment(align); len(words) > 0 {
+				t.emitter.Send(tts.WordTimings{SynthesisID: current.tracker.ID, Words: words})
+			}
+		}
+	}
 	if message.IsFinal {
 		t.complete(sock, message.ContextID)
 	}
+}
+
+func alignmentOf(message serverMessage) *alignment {
+	if message.Alignment != nil {
+		return message.Alignment
+	}
+	return message.NormalizedAlignment
+}
+
+// wordsFromAlignment groups character timings into word timings delimited by whitespace.
+func wordsFromAlignment(a *alignment) []tts.WordTiming {
+	n := min(len(a.Chars), len(a.CharStartTimes), len(a.CharDurationsMs))
+	if n == 0 {
+		return nil
+	}
+	var (
+		words   []tts.WordTiming
+		word    strings.Builder
+		startMs float64
+		endMs   float64
+	)
+	for i := range n {
+		ch := a.Chars[i]
+		if strings.TrimSpace(ch) == "" {
+			if word.Len() > 0 {
+				words = append(words, tts.WordTiming{Word: word.String(), StartMs: startMs, EndMs: endMs})
+				word.Reset()
+			}
+			continue
+		}
+		if word.Len() == 0 {
+			startMs = a.CharStartTimes[i]
+		}
+		word.WriteString(ch)
+		endMs = a.CharStartTimes[i] + a.CharDurationsMs[i]
+	}
+	if word.Len() > 0 {
+		words = append(words, tts.WordTiming{Word: word.String(), StartMs: startMs, EndMs: endMs})
+	}
+	return words
 }
 
 func (t *TTS) handleAudio(sock *socket, message serverMessage) {

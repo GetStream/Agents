@@ -942,6 +942,50 @@ func (s *ElevenLabsSuite) TestAStaleSocketFinalCannotSettleAReusedID() {
 	s.False(complete.Interrupted)
 }
 
+func (s *ElevenLabsSuite) TestAlignmentEmitsWordTimings() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider := s.newTTS(Options{BaseURL: fake.baseURL()})
+	defer provider.Close()
+
+	ctx, cancel := context.WithTimeout(s.T().Context(), 5*time.Second)
+	defer cancel()
+	s.Require().NoError(provider.Start(ctx))
+	conn := fake.accept()
+	<-fake.url
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hi all", Final: true}))
+	s.clientMessages(conn, 3)
+
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"audio":     base64.StdEncoding.EncodeToString(audio.PcmData{Samples: []int16{100, 200}, SampleRate: 16_000, Channels: 1}.Bytes()),
+		"alignment": map[string]any{
+			"chars":            []string{"H", "i", " ", "a", "l", "l"},
+			"charStartTimesMs": []float64{0, 50, 120, 180, 230, 290},
+			"charDurationsMs":  []float64{50, 70, 60, 50, 60, 80},
+		},
+	}))
+	s.Require().NoError(finish(conn, "u1"))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	var got []tts.WordTiming
+	for _, ev := range events {
+		if wt, ok := ev.(tts.WordTimings); ok {
+			s.Equal("u1", wt.SynthesisID)
+			got = append(got, wt.Words...)
+		}
+	}
+	s.Require().Equal([]tts.WordTiming{
+		{Word: "Hi", StartMs: 0, EndMs: 120},
+		{Word: "all", StartMs: 180, EndMs: 370},
+	}, got)
+}
+
 func (s *ElevenLabsSuite) TestCloseCancelsAStalledReplacementHandshake() {
 	requestSeen := make(chan struct{}, 2)
 	firstServerConn := make(chan *websocket.Conn, 1)

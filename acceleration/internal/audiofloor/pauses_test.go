@@ -36,6 +36,28 @@ type asking struct {
 	reply string
 	// onSpeaking, when set, runs once when Speaking() is polled.
 	onSpeaking func()
+	// preSpeculated records pre-EOT texts handed to PreSpeculate, and preCancelled counts
+	// CancelPreSpeculate calls.
+	preSpeculated []string
+	preCancelled  int
+}
+
+func (a *asking) PreSpeculate(_ stt.Participant, text string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.preSpeculated = append(a.preSpeculated, text)
+}
+
+func (a *asking) CancelPreSpeculate(stt.Participant) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.preCancelled++
+}
+
+func (a *asking) preSpecs() ([]string, int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.preSpeculated...), a.preCancelled
 }
 
 func (a *asking) Hearing(stt.Participant) {
@@ -214,6 +236,40 @@ func (s *PausesSuite) TestAPauseIsOneRequestAndItsWordsTheFinal() {
 	s.none()
 	decisions, _, _ = s.counts()
 	s.Equal(1, decisions, "an ended utterance is asked about no more")
+}
+
+func (s *PausesSuite) TestAPauseCheckAboveTheSoftBarStartsPreSpeculationAndCancelsOnResume() {
+	s.ending(0.70)
+	s.say(1000, true)
+	s.say(220, false)
+	s.answered()
+
+	s.Eventually(func() bool {
+		specs, _ := s.agent.preSpecs()
+		return len(specs) == 1
+	}, 2*time.Second, 10*time.Millisecond, "soft p_eot with words in hand starts pre-EOT speculation")
+
+	specs, cancelled := s.agent.preSpecs()
+	s.Require().Equal([]string{"Two tickets to Bilbao, please."}, specs)
+	s.Zero(cancelled)
+	s.Empty(s.agent.rulings(), "turn has not reached the official end-of-turn bar yet")
+
+	// Caller resumes speaking: pre-EOT speculation is cancelled.
+	s.say(100, true)
+	_, cancelled = s.agent.preSpecs()
+	s.Equal(1, cancelled, "resuming speech cancels pre-EOT speculation")
+}
+
+func (s *PausesSuite) TestAPauseCheckBelowTheSoftBarDoesNotStartPreSpeculation() {
+	s.ending(0.40)
+	s.say(1000, true)
+	s.say(220, false)
+	s.answered()
+	s.say(40, false)
+
+	specs, cancelled := s.agent.preSpecs()
+	s.Empty(specs, "p_eot below the soft bar must not pre-speculate")
+	s.Zero(cancelled)
 }
 
 // A check over the agent is about the reply it was asked over, which its stop ends: it is

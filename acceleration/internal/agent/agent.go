@@ -4210,6 +4210,16 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 				talkedOver.WithLabelValues(a.turns.originOf(turnOf(typed.SynthesisID)).kind).Inc()
 			}
 
+		case tts.WordTimings:
+			if handed(typed.SynthesisID) || len(typed.Words) == 0 {
+				continue
+			}
+			a.mu.Lock()
+			if u := a.heard[typed.SynthesisID]; u != nil {
+				u.timings = append(u.timings, typed.Words...)
+			}
+			a.mu.Unlock()
+
 		case tts.SynthesisStarted:
 			queue.started(typed.SynthesisID)
 			a.logger.Info("the voice took an utterance",

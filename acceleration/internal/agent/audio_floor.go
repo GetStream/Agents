@@ -191,6 +191,21 @@ func (v *audioFloor) take(turn string) []store.FloorCheck {
 	return out
 }
 
+// rekey moves floor checks kept under from to to, used when a pre-EOT speculative reply
+// whose harness turn ID differs from the settled candidate ID is adopted.
+func (v *audioFloor) rekey(from, to string) {
+	if v == nil || from == "" || to == "" || from == to {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for i := range v.recent {
+		if v.recent[i].turn == from {
+			v.recent[i].turn = to
+		}
+	}
+}
+
 // latestByAsked keeps the latest keep of checks by when they were asked, oldest first, those
 // asked alike in the order they came: a check over the agent is reported once its words are
 // in, after checks asked since.
@@ -562,6 +577,18 @@ func (p pauseAsker) GivenWay() bool {
 // spent by (answerHeardBefore): some of its answer to their turn, as its voice played it, or
 // a line of its own.
 func (p pauseAsker) HeardBefore(at time.Time) bool { return p.a.answerHeardBefore(at) }
+
+// PreSpeculate starts speculating a reply on a free-floor pause check that reached the soft
+// end-of-turn bar with words in hand, held until the official bar confirms.
+func (p pauseAsker) PreSpeculate(participant stt.Participant, text string) {
+	p.a.preSpeculate(participant, text)
+}
+
+// CancelPreSpeculate drops a pre-EOT speculation when the caller resumes speaking before
+// the turn ends.
+func (p pauseAsker) CancelPreSpeculate(participant stt.Participant) {
+	p.a.cancelPreSpeculation(participant.ID)
+}
 
 // answerHeardBefore says whether the caller had heard any of the agent's answer to their turn, the
 // speech a stop over it silences, before at, when they began the utterance the stop was ruled

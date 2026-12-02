@@ -103,6 +103,8 @@ type generation struct {
 	// Zero means never: the agent already aggregates into sentences, and waiting again
 	// on top of that is the mistake Cartesia's own buffering guide warns about.
 	MaxBufferDelayMs int `json:"max_buffer_delay_ms"`
+	// AddTimestamps asks Cartesia to emit word-level timing frames alongside audio.
+	AddTimestamps bool `json:"add_timestamps,omitempty"`
 }
 
 type voice struct {
@@ -127,20 +129,28 @@ type serverMessage struct {
 	Type      string `json:"type"`
 	ContextID string `json:"context_id"`
 	// Data is base64-encoded PCM in the requested output format.
-	Data string `json:"data"`
-	Done bool   `json:"done"`
+	Data           string          `json:"data"`
+	Done           bool            `json:"done"`
+	WordTimestamps *wordTimestamps `json:"word_timestamps"`
 	// Title, Message and ErrorCode describe a failure.
 	Title     string `json:"title"`
 	Message   string `json:"message"`
 	ErrorCode string `json:"error_code"`
 }
 
-// The frame types Cartesia sends. Timestamps and phoneme timestamps are not asked for and
-// so are not listed.
+// wordTimestamps is the word-level alignment Cartesia sends in timestamps frames, in seconds.
+type wordTimestamps struct {
+	Words []string  `json:"words"`
+	Start []float64 `json:"start"`
+	End   []float64 `json:"end"`
+}
+
+// The frame types Cartesia sends. Phoneme timestamps are not asked for and so are not listed.
 const (
-	typeChunk = "chunk"
-	typeDone  = "done"
-	typeError = "error"
+	typeChunk      = "chunk"
+	typeTimestamps = "timestamps"
+	typeDone       = "done"
+	typeError      = "error"
 	// typeFlushDone marks the end of one run of audio within a context. Nothing here asks
 	// for a flush, but the server draws the boundary anyway at the end of an utterance.
 	typeFlushDone = "flush_done"
@@ -396,8 +406,9 @@ func (t *TTS) Synthesize(request tts.Request) error {
 			Encoding:   "pcm_s16le",
 			SampleRate: t.options.SampleRate,
 		},
-		Language: language(request.Language, t.options.Language),
-		Continue: !request.Final,
+		Language:      language(request.Language, t.options.Language),
+		Continue:      !request.Final,
+		AddTimestamps: true,
 	}
 	if err := t.send(message); err != nil {
 		if opened {
@@ -679,6 +690,9 @@ func (t *TTS) handleMessage(message serverMessage) {
 	case typeChunk:
 		t.handleAudio(message)
 
+	case typeTimestamps:
+		t.handleTimestamps(message)
+
 	case typeDone:
 		t.complete(message.ContextID)
 
@@ -723,6 +737,34 @@ func (t *TTS) handleAudio(message serverMessage) {
 		return
 	}
 	t.emitter.Send(current.tracker.Chunk(audio.FromBytes(raw, t.options.SampleRate, 1)))
+}
+
+func (t *TTS) handleTimestamps(message serverMessage) {
+	if message.WordTimestamps == nil {
+		return
+	}
+	current, ok := t.lookup(message.ContextID)
+	if !ok {
+		return
+	}
+	ts := message.WordTimestamps
+	n := min(len(ts.Words), len(ts.Start), len(ts.End))
+	if n == 0 {
+		return
+	}
+	words := make([]tts.WordTiming, 0, n)
+	for i := range n {
+		if w := strings.TrimSpace(ts.Words[i]); w != "" {
+			words = append(words, tts.WordTiming{
+				Word:    w,
+				StartMs: ts.Start[i] * 1000,
+				EndMs:   ts.End[i] * 1000,
+			})
+		}
+	}
+	if len(words) > 0 {
+		t.emitter.Send(tts.WordTimings{SynthesisID: current.tracker.ID, Words: words})
+	}
 }
 
 // complete settles an utterance and emits its summary. It is a no-op for one that has
