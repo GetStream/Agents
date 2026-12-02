@@ -438,7 +438,13 @@ stored; one lost or spent gets a new guest. The secret stays in the store, never
 A guest from a store is renewed through it once the router refuses their token (a day after it
 was minted): `Backend.guests` remembers each guest's store, a renewal goes anonymously, since the
 expired token proves nothing and the secret does, and one secret is spent on one renewal, which
-two at once share. A renewal answered with another guest is an error, never acted on. `GuestStore` is three methods so an app
+two at once share. A renewal answered with another guest is an error, never acted on. A
+renewal that `forgetGuest` or a fresh guest overtook writes nothing back and throws: `Guests`
+counts a generation, up before and after `forgetGuest` clears the store (taken back if the clear
+fails) and when somebody new is minted, and a renewal checks it against the count it began at
+(or the guest was set at, for one behind a refused request) in the same lock as its write.
+`forgetGuest` also forgets the guests handed out, so one set again keeps their token. The count
+is one per backend, not per store: a store need not be an object. `GuestStore` is three methods so an app
 keeps the guest wherever it keeps things, the keychain included; `FileGuestStore(url:)` is the
 one provided, and a store holding something unreadable means a new guest, not an error.
 `GuestOptions(fresh: true)` is a "not me" button. Claiming a guest's history for an account is
