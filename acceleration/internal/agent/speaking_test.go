@@ -678,3 +678,57 @@ func TestWordTimingsOverrideSpeakingRateEstimateInReplyHeard(t *testing.T) {
 	require.True(t, measured)
 	require.Equal(t, "Good morning. Tomorrow in Lisbon", heard)
 }
+
+func TestReplyHeardAndCutShortExcludeMutedPauseDuration(t *testing.T) {
+	prefix, sentence := "Good morning. ", "Tomorrow in Lisbon it rains."
+	reply := prefix + sentence
+	pulled := time.Unix(1_000_000, 0)
+	a := &Agent{
+		heard:             map[string]*utterance{},
+		speakingTurn:      "turn-1",
+		playoutPausedTurn: "turn-1",
+		voiced:            "turn-1",
+		voicedChars:       10,
+		voicedMs:          1000,
+	}
+	u := &utterance{
+		agent:       a,
+		turnID:      "turn-1",
+		synthesisID: "turn-1-2",
+		text:        sentence,
+		message:     MessageSpan{Start: utf8.RuneCountInString(prefix), End: utf8.RuneCountInString(reply)},
+		timings: []tts.WordTiming{
+			{Word: "Tomorrow", StartMs: 0, EndMs: 400},
+			{Word: "in", StartMs: 400, EndMs: 550},
+			{Word: "Lisbon", StartMs: 550, EndMs: 900},
+		},
+	}
+	u.published.Store(true)
+	u.publishedUs.Store(2_000_000)
+	u.pulledAt.Store(pulled.UnixNano())
+	a.heard[u.synthesisID] = u
+
+	// Active mute 600 ms in freezes spokenMs at 600 ms while wall clock advances 500 ms.
+	a.playoutPaused = true
+	a.playoutPausedFrom = pulled.Add(600 * time.Millisecond)
+	now := pulled.Add(1100 * time.Millisecond)
+	require.InDelta(t, 600.0, a.cutShortLocked("turn-1", now).heardMs, 0.01)
+	heard, ok := a.replyHeardLocked(reply, now)
+	require.True(t, ok)
+	require.Equal(t, "Good morning. Tomorrow in", heard)
+
+	// Cumulative paused duration keeps counting once resumed and excludes mute time from rate estimate too.
+	a.playoutPaused = false
+	a.playoutPausedFrom = time.Time{}
+	a.playoutPausedDur = 500 * time.Millisecond
+	resumedNow := pulled.Add(1450 * time.Millisecond)
+	require.InDelta(t, 950.0, a.cutShortLocked("turn-1", resumedNow).heardMs, 0.01)
+	heard, ok = a.replyHeardLocked(reply, resumedNow)
+	require.True(t, ok)
+	require.Equal(t, "Good morning. Tomorrow in Lisbon", heard)
+
+	u.timings = nil
+	rateHeard, ok := a.replyHeardLocked(reply, resumedNow)
+	require.True(t, ok)
+	require.Equal(t, "Good morning. Tomorrow", rateHeard)
+}

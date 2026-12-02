@@ -639,6 +639,14 @@ type Agent struct {
 	// voiceOut is when the agent's voice went out on the edge's track, which is when an echo
 	// of it on the caller's line can be in their audio (withoutEcho).
 	voiceOut voiceOut
+	// playoutMu serialises edge playout pause/resume/drop calls against Agent.mu so a late
+	// pause cannot overtake a drop or close. Lock order: playoutMu -> mu -> edge lock.
+	playoutMu         sync.Mutex
+	playoutPaused     bool
+	playoutPausedTurn string
+	playoutPausedFrom time.Time
+	playoutPausedDur  time.Duration
+	playoutPauseTimer *time.Timer
 	// The native agent's own state. A speech-to-speech model takes one stream, so bound
 	// is the participant whose audio it hears and arrivals is everyone whose audio has
 	// come in, heard or not, which is what a warm transfer counts. waitingSince is when the
@@ -1633,11 +1641,19 @@ func (a *Agent) Close() error {
 }
 
 func (a *Agent) close() error {
+	a.playoutMu.Lock()
 	a.mu.Lock()
 	a.closed = true
 	cancel := a.cancel
 	a.stopReleasingLocked()
+	paused, _ := a.clearPlayoutPauseLocked(time.Now())
 	a.mu.Unlock()
+	if paused {
+		if playout, ok := a.options.Edge.(PausablePlayout); ok {
+			playout.ResumeSpeech()
+		}
+	}
+	a.playoutMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
@@ -4980,7 +4996,7 @@ func (a *Agent) abandonReply(participant stt.Participant, still func(turnID stri
 		return false
 	}
 	now := time.Now()
-	voiced, played := a.voiced, now.Sub(a.voicedAt)
+	voiced, played := a.voiced, now.Sub(a.voicedAt)-a.pausedDurationLocked(a.voiced, now)
 	cut := a.cutShortLocked(turnID, now)
 	// A reply held for the voice replacing a lost one has none of its speech in flight, and
 	// none of it was heard.
@@ -5120,6 +5136,7 @@ func (a *Agent) shorten(participant stt.Participant, turnID string, why interrup
 		a.abandonReply(participant, saying, why)
 		return
 	}
+	a.resumePlayout()
 	a.mu.Lock()
 	reply, ctx := a.streams[turnID], a.ctx
 	if a.closed || ctx == nil {
@@ -5202,10 +5219,20 @@ func (a *Agent) speechPending() bool {
 // dropSpeech throws away speech the agent has published but the caller has not heard yet,
 // which never goes out to be heard back as its echo either.
 func (a *Agent) dropSpeech() {
+	a.playoutMu.Lock()
+	defer a.playoutMu.Unlock()
+	now := time.Now()
+	a.mu.Lock()
+	paused, pausedFrom := a.clearPlayoutPauseLocked(now)
+	a.mu.Unlock()
 	if playout, ok := a.options.Edge.(Playout); ok {
 		playout.DropSpeech()
+		dropAt := now
+		if paused && !pausedFrom.IsZero() && pausedFrom.Before(dropAt) {
+			dropAt = pausedFrom
+		}
 		a.mu.Lock()
-		a.voiceOut.dropped(time.Now())
+		a.voiceOut.dropped(dropAt)
 		a.mu.Unlock()
 	}
 }
@@ -5239,6 +5266,10 @@ func (a *Agent) publishing(turnID, synthesisID string, lookup bool) (publish, fi
 		return true, false, heard
 	}
 	a.voiced, a.voicedAt = turnID, time.Now()
+	if !a.playoutPaused && a.playoutPausedTurn != turnID {
+		a.playoutPausedTurn = ""
+		a.playoutPausedDur = 0
+	}
 	return true, true, heard
 }
 

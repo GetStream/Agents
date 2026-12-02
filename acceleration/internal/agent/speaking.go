@@ -84,8 +84,8 @@ func (u *utterance) sent(durationMs float64) (first bool) {
 }
 
 // heardBy is how much of it had been heard by now, in milliseconds: from when the track
-// took its first audible frame, but never more than was published. False for one the track
-// has not started on.
+// took its first audible frame, excluding any muted pause intervals, and never more than was
+// published. False for one the track has not started on. Agent.mu must be held.
 func (u *utterance) heardBy(now time.Time) (float64, bool) {
 	if u == nil {
 		return 0, false
@@ -94,7 +94,11 @@ func (u *utterance) heardBy(now time.Time) (float64, bool) {
 	if pulled == 0 {
 		return 0, false
 	}
-	heard := float64(now.UnixNano()-pulled) / 1e6
+	elapsed := now.Sub(time.Unix(0, pulled))
+	if u.agent != nil {
+		elapsed -= u.agent.pausedDurationLocked(u.turnID, now)
+	}
+	heard := float64(elapsed) / 1e6
 	return max(0, min(heard, float64(u.publishedUs.Load())/1000)), true
 }
 

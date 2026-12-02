@@ -400,6 +400,23 @@ func (v *voiceOut) dropped(at time.Time) {
 	}
 }
 
+// resumed shifts any pending speech window by how long playout was muted between from and to.
+func (v *voiceOut) resumed(from, to time.Time) {
+	d := to.Sub(from)
+	if d <= 0 {
+		return
+	}
+	if v.until.After(from) {
+		v.until = v.until.Add(d)
+	}
+	if v.from.After(from) {
+		v.from = v.from.Add(d)
+	}
+	if v.to.After(from) {
+		v.to = v.to.Add(d)
+	}
+}
+
 // pcmLength is how long pcm plays for.
 func pcmLength(pcm audio.PcmData) time.Duration {
 	if pcm.SampleRate <= 0 || pcm.Channels <= 0 {

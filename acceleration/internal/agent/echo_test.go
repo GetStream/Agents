@@ -407,3 +407,27 @@ func publishLine(a *Agent, at time.Time, chunks []audio.PcmData, queue time.Dura
 		queued = returned
 	}
 }
+
+func TestPausedSpeechWindowShiftsVoiceOutOnResumeAndClampsOnDrop(t *testing.T) {
+	t0 := time.Now()
+	var v voiceOut
+	v.published(t0, t0, audio.PcmData{Samples: loudFor(16000, ms(1000)), SampleRate: 16000, Channels: 1})
+	require.Equal(t, t0, v.from)
+	require.Equal(t, t0.Add(ms(1000)), v.to)
+	require.Equal(t, t0.Add(ms(1000)), v.until)
+
+	// Pausing from +200 ms to +600 ms shifts remaining speech end out by 400 ms.
+	v.resumed(t0.Add(ms(200)), t0.Add(ms(600)))
+	require.Equal(t, t0, v.from)
+	require.Equal(t, t0.Add(ms(1400)), v.to)
+	require.Equal(t, t0.Add(ms(1400)), v.until)
+
+	// Dropping while muted must clamp voiceOut to when playout was muted, not later drop time.
+	edge := newLoopbackEdge()
+	a := &Agent{options: Options{Edge: edge}}
+	a.voiceOut = v
+	a.playoutPaused = true
+	a.playoutPausedFrom = t0.Add(ms(150))
+	a.dropSpeech()
+	require.False(t, a.voiceOut.to.After(t0.Add(ms(150))))
+}

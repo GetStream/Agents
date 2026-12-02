@@ -1197,6 +1197,7 @@ type replayEdge struct {
 	drained *sync.Cond
 	joined  bool
 	left    bool
+	paused  bool
 	// playout is the agent's speech waiting to be heard.
 	playout []int16
 	// script is what the caller has still to say, its first sample the at'th of the line.
@@ -1274,7 +1275,22 @@ func (e *replayEdge) DropSpeech() {
 		e.thrown = append(e.thrown, time.Now())
 	}
 	e.playout = nil
+	e.paused = false
 	e.drained.Broadcast()
+}
+
+func (e *replayEdge) PauseSpeech() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.left {
+		e.paused = true
+	}
+}
+
+func (e *replayEdge) ResumeSpeech() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.paused = false
 }
 
 func (e *replayEdge) Leave() error {
@@ -1342,8 +1358,11 @@ func (e *replayEdge) run() {
 			return
 		}
 		clear(line)
-		said := e.playout[:min(len(e.playout), replayFrame)]
-		e.playout = e.playout[len(said):]
+		var said []int16
+		if !e.paused {
+			said = e.playout[:min(len(e.playout), replayFrame)]
+			e.playout = e.playout[len(said):]
+		}
 		var energy float64
 		for i, s := range said {
 			energy += float64(s) * float64(s)
@@ -1354,7 +1373,9 @@ func (e *replayEdge) run() {
 		e.played += len(said)
 		switch {
 		case len(said) == 0:
-			e.idle++
+			if !e.paused {
+				e.idle++
+			}
 		case math.Sqrt(energy/replayFrame)/math.MaxInt16 >= audibleLevel:
 			if e.idle >= 10 {
 				e.starts = append(e.starts, now)
