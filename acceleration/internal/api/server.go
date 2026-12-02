@@ -78,7 +78,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
-	taskpeer "github.com/GetStream/Vision-Agents/acceleration/internal/tasks/peer"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskpeer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tracing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voices"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"

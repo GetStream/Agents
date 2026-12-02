@@ -28,7 +28,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/asynqbackend"
-	taskpeer "github.com/GetStream/Vision-Agents/acceleration/internal/tasks/peer"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskpeer"
 )
 
 // ChatInboundSuite is Stream Chat delivering the messages written in agent channels to a
@@ -529,7 +529,7 @@ func (d *chatInbounds) newAsyncRuntime(router *RouterSuite, start bool) *asynqba
 	router.Require().NoError(err)
 	counting := &countingAsyncDispatcher{Dispatcher: rt.Dispatcher(), count: &d.queuedCount}
 	router.router.tasks = tasks.NewManager(counting)
-	router.router.taskPeer = taskpeer.NewHandler(counting, router.router.logger)
+	router.router.taskPeer = taskpeer.NewHandler(counting)
 	if start {
 		router.Require().NoError(rt.Start(context.Background()))
 	}

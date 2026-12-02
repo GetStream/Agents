@@ -258,7 +258,7 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 					APIKey:      origin.apiKey,
 					Body:        payload,
 				}
-				if err := s.DispatchToShard(r.Context(), place, "", "message webhook", task,
+				if err := s.DispatchToShard(r.Context(), place, "message webhook", task,
 					tasks.WithTaskID(chatInboundTaskID(origin.app, event.Message.ID))); err != nil {
 					s.unrecord(r.Context(), origin, eventType, payload)
 					var apiErr APIError
