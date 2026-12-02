@@ -76,8 +76,9 @@ public struct Backend: Sendable {
         return url
     }
 
-    /// The router's base URL, with no path. One given with a trailing slash, such as
-    /// `http://localhost:8080/`, is kept without it.
+    /// The router's base URL. One given with a trailing slash, such as `http://localhost:8080/`,
+    /// is kept without it. A path in it, such as a gateway's `https://gateway.example.com/agents`,
+    /// comes before every request's and socket's own.
     public let url: URL
 
     /// The app's public API key. Beside a customer id it is Stream's alone: the router is still
@@ -271,11 +272,12 @@ public struct Backend: Sendable {
         return [URLQueryItem(name: "customer_id", value: customerID)]
     }
 
-    /// The socket URL for a path under the router.
+    /// The socket URL for a path under the router: after the path of its address, as the generated
+    /// client puts every request's.
     func socketURL(path: String, query: [String: String] = [:]) -> URL {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
         components.scheme = components.scheme == "https" ? "wss" : "ws"
-        components.path = path
+        components.path += path
         components.queryItems =
             credentialQuery
             + query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
