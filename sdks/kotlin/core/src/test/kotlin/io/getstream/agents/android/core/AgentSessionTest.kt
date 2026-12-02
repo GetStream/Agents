@@ -32,6 +32,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -1399,6 +1400,21 @@ class AgentSessionTest {
         assertNull(chat.failure.value)
         alongside.cancel()
         chat.close()
+    }
+
+    @Test
+    fun `events end with the session, once what was sent before is read`() = runBlocking {
+        val ended = agents.chat()
+        val read = async(start = CoroutineStart.UNDISPATCHED) { ended.events().toList().map { it.type } }
+        router.script.send(Script.Send("""{"type":"astonished"}"""))
+        router.script.send(Script.Close(1000, "the session ended"))
+        assertEquals(listOf("astonished"), withTimeout(5.seconds) { read.await() })
+
+        val closed = agents.chat()
+        val reading = async(start = CoroutineStart.UNDISPATCHED) { closed.events().toList() }
+        closed.close()
+        withTimeout(5.seconds) { reading.await() }
+        assertEquals(emptyList(), withTimeout(5.seconds) { closed.events().toList() }, "collected after it closed")
     }
 
     @Test

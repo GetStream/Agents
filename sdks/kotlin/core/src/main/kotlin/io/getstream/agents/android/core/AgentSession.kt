@@ -206,6 +206,9 @@ public class AgentSession internal constructor(
     private val held = MutableStateFlow<List<ToolApprovalRequest>>(emptyList())
     /** Each collector of [events], with the events it has yet to take, until it stops or falls behind. */
     private val readers = ConcurrentHashMap.newKeySet<Channel<AgentEvent>>()
+
+    /** Whether the conversation is still followed here, so [events] has more to come. Held with [readers]. */
+    private var reading = true
     private val broadcast = MutableSharedFlow<AgentEvent>(
         extraBufferCapacity = EVENT_BUFFER,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -287,12 +290,14 @@ public class AgentSession internal constructor(
      * replayed. A collector that falls 256 events behind reads the ones it holds, in order, and
      * then throws [AgentsException.FellBehind], rather than going on with a hole in it or
      * stalling the socket: the session goes on, and collecting again reads what comes next. Tool
-     * calls are answered here whether or not anybody is collecting. Collecting carries on across the socket being
+     * calls are answered here whether or not anybody is collecting. It completes when the
+     * session stops being followed here: it ended, was closed or let go of, or its socket stopped
+     * for good. Collected after that, it completes at once. Collecting carries on across the socket being
      * opened again, whose [AgentEvent.Kind.Resumed] says what it missed.
      */
     public fun events(): Flow<AgentEvent> = flow {
         val held = Channel<AgentEvent>(EVENT_BUFFER)
-        readers += held
+        synchronized(readers) { if (reading) readers += held else held.close() }
         try {
             for (event in held) emit(event)
         } finally {
@@ -697,6 +702,7 @@ public class AgentSession internal constructor(
         }
         unwatch()
         hasStopped.value = true
+        finishReaders()
         // The collector first: the socket's flow completes once it is closed, and the collector
         // would then mark the conversation ended, which a detached one is not.
         scope.cancel()
@@ -1011,6 +1017,19 @@ public class AgentSession internal constructor(
         synchronized(lifecycle) { kept.clear() }
         state.update { it.copy(state = Conversation.State.Ended) }
         running.values.forEach { it.cancel() }
+        finishReaders()
+    }
+
+    /**
+     * Ends every collector of [events] once it has read what it holds, as nothing more is coming:
+     * the conversation is no longer followed here. One that starts collecting after ends at once.
+     */
+    private fun finishReaders() {
+        val done = synchronized(readers) {
+            reading = false
+            readers.toList().also { readers.clear() }
+        }
+        done.forEach { it.close() }
     }
 
     /** Runs a tool the model asked for, or holds the call for the person when the tool asks first. */

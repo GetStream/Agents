@@ -133,7 +133,9 @@ frames with no network; most new event handling belongs there.
 - `events()` gives each collector its own `Channel` of `EVENT_BUFFER` (256), registered in
   `readers` when it starts collecting, with no replay. One that falls behind reads what it holds,
   in order, then throws `AgentsException.FellBehind` and is dropped; the socket never waits for
-  it, and other collectors lose nothing. `on()` handlers read a `SharedFlow` of their own.
+  it, and other collectors lose nothing. `finishReaders()` completes them all, and any started
+  after, once the session stops being followed here (`stopped`, `release`). `on()` handlers read
+  a `SharedFlow` of their own.
 - The session owns a `CoroutineScope(SupervisorJob())` and `close()` cancels it. It is not tied
   to a screen; a `ViewModel` holding it is the usual home.
 - `CancellationException` is never caught and mapped. A screen going away is not a failure.
