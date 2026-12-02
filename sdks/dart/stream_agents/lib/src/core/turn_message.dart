@@ -1,3 +1,4 @@
+import 'agent_event.dart';
 import 'agent_session.dart';
 import 'conversation.dart';
 
@@ -100,18 +101,28 @@ final class TurnMessage {
               'duration_ms': ?step.duration?.inMilliseconds,
             },
           ));
-        case ToolCallStep():
-          final waiting = step.status == ToolCallStepStatus.running
-              ? approvals.where((request) => request.id == step.id).firstOrNull
-              : null;
+        case ToolCallStep(:final call):
+          // As the router keeps a call's step in Chat: the title its tool was declared with,
+          // where it is, how it is going while it runs, how long it took once it ended, and what
+          // a declined one shows.
+          final finished = call.status.isFinished;
+          final waiting = finished
+              ? null
+              : approvals.where((request) => request.id == call.id).firstOrNull;
           steps.add((
             type: 'ai_tool_call',
             payload: {
-              'id': step.id,
-              'name': step.name,
-              'status': waiting != null ? 'awaiting_approval' : step.status.wire,
-              if (step.summary.isNotEmpty) 'summary': step.summary,
-              'duration_ms': ?step.duration?.inMilliseconds,
+              'id': call.id,
+              'name': call.tool,
+              'status': waiting != null ? 'awaiting_approval' : _status(call.status),
+              if (call.displayTitle.isNotEmpty) 'display_title': call.displayTitle,
+              if (!finished && call.progress.isNotEmpty)
+                'summary': call.progress
+              else if (call.status == ToolCallStatus.cancelled &&
+                  call.rejectedAt != null &&
+                  call.error.isNotEmpty)
+                'summary': call.error,
+              if (finished) 'duration_ms': call.duration.inMilliseconds,
               if (waiting != null) ...{'target_user_id': userId, 'approval': _approval(waiting)},
             },
           ));
@@ -126,9 +137,19 @@ final class TurnMessage {
       isGenerating: isGenerating,
       steps: steps,
       reasoning: reasoning,
-      customData: {if (ui != null) 'ai_ui': ui.toWireJson()},
+      customData: {if (ui != null) 'ai_ui': ui.customData},
     );
   }
+
+  /// A call's status as its step in Stream Chat names it. One the router adds later is passed
+  /// on as it came, which Stream's views read as still in progress.
+  static String _status(ToolCallStatus status) => switch (status) {
+    ToolCallStatus.inProgress || ToolCallStatus.waiting => 'running',
+    ToolCallStatus.success => 'completed',
+    ToolCallStatus.failed => 'failed',
+    ToolCallStatus.cancelled => 'cancelled',
+    _ => status,
+  };
 
   static Map<String, Object?> _approval(ToolApprovalRequest waiting) => {
     'title': waiting.approval.title,

@@ -31,7 +31,7 @@ class _Router {
         bodies.add(jsonDecode(body) as Map<String, Object?>);
       }
       request.response.headers.contentType = ContentType.json;
-      request.response.write(jsonEncode(_session));
+      request.response.write(jsonEncode(session));
       await request.response.close();
     });
   }
@@ -54,7 +54,9 @@ class _Router {
     await _server.close(force: true);
   }
 
-  static const _session = {
+  /// What every request about the session answers: a session the agent holds on a call,
+  /// unless a test changes it.
+  final Map<String, Object?> session = {
     'id': 'voice-1',
     'call_id': 'call-1',
     'call_type': 'default',
@@ -97,6 +99,50 @@ void main() {
   });
 
   group('VoiceSession', () {
+    test('a voice session on a session held in writing throws, as it has no call', () async {
+      router.session['call_id'] = '';
+      final chat = await agents.attach('voice-1');
+
+      expect(
+        () => VoiceSession.of(chat),
+        throwsA(isA<StateError>().having((e) => e.message, 'message', contains('startVoice'))),
+      );
+      await chat.detach();
+    });
+
+    test('a voice session on a session with a call follows it on the same socket', () async {
+      final chat = await agents.attach('voice-1');
+
+      final voice = VoiceSession.of(chat);
+
+      expect(voice.session, same(chat));
+      expect(router.sockets, hasLength(1));
+      await voice.end();
+    });
+
+    test('leaving a call on a session handed over keeps the session followed', () async {
+      final chat = await agents.attach('voice-1');
+      final voice = VoiceSession.of(chat);
+
+      await voice.leave();
+      // Nothing to wait for: leaving must send nothing and close nothing, so give a close or
+      // a detach time to arrive.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(chat.connection.value, isA<Connected>());
+      expect(router.commands, isEmpty);
+    });
+
+    test('hanging up a call on a session handed over ends the session', () async {
+      final chat = await agents.attach('voice-1');
+      final voice = VoiceSession.of(chat);
+
+      await voice.end();
+
+      await _until(() => router.commands.isNotEmpty);
+      expect(router.commands.single['type'], 'close');
+    });
+
     test('starting puts the agent on a call of its own and follows it', () async {
       final voice = await VoiceSession.start(agents, agent: 'support');
 

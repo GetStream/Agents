@@ -245,7 +245,7 @@ final class LiveUI {
   stream.Message _withUI(stream.Message message, TurnUI ui) {
     final cached = _cache[message];
     if (cached != null && cached.ui == ui) return cached.overlaid;
-    final overlaid = message.copyWith(extraData: {...message.extraData, 'ai_ui': ui.toWireJson()});
+    final overlaid = message.copyWith(extraData: {...message.extraData, 'ai_ui': ui.customData});
     _cache[message] = (ui: ui, overlaid: overlaid);
     return overlaid;
   }

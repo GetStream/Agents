@@ -2,6 +2,10 @@
 
 💥 Breaking
 
+- `TurnUI` says whether the model is still writing it with `isStreaming`, rather than a
+  `status` string: `ui.status == 'streaming'` is now `ui.isStreaming`, and the constructor takes
+  `isStreaming:` in place of `status:`. `toWireJson()` is the `customData` getter, the map a
+  message's `ai_ui` field holds, as before. `raw` is removed.
 - The user is set on the client rather than built into it. `StreamAgents(...)` and `Backend(...)`
   take no `userId` or `token`: build the client once, then `setUser(StreamUser(id:, name:,
   image:), token:)` names the user, `setGuest(guest)` acts as a guest and `clearUser()` signs
@@ -114,6 +118,9 @@
 
 🔄 Changed
 
+- A line the agent says as written, a call's greeting above all, is its turn in `conversation`,
+  finished. It was left out, so a call's transcript began with the person's answer. One cut off
+  before any of it was heard, as when the voice refused it, is taken back out.
 - `scheduledTasks.list` sends whatever state `ScheduledTaskQuery.state` names, one with no
   constant included, and leaves an empty one out. It used to throw an `ArgumentError` for
   `ScheduledTaskState.unknown`. A router that does not know the state refuses it with a
@@ -183,7 +190,16 @@
 - `ToolCallState.displayTitle` and `title` - what a call is doing: its latest progress update
   while it runs, such as "Comparing 40 flights", otherwise its display title, such as "Checking
   the weather", falling back to the tool's name.
-- `session.toolCallsForTurn(turnId)` - the calls one agent turn made, to show under its message.
+- `TurnUI.openUI` - the format OpenUI Lang is written in, the one whose patches are merged.
+- `Turn.steps` - what the agent did on its way to the turn's text, in order: each round of
+  thinking (`ReasoningStep`) and each tool it called (`ToolCallStep`, holding the call's
+  `ToolCallState` as the router last reported it).
+- `Turn.toolCalls` - the tools the agent called in a turn, in order, each as the router last
+  reported it: the ones to show under that turn's message.
+- `VoiceSession.of(session)` - joins the call of a chat moved onto it with `startVoice()`, on the
+  chat's own session: no second socket, so its tools and approvals stay on one session. `leave`
+  leaves the call only and the session goes on being followed; `end` closes it. A session held
+  in writing has no call to join, and `of` throws a `StateError`.
 - `session.shownToolCall(messages, toolCallId)` - the tool call the agent's own reply in the
   channel shows waiting for this user, for `decideShown`. A card another member posted, or one
   asking somebody else, is never read, so its arguments never reach a tool on this device.

@@ -404,8 +404,9 @@ void main() {
             '"text":"","time_to_first_token_ms":90}',
           )
           ..send(
-            '{"type":"tool_started","tool_call_id":"c1","tool":"issue_refund",'
-            '"turn_id":"t1","started_at":"2026-11-19T09:00:00Z"}',
+            '{"type":"tool_call.started","tool_call_id":"c1","tool":"issue_refund",'
+            '"turn_id":"t1","status":"waiting","started_at":"2026-11-19T09:00:00Z",'
+            '"duration_ms":0}',
           )
           ..send(
             '{"type":"tool_call","id":"c1","name":"issue_refund","arguments":"{}",'
@@ -442,8 +443,9 @@ void main() {
         session.decide('c1', allowed: true);
         socket
           ..send(
-            '{"type":"tool_ran","tool_call_id":"c1","turn_id":"t1",'
-            '"tool":"issue_refund","error":""}',
+            '{"type":"tool_call.finished","tool_call_id":"c1","tool":"issue_refund",'
+            '"turn_id":"t1","status":"success","started_at":"2026-11-19T09:00:00Z",'
+            '"duration_ms":400}',
           )
           ..send('{"type":"responding","turn_id":"t2"}')
           ..send(

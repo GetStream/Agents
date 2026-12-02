@@ -238,8 +238,18 @@ on, and why joining failed. The app draws the call's controls over it, with `set
 written conversation. To show the agent while it talks, use `AIVoiceGlowView` or
 `AIVoiceWaveView` from `stream_chat_flutter_ai`.
 
-`voice.leave()` leaves the call, and ends the session only if this device started it.
-`voice.end()` leaves the call and ends the session, whoever started it.
+A chat moved onto its call with `session.startVoice()` joins it on the chat's own session, so
+its tools and approvals stay on one socket:
+
+```dart
+await session.startVoice();
+final voice = VoiceSession.of(session);
+await voice.join();
+```
+
+`voice.leave()` leaves the call. It ends a session this device started with `start`, lets go of
+one it attached to with `attach`, and leaves one handed over with `of` as it was, still
+followed. `voice.end()` leaves the call and ends the session, however it came.
 
 ### Let the agent look through the camera
 

@@ -173,8 +173,7 @@ it is wrapped and the SDK's semver is not the schema's.
   event kind) is an `extension type const X(String _) implements String`, as in Stream Chat's
   Flutter SDKs, with a `static const` per value the spec documents: one the router adds later keeps
   its name and equals none of them, so a `switch` over it needs a `default`. What the app sends
-  (`ToolExecutor`, `ImageDetail`) or the SDK works out itself (`ToolCallStepStatus`) stays a Dart
-  enum.
+  (`ToolExecutor`, `ImageDetail`) stays a Dart enum.
 - Dates go through `parseRouterDate`: Go writes up to nine fractional digits, Dart reads six.
 - Generated `toJson` omits nulls. **Null means omit** and let the config or the router decide,
   never a copy of the server's default.
@@ -262,10 +261,15 @@ is kept working. What the router writes is what it renders:
   router holds itself (a connector's under `require_approval`, the agent's scheduling tools for a repeating task, #2533) never
   reaches `approvals`, so only `decideShown` answers it.
 - An incognito session has no channel, and `chat()` throws. `Conversation` folds
-  `reasoning_delta`, `tool_started`, `tool_updated` and `tool_ran` into `Turn.steps` and
-  `Turn.isDone`, as Kotlin's does; `session.turnMessages` gives the channel's message shape, and
-  a waiting call asks `backend.user?.id`, not `Session.userId` (the agent's name on the call).
+  `reasoning_delta` and each call's `tool_call.*` state (never `tool_started`, `tool_updated` or
+  `tool_ran`, which the router sends beside it) into `Turn.steps` and `Turn.isDone`, as Swift's and
+  Kotlin's do: a call's state lives only in its turn (`ToolCallStep.call`, `Turn.toolCalls`), with
+  no session-wide map. `session.turnMessages` gives the channel's message shape (`display_title`,
+  progress as `summary` only while it runs, `duration_ms` once finished), and a waiting call asks
+  `backend.user?.id`, not `Session.userId` (the agent's name on the call).
   `flutter_demo`'s `AgentChat.unkept` shows it.
+- `said` (a line the agent says as written, a call's greeting) is a finished agent turn; an
+  `interrupted` for it with no `synthesis_id` before any `speaking` is taken back out.
 - `AIConversationView` lays the channel out in turns, `ChatComposer` asks and stops, and
   `AIVoiceGlowView` / `AIVoiceWaveView` show the agent on a call.
 
@@ -291,6 +295,11 @@ Results are `Result<T>`; a `Failure` becomes `VoiceState.failure`.
   does; a `tool_cancel` drops the answer, as for the app's tools. Core reads `at_ms` and `limit`
   (1 to 8), sends the pictures oldest first as `camera-n`, and answers an empty list or a throw
   with the nothing-recent words.
+- `VoiceSession` holds its session one of three ways: `start` owns it (`leave` closes it),
+  `attach` watches it (`leave` detaches), and `of(session)` is handed a chat moved onto its call
+  with `startVoice()` (`leave` leaves the call only, and the session stays followed). `end`
+  closes it in every case. A router before #2845 sends the `left` of the agent voice moves off,
+  which ends `conversation.state` but not the socket, so `VoiceSession` keeps the call.
 - `VoiceSession` sets `camera` while its camera is on, and `stop`s and clears it on camera off
   (before Stream Video turns it off, so a look under way cannot finish on the pictures it took),
   `leave` and `end`. Stream Video 1.6 has no Dart hook on outgoing frames, so `CameraShots` takes

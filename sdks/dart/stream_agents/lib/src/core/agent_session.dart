@@ -122,7 +122,6 @@ final class AgentSession {
   final _conversation = LiveValueController(const Conversation());
   final _connection = LiveValueController<Connection>(Connection.notStarted);
   final _approvals = LiveValueController<List<ToolApprovalRequest>>(const []);
-  final _toolCalls = LiveValueController<Map<String, ToolCallState>>(const {});
   final Set<_Subscriber> _subscribers = {};
   final Set<String> _running = {};
 
@@ -158,17 +157,6 @@ final class AgentSession {
   /// Calls of tools that ask first, waiting for the person to answer with [decide], oldest
   /// first.
   LiveValue<List<ToolApprovalRequest>> get approvals => _approvals;
-
-  /// Every tool call of the session by its id, as it was last reported: running, waiting for a
-  /// person's approval, or how it ended, whichever process runs it. Finished calls stay.
-  LiveValue<Map<String, ToolCallState>> get toolCalls => _toolCalls;
-
-  /// The calls one agent turn made, in the order they started: the ones to show under that
-  /// turn's message. Build it from [toolCalls]' stream to redraw as they change.
-  List<ToolCallState> toolCallsForTurn(String turnId) => [
-    for (final call in _toolCalls.value.values)
-      if (call.turnId == turnId) call,
-  ];
 
   List<Turn> get turns => _conversation.value.turns;
   ConversationState get state => _conversation.value.state;
@@ -717,9 +705,6 @@ final class AgentSession {
 
   void _apply(AgentEvent event) {
     _conversation.value = _conversation.value.apply(event);
-    if (event.toolCallState case final call?) {
-      _toolCalls.value = {..._toolCalls.value, call.id: call};
-    }
     switch (event.kind) {
       case AgentEventKind.toolCall:
         _answer(event.toolCall!);
@@ -909,7 +894,6 @@ final class AgentSession {
     _conversation.close();
     _connection.close();
     _approvals.close();
-    _toolCalls.close();
   }
 }
 

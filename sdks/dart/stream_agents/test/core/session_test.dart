@@ -965,7 +965,7 @@ void main() {
       await chat.close();
     });
 
-    test('keeps each tool call\'s last state, and a handler hears its kind until cancelled', () async {
+    test('a handler hears its kind of event until it is cancelled', () async {
       final chat = await agents.chat();
       final socket = await router.socket();
       final progress = <String>[];
@@ -979,6 +979,30 @@ void main() {
         AgentEventKind.toolCallFinished,
         (event) => finished.add(event['tool_call_id'] as String),
       );
+      const call =
+          '"tool_call_id":"c1","tool":"search_flights","turn_id":"t1",'
+          '"started_at":"2026-11-18T12:00:00Z"';
+
+      socket
+        ..send(
+          '{"type":"tool_call.progress",$call,"status":"in_progress","duration_ms":100,'
+          '"progress":"Searching for flights"}',
+        )
+        ..send(
+          '{"type":"tool_call.progress",$call,"status":"in_progress","duration_ms":200,'
+          '"progress":"Comparing prices"}',
+        )
+        ..send('{"type":"tool_call.finished",$call,"status":"success","duration_ms":300}');
+      await until(() => finished.isNotEmpty);
+
+      expect(progress, ['Searching for flights']);
+      expect(finished, ['c1']);
+      await chat.close();
+    });
+
+    test("each turn shows its calls' last state as the router reported it", () async {
+      final chat = await agents.chat();
+      final socket = await router.socket();
       const call =
           '"tool_call_id":"c1","tool":"search_flights","turn_id":"t1","display_title":"Searching flights",'
           '"started_at":"2026-11-18T12:00:00Z"';
@@ -996,37 +1020,30 @@ void main() {
         ..send(
           '{"type":"tool_call.finished",$call,"status":"success","duration_ms":300,'
           '"custom":{"cheapest":129},"approved_at":"2026-11-18T12:00:00.1Z"}',
+        )
+        ..send(
+          '{"type":"tool_call.started","tool_call_id":"c2","tool":"list_issues","turn_id":"t2",'
+          '"status":"in_progress","started_at":"2026-11-18T12:00:01Z","duration_ms":0}',
+        )
+        ..send(
+          '{"type":"tool_call.progress","tool_call_id":"c3","tool":"read_issues","turn_id":"t2",'
+          '"display_title":"Reading issues","status":"in_progress","progress":"Reading 12 issues",'
+          '"started_at":"2026-11-18T12:00:02Z","duration_ms":0}',
         );
-      await until(() => chat.toolCalls.value['c1']?.status.isFinished ?? false);
-      await until(() => finished.isNotEmpty);
+      await until(() => chat.turns.length == 2 && chat.turns.last.toolCalls.length == 2);
 
-      final last = chat.toolCalls.value['c1']!;
+      final last = chat.turns.first.toolCalls.single;
       expect(last.status, ToolCallStatus.success);
       expect(last.duration, const Duration(milliseconds: 300));
       expect(last.progress, '', reason: 'the finished frame carries the whole state');
       expect(last.approvedAt, DateTime.utc(2026, 11, 18, 12, 0, 0, 100));
       expect(last.displayTitle, 'Searching flights');
       expect(last.custom, {'cheapest': 129});
-      expect(progress, ['Searching for flights']);
-      expect(finished, ['c1']);
-
-      socket.send(
-        '{"type":"tool_call.started","tool_call_id":"c2","tool":"list_issues","turn_id":"t2",'
-        '"status":"in_progress","started_at":"2026-11-18T12:00:01Z","duration_ms":0}',
-      );
-      socket.send(
-        '{"type":"tool_call.progress","tool_call_id":"c3","tool":"read_issues","turn_id":"t2",'
-        '"display_title":"Reading issues","status":"in_progress","progress":"Reading 12 issues",'
-        '"started_at":"2026-11-18T12:00:02Z","duration_ms":0}',
-      );
-      await until(() => chat.toolCalls.value.containsKey('c3'));
-      expect(chat.toolCallsForTurn('t1').map((call) => call.title), ['Searching flights']);
-      expect(chat.toolCallsForTurn('t2').map((call) => call.title), [
+      expect(chat.turns.last.toolCalls.map((call) => call.title), [
         'list_issues',
         'Reading 12 issues',
       ]);
-      expect(chat.toolCallsForTurn('t3'), isEmpty);
-      expect(chat.toolCalls.value['c3']!.custom, isEmpty);
+      expect(chat.turns.last.toolCalls.last.custom, isEmpty);
       await chat.close();
     });
 
@@ -1173,8 +1190,9 @@ void main() {
             '"time_to_first_token_ms":90}',
           )
           ..send(
-            '{"type":"tool_started","tool_call_id":"c1","tool":"issue_refund","turn_id":"t1",'
-            '"started_at":"2026-11-19T09:00:00Z"}',
+            '{"type":"tool_call.started","tool_call_id":"c1","tool":"issue_refund",'
+            '"turn_id":"t1","status":"waiting","started_at":"2026-11-19T09:00:00Z",'
+            '"duration_ms":0}',
           )
           ..send(refundCall);
         await until(() => chat.approvals.value.isNotEmpty);
@@ -1204,6 +1222,24 @@ void main() {
           await chat.close();
         },
       );
+
+      test('a call that ended while it waited no longer asks on its step', () async {
+        final chat = await waitingUnkept();
+        final socket = await router.socket();
+
+        // The router stopped it before the person answered; it is still in approvals until the
+        // router says to drop it.
+        socket.send(
+          '{"type":"tool_call.finished","tool_call_id":"c1","tool":"issue_refund",'
+          '"turn_id":"t1","status":"cancelled","started_at":"2026-11-19T09:00:00Z",'
+          '"duration_ms":4000}',
+        );
+        await until(() => chat.turns.single.toolCalls.single.status.isFinished);
+
+        expect(chat.approvals.value.single.id, 'c1');
+        expect(chat.turnMessages.last.steps.single.payload['status'], 'cancelled');
+        await chat.close();
+      });
 
       test('allowed in a conversation kept nowhere, its step runs', () async {
         final chat = await waitingUnkept();
