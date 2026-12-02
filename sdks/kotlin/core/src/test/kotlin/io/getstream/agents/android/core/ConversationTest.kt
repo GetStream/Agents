@@ -636,13 +636,45 @@ class ConversationTest {
     }
 
     @Test
-    fun `the speech model failing ends the turn too`() {
+    fun `the speech model failing leaves the reply going`() {
         val conversation = Conversation().after(
             """{"type":"responding","turn_id":"t1"}""",
             """{"type":"error","context":"sts","error":"the session dropped"}""",
         )
 
-        assertEquals(Conversation.State.Idle, conversation.state)
+        assertEquals(Conversation.State.Responding, conversation.state)
+        assertEquals(false, conversation.turns.single().isDone)
+        assertEquals("the session dropped", conversation.failure?.message)
+    }
+
+    /**
+     * The model failing ends every reply still open, not only the latest, since nothing more of
+     * any of them comes; somebody talking meanwhile is still listened to.
+     */
+    @Test
+    fun `the model failing ends every open reply and leaves somebody talking listened to`() {
+        val conversation = Conversation().after(
+            """{"type":"reasoning_delta","turn_id":"t1","text":"Hmm"}""",
+            """{"type":"responding","turn_id":"t2"}""",
+            """{"type":"response_delta","turn_id":"t2","text":"Two meetings"}""",
+            """{"type":"hearing","participant":{"id":"p1","user_id":"u1","name":""},"text":"wait","language":"en"}""",
+            """{"type":"error","context":"llm","error":"the model timed out"}""",
+        )
+
+        assertEquals(listOf(true, true), conversation.turns.map { it.isDone })
+        assertEquals("Two meetings", conversation.turns.last().text)
+        assertEquals(Conversation.State.Listening, conversation.state)
+    }
+
+    @Test
+    fun `an error naming no part leaves the reply going`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"error","error":"could not read the frame"}""",
+        )
+
+        assertEquals(Conversation.State.Responding, conversation.state)
+        assertEquals(false, conversation.turns.single().isDone)
     }
 
     @Test

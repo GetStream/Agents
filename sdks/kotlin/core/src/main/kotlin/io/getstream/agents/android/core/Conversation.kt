@@ -482,25 +482,20 @@ public class Conversation private constructor(
                     unspoken(unspoken - event.turnId).ended(event.turnId, at).cutOff(event.turnId).let { it.copy(state = it.resting) }
                 }
 
-            // The model writing the reply failing is the end of that reply, which may never be
-            // reported as responded, so it is done as an interrupted one is, and the router no
-            // more takes its UI as the base of a patch than an interrupted one's. Its error may
-            // not say which turn it ended, which is then the agent's latest one still going.
-            // Work handed to skills goes on, and settles as usual. Anything else that fails, a tool, the voice or the transcriber, leaves the reply
-            // going, and the agent doing what it was doing.
+            // The model failing while it writes is the end of every reply still open, which may
+            // never be reported as responded, so each is done as an interrupted one is, and the
+            // router no more takes its UI as the base of a patch than an interrupted one's.
+            // Work handed to skills goes on, and settles as usual, and somebody talking is still
+            // listened to. Anything else that fails, a tool, the voice, the transcriber or a
+            // model speaking, leaves the reply going, and so does an error naming no part, which
+            // is the router refusing a frame it could not read: the reply carries on in the
+            // frames a resumed socket reads.
             AgentEvent.Kind.Error -> {
-                val turnId = event.turnId.ifEmpty { turns.lastOrNull { it.isAgent && !it.isDone }?.id.orEmpty() }
-                val ends = endsTurn(event, turnId)
                 // Refused by the screen, or held because the screen could not check it in time, as
                 // a policy that fails closed holds it: either way it is not the answer.
                 (if (event.string("code") in unscreened) refused() else this)
-                    .let { if (ends && turnId.isNotEmpty()) it.ended(turnId, at).cutOff(turnId) else it }
-                    .let {
-                        it.copy(
-                            failure = AgentsException.Reported(event.string("code"), event.string("context"), event.errorText),
-                            state = if (ends) it.resting else it.state,
-                        )
-                    }
+                    .let { if (event.string("context") == replyModel) it.endedOpenReplies(at) else it }
+                    .copy(failure = AgentsException.Reported(event.string("code"), event.string("context"), event.errorText))
             }
 
             // The work handed to skills goes with the agent: none of it settles after this, and
@@ -555,19 +550,17 @@ public class Conversation private constructor(
         }
 
     /**
-     * Whether an error ends the agent's turn in flight: it is the reply model's, and there is one,
-     * either because the agent is answering or because agent turn [turnId] is still going, as one
-     * that streamed thinking with no `responding` before it is. Nothing ends once the conversation
-     * is over.
+     * Every agent turn still open ended, with what it wrote so far, as a turn cut off: none of
+     * them is carried on. The agent rests, unless somebody is talking or the conversation is over.
      */
-    private fun endsTurn(event: AgentEvent, turnId: String): Boolean =
-        event.string("context") in replyModels &&
-            state != State.Ended &&
-            (state == State.Responding || state is State.Working || turns.any { it.id == turnId && it.isAgent && !it.isDone })
+    private fun endedOpenReplies(at: Instant): Conversation =
+        turns.filter { it.isAgent && !it.isDone }
+            .fold(owing(emptySet())) { conversation, turn -> conversation.ended(turn.id, at).cutOff(turn.id) }
+            .let { if (it.state == State.Listening || it.state == State.Ended) it else it.copy(state = it.resting) }
 
     private companion object {
-        /** The `context` of an error from the model writing the reply, as text or as speech. */
-        val replyModels = setOf("llm", "sts")
+        /** The `context` of an error from the model writing the reply. */
+        val replyModel = "llm"
 
         /**
          * The `code`s of an error for a reply the prompt injection screen refused, or could not
