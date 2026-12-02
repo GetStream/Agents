@@ -462,6 +462,60 @@ describe("ChatScreen", () => {
     expect(screen.get().failure).toContain("the router is down");
   });
 
+  it("says why the session would not open once, and not after a question opened one", async () => {
+    const { deps, sessions, open } = router();
+    let refuse = true;
+    const flaky: ChatScreenDeps = {
+      ...deps,
+      open: async (sessionId) => (refuse ? Promise.reject(new Error("the router refused the socket")) : deps.open(sessionId)),
+    };
+    const screen = new ChatScreen(undefined, flaky, () => undefined);
+    open();
+
+    screen.draftChanged("Remind me");
+    await settle();
+    expect(screen.get().failure).toContain("refused the socket");
+
+    // The question says why it failed, with Try again: the screen does not say it a second time.
+    screen.conversation.send({ text: "Remind me to call mum" });
+    await settle();
+    await settle();
+    expect(screen.conversation.state.getLatestValue().error?.message).toContain("refused the socket");
+    expect(screen.get().failure).toBeUndefined();
+
+    refuse = false;
+    screen.conversation.retry();
+    await settle();
+    await settle();
+
+    expect(sessions).toHaveLength(1);
+    expect(screen.conversation.state.getLatestValue().error).toBeUndefined();
+    expect(screen.get().failure).toBeUndefined();
+  });
+
+  it("lets go of why the session would not open once one does", async () => {
+    const { deps, open } = router();
+    let refuse = true;
+    const flaky: ChatScreenDeps = {
+      ...deps,
+      open: async (sessionId) => (refuse ? Promise.reject(new Error("the router refused the socket")) : deps.open(sessionId)),
+    };
+    const screen = new ChatScreen(undefined, flaky, () => undefined);
+    open();
+
+    screen.draftChanged("Remind me");
+    await settle();
+    expect(screen.get().failure).toContain("refused the socket");
+
+    refuse = false;
+    screen.draftChanged("Remind me to");
+    await settle();
+    await settle();
+
+    expect(screen.get().session).toBeDefined();
+    expect(screen.get().failure).toBeUndefined();
+  });
+
   it("asks nothing more of the router once the screen is left", async () => {
     const { deps, asked, open } = router();
     const screen = new ChatScreen(undefined, deps, () => undefined);

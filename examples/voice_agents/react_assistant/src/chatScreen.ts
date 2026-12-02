@@ -5,6 +5,8 @@ import type { LocalMessage } from "stream-chat";
 import {
   AIConversationController,
   fromStreamMessage,
+  isAIConversationAnswering,
+  type AIConversationControllerState,
   type AIToolApprover,
 } from "stream-chat-react/ai-components";
 
@@ -38,7 +40,11 @@ export interface ChatScreenDeps {
 }
 
 export interface ChatScreenSnapshot {
-  /** Why opening the conversation failed, or undefined. */
+  /**
+   * Why opening the conversation failed, or giving the session a card's tool did, or undefined.
+   * Why opening failed is let go of once a session opens, or a question is sent, which opens one
+   * again and says for itself why that failed.
+   */
   readonly failure: string | undefined;
   /** Whether voice mode is up, over the chat. */
   readonly isVoiceShown: boolean;
@@ -82,6 +88,8 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
   private readonly brought = new Map<string, string>();
   private stopVoice: (() => void) | undefined;
   private left = false;
+  /** Whether `failure` says why opening the session failed, which a session opening answers. */
+  private failedToOpen = false;
 
   /**
    * @param sessionId The conversation to carry on, or undefined for a new one.
@@ -121,7 +129,11 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
     let announced = sessionId !== undefined;
     this.stops.push(
       this.chat.state.subscribe(({ session, isUsed }) => {
-        if (session !== this.get().session) this.update({ session });
+        if (session !== this.get().session) {
+          const opened = session !== undefined && this.failedToOpen;
+          if (opened) this.failedToOpen = false;
+          this.update(opened ? { session, failure: undefined } : { session });
+        }
         // A new conversation joins the list once it is asked something or talked to.
         const id = this.chat.id;
         if (!announced && isUsed && id) {
@@ -130,11 +142,31 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
         }
       }),
     );
+    this.stops.push(
+      // A question sent opens the session again, and says for itself why that failed, with a way
+      // to try again: why opening failed while it was written is over.
+      this.conversation.state.subscribeWithSelector(statusOf, ({ status }) => {
+        if (status === "submitted" && this.failedToOpen) {
+          this.failedToOpen = false;
+          this.update({ failure: undefined });
+        }
+      }),
+    );
     if (sessionId) {
       void this.preview(sessionId, conversationId);
-      this.chat.prepare().catch((cause: unknown) => this.update({ failure: messageOf(cause) }));
+      this.chat.prepare().catch(this.openFailed);
     }
   }
+
+  /**
+   * Says why the session would not open, until one does. Not while a question is on its way: it
+   * opens the session too, and says why that failed with a way to try again.
+   */
+  private readonly openFailed = (cause: unknown): void => {
+    if (isAIConversationAnswering(this.conversation.state.getLatestValue().status)) return;
+    this.failedToOpen = true;
+    this.update({ failure: messageOf(cause) });
+  };
 
   /**
    * Gives the agent a tool a card in the conversation brings, for what the card offers (`offer`,
@@ -154,6 +186,7 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
       await session.addTools(tools);
     } catch (cause) {
       if (this.brought.get(name) === offer) this.brought.delete(name);
+      this.failedToOpen = false;
       this.update({ failure: messageOf(cause) });
     }
   }
@@ -165,6 +198,7 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
     try {
       await session.removeTool(name);
     } catch (cause) {
+      this.failedToOpen = false;
       this.update({ failure: messageOf(cause) });
     }
   }
@@ -182,7 +216,7 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
   /** Follows what the person is writing, to open a new conversation's session meanwhile. */
   draftChanged(text: string): void {
     if (this.sessionId || !text) return;
-    this.chat.prepare().catch((cause: unknown) => this.update({ failure: messageOf(cause) }));
+    this.chat.prepare().catch(this.openFailed);
   }
 
   /**
@@ -341,6 +375,9 @@ export function latestCallUITurn(
   }
   return undefined;
 }
+
+/** Whether the controller is answering, for a selector. */
+const statusOf = ({ status }: AIConversationControllerState) => ({ status });
 
 /** Where a session's socket is, and whether the agent is on its call, for a selector. */
 const connectionOf = ({ connection, isOnCall }: SessionState) => ({ connection, isOnCall });
