@@ -1959,12 +1959,12 @@ class AgentSessionTest {
         val reading = launch(start = CoroutineStart.UNDISPATCHED) { chat.events().collect { seen += it.type } }
         router.script.send(Script.Send("""{"type":"responding","turn_id":"t1","cursor":"c1"}"""))
         repeat(3) {
-            router.script.send(healthcheck(100))
+            router.script.send(healthcheck(1_000))
             delay(50)
         }
 
         // Nothing more: no close, as a connection that went away says nothing.
-        until { router.handshakes.size == 2 && chat.isConnected.value }
+        until(seconds = 10) { router.handshakes.size == 2 && chat.isConnected.value }
         assertEquals(listOf("c1"), router.handshakes[1].query["cursor"], "a healthcheck moved the cursor")
         assertEquals(listOf("true"), router.handshakes[1].query["healthcheck"])
         assertEquals(listOf("responding"), seen, "a healthcheck reached events()")
@@ -1974,12 +1974,25 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a healthcheck interval too short to keep up with is held to a second`() = runBlocking {
+        val chat = agents.chat()
+
+        // Taken as it was, three of these would go by in 3 ms, and the socket would be dropped.
+        router.script.send(healthcheck(1))
+        delay(1_500)
+
+        assertEquals(1, router.handshakes.size, "a healthy socket was dropped for a 1 ms interval")
+        assertTrue(chat.isConnected.value)
+        chat.close()
+    }
+
+    @Test
     fun `a socket whose healthchecks keep coming is kept, however long it carries nothing else`() = runBlocking {
         val chat = agents.chat()
 
-        repeat(12) {
-            router.script.send(healthcheck(150))
-            delay(100)
+        repeat(6) {
+            router.script.send(healthcheck(1_000))
+            delay(700)
         }
 
         assertEquals(1, router.handshakes.size, "a socket the router kept saying was alive was dropped")
@@ -1990,12 +2003,12 @@ class AgentSessionTest {
     @Test
     fun `a socket opened again onto a router that sends no healthchecks is not timed by the last one's`() = runBlocking {
         val chat = agents.chat()
-        router.script.send(healthcheck(100))
+        router.script.send(healthcheck(1_000))
         delay(50)
 
         router.script.send(Script.Close(1012, "the router is restarting"))
         until { router.handshakes.size == 2 && chat.isConnected.value }
-        delay(1_000)
+        delay(3_500)
 
         assertEquals(2, router.handshakes.size, "a quiet socket that never had a healthcheck was dropped")
         assertTrue(chat.isConnected.value)

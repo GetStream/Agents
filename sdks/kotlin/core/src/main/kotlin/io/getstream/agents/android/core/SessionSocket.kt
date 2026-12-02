@@ -14,6 +14,8 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.ClosedSendChannelException
@@ -150,7 +152,11 @@ internal class SessionSocket(
                     // and carries no cursor, so nothing past here sees it.
                     if (event.kind == AgentEvent.Kind.Healthcheck) {
                         val every = (event["interval_ms"] as? JsonPrimitive)?.longOrNull
-                        if (every != null && every > 0) silence = every.milliseconds * HEALTHCHECKS_MISSED
+                        if (every != null && every > 0) {
+                            // Held to a sane range: an interval of a few milliseconds from a node
+                            // that got it wrong would drop a healthy socket over and over.
+                            silence = every.milliseconds.coerceIn(HEALTHCHECK_FLOOR, HEALTHCHECK_CEILING) * HEALTHCHECKS_MISSED
+                        }
                         continue
                     }
                     emit(event)
@@ -275,6 +281,12 @@ internal class SessionSocket(
          * taken for gone: one late healthcheck, or a frame slow to arrive, is not a dead connection.
          */
         const val HEALTHCHECKS_MISSED = 3
+
+        /** The shortest healthcheck interval taken as the router said it. */
+        val HEALTHCHECK_FLOOR: Duration = 1.seconds
+
+        /** The longest healthcheck interval taken as the router said it. */
+        val HEALTHCHECK_CEILING: Duration = 5.minutes
     }
 }
 
