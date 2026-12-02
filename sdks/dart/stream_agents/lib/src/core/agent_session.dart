@@ -363,18 +363,15 @@ final class AgentSession {
   /// [Backend.userId] is refused with an [ArgumentError], and nothing is sent or run.
   void decideShown(ShownToolCall call, {required bool allowed, String summary = ''}) {
     if (call.writtenBy != session.agentId) {
-      throw ArgumentError.value(
-        call.writtenBy,
-        'call.writtenBy',
-        'tool call ${call.id} is shown on a message the agent did not write: only the agent '
-            'asks for a tool',
+      throw ArgumentError(
+        'tool call ${call.id} is shown on a message ${call.writtenBy} wrote, not on the agent\'s '
+        'reply: only the agent asks for a tool',
       );
     }
     if (call.targetUserId.isNotEmpty && call.targetUserId != _backend.userId) {
-      throw ArgumentError.value(
-        call.targetUserId,
-        'call.targetUserId',
-        'tool call ${call.id} waits for another user, whose it is to answer',
+      throw ArgumentError(
+        'tool call ${call.id} waits for ${call.targetUserId}, whose it is to answer, not '
+        '${_backend.userId}',
       );
     }
     final socket = _held();
