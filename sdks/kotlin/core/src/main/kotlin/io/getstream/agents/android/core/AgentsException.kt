@@ -22,8 +22,10 @@ public sealed class AgentsException(message: String, cause: Throwable? = null) :
      * proxy's page, and [reason] is then that body, cut short, or the status phrase.
      *
      * [requestId] is the response's `X-Request-Id`, which is what to quote to support: a 500
-     * says only "something went wrong". [retryAfterSeconds] is set on a 429, which is a device
-     * that has used up its day.
+     * says only "something went wrong". [retryAfterSeconds] is how long the router said to wait,
+     * from its `Retry-After` in whole seconds, on a request or a refused socket handshake: a 429
+     * for a device that has used up its day or minted too many guests, or a 503 when spend could
+     * not be checked. Null when it named no wait, or named it as a date.
      */
     public class Http(
         public val status: Int,
