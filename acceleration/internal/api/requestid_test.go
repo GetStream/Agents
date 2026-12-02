@@ -344,6 +344,22 @@ func TestABodyThatDoesNotParseIsRefusedWithoutItsText(t *testing.T) {
 	require.Contains(t, response.Body.String(), "invalid character", "the refusal still says what is wrong")
 }
 
+// Huma refuses a body of a type it does not read with the body's text too.
+func TestABodyOfAnUnsupportedTypeIsRefusedWithoutItsText(t *testing.T) {
+	handler, logged := served(t, func() error { return nil })
+	secret := "RS-" + uuid.NewString()
+	request := httptest.NewRequest(http.MethodPost, "/v1/agents/sync", strings.NewReader("refresh_secret="+secret))
+	request.Header.Set("Content-Type", "text/plain")
+	response := httptest.NewRecorder()
+
+	handler.ServeHTTP(response, request)
+
+	require.Equal(t, http.StatusUnsupportedMediaType, response.Code)
+	require.NotContains(t, response.Body.String(), secret)
+	require.NotContains(t, logged.String(), secret)
+	require.Contains(t, logged.String(), "status=415")
+}
+
 // The control: a single short value at a field is still repeated back, so the caller sees
 // what it sent.
 func TestAShortValueAFieldRefusesIsRepeatedBack(t *testing.T) {
