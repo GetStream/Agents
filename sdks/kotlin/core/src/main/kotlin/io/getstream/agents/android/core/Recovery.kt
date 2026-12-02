@@ -1,10 +1,21 @@
 package io.getstream.agents.android.core
 
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * How long the device may be without a network and still be moving from one to another rather
+ * than offline. A Wi-Fi to cellular handover says Wi-Fi went before cellular is the default, a few
+ * hundred milliseconds apart; airplane mode going off, or a real outage, leaves the device with
+ * none for seconds. Back on a metered network within this, the socket is opened again at once.
+ */
+private val HANDOVER = 1.seconds
 
 /**
  * Whether a session's socket can carry anything, decided from what the device says of its
@@ -17,9 +28,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  * and the agent still calls its tools.
  *
  * Only what Android says is not here: [DeviceWatch] hands it the signals and acts on what it
- * decides, so the decisions themselves need no device to be checked.
+ * decides, so the decisions themselves need no device to be checked. [time] says how long the
+ * network has been gone.
  */
-internal class Recovery {
+internal class Recovery(private val time: TimeSource = TimeSource.Monotonic) {
     /** Something the device said. */
     sealed interface Signal {
         /**
@@ -74,7 +86,8 @@ internal class Recovery {
 
         /**
          * Waits for the network to settle, over in a [Signal.Settled], before the socket is
-         * opened again: one that came back metered is often followed seconds later by Wi-Fi.
+         * opened again: one that came back metered after the device was offline is often followed
+         * seconds later by Wi-Fi.
          */
         Settle,
     }
@@ -84,6 +97,9 @@ internal class Recovery {
 
     /** The default network the device last said is there, while it is. */
     private var current: Any? = null
+
+    /** When the network went, while it is gone. */
+    private var lostAt: TimeMark? = null
 
     /**
      * Whether the network came back metered and the socket waits to see if another takes its
@@ -122,20 +138,24 @@ internal class Recovery {
                 current = null
                 settling = false
                 if (was != true) return Decision.None
+                lostAt = time.markNow()
                 isOffline = true
                 Decision.LetGo
             }
             is Signal.NetworkAvailable -> {
                 val before = current
+                val offlineFor = lostAt?.elapsedNow()
                 network = true
                 current = signal.network
+                lostAt = null
                 when {
                     // Another took the place of the metered one while the socket waited, which
                     // was never opened on that one: it is opened now, on this.
                     settling -> if (signal.network == before) Decision.None else settle()
-                    // Back on a metered network: opened on it now, the socket would be let go
-                    // and opened again if Wi-Fi took its place a few seconds later.
-                    was == false && signal.metered -> {
+                    // Back on a metered network after being offline: opened on it now, the socket
+                    // would be let go and opened again if Wi-Fi took its place a few seconds
+                    // later. One that came within a moment of the loss is a handover, not that.
+                    was == false && signal.metered && (offlineFor == null || offlineFor >= HANDOVER) -> {
                         settling = true
                         Decision.Settle
                     }

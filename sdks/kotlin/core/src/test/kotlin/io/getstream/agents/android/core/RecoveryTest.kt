@@ -8,6 +8,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
 import kotlin.time.measureTime
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
@@ -18,9 +19,13 @@ import kotlinx.coroutines.withTimeout
 private const val WIFI = "wifi"
 private const val CELLULAR = "cellular"
 
-/** What a text session decides from the device's signals, without a device. Waits run in real time. */
+/**
+ * What a text session decides from the device's signals, without a device. Waits run in real time;
+ * how long the network has been gone is read from [time].
+ */
 class RecoveryTest {
-    private val recovery = Recovery()
+    private val time = TestTimeSource()
+    private val recovery = Recovery(time)
 
     @Test
     fun `a first reading of no network is not believed`() {
@@ -46,6 +51,7 @@ class RecoveryTest {
     fun `cellular coming back and then wifi opens the socket once, on wifi`() {
         recovery.on(Signal.NetworkAvailable(WIFI))
         recovery.on(Signal.NetworkLost(WIFI))
+        time += 5.seconds
 
         // Airplane mode off: cellular is the default first, and Wi-Fi takes its place seconds later.
         assertEquals(Decision.Settle, recovery.on(Signal.NetworkAvailable(CELLULAR, metered = true)))
@@ -61,6 +67,7 @@ class RecoveryTest {
     fun `cellular coming back alone opens the socket once the network has settled`() {
         recovery.on(Signal.NetworkAvailable(WIFI))
         recovery.on(Signal.NetworkLost(WIFI))
+        time += 5.seconds
 
         assertEquals(Decision.Settle, recovery.on(Signal.NetworkAvailable(CELLULAR, metered = true)))
         assertEquals(Decision.None, recovery.on(Signal.NetworkAvailable(CELLULAR, metered = true)))
@@ -68,6 +75,20 @@ class RecoveryTest {
         assertTrue(recovery.mayTry(onCall = false))
         // Wi-Fi coming later is a move like any other.
         assertEquals(Decision.LetGo, recovery.on(Signal.NetworkAvailable(WIFI)))
+    }
+
+    @Test
+    fun `wifi going and cellular taking its place within a moment opens the socket at once`() {
+        recovery.on(Signal.NetworkAvailable(WIFI))
+
+        // A handover: Wi-Fi is said to go before cellular is the default.
+        assertEquals(Decision.LetGo, recovery.on(Signal.NetworkLost(WIFI)))
+        time += 300.milliseconds
+        val cellular = recovery.on(Signal.NetworkAvailable(CELLULAR, metered = true))
+
+        assertEquals(Decision.Wake, cellular, "a handover waited for the network to settle")
+        assertTrue(recovery.mayTry(onCall = false))
+        assertEquals(Decision.None, recovery.on(Signal.Settled))
     }
 
     @Test

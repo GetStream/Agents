@@ -26,8 +26,9 @@ import kotlin.time.Duration.Companion.seconds
 private val BACKGROUND_GRACE = 10.seconds
 
 /**
- * How long a socket waits, once the network came back metered, for Wi-Fi to take its place: on an
- * emulator and on phones that held both, Wi-Fi followed cellular three to four seconds later.
+ * How long a socket waits, once the network came back metered after the device was offline, for
+ * Wi-Fi to take its place: on an emulator and on phones that held both, Wi-Fi followed cellular
+ * three to four seconds later.
  */
 private val NETWORK_SETTLE = 5.seconds
 
