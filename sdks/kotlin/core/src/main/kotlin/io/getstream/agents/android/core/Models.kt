@@ -197,7 +197,11 @@ public data class ResponseItem(
     val kind: Kind,
     val text: String,
     val toolName: String,
-    /** What the kind carries that text cannot: a tool's arguments, a guardrail's reason. */
+    /**
+     * What the kind carries that [text] cannot, as the router wrote it: the `call_id` that ties a
+     * tool call to its result, a result's `arguments` and `error`, a guardrail's reason. A tool
+     * item a retention policy redacted has `redacted: true`, and no arguments. Empty for none.
+     */
     val payload: JsonObject,
     val at: Instant,
 ) {
@@ -216,11 +220,15 @@ public data class ResponseItem(
 
             /**
              * The model calling a tool: [ResponseItem.toolName] is which, and
-             * [ResponseItem.payload] holds its arguments.
+             * `payload["call_id"]` names the call, as its result does.
              */
             public val ToolCall: Kind = Kind("tool_call")
 
-            /** What a tool answered: [ResponseItem.toolName] is which, and [ResponseItem.text] is what it returned. */
+            /**
+             * What a tool answered: [ResponseItem.toolName] is which, [ResponseItem.text] is what it
+             * returned, `payload["arguments"]` what it was called with, and `payload["error"]` why
+             * it failed, if it did.
+             */
             public val ToolResult: Kind = Kind("tool_result")
 
             /** The agent's reply: [ResponseItem.text] is what it said. */

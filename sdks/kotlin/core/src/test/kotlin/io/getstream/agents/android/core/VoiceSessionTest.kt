@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
@@ -152,10 +153,39 @@ class VoiceSessionTest {
     }
 
     @Test
+    fun `a voice session on a chat's own session leaves the call only, and ending it closes the chat`() = runBlocking {
+        val chat = agents.sessions.attach("s1")
+        val voice = VoiceSession.of(ContextWrapper(null), chat)
+
+        voice.leave()
+
+        assertTrue(chat.isConnected.value, "leaving the call let go of the chat's session")
+        delay(200)
+        assertEquals(emptyList(), router.socketsClosed.toList())
+        assertNull(router.sent.tryReceive().getOrNull(), "leaving the call told the router to close the chat")
+        router.script.send(Script.Send("""{"type":"heard","turn_id":"p1","text":"Still here?"}"""))
+        assertTrue(eventually { chat.conversation.value.turns.any { it.text == "Still here?" } })
+
+        VoiceSession.of(ContextWrapper(null), chat).end()
+
+        assertFalse(chat.isConnected.value)
+        assertTrue(router.nextSent().contains("\"close\""), "ending did not close the session")
+    }
+
+    @Test
+    fun `a chat held in writing has no call to join`() = runBlocking<Unit> {
+        router.answer = { Reply(200, VOICE_SESSION.replace("\"call_id\":\"s1\"", "\"call_id\":\"\"")) }
+        val chat = agents.sessions.attach("s1", start = false)
+
+        assertFailsWith<AgentsException.Configuration> { VoiceSession.of(ContextWrapper(null), chat) }
+        chat.close()
+    }
+
+    @Test
     fun `leaving or ending with the router out of reach does not throw, and leaves for good`() = runBlocking {
         for (ending in listOf<suspend (VoiceSession) -> Unit>({ it.leave() }, { it.end() })) {
             val voice = VoiceSession.start(ContextWrapper(null), agents)
-            router.script.send(Script.HangUp)
+            router.script.send(Script.Close(1012, "the router is restarting"))
             assertTrue(eventually { voice.session.failure.value != null })
             router.answer = { Reply(hangUp = true) }
 

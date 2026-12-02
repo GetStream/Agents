@@ -29,7 +29,7 @@ import 'tools.dart';
 /// identity for the router, Stream Chat and Stream Video. `session.chat()` and `VoiceSession`
 /// build one client of each per user however many sessions ask, or use the app's own, and
 /// [disconnect] closes the ones built. The user can change while the app runs: [setUser]
-/// again, or [clearUser] to sign out.
+/// again, or [clearUser] to sign out, which disconnects the ones built for the last user.
 ///
 /// The constructor does no I/O.
 final class StreamAgents {
@@ -62,7 +62,8 @@ final class StreamAgents {
 
   /// Says who this device is acting for, and how to prove it.
   ///
-  /// See [Backend.setUser].
+  /// See [Backend.setUser]: another user than the one set disconnects the Stream clients built
+  /// for the last one.
   void setUser(StreamUser user, {required TokenProvider token}) =>
       backend.setUser(user, token: token);
 
@@ -72,7 +73,12 @@ final class StreamAgents {
   /// store it came from once the router refuses it. See [Backend.setGuest].
   void setGuest(Guest guest) => backend.setGuest(guest);
 
-  /// Forgets the user, which is what signing out is.
+  /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
+  /// clients built for them.
+  ///
+  /// The ones the app gave with `useChat` and `useVideo` stay connected. One that throws while
+  /// it disconnects is reported as uncaught in the zone this was called in, which ends a plain
+  /// Dart program when that is the root zone, and the rest are disconnected all the same.
   void clearUser() => backend.clearUser();
 
   /// Holds a conversation in writing: no call is joined, nothing is transcribed or spoken.
@@ -156,14 +162,20 @@ final class StreamAgents {
   /// Forgets the remembered guest without minting another, and the user, which is what
   /// signing a guest out is.
   ///
-  /// A renewal of their token, still running or starting after this, is not written back, and
-  /// what it was for throws a [GuestRenewalException]. A guest from [store] set again afterwards
-  /// keeps the token they came with, and a user set while the store is cleared stays set. A
-  /// store that fails to clear leaves the user, and a renewal of their token, as they were.
+  /// It disconnects the Stream clients built for them, as [clearUser] does. A renewal of their
+  /// token, still running or starting after this, is not written back, and what it was for
+  /// throws a [GuestRenewalException]. A guest from [store] set again afterwards keeps the token
+  /// they came with, and a user set while the store is cleared stays set. A store that fails to
+  /// clear leaves the user, and a renewal of their token, as they were.
   Future<void> forgetGuest(GuestStore store) => backend.forgetGuest(store);
 
-  /// Disconnects the Stream Chat and Video clients built for sessions, and none the app
-  /// handed over. Leaving a call or closing a session disconnects nothing.
+  /// Disconnects the Stream Chat and Video clients built for sessions, once those a sign-out or
+  /// another user let go are, and none the app handed over.
+  ///
+  /// One that throws while it disconnects does not fail the returned future: it is reported as
+  /// uncaught in the zone this was called in, which ends a plain Dart program when that is the
+  /// root zone, and the rest are disconnected all the same. Leaving a call or closing a session
+  /// disconnects nothing.
   Future<void> disconnect() => backend.disconnectStream();
 
   /// Closes the HTTP client, if this created it. Sessions close on their own.

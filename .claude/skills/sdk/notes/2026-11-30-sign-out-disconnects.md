@@ -6,6 +6,6 @@ What Swift does now, and what the other client SDKs should check:
 - **Another user disconnects the last one's.** `setUser` with a different user id disconnects the clients built for the previous one. The same user with a new token keeps them.
 - **The next client waits.** A client built after that waits for the disconnect to finish, so two clients of one kind are never connected at once.
 
-JavaScript documents the opposite on purpose: its `clearUser` says the clients `session.chat()` and `session.video()` built "stay connected as them until `disconnect`". Kotlin (`Backend.clearUser`) and Dart (`clearUser`) need checking.
+JavaScript documents the opposite on purpose: its `clearUser` says the clients `session.chat()` and `session.video()` built "stay connected as them until `disconnect`". Kotlin (`Backend.clearUser`) needs checking; Dart follows Swift (see `2026-11-30-dart-set-user.md`).
 
 The Go SDK holds no chat or video client, so there is nothing to follow there.

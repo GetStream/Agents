@@ -13,6 +13,8 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -25,14 +27,15 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -53,8 +56,17 @@ private const val EVENT_BUFFER = 256
 /** The wait before the second attempt to open a dropped socket again; the first is at once. */
 private val FIRST_RETRY = 1.seconds
 
+/** The code the router closes a resumable socket with when it goes down. */
+private const val ROUTER_RESTARTING = 1012
+
 /** The longest wait between two attempts to open a dropped socket again. */
 private val LAST_RETRY = 25.seconds
+
+/**
+ * How long a socket stays open to count as having worked, so that the next drop starts the waits
+ * over, at once: one healthcheck interval. One dropped sooner is one more failure.
+ */
+private val STEADY_AFTER = 10.seconds
 
 /**
  * How long after it was asked a question the router stopped answering on its way down is still
@@ -63,8 +75,8 @@ private val LAST_RETRY = 25.seconds
 private val ASK_AGAIN_WITHIN = 5.minutes
 
 /**
- * What a socket that can be resumed is opened with: to be resumable, and the router's
- * healthchecks, without which a connection that went away without a close reads as open.
+ * What every socket is opened with: to be resumable, and the router's healthchecks, without which
+ * a connection that went away without a close reads as open.
  */
 private val RESUMABLE = listOf("resumable" to "true", "healthcheck" to "true")
 
@@ -81,7 +93,7 @@ private val RESUMABLE = listOf("resumable" to "true", "healthcheck" to "true")
  *
  * Always end one with [close], or let go of it with [detach] to leave the conversation running
  * for its other watchers. Nothing ends it for you: one that is dropped without either keeps its
- * socket open, a text session's opened again when it drops, and its scope running, and the
+ * socket open, opened again when it drops, and its scope running, and the
  * router counts it as watching the conversation, until the session ends or the process does.
  *
  * One opened with [SessionOptions.watch] false has no socket: its turns go in through
@@ -126,7 +138,7 @@ public class AgentSession internal constructor(
     private val cancelled = ConcurrentHashMap.newKeySet<String>()
     /**
      * Where the session is in its life. It starts once, unless opening its socket failed, and
-     * once closed, or once its socket ended, it stays closed. A text session's socket that
+     * once closed, or once its socket ended, it stays closed. A socket that
      * drops is reconnecting until it is open again. Read and written holding [lifecycle], and
      * [connected] beside it, so a close racing a start never leaves the session showing it is
      * connected.
@@ -159,7 +171,7 @@ public class AgentSession internal constructor(
     private val kept = LinkedHashMap<String, Command.ToolResult>()
 
     /**
-     * The device's network and the app's state, watched while a text session is followed when the
+     * The device's network and the app's state, watched while a session is followed when the
      * client was given a `Context`: what lets its socket go, and holds an attempt to open it again
      * until one could get through. Held with [lifecycle].
      */
@@ -167,6 +179,17 @@ public class AgentSession internal constructor(
 
     /** The opening of the socket followed, which a socket let go of here is let go of for. Held with [lifecycle]. */
     private var opening = 0
+
+    /** When the socket followed opened: how long it stayed open says whether it was working. */
+    @Volatile private var openedAt: TimeMark? = null
+
+    /**
+     * The wait before the next attempt to open a dropped socket again, kept from one drop to the
+     * next and started over only after a socket that stayed open [STEADY_AFTER], so a router that
+     * takes the socket and closes it at once is asked again less and less often. Only the read
+     * loop uses it.
+     */
+    private var retryWait = Duration.ZERO
 
     /** The read loop, which closing waits for, so that no attempt to reopen the socket outlives it. */
     @Volatile private var following: Job? = null
@@ -181,6 +204,11 @@ public class AgentSession internal constructor(
     /** Whether this has stopped following the conversation, which one never started has not. */
     private val hasStopped = MutableStateFlow(false)
     private val held = MutableStateFlow<List<ToolApprovalRequest>>(emptyList())
+    /** Each collector of [events], with the events it has yet to take, until it stops or falls behind. */
+    private val readers = ConcurrentHashMap.newKeySet<Channel<AgentEvent>>()
+
+    /** Whether the conversation is still followed here, so [events] has more to come. Held with [readers]. */
+    private var reading = true
     private val broadcast = MutableSharedFlow<AgentEvent>(
         extraBufferCapacity = EVENT_BUFFER,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -200,14 +228,14 @@ public class AgentSession internal constructor(
     public val conversation: StateFlow<Conversation> = state.asStateFlow()
 
     /**
-     * Whether the socket is carrying the conversation. False while a text session's socket that
+     * Whether the socket is carrying the conversation. False while a socket that
      * dropped is opened again, when [failure] is still null.
      */
     public val isConnected: StateFlow<Boolean> = connected.asStateFlow()
 
     /**
      * Why the socket stopped for good, or null. A conversation that ended normally has none, and
-     * nor does a text session's socket while it is opened again.
+     * nor does the socket while it is opened again.
      */
     public val failure: StateFlow<AgentsException?> = stoppedBy.asStateFlow()
 
@@ -250,7 +278,7 @@ public class AgentSession internal constructor(
     public val responses: Responses = Responses(
         backend,
         session.id,
-        asked = { text -> UUID.randomUUID().toString().also { id -> state.update { it.asked(id, text) } } },
+        asked = { text -> UUID.randomUUID().toString().also { id -> state.update { it.asked(id, text).copy(failure = null) } } },
         takeBack = { id -> state.update { it.takenBack(id) } },
         asking = { requestId, again -> awaiting = Awaiting(requestId, Clock.System.now(), again) },
     )
@@ -259,24 +287,37 @@ public class AgentSession internal constructor(
      * Every event as it arrives, for a caller building on more than [conversation] holds.
      *
      * Each collector gets its own copy from the moment it starts collecting; nothing is
-     * replayed. A collector more than 256 events behind loses the oldest rather than stalling
-     * the socket. Losing one never loses a tool call, since those are answered here whether
-     * or not anybody is collecting. Collecting carries on across a text session's socket being
+     * replayed. A collector that falls 256 events behind reads the ones it holds, in order, and
+     * then throws [AgentsException.FellBehind], rather than going on with a hole in it or
+     * stalling the socket: the session goes on, and collecting again reads what comes next. Tool
+     * calls are answered here whether or not anybody is collecting. It completes when the
+     * session stops being followed here: it ended, was closed or let go of, or its socket stopped
+     * for good. Collected after that, it completes at once. Collecting carries on across the socket being
      * opened again, whose [AgentEvent.Kind.Resumed] says what it missed.
      */
-    public fun events(): Flow<AgentEvent> = broadcast.asSharedFlow()
+    public fun events(): Flow<AgentEvent> = flow {
+        val held = Channel<AgentEvent>(EVENT_BUFFER)
+        synchronized(readers) { if (reading) readers += held else held.close() }
+        try {
+            for (event in held) emit(event)
+        } finally {
+            readers -= held
+            held.cancel()
+        }
+    }
 
     /**
      * Opens the socket and starts following the conversation. Doing this twice does nothing, and
      * so does doing it after [close]. One whose socket failed to open can be started again.
      *
-     * A text session's socket that drops once open is opened again by itself, carrying on after
-     * the last event it read, one gone quiet included: it asks for the router's healthchecks, and
-     * once one has come, three of their intervals with nothing read is a lost connection. It is
-     * tried, as [isConnected] shows, until it opens, the router refuses it for
-     * good, which [failure] says, or the session is closed or let go of. One closed normally is
-     * the session ending, and is not. A call's socket is not opened again either: attach to the
-     * session again instead.
+     * A socket that drops once open is opened again by itself, carrying on after the last event it
+     * read, one gone quiet included: it asks for the router's healthchecks, and once one has come,
+     * three of their intervals with nothing read is a lost connection. It is tried, as
+     * [isConnected] shows, until it opens, the router refuses it for good, which [failure] says,
+     * or the session is closed or let go of. One closed normally is the session ending, and is
+     * not. A call's socket is not opened again once the router closes it on its way down, which
+     * [failure] says, nor once the call ended while it was away: each attempt looks the session
+     * up first. Whether a session is on a call is decided as its socket first opens.
      *
      * The calls that return an [AgentSession] have already called it, but [Sessions.attach]
      * with `start = false`.
@@ -287,13 +328,13 @@ public class AgentSession internal constructor(
             if (phase != Phase.Idle) return
             phase = Phase.Connecting
         }
-        // A text session outlives its socket, so its socket can be resumed. A call's cannot: the
-        // call is the router's, and ends with it.
-        val resumable = session.callId.isEmpty()
+        // Whether it is on a call is decided now: a text session moved onto one later keeps the
+        // rules of one in writing, as its conversation outlives the call.
+        val call = onCall
         // Watched from before the socket opens, so nothing the device says meanwhile is missed.
-        if (resumable) watching()
+        watching()
         val events = try {
-            socket.open(if (resumable) RESUMABLE else emptyList())
+            socket.open(RESUMABLE)
         } catch (e: Throwable) {
             // Nothing was opened, so it can be started again, unless it was closed meanwhile.
             synchronized(lifecycle) { if (phase == Phase.Connecting) phase = Phase.Idle }
@@ -307,8 +348,9 @@ public class AgentSession internal constructor(
             connected.value = true
             opening = socket.openings
         }
+        openedAt = TimeSource.Monotonic.markNow()
         letGoIfAway()
-        following = scope.launch { follow(events, resumable) }
+        following = scope.launch { follow(events, call) }
     }
 
     /**
@@ -660,6 +702,7 @@ public class AgentSession internal constructor(
         }
         unwatch()
         hasStopped.value = true
+        finishReaders()
         // The collector first: the socket's flow completes once it is closed, and the collector
         // would then mark the conversation ended, which a detached one is not.
         scope.cancel()
@@ -669,10 +712,12 @@ public class AgentSession internal constructor(
     }
 
     /**
-     * Reads the socket until it ends. One that can be resumed keeps [cursor] at its last frame,
-     * and is opened again after it if it drops without the session ending.
+     * Reads the socket until it ends, keeping [cursor] at its last frame, and opens it again after
+     * it if it drops without the session ending: a call's not once the router closes it on its way
+     * down, which took the call with it, and a watch on the next router would carry the
+     * conversation on in writing.
      */
-    private suspend fun follow(first: Flow<AgentEvent>, resumable: Boolean) {
+    private suspend fun follow(first: Flow<AgentEvent>, call: Boolean) {
         var events = first
         var reconnected = false
         while (true) {
@@ -681,8 +726,8 @@ public class AgentSession internal constructor(
                 // The router closed it normally, which is how it says the session ended.
                 return stopped(null)
             } catch (e: AgentsException.SocketClosed) {
-                if (!resumable) return stopped(e)
-                events = reconnect() ?: return
+                if (call && e.code == ROUTER_RESTARTING) return stopped(e)
+                events = reconnect(call) ?: return
                 reconnected = true
             } catch (e: AgentsException) {
                 return stopped(e)
@@ -719,9 +764,10 @@ public class AgentSession internal constructor(
      * ending, and returns its events: null once there is nothing more to follow, because the
      * router refused it for good, which stops following the conversation, or the session was
      * closed or let go of. A refusal of a token that expired was tried once more with a fresh one,
-     * and a rate limit, a 5xx or no answer at all are tried again. The first attempt is at once
-     * and the waits between the rest grow, from [FIRST_RETRY] to [LAST_RETRY], each cut to a
-     * random point in its second half. With the device watched, no attempt is made while the
+     * and a rate limit, a 5xx or no answer at all are tried again. The waits between attempts grow,
+     * from [FIRST_RETRY] to [LAST_RETRY], each cut to a random point in its second half, and
+     * carry on from one drop to the next: only a socket that stayed open [STEADY_AFTER] starts
+     * them over, with the first attempt at once. With the device watched, no attempt is made while the
      * network is gone or the app is in the background, unless a call keeps it running, and
      * either coming back cuts the wait short.
      *
@@ -729,7 +775,7 @@ public class AgentSession internal constructor(
      * person keep waiting, and tools running keep running, what they return sent once it is back.
      * Every result the router has not said it settled is sent again on the socket that opens.
      */
-    private suspend fun reconnect(): Flow<AgentEvent>? {
+    private suspend fun reconnect(call: Boolean): Flow<AgentEvent>? {
         val socket = held()
         synchronized(lifecycle) {
             if (phase != Phase.Connected) return null
@@ -737,16 +783,40 @@ public class AgentSession internal constructor(
             connected.value = false
         }
         val recovery = synchronized(lifecycle) { watch?.recovery }
-        var wait = Duration.ZERO
+        // A socket that stayed open a while was working, so this starts over from no failures,
+        // at once. One dropped soon after it opened is one more failure, and waits longer.
+        if (openedAt?.let { it.elapsedNow() >= STEADY_AFTER } != false) retryWait = Duration.ZERO
         while (true) {
             // Somewhere in the second half of the wait, so phones a restart dropped together
             // don't all ask again at the same moment.
-            val pause = wait * Random.nextDouble(0.5, 1.0)
+            val pause = retryWait * Random.nextDouble(0.5, 1.0)
             if (recovery == null) delay(pause) else recovery.pause(pause)
             // None while the network is gone or the app is in the background, unless a call keeps
             // it running: the first after either is back is at once.
             recovery?.untilMayTry { onCall }
-            wait = (wait * 2).coerceIn(FIRST_RETRY, LAST_RETRY)
+            retryWait = (retryWait * 2).coerceIn(FIRST_RETRY, LAST_RETRY)
+            if (call) {
+                // A call that ended while its socket was away, as when the agent left it, is
+                // followed no further: a watch would carry the conversation on in writing.
+                val now = try {
+                    Sessions(backend).get(session.id)
+                } catch (e: AgentsException.Http) {
+                    // Who is asking or what the session is, which the router would say again.
+                    if (e.status in 400..499 && e.status != 429) return gaveUp(e)
+                    continue
+                } catch (e: AgentsException.Configuration) {
+                    // Nobody to act for any more, as after signing out: no attempt would get through.
+                    return gaveUp(e)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    continue
+                }
+                if (now.state == Session.State.Ended) {
+                    if (synchronized(lifecycle) { phase == Phase.Reconnecting }) stopped(null)
+                    return null
+                }
+            }
             val events = try {
                 socket.open(resuming())
             } catch (e: AgentsException.Http) {
@@ -770,6 +840,7 @@ public class AgentSession internal constructor(
                 opening = socket.openings
                 kept.values.toList()
             }
+            openedAt = TimeSource.Monotonic.markNow()
             letGoIfAway()
             again.forEach { send(it) }
             return events
@@ -925,6 +996,13 @@ public class AgentSession internal constructor(
             else -> Unit
         }
         broadcast.tryEmit(event)
+        for (reader in readers) {
+            if (reader.trySend(event).isSuccess) continue
+            // Fallen behind: it reads what it holds, then is told so, where going on would leave
+            // a silent hole and stalling would hold up the socket.
+            readers -= reader
+            reader.close(AgentsException.FellBehind(EVENT_BUFFER))
+        }
     }
 
     private fun stopped(error: AgentsException?) {
@@ -939,6 +1017,19 @@ public class AgentSession internal constructor(
         synchronized(lifecycle) { kept.clear() }
         state.update { it.copy(state = Conversation.State.Ended) }
         running.values.forEach { it.cancel() }
+        finishReaders()
+    }
+
+    /**
+     * Ends every collector of [events] once it has read what it holds, as nothing more is coming:
+     * the conversation is no longer followed here. One that starts collecting after ends at once.
+     */
+    private fun finishReaders() {
+        val done = synchronized(readers) {
+            reading = false
+            readers.toList().also { readers.clear() }
+        }
+        done.forEach { it.close() }
     }
 
     /** Runs a tool the model asked for, or holds the call for the person when the tool asks first. */
@@ -1026,12 +1117,17 @@ public class AgentSession internal constructor(
                     images = output.images,
                 )
             } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // The model can only say something useful about a tool that did not work if
-                // it is told that it did not work. What it is told is the app's choice
-                // (`onToolError`), since it may repeat it.
-                Command.ToolResult(call.id, error = toolFailure(call, e, backend.onToolError), requestId = call.requestId, turnId = call.turnId)
+                // The call's own job cancelled, by the session closing or letting go or by the
+                // router cancelling the call, which nobody waits on an answer to. A cancellation
+                // of the tool's own, such as `withTimeout`'s, is the tool failing.
+                currentCoroutineContext().ensureActive()
+                failed(call, e)
+            } catch (e: Throwable) {
+                // An `Error` too, such as `TODO()`'s or a recursion's stack overflow, which would
+                // otherwise crash the app and leave the call unanswered; not one the JVM cannot
+                // carry on from.
+                if (e.isFatal) throw e
+                failed(call, e)
             }
             deliver(result)
         }
@@ -1042,6 +1138,14 @@ public class AgentSession internal constructor(
         job.invokeOnCompletion { running.remove(call.id, job) }
         job.start()
     }
+
+    /**
+     * What the model is told of [call] failing with [error]. The model can only say something
+     * useful about a tool that did not work if it is told that it did not work. What it is told
+     * is the app's choice (`onToolError`), since it may repeat it.
+     */
+    private fun failed(call: AgentEvent.ToolCall, error: Throwable): Command.ToolResult =
+        Command.ToolResult(call.id, error = toolFailure(call, error, backend.onToolError), requestId = call.requestId, turnId = call.turnId)
 
     private enum class Phase { Idle, Connecting, Connected, Reconnecting, Closing, Closed }
 

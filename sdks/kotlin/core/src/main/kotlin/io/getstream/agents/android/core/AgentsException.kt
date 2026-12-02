@@ -22,8 +22,10 @@ public sealed class AgentsException(message: String, cause: Throwable? = null) :
      * proxy's page, and [reason] is then that body, cut short, or the status phrase.
      *
      * [requestId] is the response's `X-Request-Id`, which is what to quote to support: a 500
-     * says only "something went wrong". [retryAfterSeconds] is set on a 429, which is a device
-     * that has used up its day.
+     * says only "something went wrong". [retryAfterSeconds] is how long the router said to wait,
+     * from its `Retry-After` in whole seconds, on a request or a refused socket handshake: a 429
+     * for a device that has used up its day or minted too many guests, or a 503 when spend could
+     * not be checked. Null when it named no wait, or named it as a date.
      */
     public class Http(
         public val status: Int,
@@ -63,6 +65,15 @@ public sealed class AgentsException(message: String, cause: Throwable? = null) :
 
     /** Joining the call failed for a reason Stream's Video SDK gave rather than threw. */
     public class CallFailed(reason: String) : AgentsException(reason)
+
+    /**
+     * A collector of [AgentSession.events] fell this many events behind. It read the ones it
+     * held, in order, and its flow ended here rather than go on with a hole in it. The session
+     * goes on, its tool calls answered: collecting [AgentSession.events] again reads what comes
+     * next.
+     */
+    public class FellBehind(public val events: Int) :
+        AgentsException("a collector of the session's events fell $events behind, so its flow ended; the session goes on")
 
     /**
      * The agent reported something going wrong in the conversation, over its socket rather than

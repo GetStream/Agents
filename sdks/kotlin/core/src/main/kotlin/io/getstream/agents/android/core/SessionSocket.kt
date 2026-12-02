@@ -60,6 +60,9 @@ internal class SessionSocket(
     private val phase = AtomicReference(Phase.Idle)
     @Volatile private var connection: DefaultClientWebSocketSession? = null
 
+    /** Why the socket last went away without this closing it, which a send meanwhile fails with. */
+    @Volatile private var dropped: AgentsException.SocketClosed? = null
+
     /** The socket open now, which [drop] lets go of, or null. */
     @Volatile private var current: Opening? = null
 
@@ -157,14 +160,18 @@ internal class SessionSocket(
                 // Gone without the session ending, so it can be opened again.
                 phase.compareAndSet(Phase.Connected, Phase.Idle)
                 // 1006 is what RFC 6455 reserves for a connection that ended with no close frame.
-                throw AgentsException.SocketClosed(1006, e.message.orEmpty())
+                throw AgentsException.SocketClosed(1006, e.message.orEmpty()).also { dropped = it }
             }
             // Let go of here as the router's own close came in: still a drop.
             if (opening.lost.isCompleted && phase.get() != Phase.Closed) throw letGo(ws, opening)
             val reason = ws.closeReason.await()
             if (phase.get() != Phase.Closed && reason != null && reason.code !in normalCloses) {
                 phase.compareAndSet(Phase.Connected, Phase.Idle)
-                throw AgentsException.SocketClosed(reason.code.toInt(), reason.message)
+                throw AgentsException.SocketClosed(reason.code.toInt(), reason.message).also { dropped = it }
+            }
+            // The router ended the session: nothing sent after this would be read.
+            if (phase.compareAndSet(Phase.Connected, Phase.Ended)) {
+                dropped = AgentsException.SocketClosed(reason?.code?.toInt() ?: 1005, reason?.message.orEmpty())
             }
         }
     }
@@ -193,7 +200,7 @@ internal class SessionSocket(
         } catch (_: Exception) {
             // Already gone, which is what this wanted.
         }
-        return AgentsException.SocketClosed(0, opening.lost.getCompleted())
+        return AgentsException.SocketClosed(0, opening.lost.getCompleted()).also { dropped = it }
     }
 
     /** Dials the socket with the headers held now, and what the router said if it refuses. */
@@ -218,6 +225,12 @@ internal class SessionSocket(
     @OptIn(ExperimentalCoroutinesApi::class) // getCompleted, read only once it has completed.
     suspend fun send(command: Command) {
         val ws = connection ?: throw AgentsException.SocketClosed(0, "the socket is not open")
+        // Gone, ended or being opened again: the last connection may still take a frame into its
+        // buffer for a moment, which would then be lost without a word.
+        if (phase.get().let { it == Phase.Idle || it == Phase.Connecting || it == Phase.Ended }) {
+            val why = dropped
+            throw AgentsException.SocketClosed(why?.code ?: 0, why?.reason ?: "the socket is not open")
+        }
         try {
             ws.send(Frame.Text(command.encode()))
         } catch (_: ClosedSendChannelException) {
@@ -242,7 +255,8 @@ internal class SessionSocket(
         connection?.close(CloseReason(CloseReason.Codes.NORMAL, ""))
     }
 
-    private enum class Phase { Idle, Connecting, Connected, Closed }
+    /** [Ended] is a socket the router closed normally, which is not opened again. */
+    private enum class Phase { Idle, Connecting, Connected, Ended, Closed }
 
     /** One opening of the socket, by its number, and why it was let go of once it is. */
     private class Opening(val number: Int) {

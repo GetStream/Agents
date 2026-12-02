@@ -25,7 +25,8 @@ extension SessionChat on AgentSession {
   /// connected with the agents' key, user and token, which every session then shares. A text
   /// or voice session keeps one unless it is incognito; asking an incognito one is a
   /// [StateError], and so is no user set, or a client connected as somebody other than the user
-  /// `setUser` named: the conversation is not theirs.
+  /// `setUser` named: the conversation is not theirs. So is a built client disconnected while it
+  /// opens, by signing out, another user or [StreamAgents.disconnect].
   Future<stream.Channel> chat() async {
     final cid = session.conversationId;
     final colon = cid.indexOf(':');

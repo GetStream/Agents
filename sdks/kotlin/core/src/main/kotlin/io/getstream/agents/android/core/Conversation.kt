@@ -47,6 +47,14 @@ public data class Turn(
     public val isAgent: Boolean get() = speaker == Speaker.Agent
 
     /**
+     * The tools the agent called in this turn, in the order it called them: the
+     * [TurnStep.ToolCall] steps of [steps], each as the router last reported it. Empty on a
+     * participant's turn.
+     */
+    public val toolCalls: List<AgentEvent.ToolCallState>
+        get() = steps.mapNotNull { (it as? TurnStep.ToolCall)?.call }
+
+    /**
      * This turn with [delta] added to the round of thinking under way, or to a new one when the
      * model did something else since: every round is numbered from `r1`, as a kept reply's steps
      * are.
@@ -148,7 +156,8 @@ public class Conversation private constructor(
     /**
      * What the agent reported going wrong, as an [AgentsException.Reported], or null. Errors
      * arrive as events rather than being thrown, because nobody is awaiting the socket. It lasts
-     * until the agent shows it works again: it next hears, starts answering or speaks.
+     * until the person asks something again, or the agent shows it works again: it next hears,
+     * starts answering or speaks.
      */
     public val failure: AgentsException?,
     /**
@@ -273,9 +282,12 @@ public class Conversation private constructor(
         public data object Ended : State
     }
 
-    /** Whatever the caller typed, shown before the router has confirmed hearing it. */
+    /**
+     * Whatever the caller typed, shown before the router has confirmed hearing it. A new question
+     * puts the last [failure] behind it.
+     */
     public fun said(text: String, at: Instant = Clock.System.now()): Conversation =
-        asked(UUID.randomUUID().toString(), text, at)
+        asked(UUID.randomUUID().toString(), text, at).copy(failure = null)
 
     /** Shows what the caller asked as turn [id], so it can be taken back if the router never took it. */
     internal fun asked(id: String, text: String, at: Instant = Clock.System.now()): Conversation =

@@ -90,7 +90,8 @@
 🔄 Changed
 
 - `forgetGuest` also clears the user, so signing a guest out is one call, and `Backend.forgetGuest`
-  does the same. A guest from the store set again afterwards keeps the token they came with.
+  does the same. It also disconnects the Stream Chat and Video clients the SDK connected for them.
+  A guest from the store set again afterwards keeps the token they came with.
 - `StreamCredentials` and `Guest` never print their token: `toString()` shows who they are and
   `[redacted]`.
 - `Guest` equality also compares `name`, `custom` and `expiresAt`, not only `id` and `token`.
@@ -108,6 +109,9 @@
   picture.
 - `setUser`, `setGuest` and `clearUser` - change who one `StreamAgents` (or `Backend`) acts for
   while the app runs, such as on sign-in and sign-out. `Backend.user` is who it acts for.
+  Signing out with `clearUser`, or `setUser` with another user, disconnects the Stream Chat and
+  Video clients the SDK connected for the last user, and `session.chat()` or `voice.join()` still
+  waiting on one throws a `StateError`; a new token for the same user keeps them.
 - `GuestOptions` - a new guest's name and custom data, and `fresh` to mint one whatever is
   remembered.
 - `Backend(httpClient:)` - the HTTP client the router is asked over; one passed in is the app's
