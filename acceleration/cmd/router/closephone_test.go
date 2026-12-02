@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -733,8 +734,19 @@ func TestASignalDuringTheLingerEndsIt(t *testing.T) {
 // the router still lingers after it was told twice to stop.
 func TestASignalDuringTheDrainEndsTheLingerAfterIt(t *testing.T) {
 	l, stopping := startLingering(t, time.Hour)
+	// A signal is handed to every channel registered for it at once, on a goroutine of its own.
+	// Once this observer has it, a channel registered later cannot get it, so a linger that
+	// registers only when it starts misses it every time, not only when the delivery is late.
+	observed := make(chan os.Signal, 1)
+	signal.Notify(observed, os.Interrupt)
+	defer signal.Stop(observed)
 
 	require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGINT))
+	select {
+	case <-observed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the signal was never delivered")
+	}
 	stopping()
 	select {
 	case <-l.stopped:
