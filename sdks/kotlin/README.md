@@ -51,6 +51,11 @@ val state: StateFlow<ChannelState?> = chat.channelState(context, viewModelScope)
 val voice = VoiceSession.start(context, agents, options = SessionOptions(agent = "docs"))
 voice.join()
 
+// Or the chat moves onto its call, on its own session: leaving the call leaves the chat going.
+chat.startVoice()
+val onCall = VoiceSession.of(context, chat)
+onCall.join()
+
 // Signing out: forgets the user, so nothing more is done for them, and closes the Stream Chat
 // and Video clients the SDK built.
 agents.clearUser()
