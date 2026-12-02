@@ -73,7 +73,7 @@ internal class DeviceWatch(
     }
 
     private fun available(network: Network, cellular: Boolean) =
-        act(recovery.on(Recovery.Signal.NetworkAvailable(network, cellular = cellular)))
+        act(recovery.on(Recovery.Signal.NetworkAvailable(network, cellular = cellular, onCall = onCall())))
 
     private val graceOver = Runnable { act(recovery.on(Recovery.Signal.GraceOver)) }
 

@@ -78,6 +78,32 @@ class RecoveryTest {
     }
 
     @Test
+    fun `cellular after a first reading of no network is not waited on, and wifi after it is a move`() {
+        // Nothing was let go of, so a socket may be open on cellular already.
+        assertEquals(Decision.None, recovery.on(Signal.NetworkLost(WIFI)))
+        time += 5.seconds
+
+        val cellular = recovery.on(Signal.NetworkAvailable(CELLULAR, cellular = true))
+
+        assertEquals(Decision.Wake, cellular, "the network was never believed gone, yet the socket waited for it to settle")
+        assertTrue(recovery.mayTry(onCall = false))
+        assertEquals(Decision.LetGo, recovery.on(Signal.NetworkAvailable(WIFI)), "a socket on cellular was kept after wifi took its place")
+    }
+
+    @Test
+    fun `cellular coming back on a call opens the socket at once`() {
+        recovery.on(Signal.NetworkAvailable(WIFI))
+        recovery.on(Signal.NetworkLost(WIFI))
+        time += 5.seconds
+
+        val cellular = recovery.on(Signal.NetworkAvailable(CELLULAR, cellular = true, onCall = true))
+
+        assertEquals(Decision.Wake, cellular, "a call went seconds longer without the agent's socket")
+        assertTrue(recovery.mayTry(onCall = true))
+        assertEquals(Decision.None, recovery.on(Signal.Settled))
+    }
+
+    @Test
     fun `wifi going and cellular taking its place within a moment opens the socket at once`() {
         recovery.on(Signal.NetworkAvailable(WIFI))
 

@@ -37,9 +37,10 @@ internal class Recovery(private val time: TimeSource = TimeSource.Monotonic) {
         /**
          * [network] is the default network, the first reading of one included: anything that
          * tells one network from another, such as Android's `Network`. [cellular] when it is a
-         * mobile network, which Wi-Fi often follows.
+         * mobile network, which Wi-Fi often follows. [onCall] when the session is on a call, which
+         * cannot wait for Wi-Fi without the agent's socket.
          */
-        data class NetworkAvailable(val network: Any, val cellular: Boolean = false) : Signal
+        data class NetworkAvailable(val network: Any, val cellular: Boolean = false, val onCall: Boolean = false) : Signal
 
         /** The default network [network] went, and no other took its place. */
         data class NetworkLost(val network: Any) : Signal
@@ -152,10 +153,13 @@ internal class Recovery(private val time: TimeSource = TimeSource.Monotonic) {
                     // Another took the place of cellular while the socket waited, which was never
                     // opened on that one: it is opened now, on this.
                     settling -> if (signal.network == before) Decision.None else settle()
-                    // Back on cellular after being offline: opened on it now, the socket would be
-                    // let go and opened again if Wi-Fi took its place a few seconds later. One
-                    // that came within a moment of the loss is a handover, not that.
-                    was == false && signal.cellular && (offlineFor == null || offlineFor >= HANDOVER) -> {
+                    // Back on cellular after the socket was let go for the network going: opened
+                    // on it now, the socket would be let go and opened again if Wi-Fi took its
+                    // place a few seconds later. Not after a first reading of none, which let
+                    // nothing go and may have a socket open on this already; nor within a moment
+                    // of the loss, a handover; nor on a call, where seconds without the agent's
+                    // socket are heard.
+                    was == false && signal.cellular && !signal.onCall && offlineFor != null && offlineFor >= HANDOVER -> {
                         settling = true
                         Decision.Settle
                     }
