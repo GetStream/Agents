@@ -100,7 +100,7 @@ type Options struct {
 type Service struct {
 	store      *store.Store
 	dispatcher async.Dispatcher
-	owned      *asynqbackend.AsynqBackend
+	owned      *asynqbackend.Backend
 	reader     search.Reader
 	publicURL  func(ctx context.Context, raw string) error
 	knowledge  *metered.Knowledge
@@ -168,7 +168,7 @@ func New(options Options) (*Service, error) {
 		if options.Queue != "" && options.Queue != defaultQueue {
 			prefix = options.Queue + ":"
 		}
-		backend, err := asynqbackend.NewAsynqBackend(asynqbackend.AsynqOptions{
+		backend, err := asynqbackend.New(asynqbackend.Options{
 			Config:        cfg,
 			Registry:      reg,
 			GlobalRedis:   options.Redis,

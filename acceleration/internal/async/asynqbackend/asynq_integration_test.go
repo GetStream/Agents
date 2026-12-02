@@ -44,10 +44,10 @@ func redisAddrOrSkip(t *testing.T) string {
 	return addr
 }
 
-// redisBackend is a started AsynqBackend whose queues carry a prefix of their own, so tests
+// redisBackend is a started Backend whose queues carry a prefix of their own, so tests
 // sharing one Redis (standalone or Cluster) never see each other's tasks.
 type redisBackend struct {
-	backend *asynqbackend.AsynqBackend
+	backend *asynqbackend.Backend
 	prefix  string
 }
 
@@ -64,7 +64,7 @@ func startRedisBackend(t testing.TB, addr string, reg *async.Registry) *redisBac
 	cfg.Scheduler.Enabled = false
 
 	conn := asynqbackend.QueueRedis(config.Redis{Addr: addr}, nil)
-	backend, err := asynqbackend.NewAsynqBackend(asynqbackend.AsynqOptions{
+	backend, err := asynqbackend.New(asynqbackend.Options{
 		Config:        cfg,
 		Registry:      reg,
 		GlobalRedis:   conn,
@@ -248,7 +248,7 @@ func TestAsynqSchedulerRunsStartupPassImmediately(t *testing.T) {
 
 	prefix := "test-sched-" + time.Now().Format("150405.000") + ":"
 	conn := asynqbackend.QueueRedis(config.Redis{Addr: addr}, nil)
-	backend, err := asynqbackend.NewAsynqBackend(asynqbackend.AsynqOptions{
+	backend, err := asynqbackend.New(asynqbackend.Options{
 		Config:        cfg,
 		Registry:      reg,
 		GlobalRedis:   conn,
@@ -290,7 +290,7 @@ func (asynqHeldGlobalTask) Scope() async.Scope { return async.ScopeGlobal }
 // to idleSleep after it polls an empty queue, and it can only stop when that sleep ends.
 type AsynqStopSuite struct {
 	suite.Suite
-	backend *asynqbackend.AsynqBackend
+	backend *asynqbackend.Backend
 	// releaseShard and releaseGlobal let the held task of a scope end.
 	releaseShard, releaseGlobal func()
 }
@@ -325,7 +325,7 @@ func (s *AsynqStopSuite) SetupTest() {
 		cfg.Worker.QueueConcurrency[string(q)] = 1
 	}
 	prefix := "test-stop-" + rand.Text() + ":"
-	backend, err := asynqbackend.NewAsynqBackend(asynqbackend.AsynqOptions{
+	backend, err := asynqbackend.New(asynqbackend.Options{
 		Config: cfg, Registry: reg, GlobalRedis: conn, ShardRedis: conn, QueuePrefix: prefix,
 		CheckInterval: checkInterval, Metrics: async.NewMetrics(nil),
 	})
@@ -448,7 +448,7 @@ func (s *AsynqSchedulerStopSuite) TestStopClaimingStopsTheScheduler() {
 	conn := asynqbackend.QueueRedis(config.Redis{Addr: redisAddrOrSkip(s.T())}, nil)
 	prefix := "test-sched-stop-" + rand.Text() + ":"
 	queue := prefix + string(async.QueueMaintenance)
-	backend, err := asynqbackend.NewAsynqBackend(asynqbackend.AsynqOptions{
+	backend, err := asynqbackend.New(asynqbackend.Options{
 		Config: cfg, Registry: reg, GlobalRedis: conn, ShardRedis: conn, QueuePrefix: prefix,
 		CheckInterval: 50 * time.Millisecond, Metrics: async.NewMetrics(nil),
 	})

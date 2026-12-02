@@ -50,8 +50,8 @@ func ShardRedis(redis config.Redis) config.Redis {
 	}
 }
 
-// AsynqOptions configures the Redis-backed asynq runtime.
-type AsynqOptions struct {
+// Options configures the Redis-backed asynq runtime.
+type Options struct {
 	Config      config.Async
 	Registry    *async.Registry
 	GlobalRedis asynq.RedisConnOpt
@@ -76,9 +76,9 @@ type asynqScope struct {
 	wireQueues []string
 }
 
-// AsynqBackend runs async tasks on Redis via hibiken/asynq, supporting separate shard and
+// Backend runs async tasks on Redis via hibiken/asynq, supporting separate shard and
 // global Redis instances, per-queue concurrency groups, and cron scheduling.
-type AsynqBackend struct {
+type Backend struct {
 	cfg       config.Async
 	registry  *async.Registry
 	prefix    string
@@ -94,9 +94,9 @@ type AsynqBackend struct {
 	closed    bool
 }
 
-// NewAsynqBackend constructs an AsynqBackend. Call Start() to begin processing workers
+// New constructs a Backend. Call Start() to begin processing workers
 // and periodic schedules.
-func NewAsynqBackend(opts AsynqOptions) (*AsynqBackend, error) {
+func New(opts Options) (*Backend, error) {
 	if opts.Registry == nil {
 		return nil, errors.New("async: registry is required")
 	}
@@ -120,7 +120,7 @@ func NewAsynqBackend(opts AsynqOptions) (*AsynqBackend, error) {
 		sameRedis = true
 	}
 
-	b := &AsynqBackend{
+	b := &Backend{
 		cfg:       opts.Config,
 		registry:  opts.Registry,
 		prefix:    opts.QueuePrefix,
@@ -149,11 +149,11 @@ func NewAsynqBackend(opts AsynqOptions) (*AsynqBackend, error) {
 	return b, nil
 }
 
-func (b *AsynqBackend) wireQueue(q async.Queue) string {
+func (b *Backend) wireQueue(q async.Queue) string {
 	return b.prefix + string(q)
 }
 
-func (b *AsynqBackend) scopeEnabled(scope async.Scope) bool {
+func (b *Backend) scopeEnabled(scope async.Scope) bool {
 	switch b.cfg.Scope {
 	case "", config.AsyncScopeBoth:
 		return true
@@ -166,7 +166,7 @@ func (b *AsynqBackend) scopeEnabled(scope async.Scope) bool {
 	}
 }
 
-func (b *AsynqBackend) buildScope(scope async.Scope, conn asynq.RedisConnOpt) (*asynqScope, error) {
+func (b *Backend) buildScope(scope async.Scope, conn asynq.RedisConnOpt) (*asynqScope, error) {
 	sc := &asynqScope{
 		scope:     scope,
 		conn:      conn,
@@ -238,7 +238,7 @@ func (sc *asynqScope) closeClients() error {
 	return errors.Join(sc.inspector.Close(), sc.client.Close())
 }
 
-func (b *AsynqBackend) forScope(scope async.Scope) *asynqScope {
+func (b *Backend) forScope(scope async.Scope) *asynqScope {
 	if scope == async.ScopeGlobal {
 		return b.global
 	}
@@ -246,7 +246,7 @@ func (b *AsynqBackend) forScope(scope async.Scope) *asynqScope {
 }
 
 // EnqueueRaw implements Dispatcher.
-func (b *AsynqBackend) EnqueueRaw(ctx context.Context, taskType string, payload []byte, scope async.Scope, opts async.EnqueueOptions) (async.TaskInfo, error) {
+func (b *Backend) EnqueueRaw(ctx context.Context, taskType string, payload []byte, scope async.Scope, opts async.EnqueueOptions) (async.TaskInfo, error) {
 	if !b.registry.Has(taskType) {
 		return async.TaskInfo{}, fmt.Errorf("%w: %q", async.ErrUnknownTaskType, taskType)
 	}
@@ -303,7 +303,7 @@ func (b *AsynqBackend) EnqueueRaw(ctx context.Context, taskType string, payload 
 }
 
 // TaskState implements Dispatcher.
-func (b *AsynqBackend) TaskState(_ context.Context, scope async.Scope, queue async.Queue, taskID string) (async.TaskState, error) {
+func (b *Backend) TaskState(_ context.Context, scope async.Scope, queue async.Queue, taskID string) (async.TaskState, error) {
 	sc := b.forScope(scope)
 	if sc == nil || sc.inspector == nil {
 		return async.StateUnknown, async.ErrTaskNotFound
@@ -319,7 +319,7 @@ func (b *AsynqBackend) TaskState(_ context.Context, scope async.Scope, queue asy
 }
 
 // Cancel implements Dispatcher.
-func (b *AsynqBackend) Cancel(_ context.Context, scope async.Scope, queue async.Queue, taskID string) error {
+func (b *Backend) Cancel(_ context.Context, scope async.Scope, queue async.Queue, taskID string) error {
 	sc := b.forScope(scope)
 	if sc == nil || sc.inspector == nil {
 		return nil
@@ -333,7 +333,7 @@ func (b *AsynqBackend) Cancel(_ context.Context, scope async.Scope, queue async.
 }
 
 // Start begins all configured asynq servers and periodic schedulers.
-func (b *AsynqBackend) Start(_ context.Context) error {
+func (b *Backend) Start(_ context.Context) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.started {
@@ -369,7 +369,7 @@ func (b *AsynqBackend) Start(_ context.Context) error {
 	return nil
 }
 
-func (b *AsynqBackend) buildMux(scope async.Scope) *asynq.ServeMux {
+func (b *Backend) buildMux(scope async.Scope) *asynq.ServeMux {
 	mux := asynq.NewServeMux()
 	for _, taskType := range b.registry.TaskTypes() {
 		handler, _, defaultQueue, ok := b.registry.Lookup(taskType)
@@ -406,7 +406,7 @@ func (b *AsynqBackend) buildMux(scope async.Scope) *asynq.ServeMux {
 	return mux
 }
 
-func (b *AsynqBackend) startScheduler(sc *asynqScope) error {
+func (b *Backend) startScheduler(sc *asynqScope) error {
 	entries := b.registry.Periodics(sc.scope)
 	if len(entries) == 0 {
 		return nil
@@ -458,12 +458,12 @@ func (b *AsynqBackend) startScheduler(sc *asynqScope) error {
 }
 
 // Running returns the number of tasks currently executing in this process.
-func (b *AsynqBackend) Running() int {
+func (b *Backend) Running() int {
 	return int(b.inFlight.Load())
 }
 
 // QueueDepths inspects active queues for Prometheus metrics.
-func (b *AsynqBackend) QueueDepths() []async.QueueDepth {
+func (b *Backend) QueueDepths() []async.QueueDepth {
 	var out []async.QueueDepth
 	for _, sc := range []*asynqScope{b.shard, b.global} {
 		if sc == nil || sc.inspector == nil {
@@ -499,7 +499,7 @@ func (b *AsynqBackend) QueueDepths() []async.QueueDepth {
 }
 
 // Healthy verifies Redis connectivity via the inspector.
-func (b *AsynqBackend) Healthy(_ context.Context) error {
+func (b *Backend) Healthy(_ context.Context) error {
 	for _, sc := range []*asynqScope{b.shard, b.global} {
 		if sc == nil || sc.inspector == nil {
 			continue
@@ -512,7 +512,7 @@ func (b *AsynqBackend) Healthy(_ context.Context) error {
 }
 
 // StopClaiming stops pulling new tasks from Redis while allowing active tasks to finish.
-func (b *AsynqBackend) StopClaiming() {
+func (b *Backend) StopClaiming() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.stopLocked((*asynq.Server).Stop)
@@ -522,7 +522,7 @@ func (b *AsynqBackend) StopClaiming() {
 // all of them have stopped. The servers stop at the same time. An idle server takes up to 1.5 s
 // to stop, and the router closes its listener only when every server has stopped, so stopping
 // them one after another would add those waits up.
-func (b *AsynqBackend) stopLocked(stop func(*asynq.Server)) {
+func (b *Backend) stopLocked(stop func(*asynq.Server)) {
 	var stopping sync.WaitGroup
 	for _, sc := range []*asynqScope{b.shard, b.global} {
 		if sc == nil {
@@ -541,14 +541,14 @@ func (b *AsynqBackend) stopLocked(stop func(*asynq.Server)) {
 
 // StopWorkers stops schedulers and worker servers and waits for in-flight tasks to finish
 // without closing enqueue clients.
-func (b *AsynqBackend) StopWorkers() error {
+func (b *Backend) StopWorkers() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.stopWorkersLocked()
 	return nil
 }
 
-func (b *AsynqBackend) stopWorkersLocked() {
+func (b *Backend) stopWorkersLocked() {
 	b.stopLocked((*asynq.Server).Shutdown)
 	for _, sc := range []*asynqScope{b.shard, b.global} {
 		if sc != nil {
@@ -558,7 +558,7 @@ func (b *AsynqBackend) stopWorkersLocked() {
 }
 
 // Close stops claiming new tasks, waits for in-flight tasks to finish, and closes Redis clients.
-func (b *AsynqBackend) Close() error {
+func (b *Backend) Close() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
@@ -568,7 +568,7 @@ func (b *AsynqBackend) Close() error {
 	return b.shutdownLocked()
 }
 
-func (b *AsynqBackend) shutdownLocked() error {
+func (b *Backend) shutdownLocked() error {
 	b.stopWorkersLocked()
 	var errs []error
 	for _, sc := range []*asynqScope{b.shard, b.global} {
@@ -583,7 +583,7 @@ func (b *AsynqBackend) shutdownLocked() error {
 }
 
 // Inspector returns the underlying asynq.Inspector for scope (used by tests).
-func (b *AsynqBackend) Inspector(scope async.Scope) *asynq.Inspector {
+func (b *Backend) Inspector(scope async.Scope) *asynq.Inspector {
 	sc := b.forScope(scope)
 	if sc == nil {
 		return nil

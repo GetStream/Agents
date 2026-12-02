@@ -133,7 +133,7 @@ func (s *SecretSweepSuite) TestTheRouterStartsTheSweeper() {
 	cfg.Worker.Enabled = true
 	cfg.Worker.Queues = []string{string(async.QueueMaintenance)}
 	cfg.Scheduler.Enabled = false
-	rt, err := asynqbackend.New(asynqbackend.RuntimeOptions{Config: cfg, Registry: reg, Logger: s.logger})
+	rt, err := asynqbackend.NewRuntime(asynqbackend.RuntimeOptions{Config: cfg, Registry: reg, Logger: s.logger})
 	s.Require().NoError(err)
 	s.Require().NoError(rt.Start(ctx))
 	defer rt.Close()

@@ -520,7 +520,7 @@ func (d *chatInbounds) newAsyncRuntime(router *RouterSuite, start bool) *asynqba
 	cfg.Worker.Enabled = true
 	cfg.Worker.Queues = []string{"all"}
 	cfg.Scheduler.Enabled = false
-	rt, err := asynqbackend.New(asynqbackend.RuntimeOptions{
+	rt, err := asynqbackend.NewRuntime(asynqbackend.RuntimeOptions{
 		Config:   cfg,
 		Registry: reg,
 		Logger:   slog.New(slog.DiscardHandler),

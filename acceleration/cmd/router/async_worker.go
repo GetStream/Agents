@@ -141,7 +141,7 @@ func buildAsyncRuntime(settings config.Config, liveClient *live.Client, reg *asy
 		logger.Warn("no redis configured, falling back to in-process async runtime", "setting", "async.backend")
 		cfg.Backend = config.AsyncBackendInProcess
 	}
-	return asynqbackend.New(asynqbackend.RuntimeOptions{
+	return asynqbackend.NewRuntime(asynqbackend.RuntimeOptions{
 		Config:      cfg,
 		Registry:    reg,
 		GlobalRedis: globalOpt,

@@ -46,8 +46,8 @@ type Runtime struct {
 	registerer prometheus.Registerer
 }
 
-// New builds a Runtime from opts.Config.Backend ("asynq" or "in_process").
-func New(opts RuntimeOptions) (*Runtime, error) {
+// NewRuntime builds a Runtime from opts.Config.Backend ("asynq" or "in_process").
+func NewRuntime(opts RuntimeOptions) (*Runtime, error) {
 	if opts.Registry == nil {
 		opts.Registry = async.NewRegistry()
 	}
@@ -61,7 +61,7 @@ func New(opts RuntimeOptions) (*Runtime, error) {
 	var err error
 	switch opts.Config.Backend {
 	case "", config.AsyncBackendAsynq:
-		b, err = NewAsynqBackend(AsynqOptions{
+		b, err = New(Options{
 			Config:        opts.Config,
 			Registry:      opts.Registry,
 			GlobalRedis:   opts.GlobalRedis,

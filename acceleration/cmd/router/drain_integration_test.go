@@ -119,7 +119,7 @@ func (s *DrainSuite) TestTheDrainWaitsForAChatAnswerInFlight() {
 	cfg.Backend = config.AsyncBackendInProcess
 	cfg.Worker.Enabled = true
 	cfg.Worker.Queues = []string{"all"}
-	rt, err := asynqbackend.New(asynqbackend.RuntimeOptions{Config: cfg, Registry: reg, Logger: slog.New(slog.DiscardHandler)})
+	rt, err := asynqbackend.NewRuntime(asynqbackend.RuntimeOptions{Config: cfg, Registry: reg, Logger: slog.New(slog.DiscardHandler)})
 	s.Require().NoError(err)
 	s.Require().NoError(rt.Start(s.ctx))
 	s.T().Cleanup(func() { _ = rt.Close() })
