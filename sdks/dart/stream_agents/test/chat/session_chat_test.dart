@@ -451,6 +451,16 @@ void main() {
 
     test('an empty turn id falls back to the runtime\'s', () {
       final liveUI = LiveUI()..observe(streaming());
+      final other = stream.Message(
+        id: 'm2',
+        text: '',
+        extraData: const {
+          'ai_generated': true,
+          'generating': true,
+          'turn_id': '',
+          'support_runtime': {'role': 'assistant', 'turn_id': 't2'},
+        },
+      );
       final own = stream.Message(
         id: 'm1',
         text: '',
@@ -463,6 +473,9 @@ void main() {
       );
 
       expect(liveUI.overlay([own])['m1']?['ai_ui'], streamed);
+
+      // The latest UI is t1's, so a reply for t2 shows none of it.
+      expect(liveUI.overlay([other]), isEmpty);
     });
 
     test('a reply whose UI went shows none of it', () {
