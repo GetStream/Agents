@@ -192,20 +192,25 @@ func (s *UpstreamSecondsSuite) TestAnAnswerBeforeTheBodysEndIsTimedWithoutTheRea
 	s.Zero(seconds)
 }
 
-// TestTheHostsTimeBeforeAndAroundTheBodyStaysIn: the host's dial, which comes before the body is read, and its answer
-// after it are timed whole, whether the body streams from the sandbox with no wait or is held in memory: three seconds,
-// as on the base (probe of this test on 698f88fd0).
-func (s *UpstreamSecondsSuite) TestTheHostsTimeBeforeAndAroundTheBodyStaysIn() {
-	streamed, err := s.observed(host{dial: time.Second, answer: 2 * time.Second}, uploading([]time.Duration{0}, nil))
-	s.Require().NoError(err)
-	s.Equal(3.0, streamed)
+// TestTheHostsTimeBeforeAndAroundAStreamedBodyStaysIn: the host's dial, which comes before the body is read, and its
+// answer after it are timed whole when the body streams from the sandbox with no wait: three seconds, as on the base
+// (probe of this test on 698f88fd0).
+func (s *UpstreamSecondsSuite) TestTheHostsTimeBeforeAndAroundAStreamedBodyStaysIn() {
+	seconds, err := s.observed(host{dial: time.Second, answer: 2 * time.Second}, uploading([]time.Duration{0}, nil))
 
-	s.SetupTest()
-	kept, err := s.observed(host{dial: time.Second, answer: 2 * time.Second}, func() (io.Reader, func()) {
+	s.Require().NoError(err)
+	s.Equal(3.0, seconds)
+}
+
+// TestTheHostsTimeBeforeAndAroundABodyHeldInMemoryStaysIn is the same for a body held in memory: three seconds, as on
+// the base.
+func (s *UpstreamSecondsSuite) TestTheHostsTimeBeforeAndAroundABodyHeldInMemoryStaysIn() {
+	seconds, err := s.observed(host{dial: time.Second, answer: 2 * time.Second}, func() (io.Reader, func()) {
 		return strings.NewReader("0032want "), func() {}
 	})
+
 	s.Require().NoError(err)
-	s.Equal(3.0, kept)
+	s.Equal(3.0, seconds)
 }
 
 // TestARequestWithNoBodyIsTimedWhole is the control of a request that has no body, a GET: it is timed whole, three
