@@ -161,7 +161,15 @@ frames with no network; most new event handling belongs there.
   and completes when the turn writes text or UI, calls a tool, answers or is cut off, and is timed
   from when the turn was asked or went on (a private `resumedAt`, counted in equality as
   `uiWritten` is); a `TurnStep.ToolCall` holds its call's latest state as `call`. A turn is
-  `isDone` on `responded` with no `pending_work`, or `interrupted`. An incognito session has no
+  `isDone` on `responded` with no `pending_work`, or `interrupted`. A `responded` with
+  `pending_work` keeps its reply open (a private `owed` set) and the state `Responding` (unless
+  skills are working), so an indicator stays on while its tools run or a call waits for the
+  person. The reply ends when the turn that carries it on begins, once every one of its calls was
+  stopped (cancelled without `rejected_at`; a declined call is answered by the model), or when the
+  model fails writing it. An `error` in `llm` ends every open reply and leaves somebody talking
+  `Listening`; one in `sts`, `stt`, `tts` or a tool, or naming no part, ends nothing.
+  `left` ends the conversation and owes nothing more. A reported `failure` lasts until the person
+  asks again or a `responding` begins. An incognito session has no
   channel, so `chat()` throws: `AgentSession.turnMessages` (`TurnMessage.messages`) is the
   conversation in the channel's shape, one reply per question, steps as `type to fields` for
   `AIMessagePart.parts`, rounds numbered across the reply, a call in `approvals` as
