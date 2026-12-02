@@ -14,8 +14,8 @@ import (
 // net/socket/client_socket_pool_manager.cc: g_socket_soft_cap_per_pool, set_max_sockets_per_proxy_chain).
 const maxTunnels = 256
 
-// sandboxTunnels counts each sandbox's open tunnels by its Record's owner: the sandbox the broker
-// made it for, whichever run's credential opened the tunnel.
+// sandboxTunnels counts each sandbox's open tunnels. It keys the count by Record.owner, which is
+// the sandbox's id, so every run of a sandbox shares one count.
 type sandboxTunnels struct {
 	max  int
 	mu   sync.Mutex
@@ -54,7 +54,7 @@ type heldConn struct {
 	once    sync.Once
 }
 
-// held is conn holding one of owner's tunnels, which a hold took.
+// held wraps conn so that closing it gives back the sandbox's tunnel that a hold took.
 func (s *sandboxTunnels) held(conn net.Conn, owner string) net.Conn {
 	return &heldConn{Conn: conn, release: func() { s.release(owner) }}
 }

@@ -143,8 +143,8 @@ type leaves struct {
 	max    int
 	mu     sync.Mutex
 	byHost map[string]keptLeaf
-	// owned is how many certificates each sandbox keeps, by its Record's owner as sandboxTunnels
-	// counts it; "" is the listener's. A sandbox that keeps none is not in it.
+	// owned is how many certificates each sandbox keeps, keyed as sandboxTunnels keys its count
+	// (Record.owner). The key "" is the listener's. A sandbox that keeps none has no entry.
 	owned map[string]int
 }
 
@@ -153,7 +153,7 @@ type keptLeaf struct {
 	// renewAt is when the certificate is signed anew: leafValidity/2 after it was dated, so a
 	// client still has half of leafValidity left on it.
 	renewAt time.Time
-	// owner is the Record's owner of the sandbox whose handshake kept it.
+	// owner is the key (Record.owner) of the sandbox whose handshake kept this certificate.
 	owner string
 }
 

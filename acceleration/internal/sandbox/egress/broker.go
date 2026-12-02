@@ -105,8 +105,8 @@ type Broker struct {
 	ttl time.Duration
 	// allowed are options.Allowed as a Record's hosts.
 	allowed []string
-	// sandbox is the Record's Sandbox in every run's record. A broker serves one sandbox, so the
-	// proxy's limits count all its runs together.
+	// sandbox is the Record's Sandbox in every run's record. It is one id per session sandbox, kept
+	// when Daytona makes the sandbox again, so the proxy's limits count all its runs together.
 	sandbox string
 
 	mu sync.Mutex
