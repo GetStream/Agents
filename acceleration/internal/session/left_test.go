@@ -1,9 +1,12 @@
 package session
 
 import (
+	"context"
+	"sync"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // leaves closes created and counts each Left its watcher was sent: before the close, and from
@@ -23,6 +26,24 @@ func (s *SessionSuite) leaves(created *Session, events <-chan Event) (before, cl
 		}
 	}
 	return before, closing
+}
+
+// heldTranscript is a call's transcript that stops the session reading the agent's events at
+// its Left, so a test chooses when the session sees it.
+type heldTranscript struct {
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (heldTranscript) Start(context.Context) error { return nil }
+func (heldTranscript) Reply(string)                {}
+func (heldTranscript) Close()                      {}
+
+func (t heldTranscript) Record(event agent.Event) {
+	if _, ok := event.(agent.Left); ok {
+		close(t.reached)
+		<-t.release
+	}
 }
 
 // toldLeft waits for a watcher to be sent a Left from an agent that left at or after since.
@@ -81,6 +102,94 @@ func (s *SessionSuite) TestAVoiceStartTheCallRefusesDoesNotTellAWatcherTheAgentL
 	s.Equal(Live, created.State())
 	before, _ := s.leaves(created, events)
 	s.Zero(before, "a watcher was told the agent left when the call refused it")
+}
+
+func (s *SessionSuite) TestALateLeftOfTheAgentACallRefusedIsNotToldToAWatcherOnceTheSessionCloses() {
+	// Catches the Left of the agent a refused voice start closed reaching a watcher when the
+	// session read it after Close began: the watcher is told the agent left twice, and the
+	// first one reads as the conversation over, though it was still going.
+	s.manages()
+	logs := make(chan store.AgentLog, 64)
+	s.manager.logs = &logRecorder{queue: logs, store: &store.Store{}}
+	created := s.writes(Spec{})
+	events := s.watches(created)
+	s.opens = refusedEdge{newQuietEdge()}
+	held := heldTranscript{reached: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(held.release) })
+	s.T().Cleanup(release)
+	created.transcribe = func(context.Context, Spec) Transcript { return held }
+	s.Require().Error(created.StartVoice(s.ctx, Call{}))
+	select {
+	case <-held.reached:
+	case <-time.After(settleFor):
+		s.FailNow("the session never read the Left of the agent the call refused")
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- created.Close() }()
+	s.Require().Eventually(created.closingNow, settleFor, time.Millisecond, "the session never began to close")
+	release()
+	select {
+	case err := <-closed:
+		s.Require().NoError(err)
+	case <-time.After(settleFor):
+		s.FailNow("the session never closed")
+	}
+
+	lefts := 0
+	for event := range events {
+		if _, ok := event.(agent.Left); ok {
+			lefts++
+		}
+	}
+	s.Equal(1, lefts, "a watcher was not told the agent left exactly once")
+	logged := 0
+	for len(logs) > 0 {
+		if row := <-logs; row.EventType == "left" {
+			logged++
+		}
+	}
+	s.Equal(2, logged, "the Left of the agent the call refused was not logged")
+}
+
+func (s *SessionSuite) TestAWatcherIsToldTheAgentLeftOnceWhenTheSessionClosesWhileVoiceStartsJoining() {
+	// Catches the Left of the agent a closing session took off the call it was joining being
+	// told to a watcher as well as the Left of the agent in writing: the watcher is told the
+	// agent left twice.
+	s.manages()
+	created := s.writes(Spec{})
+	events := s.watches(created)
+	edge := newJoiningEdge()
+	allow := sync.OnceFunc(func() { close(edge.allowed) })
+	s.T().Cleanup(allow)
+	s.opens = edge
+	started := make(chan error, 1)
+	go func() { started <- created.StartVoice(s.ctx, Call{}) }()
+	select {
+	case <-edge.entered:
+	case <-time.After(settleFor):
+		s.FailNow("voice never began to join the call")
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- created.Close() }()
+	s.Require().Eventually(created.closingNow, settleFor, time.Millisecond, "the session never began to close")
+	allow()
+	select {
+	case err := <-closed:
+		s.Require().NoError(err)
+	case <-time.After(settleFor):
+		s.FailNow("the session never closed")
+	}
+	s.Require().Error(<-started)
+
+	lefts := 0
+	for event := range events {
+		if _, ok := event.(agent.Left); ok {
+			lefts++
+		}
+	}
+	s.Equal(1, lefts, "a watcher was not told the agent left exactly once")
 }
 
 func (s *SessionSuite) TestAWatcherIsToldTheAgentLeftWhenTheSessionClosesAfterVoiceStarted() {

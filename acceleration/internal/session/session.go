@@ -2186,11 +2186,10 @@ func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presenc
 		s.observeTurn(event, &lost)
 		s.remember(event)
 		s.record(event)
-		// An agent the session moved off (swap) leaves while the conversation carries on with
-		// the one it moved onto, and a watcher reads a left as the conversation over: it is
-		// only logged. Close takes neither moving nor commandMu, so the agent it closes can be
-		// one a swap moves off meanwhile: a closing session's left is sent.
-		if _, left := event.(agent.Left); left && s.current() != held && !s.closingNow() {
+		// The left event of an agent the session no longer uses (after a swap, or a refused voice
+		// start) is only logged, even if it arrives after Close began, since a watcher reads a
+		// left as the conversation ending and the conversation goes on with the current agent.
+		if _, left := event.(agent.Left); left && s.current() != held {
 			s.recordLog(event)
 		} else {
 			s.broadcast(event)
