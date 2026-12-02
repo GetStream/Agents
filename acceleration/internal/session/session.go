@@ -1997,14 +1997,15 @@ func (s *Session) Describe(ctx context.Context, labels Labels) {
 
 // HoldTool keeps a call running when the caller talks over the agent, which a call to an
 // interruptible tool would not, and tells every watcher which happened first: ToolHeld, or
-// the call's cancel when it is not running any more.
-func (s *Session) HoldTool(id string) bool {
+// the call's cancel when it is not running any more. The cancel names the call by echoed, id
+// as the watcher's frame is repeated back.
+func (s *Session) HoldTool(id, echoed string) bool {
 	name, waiting := s.tools.nameOf(id)
 	if waiting && s.current().HoldTool(id) {
 		s.broadcast(ToolHeld{ID: id})
 		return true
 	}
-	s.broadcast(ToolCall{ID: id, Name: name, Cancel: true})
+	s.broadcast(ToolCall{ID: echoed, Name: name, Cancel: true})
 	return false
 }
 

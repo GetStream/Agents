@@ -496,7 +496,8 @@ const maxEchoedID = 128
 
 // echoedID is id as a frame repeats it back. Every watcher is sent that frame and it is
 // kept for replay, so a watcher sending ids of a megabyte must not be able to fill the buffer
-// with them; no id the router hands out is longer than this.
+// with them. No request_id or turn_id the router hands out is longer than this; a provider's
+// tool call id may be, so a call is always looked up by the whole id.
 func echoedID(id string) string {
 	if len(id) <= maxEchoedID {
 		return id
@@ -572,8 +573,8 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 				"session", found.ID(), "call", command.ToolCallID)
 			return true
 		}
-		// A call it does not find is cancelled to every watcher under the id sent.
-		found.HoldTool(echoedID(command.ToolCallID))
+		// A call it does not find is cancelled to every watcher under the start of the id sent.
+		found.HoldTool(command.ToolCallID, echoedID(command.ToolCallID))
 
 	case "tool_update":
 		if !found.Answers(seat, command.ToolCallID) {

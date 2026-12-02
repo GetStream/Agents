@@ -40,7 +40,23 @@ func (s *SessionEventsSuite) TestHoldingALongIDThatIsNotRunningIsCancelledUnderI
 
 	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_hold", "tool_call_id": long}))
 
-	s.Equal(long[:maxEchoedID], s.await(watching, "tool_cancel")["id"])
+	s.Equal(strings.Repeat("x", 128), s.await(watching, "tool_cancel")["id"])
+}
+
+// A call is found by its whole id, so its runner holds one whose id is longer than a frame
+// repeats back.
+func (s *SessionEventsSuite) TestHoldingARunningCallWithALongIDIsAnsweredHeld() {
+	request := s.askingForATool()
+	request.ConfigId, request.Llm = nil, pointerTo("long-tooling/long-tool-model")
+	opened := s.inWriting(request)
+	watching := s.watch(opened.Id)
+	s.respond(opened.Id)
+	asked := s.await(watching, "tool_call")
+	s.Require().Greater(len(asked["id"].(string)), 128)
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_hold", "tool_call_id": asked["id"]}))
+
+	s.Equal(asked["id"], s.await(watching, "tool_held")["id"])
 }
 
 func (s *SessionEventsSuite) TestAWatcherThatDoesNotRunTheCallCannotHoldIt() {
