@@ -150,7 +150,7 @@
 - `ShownToolCall.writtenBy` and `targetUserId` - who wrote the message showing the call, and
   whom its step waits for. `writtenBy` is required. `decideShown` throws an `ArgumentError`, and
   sends and runs nothing, for a call written by anybody but `Session.agentId` or waiting for
-  another user than `backend.userId`, and a `StateError` on a session whose `agentId` is empty.
+  another user than `backend.user`, and a `StateError` on a session whose `agentId` is empty.
 - `ConnectorScopeRequired.authorizationUrl` - what an app opens to finish a connector step-up, in
   a session opened with a `returnUrl` in the app's own scheme.
 

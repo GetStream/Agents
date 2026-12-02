@@ -1308,7 +1308,8 @@ void main() {
       }
 
       test('a call shown on a message the user wrote is refused, and nothing is sent', () async {
-        final chat = await open(agents.withUser('ada'));
+        agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+        final chat = await open();
         final socket = await router.socket();
 
         expect(
@@ -1323,7 +1324,8 @@ void main() {
       test(
         'a call shown on a message another member wrote is refused, and nothing is sent',
         () async {
-          final chat = await open(agents.withUser('ada'));
+          agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+          final chat = await open();
           final socket = await router.socket();
 
           expect(
@@ -1339,7 +1341,8 @@ void main() {
       test(
         'a call the agent shows waiting for another user is refused, and nothing is sent',
         () async {
-          final chat = await open(agents.withUser('ada'));
+          agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+          final chat = await open();
           final socket = await router.socket();
 
           expect(
@@ -1369,7 +1372,8 @@ void main() {
       });
 
       test('a call the agent shows waiting for this user is answered', () async {
-        final chat = await open(agents.withUser('ada'));
+        agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+        final chat = await open();
         final socket = await router.socket();
 
         chat.decideShown(forged(writtenBy: 'a1', targetUserId: 'ada'), allowed: true);
@@ -2752,11 +2756,8 @@ void main() {
 
       test('a router it cannot reach keeps its token, started again too', () async {
         var minted = 0;
-        final unreachable = StreamAgents(
-          url: Uri.parse('http://127.0.0.1:9'),
-          apiKey: 'key',
-          token: () async => 'token-${++minted}',
-        );
+        final unreachable = StreamAgents(url: Uri.parse('http://127.0.0.1:9'), apiKey: 'key')
+          ..setUser(const StreamUser(id: 'ada'), token: () async => 'token-${++minted}');
         addTearDown(unreachable.close);
         final held = AgentSession(
           Session(id: 's1', createdAt: DateTime.utc(2026)),
@@ -2791,11 +2792,8 @@ void main() {
 
         setUp(() {
           minted = 0;
-          final keyed = StreamAgents(
-            url: router.url,
-            apiKey: 'key',
-            token: () async => 'token-${++minted}',
-          );
+          final keyed = StreamAgents(url: router.url, apiKey: 'key')
+            ..setUser(const StreamUser(id: 'ada'), token: () async => 'token-${++minted}');
           addTearDown(keyed.close);
           held = AgentSession(
             Session(id: 's1', createdAt: DateTime.utc(2026)),
@@ -2832,17 +2830,17 @@ void main() {
           fresh = Completer<String>();
           asked = Completer<void>();
           var minted = 0;
-          final keyed = StreamAgents(
-            url: router.url,
-            apiKey: 'key',
-            token: () {
-              if (++minted == 1) {
-                return Future.value('token-1');
-              }
-              asked.complete();
-              return fresh.future;
-            },
-          );
+          final keyed = StreamAgents(url: router.url, apiKey: 'key')
+            ..setUser(
+              const StreamUser(id: 'ada'),
+              token: () {
+                if (++minted == 1) {
+                  return Future.value('token-1');
+                }
+                asked.complete();
+                return fresh.future;
+              },
+            );
           addTearDown(keyed.close);
           held = AgentSession(
             Session(id: 's1', createdAt: DateTime.utc(2026)),

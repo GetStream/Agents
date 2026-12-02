@@ -59,7 +59,7 @@ extension SessionChat on AgentSession {
   /// waiting for this person, ready for [AgentSession.decideShown], or null when none does.
   ///
   /// Only a message whose author is the session's agent, [Session.agentId], counts, and only an
-  /// `ai_tool_call` step still `awaiting_approval` that asks the user [Backend.userId] names, or
+  /// `ai_tool_call` step still `awaiting_approval` that asks the user [Backend.user] is, or
   /// nobody in particular. Anybody in the channel can post a message carrying a tool call step,
   /// so the name and arguments an allowed call runs with are read from the agent's own reply,
   /// never from whichever card was tapped. Null too for a step that names no tool, and when
@@ -68,8 +68,8 @@ extension SessionChat on AgentSession {
   /// [messages] are the channel's, oldest first, as Stream Chat keeps them.
   ShownToolCall? shownToolCall(List<stream.Message> messages, String toolCallId) {
     final agentId = session.agentId;
-    final userId = backend.userId;
-    if (agentId.isEmpty || userId.isEmpty) {
+    final userId = backend.user?.id;
+    if (agentId.isEmpty || userId == null) {
       return null;
     }
     for (final message in messages.reversed) {

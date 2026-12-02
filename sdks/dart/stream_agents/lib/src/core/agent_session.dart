@@ -235,6 +235,9 @@ final class AgentSession {
   /// A refused upgrade is dialled once more, unless the session was closed meanwhile, with the
   /// token it sent dropped so a fresh one is asked for. A second refusal is not the token's age.
   Future<Stream<AgentEvent>?> _open({bool redialled = false}) async {
+    // Read before the token is: a refusal is dialled again only while they are still the one
+    // set.
+    final sentFor = _backend.user?.id;
     final uri = await _backend.socketUri('/v1/agents/sessions/${Uri.encodeComponent(id)}/events', {
       // Decisions arrive several times a second and are for somebody watching a call, not
       // for an app holding one.
@@ -251,7 +254,7 @@ final class AgentSession {
       if (redialled ||
           error.cause is! RefusedUpgrade ||
           _phase != _Phase.connecting ||
-          !expireBackendToken(_backend, sent)) {
+          !expireBackendToken(_backend, sent, sentFor: sentFor)) {
         rethrow;
       }
       // Commands sent while the fresh token is asked for are refused as before a start.
@@ -363,7 +366,7 @@ final class AgentSession {
   /// takes it only from a reply the agent wrote, still waiting and asking this user: anybody in
   /// the channel can post a card, and an allowed call runs with the arguments it shows. A call
   /// written by anybody but the agent, [Session.agentId], or waiting for another user than
-  /// [Backend.userId] is refused with an [ArgumentError], and nothing is sent or run. On a
+  /// [Backend.user] is refused with an [ArgumentError], and nothing is sent or run. On a
   /// session that names no agent no reply is the agent's, so every call is refused there, with
   /// a [StateError].
   void decideShown(ShownToolCall call, {required bool allowed, String summary = ''}) {
@@ -379,10 +382,10 @@ final class AgentSession {
         'reply: only the agent asks for a tool',
       );
     }
-    if (call.targetUserId.isNotEmpty && call.targetUserId != _backend.userId) {
+    if (call.targetUserId.isNotEmpty && call.targetUserId != _backend.user?.id) {
       throw ArgumentError(
         'tool call ${call.id} waits for ${call.targetUserId}, whose it is to answer, not '
-        '${_backend.userId}',
+        '${_backend.user?.id}',
       );
     }
     final socket = _held();
