@@ -11,7 +11,7 @@
 ## Current state (2026-12-01)
 
 - **Schema:** `acceleration/migrations/global/` has `organizations` (no `tier`), `organization_tiers`, `app_organizations`, and `api_keys` with sealed HS256 secrets.
-- **Store:** `acceleration/internal/store/` scopes many reads after the fetch (`refuseChannelOutside`, `refuseUserOutside` in `internal/api/`).
+- **Store:** of the 88 store methods without a scope argument that `internal/api` calls, 3 read another customer's rows and filter them after the fetch; the rest are scoped by the row, by a parent read under the customer, or global by design ([store-scope-inventory.md](../store-scope-inventory.md), 2026-12-02). `refuseChannelOutside` and `refuseUserOutside` are not store reads (see below).
 - **No `endpoint` or `routes` packages:** handlers are `*Server` methods registered in `server.go`; the OAuth consent routes share `ROUTER_ADDR`.
 - **Gateway:** sends the tier and KYC in headers on every request; nothing upserts orgs or apps.
 - **SDK live suites:** each has its own environment contract (refactor-api §1, "Live suites").
@@ -35,7 +35,9 @@
 2. **`router keys create`:** with `--alg ES256` it generates a P-256 key pair, prints the private PEM once, and stores the public key and its fingerprint. The HS256 path stays until T2.
 3. **App-scoped store:**
    - `appID` is the first argument of every tenant-scoped method; an empty value is an error.
-   - Delete `refuseChannelOutside` and `refuseUserOutside`.
+   - First slice (branch `auth-refactor-t1-store-app-scope`): the three reads scoped after the fetch (`ChannelThreads.Get`, `ConnectorConnections.SelectByIdentity`) take the customer; the unscoped readers are named `…Unscoped`.
+   - Follow-up: the (a′) tables scoped only through a parent (campaign contacts and attempts, simulation cases, tool pins) get the customer in SQL.
+   - **`refuseChannelOutside` and `refuseUserOutside` stay** (decision 2026-12-02, history): they guard a Stream app several customers share, through Stream Chat channel stamps and the router's minted-guest records, which no store scope replaces.
    - Callers pass `Identity.AppID`.
 4. **Framework:**
    - `internal/api/endpoint`: `Controller[I,O]`, `Spec`, `Access`, `Register`, `WithAuth`, `Deps`, `Identity`.
@@ -90,7 +92,7 @@
 ## Done when
 
 - [ ] Migrations are applied on staging, `organization_tiers` and `app_organizations` are gone, and the snapshot is recorded.
-- [ ] Every tenant-scoped store method takes `appID`, and the `refuse*Outside` helpers are deleted.
+- [ ] Every tenant-scoped store method reached from a customer request takes `appID` (store-scope-inventory.md (c) and (a′) done); the `refuse*Outside` helpers stay until shared Stream apps are scoped another way.
 - [ ] `endpoint` and `routes` exist. Sessions and guests run as controllers. The `serverside` tag refuses client callers (K4 for those routes).
 - [ ] The consent listener serves on `:62884` locally and on staging.
 - [ ] The gateway upserts the org and app on `agent.sync` (X4), and the router no longer reads the tier and KYC headers.

@@ -41,3 +41,9 @@ In progress.
 - before: `migration-expand-org-tier-and-app-owner` in_progress
 - after: pushed as `auth-refactor-t1-schema-expand` (PR not opened). Every failure on the branch also fails on clean `main`: provider keys, Stream "Not Found" in phone/chatlog/conversation, ChatEpisodes, and suite databases from before the migration split (fixed separately on `fix-integration-tests-parallel`, which also lets `go test ./...` run packages in parallel)
 - verdict: pass
+
+### 2026-12-02 03:30 UTC | finding | local | `refuseChannelOutside` and `refuseUserOutside` stay; the store scope gap is three reads, not many | tommaso
+- command: inventory of `acceleration/internal/store` methods called from `internal/api` (store-scope-inventory.md); `acceleration/internal/api/calls.go:422-463`
+- before: the plan deleted both helpers as part of the app-scoped store, as if they scoped store reads after the fetch
+- after: neither reads the store for the row it guards. `refuseChannelOutside` asks Stream Chat whether an agent channel is stamped for another customer; `refuseUserOutside` refuses a token for a user id in a Stream app the customer shares with others unless the router minted that guest for it. Both protect deployments where several customers share one Stream app (self-hosted, the router's shared app), and an app-scoped store does not replace them: deleting them would let one customer mint a token for another customer's user, or read another customer's agent channel, in a shared app. They stay until shared Stream apps are scoped another way (for example app-prefixed channel and user ids). The real after-fetch store reads are three: `ChannelThreads.Get` (`threadhooks.go:577`, `scheduled_thread_delivery.go:51`) and `ConnectorConnections.SelectByIdentity` (`connector_events.go:419`), now scoped on `auth-refactor-t1-store-app-scope`
+- verdict: pass (plan changed; T1 task text updated)
