@@ -246,10 +246,10 @@ is kept working. What the router writes is what it renders:
   `session.shownToolCall(messages, id)` for the reply showing the call `awaiting_approval` and
   calls `session.decideShown` with it, or `session.decide` for a call only the session holds.
   `shownToolCall` (in `chat`) reads only a reply whose author is `Session.agentId`, and a step
-  whose `target_user_id` is empty or `backend.userId`: anybody in the channel can post a card.
+  whose `target_user_id` is empty or `backend.user`'s id: anybody in the channel can post a card.
   `decideShown` checks the same on the `ShownToolCall` it is handed (`writtenBy`,
-  `targetUserId`) and throws an `ArgumentError` before sending anything. "This user" is
-  `backend.userId`, never `Session.userId`: the router fills that with the name the agent joined
+  `targetUserId`) and throws an `ArgumentError` before sending anything, or a `StateError` when `Session.agentId` is empty. "This user" is
+  `backend.user?.id`, never `Session.userId`: the router fills that with the name the agent joined
   the call as (`vision-agent` by default), for a text session too; on a call, by an `AIToolApprovalCard` over `session.approvals`. A call the
   router holds itself (a connector's under `require_approval`, the agent's scheduling tools for a repeating task, #2533) never
   reaches `approvals`, so only `decideShown` answers it.
