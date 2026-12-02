@@ -882,7 +882,7 @@ func (s *AgentTeamsSuite) TestARefusedRelayedAttachLeavesNothingPending() {
 	s.teamsLapse(s.router)
 	asked, watcher, bus := s.teamReads(), s.utils.uuid(), s.router.relayed.bus
 
-	s.Require().NoError(bus.Publish(s.T().Context(), bus.Commands(), relay.Request{
+	s.Require().NoError(bus.Send(s.T().Context(), bus.Commands(), relay.Request{
 		Type: relay.Attach, Node: "gone-" + s.utils.uuid(), Session: opened.Id, Watcher: watcher,
 		Owner: relay.Owner{CustomerID: s.customerID(), UserID: anya.userID, Kind: string(auth.KindAuthenticated)},
 	}))

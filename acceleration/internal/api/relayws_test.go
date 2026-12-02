@@ -307,8 +307,8 @@ func (s *RelayedSessionSuite) TestAnAttachThatCannotBeAnsweredLeavesNothingPendi
 		}
 	}
 
-	s.Require().NoError(bus.Publish(s.T().Context(), bus.Commands(), asking(unanswerable, "not-a-cursor")))
-	s.Require().NoError(bus.Publish(s.T().Context(), bus.Commands(), asking(answered, "")))
+	s.Require().NoError(bus.Send(s.T().Context(), bus.Commands(), asking(unanswerable, "not-a-cursor")))
+	s.Require().NoError(bus.Send(s.T().Context(), bus.Commands(), asking(answered, "")))
 
 	// Taken in order on the one subscription: once the second is held, the first was answered.
 	s.Require().Eventually(func() bool {
@@ -387,14 +387,14 @@ func (s *RelayedSessionSuite) TestOnlyARefreshThatAsksForAnAnswerIsAnswered() {
 		Owner: relay.Owner{CustomerID: s.customerID(), Kind: string(auth.KindServer)}}
 	attach := request
 	attach.Type = relay.Attach
-	s.Require().NoError(bus.Publish(s.T().Context(), bus.Commands(), attach))
+	s.Require().NoError(bus.Send(s.T().Context(), bus.Commands(), attach))
 	s.Require().True((<-answers).AnswersRefresh, "the holder says it answers refreshes")
 	defer s.router.relayed.dropProxy(watcher)
 
 	silent, asking := request, request
 	silent.Type, asking.Type, asking.AnswerRefresh = relay.Refresh, relay.Refresh, true
-	s.Require().NoError(bus.Publish(s.T().Context(), bus.Commands(), silent))
-	s.Require().NoError(bus.Publish(s.T().Context(), bus.Commands(), asking))
+	s.Require().NoError(bus.Send(s.T().Context(), bus.Commands(), silent))
+	s.Require().NoError(bus.Send(s.T().Context(), bus.Commands(), asking))
 
 	// Taken in order on one subscription and answered in order, so the first answer is to the
 	// first refresh that got one.
@@ -425,7 +425,7 @@ func (s *RelayedSessionSuite) olderHolder() {
 		if json.Unmarshal(payload, &request) != nil || request.Type != relay.Attach {
 			return
 		}
-		_ = bus.Publish(context.WithoutCancel(s.T().Context()), bus.Events(), relay.Response{
+		_ = bus.Send(context.WithoutCancel(s.T().Context()), bus.Events(), relay.Response{
 			Type: relay.Attached, Node: "older-" + request.Node, Watcher: request.Watcher,
 			Owner: relay.Owner{CustomerID: request.Owner.CustomerID, UserID: request.Owner.UserID}.Key(),
 		})

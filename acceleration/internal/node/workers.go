@@ -307,7 +307,7 @@ func (w *Workers) ask(ctx context.Context, address string, request workRequest, 
 	}
 	// Published past the caller giving up: a cancel can end the publish after Redis took it,
 	// and a request the other node is running then needs the stop sent below.
-	if err := w.bus.Publish(context.WithoutCancel(ctx), w.directory.requestsFor(address), request); err != nil {
+	if err := w.bus.Send(context.WithoutCancel(ctx), w.directory.requestsFor(address), request); err != nil {
 		return workReply{}, fmt.Errorf("could not reach the node with the worker: %w", err)
 	}
 	deadline, cancel := context.WithTimeout(ctx, timeout)
@@ -321,7 +321,7 @@ func (w *Workers) ask(ctx context.Context, address string, request workRequest, 
 	case <-deadline.Done():
 		if err := ctx.Err(); err != nil {
 			stop := workRequest{ID: request.ID, Kind: cancelKind, CustomerID: request.CustomerID}
-			if err := w.bus.Publish(context.WithoutCancel(ctx), w.directory.requestsFor(address), stop); err != nil {
+			if err := w.bus.Send(context.WithoutCancel(ctx), w.directory.requestsFor(address), stop); err != nil {
 				w.logger.Warn("could not tell the node with the worker to stop", "kind", request.Kind, "error", err)
 			}
 			return workReply{}, fmt.Errorf("%w: stopped: %w", ErrNoReply, err)
@@ -399,7 +399,7 @@ func (w *Workers) take(ctx context.Context, payload []byte) {
 	if err != nil {
 		reply.Failure = err.Error()
 	}
-	if err := w.bus.Publish(context.WithoutCancel(ctx), request.ReplyTo, reply); err != nil {
+	if err := w.bus.Send(context.WithoutCancel(ctx), request.ReplyTo, reply); err != nil {
 		w.logger.Error("could not send back what work carried here came to", "kind", request.Kind, "error", err)
 	}
 }
@@ -440,7 +440,7 @@ func (w *Workers) heard(news workReply) {
 		return
 	}
 	answer := workReply{ID: news.Hold, Held: found && carried.progress.HoldTool(carried.id)}
-	if err := w.bus.Publish(context.Background(), news.HoldReplyTo, answer); err != nil {
+	if err := w.bus.Send(context.Background(), news.HoldReplyTo, answer); err != nil {
 		w.logger.Warn("could not say whether a hosted call was held", "error", err)
 	}
 }
@@ -455,7 +455,7 @@ type carriedProgress struct {
 
 func (p *carriedProgress) ToolUpdate(_, text string, verbatim bool, custom map[string]any) {
 	news := workReply{ID: p.request, Update: &callUpdate{Text: text, Verbatim: verbatim, Custom: custom}}
-	if err := p.workers.bus.Publish(context.Background(), p.replyTo, news); err != nil {
+	if err := p.workers.bus.Send(context.Background(), p.replyTo, news); err != nil {
 		p.workers.logger.Warn("could not carry a hosted call's update back", "error", err)
 	}
 }
@@ -473,7 +473,7 @@ func (p *carriedProgress) HoldTool(string) bool {
 		w.mu.Unlock()
 	}()
 	ask := workReply{ID: p.request, Hold: hold, HoldReplyTo: w.replies}
-	if err := w.bus.Publish(context.Background(), p.replyTo, ask); err != nil {
+	if err := w.bus.Send(context.Background(), p.replyTo, ask); err != nil {
 		w.logger.Warn("could not ask for a hosted call to be held", "error", err)
 		return false
 	}
