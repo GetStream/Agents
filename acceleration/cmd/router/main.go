@@ -1913,6 +1913,8 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	}
 	stopMetrics, handOverMetrics := serveMetrics(settings.MetricsAddr, settings.ListenFD != 0, logger)
 	defer stopMetrics()
+	stopConsent, handOverConsent := serveConsent(settings.ConsentAddr, handler, settings.ListenFD != 0, shutdownGrace, logger)
+	defer stopConsent()
 
 	select {
 	case err := <-listening:
@@ -1929,6 +1931,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			},
 			telephony:       telephony,
 			handOverMetrics: handOverMetrics,
+			handOverConsent: handOverConsent,
 			stopTaking:      stopTakingTrunkCalls,
 			handOverProxy:   handOverSandboxProxy,
 			drain:           settings.Shutdown.Drain,
@@ -1967,6 +1970,10 @@ type stopping struct {
 	// over on the same address is the one scraped. Without a drain the caller stops it at
 	// exit. It does nothing without an overlap deploy: the drain is then scraped until exit.
 	handOverMetrics func()
+	// handOverConsent stops the consent listener when a drain starts, so the router taking
+	// over on the same consent_addr serves the browsers. Like handOverMetrics it does nothing
+	// without an overlap deploy, and the caller stops it at exit.
+	handOverConsent func()
 	// stopTaking stops this node taking calls through customers' own SIP trunks over from
 	// other nodes when a drain starts, while it keeps relaying its own.
 	stopTaking func()
@@ -2019,6 +2026,9 @@ func stopServing(s stopping) error {
 
 	if s.handOverMetrics != nil {
 		s.handOverMetrics()
+	}
+	if s.handOverConsent != nil {
+		s.handOverConsent()
 	}
 	if s.stopTaking != nil {
 		s.stopTaking()

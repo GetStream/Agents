@@ -62,8 +62,8 @@ func (s *IdleTimeoutSuite) TestEveryServerClosesIdleConnections() {
 	}
 
 	// The search finds the servers it is meant to guard: the API and peers and pprof, the
-	// metrics, the async-worker health server, and the sandbox proxy.
-	s.Equal(map[string]int{"async_worker.go": 1, "main.go": 3, "metrics.go": 1, "sandboxproxy.go": 1}, servers)
+	// metrics, the connector consents, the async-worker health server, and the sandbox proxy.
+	s.Equal(map[string]int{"async_worker.go": 1, "consent.go": 1, "main.go": 3, "metrics.go": 1, "sandboxproxy.go": 1}, servers)
 }
 
 func isHTTPServer(expr ast.Expr) bool {
@@ -105,8 +105,8 @@ func (s *IdleTimeoutSuite) TestIdleTimeoutOutlastsEveryPoolingClient() {
 	s.Greater(idleTimeout, prometheus)
 }
 
-// TestEveryListenerClosesAnIdleConnection starts the router with its API, peer, pprof and
-// metrics listeners and idleTimeout shortened, and sends one request on a keep-alive
+// TestEveryListenerClosesAnIdleConnection starts the router with its API, peer, pprof,
+// metrics and consent listeners and idleTimeout shortened, and sends one request on a keep-alive
 // connection to each. The server must then close the connection. A server that loses its
 // IdleTimeout, or has it overwritten after its literal, keeps the connection open and the
 // read times out. Each answer must come from the listener's own server: the API server has an
@@ -120,6 +120,8 @@ func (s *IdleTimeoutSuite) TestEveryListenerClosesAnIdleConnection() {
 	settings := config.Defaults()
 	settings.Auth.Mode = string(auth.NoAuth)
 	settings.Limits.Mode = config.LimitsOff
+	// A public URL makes the consent listener's client metadata document answer 200.
+	settings.PublicURL = "https://router.example"
 	listeners := []struct {
 		name    string
 		setting *string
@@ -134,6 +136,7 @@ func (s *IdleTimeoutSuite) TestEveryListenerClosesAnIdleConnection() {
 		{"peer", &settings.Node.Listen, "/health", ""},
 		{"pprof", &settings.PprofAddr, "/debug/pprof/cmdline", os.Args[0]},
 		{"metrics", &settings.MetricsAddr, "/metrics", "# TYPE "},
+		{"consent", &settings.ConsentAddr, "/.well-known/oauth-client-metadata", "client_id"},
 	}
 	// The process id spreads parallel packages over the range.
 	base := 20000 + (os.Getpid()%2000)*6
@@ -153,7 +156,7 @@ func (s *IdleTimeoutSuite) TestEveryListenerClosesAnIdleConnection() {
 		given = append(given, *listener.setting)
 	}
 	// A table row that points at the wrong setting leaves another one empty or set twice.
-	s.Require().Equal(given, []string{settings.Addr, settings.Node.Listen, settings.PprofAddr, settings.MetricsAddr}, "a row points at the wrong setting")
+	s.Require().Equal(given, []string{settings.Addr, settings.Node.Listen, settings.PprofAddr, settings.MetricsAddr, settings.ConsentAddr}, "a row points at the wrong setting")
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- run(settings, slog.New(slog.DiscardHandler)) }()

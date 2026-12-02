@@ -97,6 +97,11 @@ type Config struct {
 	// MetricsAddr serves Prometheus metrics at /metrics on its own listener, never the
 	// public one. Empty means no metrics endpoint.
 	MetricsAddr string `koanf:"metrics_addr"`
+	// ConsentAddr serves the browser routes of a connector consent (api.ConsentRoutes) on a
+	// listener of their own, e.g. ":62884", as well as on Addr. Empty means none: the routes
+	// are on Addr only. Unset by default, so two routers on one host, or the test suites,
+	// do not contend for a port nobody asked for.
+	ConsentAddr string `koanf:"consent_addr"`
 	// Shard names the part of a deployment this router is in, when its calls are kept apart
 	// from what every part shares (see Postgres.ShardDSN and Redis.Shard). Empty is a
 	// deployment of one part.
@@ -717,6 +722,7 @@ var variables = map[string]string{
 	"mock_providers":       "ROUTER_MOCK_PROVIDERS",
 	"pprof_addr":           "ROUTER_PPROF_ADDR",
 	"metrics_addr":         "ROUTER_METRICS_ADDR",
+	"consent_addr":         "ROUTER_CONSENT_ADDR",
 	"shard":                "ROUTER_SHARD",
 	"shards":               "ROUTER_SHARDS",
 	"postgres.dsn":         "ROUTER_POSTGRES_DSN",
@@ -1607,6 +1613,7 @@ func (c Config) export() error {
 		"mock_providers":                fmt.Sprint(c.MockProviders),
 		"pprof_addr":                    c.PprofAddr,
 		"metrics_addr":                  c.MetricsAddr,
+		"consent_addr":                  c.ConsentAddr,
 		"shard":                         c.Shard,
 		"shards":                        strings.Join(c.Shards, ","),
 		"postgres.dsn":                  c.Postgres.DSN,

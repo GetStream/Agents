@@ -2,6 +2,10 @@
 
 ## Features
 
+### Connector consents can have a listener of their own
+
+`consent_addr` (`ROUTER_CONSENT_ADDR`, e.g. `:62884`) serves the browser routes of a connector consent, the launch page and its hand-off, `/v1/agents/connectors/oauth/callback` and `/.well-known/oauth-client-metadata`, on an address of their own, so a deployment can route a person's browser there without exposing the rest of the API on it. Every other path answers 404 on it. The routes are still served on `ROUTER_ADDR`, so nothing that reaches them today changes. Unset, as by default, there is no such listener. In an overlap deploy the router started beside a draining one keeps trying the address and gets it when the drain starts, as with `metrics_addr`.
+
 ### A sync removes the pages its `knowledge/urls.yaml` no longer lists
 
 `knowledge_urls` on a sync is now the whole set of pages the agent's knowledge base is kept filled from, as `knowledge` already is for its files. A page of that knowledge base the sync does not list, whether taken out of `urls.yaml` or subscribed to through `POST /v1/agents/knowledge/urls`, is unsubscribed and its passages removed, and the deletion is on the agent's history. A sync that leaves `knowledge_urls` out, or sends it empty, keeps every page as before, and pages of other knowledge bases are never touched. With `check_changes`, a page added since the last sync that the sync would remove is reported as a conflict.

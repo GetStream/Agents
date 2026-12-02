@@ -1913,3 +1913,14 @@ func (s *ConfigSuite) TestMetricsAreNotServedUnlessAnAddressIsSet() {
 	s.Require().NoError(err)
 	s.Equal(":9091", config.MetricsAddr)
 }
+
+func (s *ConfigSuite) TestConsentsHaveNoListenerOfTheirOwnUnlessAnAddressIsSet() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.Empty(config.ConsentAddr)
+
+	s.T().Setenv("ROUTER_CONSENT_ADDR", ":62884")
+	config, _, err = Load("")
+	s.Require().NoError(err)
+	s.Equal(":62884", config.ConsentAddr)
+}
