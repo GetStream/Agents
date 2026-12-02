@@ -1,4 +1,4 @@
-import { ConfigurationError, clipped } from "./errors.js";
+import { CallNotHeldError, ConfigurationError, clipped } from "./errors/index.js";
 import type { Schemas } from "./client.js";
 
 /** A JSON Schema object describing what a tool takes. */
@@ -110,8 +110,9 @@ export interface ToolConversation {
 /** What the router said about a call. */
 export interface ToolCallFields {
   /**
-   * The id the model gave the call. A call sent again keeps it, so it is the key to make a
-   * side effect happen once.
+   * The id the model gave the call. A call the router sends again keeps it, but it is the
+   * model's, so it is only unique within a session, and a turn the model writes again calls
+   * with new ids: make a side effect happen once with `sessionId` and `id` together.
    */
   id: string;
   sessionId: string;
@@ -148,14 +149,6 @@ export interface ToolCallUpdate {
   custom?: Record<string, unknown>;
 }
 
-/** What `disallowInterruptions` rejects with when the call had already been stopped. */
-export class CallNotHeldError extends Error {
-  constructor(id: string) {
-    super(`the call ${id} was stopped before it could be held`);
-    this.name = "CallNotHeldError";
-  }
-}
-
 /**
  * The call a function is running for.
  *
@@ -168,14 +161,22 @@ export class ToolCallContext implements ToolCallFields {
   readonly user: ToolUser;
   readonly conversation: ToolConversation;
   readonly approved: boolean;
+  /**
+   * Aborts once nobody waits on the call any more: the model cancelled it (unless it was held,
+   * `disallowInterruptions`), it took longer than its timeout, its session ended, or its worker
+   * was stopped.
+   * What it returns after that is thrown away, so pass it on to whatever the function waits
+   * on, such as a `fetch`, and stop there.
+   */
+  readonly signal: AbortSignal;
   private readonly line: ToolLine | undefined;
   private readonly lasting: AbortSignal;
 
   /**
    * `lasting` is what still stops the call once it is held: its socket ending, and its
-   * timeout.
+   * timeout. `signal` is what stops it otherwise, `lasting` when left out.
    */
-  constructor(fields: Partial<ToolCallFields> = {}, line?: ToolLine, lasting?: AbortSignal) {
+  constructor(fields: Partial<ToolCallFields> = {}, line?: ToolLine, lasting?: AbortSignal, signal?: AbortSignal) {
     this.id = fields.id ?? "";
     this.sessionId = fields.sessionId ?? "";
     this.turnId = fields.turnId ?? "";
@@ -184,6 +185,7 @@ export class ToolCallContext implements ToolCallFields {
     this.approved = fields.approved ?? false;
     this.line = line;
     this.lasting = lasting ?? new AbortController().signal;
+    this.signal = signal ?? this.lasting;
   }
 
   /**
@@ -214,7 +216,16 @@ export class ToolCallContext implements ToolCallFields {
 
   /** The same call, which also stops when `signal` aborts once it is held. */
   lastingUntil(signal: AbortSignal): ToolCallContext {
-    return new ToolCallContext(this, this.line, AbortSignal.any([this.lasting, signal]));
+    return new ToolCallContext(this, this.line, anySignal([this.lasting, signal]), anySignal([this.signal, signal]));
+  }
+
+  /**
+   * The same call, whose `signal` also aborts when `signal` does.
+   *
+   * @internal
+   */
+  stoppedBy(signal: AbortSignal): ToolCallContext {
+    return new ToolCallContext(this, this.line, this.lasting, anySignal([this.signal, signal]));
   }
 }
 
@@ -448,7 +459,8 @@ export class Tools {
       }
       input = parsed.value;
     }
-    // The function cannot be stopped from here, so a cancelled call stops being waited on.
+    // The function stops only if it reads its context's signal, so a cancelled call stops being
+    // waited on either way.
     let stop = (): void => undefined;
     const cancelled = new Promise<never>((_, reject) => {
       stop = () => reject(new Error(`${name} was cancelled`));
@@ -481,7 +493,9 @@ export class Tools {
           held.unshift(places);
         }
       }
-      const call = timeout ? toolCallContext.lastingUntil(late.signal) : toolCallContext;
+      const call = (timeout ? toolCallContext.lastingUntil(late.signal) : toolCallContext).stoppedBy(
+        anySignal([signal, late.signal]),
+      );
       running = Promise.resolve(tool.run(input as never, call));
       return render(await Promise.race([running, timedOut, cancelled]));
     } finally {
@@ -675,4 +689,28 @@ export function render(output: unknown): string | ToolOutputPart[] {
 /** What an error says of itself: its message, or the thing thrown as text. */
 function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
+}
+
+/**
+ * A signal that aborts when any of `signals` does, as `AbortSignal.any`, which some runtimes the
+ * package runs in, such as React Native's Hermes, do not have.
+ */
+export function anySignal(signals: readonly AbortSignal[]): AbortSignal {
+  if (signals.length === 1) {
+    return signals[0]!;
+  }
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any([...signals]);
+  }
+  const controller = new AbortController();
+  for (const signal of signals) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      return controller.signal;
+    }
+  }
+  for (const signal of signals) {
+    signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+  }
+  return controller.signal;
 }

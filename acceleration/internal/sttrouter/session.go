@@ -130,6 +130,7 @@ func (s *Session) ProcessAudio(pcm stt.PcmData, participant stt.Participant) err
 	err := provider.ProcessAudio(pcm, participant)
 	if err == nil {
 		s.took(provider, config, pcm.DurationMs())
+		lease.Used(pricing.AudioMs, pcm.DurationMs())
 	}
 	if err != nil && s.toldOf(provider) {
 		// The provider failed while this frame was on its way to it. The caller hears of
@@ -139,8 +140,10 @@ func (s *Session) ProcessAudio(pcm stt.PcmData, participant stt.Participant) err
 	return err
 }
 
-// maxRefusals is how many renewals of its lease in a row, LeaseRenew apart, are refused before a
-// session ends: one alone may come from another reservation that is soon let go.
+// maxRefusals is how many renewals of its lease in a row are refused before a session ends: one
+// alone may come from another reservation that is soon let go. At real time they are LeaseRenew
+// apart. Audio sent faster than real time is renewed after each minute of it, so they can come
+// close together.
 const maxRefusals = 2
 
 // unpaid is why the session may take no more audio: maxRefusals renewals of its lease in a row

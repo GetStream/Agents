@@ -216,6 +216,23 @@ func TestSlackPostsToTheChannel(t *testing.T) {
 	require.Equal(t, "hello", got["text"])
 }
 
+// A notice links to dashboard pages, and Slack fetches a link for a preview unless the message
+// says no, for text-based and for media content separately.
+func TestSlackAsksForNoLinkPreviewOfEitherKind(t *testing.T) {
+	var got []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	slack := NewSlack("xoxb-test", "C123")
+	slack.baseURL = server.URL
+
+	require.NoError(t, slack.Post(context.Background(), "see https://dash.example/internal/organizations/org-1"))
+	require.JSONEq(t, `{"channel":"C123","text":"see https://dash.example/internal/organizations/org-1",`+
+		`"unfurl_links":false,"unfurl_media":false}`, string(got))
+}
+
 func TestSlackSaysWhyItRefused(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"ok":false,"error":"not_in_channel"}`))

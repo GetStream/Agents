@@ -1,0 +1,25 @@
+A request refused with a 401 is sent again only while the user set is still the one it was sent
+for. Dart reads the user id before the first attempt and its `expireBackendToken` takes it as
+`sentFor`; another user set since, or none, makes the 401 final. The same user set again with a
+new token provider is still them, so that retry goes ahead.
+
+Why: the body was written for the user who sent it. A `createSession` refused for Ada's expired
+token, retried after `setUser(Bob)`, opens a session owned by Bob with Ada's title, description,
+custom data, project and tools, stores Ada's time zone as Bob's, and hands Bob's session to the
+screen that asked for Ada's. One carrying `memory.user_id` is refused with a 403 instead, which
+reads as a permission problem rather than the sign-out it was.
+
+Swift, Kotlin and JavaScript retry as whoever is set now:
+
+* Swift: `CredentialMiddleware.intercept` and `Identity.expire` in
+  `sdks/swift/core/Sources/StreamAgents/Backend.swift`. `expire` answers `provider != nil`; take
+  the user id read with the first `headers()` and answer false when `state.user?.id` differs.
+* Kotlin: `Backend.send` in `Requests.kt` and `Backend.expireToken` in `Backend.kt`, which answers
+  `identity != null`. `SessionSocket` also calls `expireToken()` after a refused socket, which
+  would reconnect Ada's session socket with Bob's token; compare the user there too.
+* JavaScript: the attempt loop in `Client.send` (`sdks/js/src/client.ts`, which records `sent`)
+  and `Backend.expireToken` in `sdks/js/src/backend.ts`. Record the user id beside `sent` and have
+  `expireToken` refuse a retry for another user. `Socket.connect` (`sdks/js/src/socket.ts`) also
+  calls `expireToken(carried)` after a refused socket and dials again; compare the user there too.
+
+Go, .NET, Ruby, Rust and PHP are server-side, set no device user and have nothing to change.

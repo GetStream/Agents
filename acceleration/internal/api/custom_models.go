@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -39,7 +40,7 @@ func (s *Server) listCustomModels(ctx context.Context, request *listCustomModels
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -71,11 +72,13 @@ func (s *Server) createCustomModel(ctx context.Context, request *createCustomMod
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
-	model := store.CustomModel{CustomerID: customerID}
+	// The id is made here rather than by Insert, since a key sealed under the app's data key is
+	// bound to it.
+	model := store.CustomModel{ID: store.NewID(), CustomerID: customerID}
 	if failure := s.fillCustomModel(ctx, &model, request.Body); failure != nil {
 		return nil, failure
 	}
@@ -91,7 +94,7 @@ func (s *Server) getCustomModel(ctx context.Context, request *getCustomModelRequ
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -111,7 +114,7 @@ func (s *Server) updateCustomModel(ctx context.Context, request *updateCustomMod
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -140,7 +143,7 @@ func (s *Server) deleteCustomModel(ctx context.Context, request *deleteCustomMod
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -155,10 +158,7 @@ func (s *Server) deleteCustomModel(ctx context.Context, request *deleteCustomMod
 
 // fillCustomModel writes a request over a model, checking what Huma's tags cannot: where
 // the endpoint is, and what the data policy says.
-func (s *Server) fillCustomModel(ctx context.Context, model *store.CustomModel, request *CustomModelRequest) error {
-	if request == nil {
-		return invalidRequest("a request body is required")
-	}
+func (s *Server) fillCustomModel(ctx context.Context, model *store.CustomModel, request CustomModelRequest) error {
 	if failure := s.endpointComplaint(ctx, request.BaseUrl); failure != nil {
 		return failure
 	}
@@ -172,16 +172,14 @@ func (s *Server) fillCustomModel(ctx context.Context, model *store.CustomModel, 
 	}
 
 	if request.ApiKey != nil {
-		model.APIKeySealed, model.KEKVersion = nil, 0
+		model.APIKeySealed, model.KEKVersion, model.DataKeyVersion = nil, 0, nil
 		if *request.ApiKey != "" {
 			if s.secrets == nil {
 				return errNoModelKeys
 			}
-			sealed, err := s.secrets.SealWithAAD(*request.ApiKey, []byte(model.CustomerID))
-			if err != nil {
+			if err := llmrouter.SealKey(ctx, s.secrets, s.dataKeys, model, *request.ApiKey); err != nil {
 				return err
 			}
-			model.APIKeySealed, model.KEKVersion = sealed, s.secrets.CurrentVersion()
 		}
 	}
 	model.Name = request.Name
@@ -237,7 +235,7 @@ func customModelOf(model store.CustomModel) CustomModel {
 
 // registerCustomModels declares the operations served in custom_models.go.
 func (s *Server) registerCustomModels(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listCustomModels",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/models",
@@ -249,7 +247,7 @@ func (s *Server) registerCustomModels(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listCustomModels)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createCustomModel",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/models",
@@ -267,7 +265,7 @@ func (s *Server) registerCustomModels(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict, http.StatusNotImplemented},
 	}, s.createCustomModel)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCustomModel",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/models/{id}",
@@ -279,7 +277,7 @@ func (s *Server) registerCustomModels(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCustomModel)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateCustomModel",
 		Method:      http.MethodPut,
 		Path:        "/v1/agents/models/{id}",
@@ -294,7 +292,7 @@ func (s *Server) registerCustomModels(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented},
 	}, s.updateCustomModel)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "deleteCustomModel",
 		Method:      http.MethodDelete,
 		Path:        "/v1/agents/models/{id}",
@@ -320,7 +318,7 @@ type listCustomModelsResponse struct {
 }
 
 type createCustomModelRequest struct {
-	Body *CustomModelRequest `required:"true"`
+	Body CustomModelRequest
 }
 
 type createCustomModelResponse struct {
@@ -336,8 +334,8 @@ type getCustomModelResponse struct {
 }
 
 type updateCustomModelRequest struct {
-	Id   string              `path:"id" doc:"The resource, as returned when it was created."`
-	Body *CustomModelRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body CustomModelRequest
 }
 
 type updateCustomModelResponse struct {

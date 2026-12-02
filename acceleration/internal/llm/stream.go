@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -84,10 +85,27 @@ type StreamOptions struct {
 	StartedAt time.Time
 }
 
+// lastStamp is the last stamp Stamp handed out.
+var lastStamp atomic.Int64
+
+// Stamp is the time in nanoseconds, moved past the last stamp handed out, so no two are
+// alike. Why: the clock alone can repeat. On macOS it ticks in microseconds, so two
+// responses started in one tick would share an id.
+func Stamp() string {
+	now := time.Now().UnixNano()
+	for {
+		last := lastStamp.Load()
+		next := max(now, last+1)
+		if lastStamp.CompareAndSwap(last, next) {
+			return strconv.FormatInt(next, 10)
+		}
+	}
+}
+
 // NewStream returns the stream a provider produces by advancing the given puller.
 func NewStream(options StreamOptions, puller Puller) *Stream {
 	if options.ResponseID == "" {
-		options.ResponseID = fmt.Sprintf("resp-%d", time.Now().UnixNano())
+		options.ResponseID = "resp-" + Stamp()
 	}
 
 	if options.StartedAt.IsZero() {

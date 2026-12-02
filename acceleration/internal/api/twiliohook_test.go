@@ -229,6 +229,12 @@ func (s *TwilioHookSuite) TestANumberAttachedBeforeItsTrunkWasKeptIsHungUpAndSay
 	s.Equal(http.StatusOK, status)
 	s.Contains(body, "<Hangup/>")
 	s.True(s.loggedLine(masked(s.e164), "hung up a twilio call", "attach the number again"))
+	// Defect: the line named no app and the refusal was not counted under it.
+	s.Regexp(loggedOneLine("WARN", "hung up a twilio call to a number attached before its trunk was kept: attach the number again",
+		s.customerID()), s.logged.String()[s.since:])
+	row := s.countedOnce(activity.AreaPhoneSMS, store.AuditSourceAPI)
+	s.Equal(int64(1), row.refused)
+	s.Equal(internalError().Code, row.code)
 }
 
 func (s *TwilioHookSuite) TestWithoutAKeyringACallSaysWhatToSet() {
@@ -338,8 +344,8 @@ func (s *TwilioHookSuite) TestACallAnsweredOnceIsHungUpWithoutItsPasswordWhenSen
 	s.Contains(again, "<Response><Hangup/></Response>")
 	s.NotContains(again, "replayed-password")
 	s.True(s.loggedLine("hung up a twilio call that was answered already", "call_sid="+form.Get("CallSid")))
-	remembered, err := s.router.twilioCallSids.Do(context.Background(),
-		s.router.twilioCallSids.B().Ttl().Key("phone:twilio:call:"+form.Get("CallSid")).Build()).AsInt64()
+	remembered, err := s.router.callSids.Do(context.Background(),
+		s.router.callSids.B().Ttl().Key("phone:twilio:call:"+form.Get("CallSid")).Build()).AsInt64()
 	s.Require().NoError(err)
 	s.InDelta(7*24*60*60, remembered, 60, "a copy is refused for a week, written out so a changed TTL cannot pass")
 }
@@ -430,15 +436,15 @@ func (s *TwilioHookSuite) TestACallWhoseLostAnswerCannotBeForgottenIsHungUpWhenS
 	s.line.attach(s.e164, "sip:"+s.e164+"@trunk.sip.example.test", "trunk-user", "kept-password")
 	marks, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{s.redisAddr}, DisableCache: true})
 	s.Require().NoError(err)
-	sids := s.router.twilioCallSids
-	s.T().Cleanup(func() { s.router.twilioCallSids = sids })
-	s.router.twilioCallSids = marks
+	sids := s.router.callSids
+	s.T().Cleanup(func() { s.router.callSids = sids })
+	s.router.callSids = marks
 	form := s.line.call(s.e164)
 	signature := s.line.sign(form)
 	answer := &lostAnswer{ResponseRecorder: httptest.NewRecorder(), flush: errors.New("broken pipe"), onFlush: marks.Close}
 
 	s.router.receiveTwilioCall(answer, s.line.request(context.Background(), form, signature))
-	s.router.twilioCallSids = sids
+	s.router.callSids = sids
 	_, _, retried := s.line.deliver(form, signature)
 
 	s.Require().Contains(answer.Body.String(), `password="kept-password"`)
@@ -454,14 +460,14 @@ func (s *TwilioHookSuite) TestWithoutAWorkingRedisNoCallIsAnswered() {
 	closed, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{s.redisAddr}, DisableCache: true})
 	s.Require().NoError(err)
 	closed.Close()
-	sids := s.router.twilioCallSids
-	s.T().Cleanup(func() { s.router.twilioCallSids = sids })
+	sids := s.router.callSids
+	s.T().Cleanup(func() { s.router.callSids = sids })
 
 	for logged, client := range map[string]rueidis.Client{
 		"there is no Redis to answer each call once": nil,
 		"could not mark it answered":                 closed,
 	} {
-		s.router.twilioCallSids = client
+		s.router.callSids = client
 		form := s.line.call(s.e164)
 
 		status, _, body := s.line.deliver(form, s.line.sign(form))

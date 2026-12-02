@@ -13,7 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -33,6 +33,13 @@ import (
 // calls it, and only through the peer forwarder, which is what
 // node.Forwarded(ctx) attests.
 const scheduledPeerPath = "/internal/scheduled-tasks/deliver"
+
+// Custom fields marking a session a scheduled occurrence opened or carried on,
+// so it can be told from one the user opened.
+const (
+	scheduledTaskIDField = "scheduled_task_id"
+	scheduledRunIDField  = "scheduled_run_id"
+)
 
 // scheduledWindow bounds one delivery: waiting out a call, waiting for a
 // busy conversation to free up, waiting for a peer's directory entry to
@@ -519,6 +526,10 @@ func (s *Server) waitOutCall(ctx context.Context, found *session.Session, window
 // carried. A channel carries them out, holding no second copy of the turn. A follow-up the
 // conversation already holds is not run again: its words and files are read back the same.
 func (s *Server) captureReply(ctx context.Context, found *session.Session, delivery scheduledDelivery) (string, []sandbox.Attachment, error) {
+	// Held until the reply is read back, so the grace of a session nobody watches does not end
+	// it in the middle of the turn (Session.Hold).
+	release := found.Hold()
+	defer release()
 	delivery.CommandID = replyCommand(found, delivery.CommandID, delivery.Earlier)
 	if err := refusedAgain(found, delivery); err != nil {
 		return "", nil, err
@@ -1049,7 +1060,8 @@ func (s *Server) openTaskSession(ctx context.Context, delivery scheduledDelivery
 	spec.CallerKind = auth.Kind(delivery.CallerKind)
 	spec.Attribution = delivery.attribution()
 	spec.Timezone = delivery.Timezone
-	tagScheduled(&spec.Custom, delivery)
+	spec.SetCustom(scheduledTaskIDField, delivery.TaskID)
+	spec.SetCustom(scheduledRunIDField, delivery.RunID)
 	created, err := s.sessions.Create(ctx, spec)
 	if err != nil {
 		return nil, err
@@ -1178,7 +1190,8 @@ func callSpec(config store.AgentConfig, delivery scheduledDelivery, caller routi
 	spec.Phone = &session.PhoneSpec{
 		Number: from, To: to, VendorCallID: placed.VendorCallID,
 	}
-	tagScheduled(&spec.Custom, delivery)
+	spec.SetCustom(scheduledTaskIDField, delivery.TaskID)
+	spec.SetCustom(scheduledRunIDField, delivery.RunID)
 	return spec
 }
 
@@ -1282,10 +1295,12 @@ func (s *Server) holdCall(ctx context.Context, created *session.Session, deliver
 // picked up, and stays on it until it ends, or until scheduledCallLimit,
 // when the agent hangs up. A turn the organization may not pay for, refused
 // before the agent answered anything on the call, leaves the agent silent:
-// the attempt fails under the money (turnRefusal), final (callEnded), and the
+// the attempt fails under the money (moneyRefusal), final (callEnded), and the
 // agent hangs up. A refusal because the money could not be checked is final
 // too: a placed call is rung once. A refusal after the agent answered is a
-// later turn's: the task was said.
+// later turn's: the task was said. The refusal is read from the session
+// (Session.UnansweredRefusal), never from the events alone, which a watcher
+// that falls behind loses.
 func (s *Server) carryOutAnswered(ctx context.Context, created *session.Session, delivery scheduledDelivery, events <-chan session.Event) error {
 	// The call's turn has an id of its own: a channel tried before the call
 	// left its turn in the conversation under the run's, which would be taken
@@ -1296,27 +1311,25 @@ func (s *Server) carryOutAnswered(ctx context.Context, created *session.Session,
 	}
 	limit := time.NewTimer(s.callLimit)
 	defer limit.Stop()
-	answered := false
+	ticker := time.NewTicker(s.replyPoll)
+	defer ticker.Stop()
 	for {
+		// An event or a tick is when to look, as followUpInConversation looks: the session keeps
+		// the refusal before it sends watchers the event (Session.consume), and keeps none once
+		// the agent answered (Session.refusedUnanswered).
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case event, open := <-events:
+		case _, open := <-events:
 			if !open {
 				return nil
 			}
-			// The call's turn is read from its events: a refusal is the call's end only while
-			// the agent has answered nothing, and the conversation keeps no such order.
-			if failed, erred := event.(agent.Error); erred && !answered {
-				if refusal := moneyRefusal(failed.Err); refusal != nil {
-					return refusal
-				}
-			}
-			if _, ok := event.(agent.Responded); ok {
-				answered = true
-			}
+		case <-ticker.C:
 		case <-limit.C:
 			return nil
+		}
+		if refusal := moneyRefusal(created.UnansweredRefusal()); refusal != nil {
+			return refusal
 		}
 	}
 }
@@ -1339,16 +1352,6 @@ func (s *Server) followUpWithin(ctx context.Context, found *session.Session, del
 	}
 }
 
-// tagScheduled marks a spec a scheduled occurrence opened or carried on, so
-// the session it makes can be told from one the user opened.
-func tagScheduled(custom *map[string]any, delivery scheduledDelivery) {
-	if *custom == nil {
-		*custom = map[string]any{}
-	}
-	(*custom)["scheduled_task_id"] = delivery.TaskID
-	(*custom)["scheduled_run_id"] = delivery.RunID
-}
-
 // scheduledOwnerContext is a delivery's context as its task's owner: the
 // customer, the user, and the sort of caller they are, server-side because
 // the router is acting, not the user's device. Reopening reads all of it
@@ -1358,10 +1361,12 @@ func (s *Server) scheduledOwnerContext(ctx context.Context, delivery scheduledDe
 	if err != nil {
 		return nil, err
 	}
-	ctx = context.WithValue(ctx, customerContextKey{}, delivery.CustomerID)
-	ctx = context.WithValue(ctx, serverSideContextKey{}, true)
-	ctx = context.WithValue(ctx, kindContextKey{}, auth.Kind(delivery.CallerKind))
-	ctx = routing.WithCaller(ctx, caller)
+	ctx = reqctx.WithIdentity(ctx, reqctx.Identity{
+		AppID:      delivery.CustomerID,
+		Caller:     caller,
+		Kind:       auth.Kind(delivery.CallerKind),
+		ServerSide: true,
+	})
 	ctx = routing.WithAttribution(ctx, delivery.attribution())
 	return routing.WithScheduledTurn(ctx), nil
 }

@@ -100,12 +100,20 @@ public struct LiveReasoning: Sendable, Hashable {
 
     /// Reads the window a live update carries, if it carries one.
     public mutating func read(_ message: ChatMessage) {
-        guard case .dictionary(let window)? = message.extraData["reasoning"],
+        read(message.extraData, of: message.id)
+    }
+
+    /// Reads the window in a message's extra data. Every member of a channel can write their own
+    /// message's extra data, so an offset that is not a whole number of scalars a round of
+    /// thinking could reach is ignored rather than converted, which would trap.
+    mutating func read(_ extraData: [String: RawJSON], of messageID: String) {
+        guard case .dictionary(let window)? = extraData["reasoning"],
             case .string(let id)? = window["id"],
-            case .number(let offset)? = window["offset"],
+            case .number(let number)? = window["offset"],
+            let offset = Int(exactly: number), (0...Int(Int32.max)).contains(offset),
             case .string(let text)? = window["text"]
         else { return }
-        add(text, at: Int(offset), to: id, of: message.id)
+        add(text, at: offset, to: id, of: messageID)
     }
 
     /// Adds what `text`, which starts `offset` scalars into the thinking of step `id` of reply
@@ -150,13 +158,13 @@ public struct LiveUI: Sendable, Hashable {
 
     /// Takes in the UI of `conversation`'s agent turns, and says whether what it shows changed.
     /// The person's question and the agent's new turn clear `latest`, so a new reply never shows
-    /// the card of the one before it.
+    /// the card of the one before it. A turn whose UI went, as a refused reply's does or a patch's
+    /// with no card to merge onto, shows none any more.
     @discardableResult
     public mutating func observe(_ conversation: Conversation) -> Bool {
         var changed = false
-        for turn in conversation.turns where turn.speaker.isAgent {
-            guard let ui = turn.ui, byTurn[turn.id] != ui else { continue }
-            byTurn[turn.id] = ui
+        for turn in conversation.turns where turn.speaker.isAgent && byTurn[turn.id] != turn.ui {
+            byTurn[turn.id] = turn.ui
             changed = true
         }
         let newest = conversation.turns.last

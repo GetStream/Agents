@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 
 @testable import StreamAgents
@@ -137,6 +138,97 @@ import Testing
         }
         #expect(message.contains("setUser"))
     }
+
+    /// A guest's token expires a day after it was minted, while the app may still be running:
+    /// the request the router refused it on renews it through the store and goes through.
+    @Test func aGuestWhoseTokenIsRefusedIsRenewedThroughTheirStore() async throws {
+        try store.write(
+            #"{"id":"guest-1","token":"old","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s1"}"#)
+        let refusals = OSAllocatedUnfairLock(initialState: 1)
+        let server = try SessionServer { method, _, _ in
+            if method == "POST" {
+                return Self.minted(
+                    #"{"id":"guest-1","token":"new","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s2"}"#)
+            }
+            // The first read is refused, as the router refuses a token that has expired.
+            let refuse = refusals.withLock { left in
+                defer { left = max(0, left - 1) }
+                return left > 0
+            }
+            return refuse ? Self.unauthenticated : nil
+        }
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(apiKey: "key", url: try await server.url())
+        agents.setUser(try await agents.guestUser(store: store))
+
+        let session = try await agents.sessions.get("s1")
+
+        #expect(session.id == "s1")
+        let refused = try await server.request()
+        #expect(refused.headers["authorization"] == "Bearer old")
+        let renewal = try await server.request()
+        #expect(renewal.path == "/v1/agents/guests")
+        #expect(renewal.headers["stream-auth-type"] == "anonymous", "the expired token proves nothing")
+        #expect(renewal.headers["authorization"] == nil)
+        #expect(renewal.body == ["id": .string("guest-1"), "refresh_secret": .string("s1")])
+        let retried = try await server.request()
+        #expect(retried.headers["authorization"] == "Bearer new")
+        let stored = try JSONDecoder().decode([String: String].self, from: Data(try #require(store.read()).utf8))
+        #expect(stored["refresh_secret"] == "s2")
+    }
+
+    /// A secret works once: two renewals at once, such as the app's own on launch and a refused
+    /// request's, spend it once, rather than the second being answered with somebody new.
+    @Test func twoRenewalsAtOnceSpendTheSecretOnce() async throws {
+        try store.write(
+            #"{"id":"guest-1","token":"old","expires_at":"2020-01-01T00:00:00Z","refresh_secret":"s1"}"#)
+        let server = try SessionServer { method, _, _ in
+            guard method == "POST" else { return nil }
+            // Long enough for the second renewal to start before the first is answered.
+            Thread.sleep(forTimeInterval: 0.2)
+            return Self.minted(
+                #"{"id":"guest-1","token":"new","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s2"}"#)
+        }
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+
+        async let first = agents.guestUser(store: store)
+        async let second = agents.guestUser(store: store)
+        let renewed = try await [first, second]
+        _ = try await agents.sessions.get("s1")
+
+        #expect(renewed.map(\.token) == ["new", "new"])
+        #expect(try await server.request().path == "/v1/agents/guests")
+        #expect(try await server.request().path == "/v1/agents/sessions/s1", "the secret was spent once")
+    }
+
+    /// A renewal the router answered with somebody new, because the secret was spent elsewhere, is
+    /// not acted on as the guest the app set.
+    @Test func aRenewalAnsweredWithSomebodyNewIsNotActedOn() async throws {
+        try store.write(
+            #"{"id":"guest-1","token":"old","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"spent"}"#)
+        let server = try SessionServer { method, _, _ in
+            method == "POST"
+                ? Self.minted(#"{"id":"guest-2","token":"other","refresh_secret":"s9"}"#)
+                : Self.unauthenticated
+        }
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(apiKey: "key", url: try await server.url())
+        agents.setUser(try await agents.guestUser(store: store))
+
+        let error = try await #require(throws: AgentsError.self) { try await agents.sessions.get("s1") }
+
+        guard case .configuration(let message) = error else {
+            Issue.record("\(error) is not a configuration error")
+            return
+        }
+        #expect(message.contains("guest-2") && message.contains("setUser"))
+        #expect(agents.backend.user?.id == "guest-1")
+    }
+
+    static let unauthenticated = SessionServer.Answer(
+        status: 401, headers: ["Content-Type": "application/json"],
+        body: #"{"error":{"type":"authentication","code":"unauthenticated","message":"the token has expired"}}"#)
 
     @Test func aStoreHoldingRubbishIsNotFatal() async throws {
         try store.write("{truncated")

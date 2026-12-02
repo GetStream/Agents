@@ -119,8 +119,10 @@ dispatch, and the four modality streams.
   socket take half the frames each. Say so in the doc comment of anything that exposes one.
 - A text frame that is not JSON is skipped, not fatal. Ending the stream over it would lose
   everything said after it.
-- `close()` is idempotent. `finish()` removes the listeners and resolves every waiting reader
-  as done, so a `for await` ends rather than hanging.
+- `close()` is idempotent. `settle()` removes the last listener and resolves every waiting reader
+  as done, so a `for await` ends rather than hanging: at once on `close()` or a close event, but
+  after an error this side did not ask for, only on the close behind it, which says why, or after
+  `CLOSE_AFTER_ERROR_MS` if none comes.
 - A page's credentials go in the query string, because a browser WebSocket carries no headers.
   A backend holding the secret sends the same credential as upgrade headers instead
   (`Backend.socketHeaders`, added by `Socket.open`), since its token speaks for the whole app
@@ -128,6 +130,10 @@ dispatch, and the four modality streams.
   parameter only as `jwt` or `anonymous`, only in `proxy` mode without declared kinds, and
   never over the header; the hosted proxy reads it only as `jwt`. That is what stops a
   socket opened from a browser claiming to be a backend. Never send `server` there.
+- A page's socket names the SDK as the `X-Stream-Client` query parameter (`openSocket`), since it
+  cannot send the header. The router reads that parameter on a socket route when the header is
+  absent, only to count the socket under client `sdk` rather than `api`. A socket passed in as
+  the `webSocket` option gets neither the header nor the parameter.
 - **No automatic reconnection.** `respond` and `tool_result` are not idempotent and the
   protocol has no sequence number to resume from. Replaying would duplicate turns and tool
   results. Adding reconnection means adding resume semantics to the router first.
@@ -145,10 +151,18 @@ would hang on a session nobody is watching.
   something useful about a tool that did not work if it is told that it did not work. What it
   says is `Tools.failure`: the `onError` of the `Tools` the function was registered in, else the
   error's message, cut to 1,024 characters either way. Session and Dispatch both go through it.
-- `tool_cancel` aborts that call's `AbortController`; ending the session aborts all of them.
+- `tool_cancel` aborts that call's `AbortController`; ending the session aborts all of them. The
+  function sees it as `toolCallContext.signal`, which also aborts on its timeout. Combine signals
+  with `anySignal` (`tools.ts`), not `AbortSignal.any`, which React Native's Hermes lacks.
+- A call shown in the conversation is only answered from a reply the agent wrote (its
+  `user.id` is `created.agent_id`), as the router reads a turn of the agent's: anybody else in
+  the channel could post a step whose arguments would reach a tool here.
+- `close()` ends the session for every watcher; `detach()` lets go of it. A page leaving a
+  conversation detaches.
 - `events()` gives each loop its own queue, from when it started reading; the first loop also
-  gets what arrived while nobody read (256, oldest dropped). A loop that falls 256 behind is
-  ended rather than left with a hole, as Swift's are. Neither ever drops a turn, because turns
+  gets what arrived while nobody read (256, oldest dropped). A loop that falls 256 behind throws
+  `EventsOverrunError` once it has read what it holds, rather than being left with a hole or
+  ending as though the conversation had. Neither ever drops a turn, because turns
   are answered by `watch`.
 
 ## Stores fed beside `events()`
@@ -167,6 +181,21 @@ loop over `events()`.
 - A tool returns words, or a `ToolOutput` with `images`, which goes on the wire as parts.
 - Session options keep the wire's snake_case names, with camelCase only where the phones' name
   differs from the wire's and a port would reach for it: `modelOverwrites`, `returnUrl`.
+
+## Stream Chat and Video clients belong to the signed-in user
+
+`StreamPeers` (`stream.ts`) builds one `StreamChat` and one `StreamVideoClient` per key and user,
+shared by every session. `client.use` hands over the app's own instead, which are never
+disconnected here. Only the signed-in user's built clients are kept: `clearUser` and `setUser`
+with another user take the last user's out at once and disconnect them in the background
+(`followUser`), since they would go on receiving that person's messages and calls. A client
+built next waits for that, so two of a kind are never connected at once, which Stream Video warns
+against, but no longer than `timeoutMs`: a token fetch or a connect can hang, and must not stall
+every user after it. One asked for as a user who signed out while it waited is refused rather
+than connected. A session remembers its channel and call, so `peers.letGo` counts each let-go and
+a session opened before it moved opens them again. The same user with a new token keeps them,
+and `disconnect` waits for a sign-out's disconnect before closing the rest.
+`GetStream/Agents#2736` does the same for Swift, without the bound or the refusal.
 
 ## nil means omit
 
@@ -299,7 +328,13 @@ checked.
 - `export function` helpers at the bottom of the module, not a `utils.ts`.
 - `unknown` over `any`, always. There is no `any` in this package and no `// @ts-ignore`.
 - One error type per failure kind: `RouterError` (status, operation, what the router said),
-  `SocketClosedError`, `ConfigurationError`. A request that never arrived is `status: 0`,
+  `SocketClosedError`, `ConfigurationError`, each extending `StreamAgentsError`, whose `retryable`
+  says whether the same call is safe to make again as it is and could work (a POST that got no
+  answer may already have done its work, so it is not, unless the request was idempotent). Each lives in its own file under
+  `src/errors/`, kebab-cased after the class (`router-error.ts`), and modules import them from
+  `errors/index.js`; the entries name which they export. A listener or handler that throws is
+  reported with `reportListenerError` (`reportError`, else the console), never thrown again
+  from a microtask, which would end a Node process. A request that never arrived is `status: 0`,
   because a caller retrying a network failure and one retrying a 500 are different.
 - Every non-2xx response becomes a `RouterError` through `errorOf`, which reads the envelope
   into `type` (the generated `ErrorType`, open to one it does not know), `code` and `docUrl`,

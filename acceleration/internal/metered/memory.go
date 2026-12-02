@@ -16,7 +16,7 @@ const (
 	MemorySearch = "search"
 	// MemoryAdd is an exchange handed over to be learned from.
 	MemoryAdd = "add"
-	// MemoryForget is a session's or a user's memories deleted.
+	// MemoryForget is a session's, some of its turns' or a user's memories deleted.
 	MemoryForget = "forget"
 )
 
@@ -98,6 +98,38 @@ func (o OwnedMemory) Truncate(ctx context.Context, appID, userID string) error {
 func (o OwnedMemory) ForgetRun(ctx context.Context, appID, runID string) error {
 	_, err := routing.Call(ctx, o.memory.meter(o.owner, MemoryForget), func(ctx context.Context) (memory.Billed, error) {
 		return o.memory.backend.ForgetRun(ctx, appID, runID)
+	})
+	return err
+}
+
+// ForgetTurns deletes what some turns of one session of one app taught the store.
+func (o OwnedMemory) ForgetTurns(ctx context.Context, appID, runID string, turnIDs []string) error {
+	if len(turnIDs) == 0 {
+		return nil
+	}
+	_, err := routing.Call(ctx, o.memory.meter(o.owner, MemoryForget), func(ctx context.Context) (memory.Billed, error) {
+		return o.memory.backend.ForgetTurns(ctx, appID, runID, turnIDs)
+	})
+	return err
+}
+
+// MoveUser runs a pass of filing what is known about one user of one app under another. It is
+// recorded as an add, billed per memory copied; a pass that copied nothing records no row.
+func (o OwnedMemory) MoveUser(ctx context.Context, appID, fromUserID, toUserID string, held func(context.Context) error) (memory.Moved, error) {
+	meter := o.memory.meter(o.owner, MemoryAdd)
+	meter.Omit = func(used pricing.Quantities) bool { return used[pricing.Requests] == 0 }
+	return routing.Call(ctx, meter, func(ctx context.Context) (memory.Moved, error) {
+		return o.memory.backend.MoveUser(ctx, appID, fromUserID, toUserID, held)
+	})
+}
+
+// DeleteMemories deletes memories of one app by id.
+func (o OwnedMemory) DeleteMemories(ctx context.Context, appID string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := routing.Call(ctx, o.memory.meter(o.owner, MemoryForget), func(ctx context.Context) (memory.Billed, error) {
+		return o.memory.backend.DeleteMemories(ctx, appID, ids)
 	})
 	return err
 }

@@ -1,13 +1,22 @@
 ---
 name: go
-description: How Go is written in this repo - errors (errors.md), state (store.md), logging (logging.md), spans, context, goroutines, comments. Read before writing or changing Go code.
-paths:
-  - "**/*.go"
+description: How Go is written in this repo - errors, state, logging, goroutines, request input, spans, context, comments. Read before you write or change Go code. For a change to an error or its text, also read errors.md beside this file.
 ---
 
 # Go
 
 These rules are the choices this repo makes. General Go style is not repeated here.
+
+Before any change to Go code or Go tests, read the file for what you change, by its full path:
+
+- An error, or the text of one (an `APIError`, a socket error frame, a tool result that a model
+  reads, an error stored for a later read): `.claude/skills/go/errors.md`.
+- A table, a column, a query, a model, a repository or a Redis key: `.claude/skills/go/store.md`.
+- A log line, or a value that you log: `.claude/skills/go/logging.md`.
+- A goroutine or background work: `.claude/skills/go/async.md`.
+- What an HTTP request accepts (a request field, a struct tag, a `Resolve` rule):
+  `.claude/skills/go/api.md`.
+- A test: `.claude/skills/go-testing/SKILL.md`, and also the file above for what the test checks.
 
 ## Rules
 
@@ -25,6 +34,11 @@ These rules are the choices this repo makes. General Go style is not repeated he
 - Query Postgres through bun's builders (`NewSelect`, `NewInsert ... On("CONFLICT ...")`, `NewUpdate`, `NewDelete`) on a model, not `NewRaw` or `ExecContext` with a SQL string. A table without a model gets a small unexported one. An insert lists `.Column(...)` so database defaults still apply. Keep SQL raw only where the builder cannot write it or would change what it does: advisory locks, `SET LOCAL`, DDL and catalog reads, `INSERT ... SELECT`, `WITH RECURSIVE`, window and `GROUPING SETS` queries, a statement whose SQL text a test matches, and jsonb that must refuse `\u0000` (bun stores it as text).
 - Defensive code (a retry, a fallback, a second check) gets a comment that names the concrete threat: concurrent writers, a network failure the caller retries, malformed input. If you cannot name one, do not add it (see "Code style" in AGENTS.md).
 
+## Goroutines and async work
+
+- Do not start a fire-and-forget goroutine for work that an HTTP request, webhook or session callback triggers: the work is lost when the pod stops.
+- `async.md` says what to use instead, how to add a background task and how to test it.
+
 ## Comments
 
 - A comment says why, once, in the fewest words. Do not narrate what the code does.
@@ -33,9 +47,8 @@ These rules are the choices this repo makes. General Go style is not repeated he
 
 ## Other skills
 
-- Errors, wrapping, logging and what reaches a caller: `errors.md` beside this file.
-- Postgres and Redis state, models, repositories and validation: `store.md` beside this file.
-- When to log and at which level, field names, redaction, and a value a tool reads back from a log: `logging.md` beside this file.
+- Validating what an HTTP request sends (struct tags, `serverside`, `Resolve`, `huma.ErrorDetail`): "HTTP API" in `AGENTS.md` and `acceleration/internal/api/validate.go`.
 - Tests: the `go-testing` skill (`.claude/skills/go-testing/SKILL.md`).
 - Timeouts on outbound calls and streams: the `security` skill (`.claude/skills/security/go.md`, "Abuse limits").
 - N+1 queries and batch sizes: the `loop_performance_bench` skill (`.claude/skills/loop_performance_bench/SKILL.md`).
+

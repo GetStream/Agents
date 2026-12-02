@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { Backend, Client, RouterError, Socket, SocketClosedError, signToken } from "../src/index.js";
+import { Backend, Client, RouterError, Socket, SocketClosedError } from "../src/index.js";
 import { TestRouter, claimsOf } from "./router.js";
+import { signToken } from "../src/backend.js";
 
 /** A token function that answers token-1, token-2, … and counts how often it was asked. */
 function counting(): { source: () => Promise<string>; asked: () => number } {

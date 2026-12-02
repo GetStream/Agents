@@ -38,7 +38,7 @@ type telephonySuspensionRequest struct {
 
 type suspendTelephonyRequest struct {
 	CustomerID string `path:"customer_id" doc:"The app."`
-	Body       *SuspendTelephonyRequest
+	Body       SuspendTelephonyRequest
 }
 
 type telephonySuspensionResponse struct {
@@ -64,9 +64,6 @@ func (s *Server) getTelephonySuspension(ctx context.Context, request *telephonyS
 func (s *Server) suspendTelephony(ctx context.Context, request *suspendTelephonyRequest) (*telephonySuspensionResponse, error) {
 	if s.store == nil {
 		return nil, errNoSuspensions
-	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
 	}
 	suspension := store.TelephonySuspension{
 		CustomerID:  request.CustomerID,
@@ -114,7 +111,7 @@ func telephonySuspension(suspension store.TelephonySuspension) TelephonySuspensi
 func (s *Server) registerSuspensions(api huma.API) {
 	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound}
 	path := "/v1/ops/customers/{customer_id}/telephony-suspension"
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getTelephonySuspension",
 		Method:      http.MethodGet,
 		Path:        path,
@@ -125,7 +122,7 @@ func (s *Server) registerSuspensions(api huma.API) {
 		Responses:   map[string]*huma.Response{"200": {Description: "The suspension"}},
 		Errors:      staffErrors,
 	}, s.getTelephonySuspension)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "suspendTelephony",
 		Method:      http.MethodPut,
 		Path:        path,
@@ -140,7 +137,7 @@ func (s *Server) registerSuspensions(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The suspension"}},
 		Errors:    staffErrors,
 	}, s.suspendTelephony)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "liftTelephonySuspension",
 		Method:        http.MethodDelete,
 		Path:          path,

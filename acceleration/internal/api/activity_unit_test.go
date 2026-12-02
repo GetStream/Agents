@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,12 +11,16 @@ import (
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // AreaSuite covers which area of the API a route is counted under (areaOf).
@@ -45,9 +50,77 @@ func (s *AreaSuite) TestAHookUnderAResourcesPathIsAnInboundHook() {
 	s.Equal(activity.AreaHooksIn, areaOf(http.MethodPost, "/v1/agents/connectors/events/{connector_id}"))
 	s.Equal(activity.AreaHooksIn, areaOf(http.MethodPost, "/v1/phone/hooks/telnyx"))
 	s.Equal(activity.AreaHooksIn, areaOf(http.MethodPost, "/v1/phone/status/{token}"))
-	s.Equal(activity.AreaPhoneSMS, areaOf(http.MethodGet, "/v1/agents/channels"))
+	s.Equal(activity.AreaHooksIn, areaOf(http.MethodPost, "/v1/phone/machine/{token}"))
+	s.Equal(activity.AreaHooksIn, areaOf(http.MethodGet, "/v1/agents/channels/hooks/{token}"))
+	s.Equal(activity.AreaHooksIn, areaOf(http.MethodGet, "/v1/phone/answer/{token}"))
 	s.Equal(activity.AreaConnectors, areaOf(http.MethodGet, "/v1/agents/connectors/{id}"))
-	s.Equal(activity.AreaPhoneSMS, areaOf(http.MethodGet, "/v1/phone/numbers"))
+}
+
+// Defect: a read of the phone settings counted as phone use, so an organization that only opened
+// the phone page was said to have reached the last step.
+func (s *AreaSuite) TestAReadOfThePhoneIsADashboardReadAndAWriteOrACallIsPhoneUse() {
+	for _, pattern := range []string{"/v1/phone/sandbox", "/v1/phone/numbers", "/v1/phone/numbers/available",
+		"/v1/phone/vendors", "/v1/phone/trunks/{id}", "/v1/phone/use-cases/{id}/reviews",
+		"/v1/phone/opt-outs", "/v1/phone/business-profile"} {
+		s.Equal(activity.AreaDashboardReads, areaOf(http.MethodGet, pattern), "GET %s", pattern)
+	}
+	for method, pattern := range map[string]string{
+		http.MethodPut:    "/v1/phone/sandbox/recipients",
+		http.MethodPost:   "/v1/phone/numbers",
+		http.MethodDelete: "/v1/phone/numbers/{e164}",
+		http.MethodPatch:  "/v1/phone/trunks/{id}",
+	} {
+		s.Equal(activity.AreaPhoneSMS, areaOf(method, pattern), "%s %s", method, pattern)
+	}
+	s.Equal(activity.AreaPhoneSMS, areaOf(http.MethodPost, "/v1/phone/calls"))
+	s.Equal(activity.AreaPhoneSMS, areaOf(http.MethodPost, "/v1/phone/calls/transfer"))
+	s.Equal(activity.AreaPhoneSMS, areaOf(http.MethodPost, "/v1/agents/channels"))
+	s.Equal(activity.AreaPhoneSMS, areaOf(http.MethodPost, "/v1/agents/campaigns/{id}/launch"))
+}
+
+// Defect: a read of any other area that is a step counted as use of it, as the phone's did.
+func (s *AreaSuite) TestAReadOfAStepIsADashboardReadAndAWriteIsUseOfIt() {
+	for pattern, use := range map[string]string{
+		"/v1/agents/skills/{id}":                  activity.AreaAgentSetup,
+		"/v1/agents/knowledge/urls":               activity.AreaAgentSetup,
+		"/v1/{modality}/routes":                   activity.AreaAgentSetup,
+		"/v1/agents/sessions/{id}":                activity.AreaConversations,
+		"/v1/agents/conversations/{cid}/messages": activity.AreaConversations,
+		"/v1/agents/calls/{id}/transcript":        activity.AreaVoiceVideo,
+		"/v1/agents/campaigns":                    activity.AreaPhoneSMS,
+		"/v1/agents/channels":                     activity.AreaPhoneSMS,
+	} {
+		s.Equal(activity.AreaDashboardReads, areaOf(http.MethodGet, pattern), "GET %s", pattern)
+		s.Equal(use, areaOf(http.MethodPost, pattern), "POST %s", pattern)
+	}
+	s.Equal(activity.AreaWorkers, areaOf(http.MethodPost, "/v1/agents/runs"))
+	s.Equal(activity.AreaVoiceVideo, areaOf(http.MethodPost, "/v1/agents/calls/{id}/token"))
+}
+
+// Defect: a search of the sessions, a POST that only reads, counted as holding a conversation, so
+// a dashboard listing sessions moved furthest_step to conversations.
+func (s *AreaSuite) TestASearchOfTheSessionsIsADashboardReadAndAnyOtherSessionPostIsAConversation() {
+	s.Equal(activity.AreaDashboardReads, areaOf(http.MethodPost, "/v1/agents/sessions/query"))
+	s.Equal(activity.AreaConversations, areaOf(http.MethodPost, "/v1/agents/sessions"))
+	s.Equal(activity.AreaConversations, areaOf(http.MethodPost, "/v1/agents/sessions/{id}/say"))
+}
+
+// Defect: a GET that opens a socket counted as a read, so a conversation held or a worker
+// taking calls over a socket was no use of its area.
+func (s *AreaSuite) TestAGetThatOpensASocketIsUseOfItsArea() {
+	s.Equal(activity.AreaConversations, areaOf(http.MethodGet, "/v1/agents/socket"))
+	s.Equal(activity.AreaConversations, areaOf(http.MethodGet, "/v1/agents/sessions/{id}/events"))
+	s.Equal(activity.AreaWorkers, areaOf(http.MethodGet, "/v1/dispatch"))
+}
+
+// Defect: a read of an area that is no step moved to the dashboard's, so the area's own count
+// was lost.
+func (s *AreaSuite) TestAReadOfAnAreaThatIsNoStepIsCountedUnderIt() {
+	s.Equal(activity.AreaModelAPI, areaOf(http.MethodGet, "/v1/{modality}/stream"))
+	s.Equal(activity.AreaConnectors, areaOf(http.MethodGet, "/v1/agents/connectors"))
+	s.Equal(activity.AreaScheduling, areaOf(http.MethodGet, "/v1/agents/scheduled-tasks"))
+	s.Equal(activity.AreaEvals, areaOf(http.MethodGet, "/v1/agents/simulations"))
+	s.Equal(activity.AreaData, areaOf(http.MethodGet, "/v1/data/export"))
 }
 
 // Defect: a prefix matched inside a path segment, so a route merely beginning with the same
@@ -55,8 +128,8 @@ func (s *AreaSuite) TestAHookUnderAResourcesPathIsAnInboundHook() {
 func (s *AreaSuite) TestAPrefixCoversWholePathSegmentsOnly() {
 	s.Equal(activity.AreaOther, areaOf(http.MethodGet, "/v1/agents/sessionsx"))
 	s.Equal(activity.AreaOther, areaOf(http.MethodGet, "/v1/agents/configsx"))
-	s.Equal(activity.AreaConversations, areaOf(http.MethodGet, "/v1/agents/sessions"))
-	s.Equal(activity.AreaConversations, areaOf(http.MethodGet, "/v1/agents/sessions/{id}/events"))
+	s.Equal(activity.AreaConversations, areaOf(http.MethodPost, "/v1/agents/sessions"))
+	s.Equal(activity.AreaConversations, areaOf(http.MethodDelete, "/v1/agents/sessions/{id}"))
 }
 
 // Defect: a route no area names, or a path nothing serves, dropped or counted under an area.
@@ -109,6 +182,43 @@ func (s *RefusalCodeSuite) TestAFailureThatIsNoAPIErrorIsCountedAsAnInternalErro
 func (s *RefusalCodeSuite) TestAnAPIErrorIsCountedWithItsOwnCode() {
 	s.Equal(errUnknownConfig.Code, refusalCode(errUnknownConfig))
 	s.Equal(errUnknownConfig.Code, refusalCode(fmt.Errorf("config: %w", errUnknownConfig)))
+}
+
+// NoteRefusalsSuite covers the code noteRefusals counts for an APIError an operation returned.
+type NoteRefusalsSuite struct {
+	suite.Suite
+}
+
+func TestNoteRefusalsSuite(t *testing.T) {
+	suite.Run(t, new(NoteRefusalsSuite))
+}
+
+// Defect: noteRefusals matching only a plain APIError, so a refusal that carries headers
+// (refusal.MoneyAnswer) is answered but counted with no code; or that refusal losing its Retry-After.
+func (s *NoteRefusalsSuite) TestARefusalWithHeadersIsCountedWithItsCodeAndKeepsRetryAfter() {
+	router := chi.NewRouter()
+	config := huma.DefaultConfig("test", "0")
+	config.Transformers = []huma.Transformer{noteRefusals}
+	register(humachi.New(router, config), huma.Operation{OperationID: "spend", Method: http.MethodPost, Path: "/spend"},
+		func(context.Context, *struct{}) (*struct{}, error) {
+			return nil, refusedRequest(policy.ErrSpendCheckUnavailable)
+		})
+	response := httptest.NewRecorder()
+	logged := &loggedResponse{ResponseWriter: response}
+
+	router.ServeHTTP(logged, httptest.NewRequest(http.MethodPost, "/spend", nil))
+
+	s.Equal(http.StatusServiceUnavailable, response.Code)
+	s.Equal("5", response.Header().Get("Retry-After"))
+	s.Equal(codeSpendCheckUnavailable, logged.refusal)
+}
+
+// Defect: an arriving call refused about money counted with another code than a session request
+// refused for the same reason is answered with. Spend that could not be shared is answered with a
+// Retry-After header, so its answer is no plain APIError.
+func (s *RefusalCodeSuite) TestAnArrivingCallRefusedAboutMoneyIsCountedWithTheMoneyCode() {
+	s.Equal(codeInsufficientCredits, refusedCallCode(fmt.Errorf("%w: %w", dlc.ErrUnpaid, policy.ErrNoCredits)))
+	s.Equal(codeSpendCheckUnavailable, refusedCallCode(fmt.Errorf("%w: %w", dlc.ErrUnpaid, policy.ErrSpendCheckUnavailable)))
 }
 
 // AnsweredCodeSuite covers the code noted for a failure answered outside the error envelope
@@ -188,4 +298,56 @@ func (s *AnsweredCodeSuite) TestARefusedHandshakeIsNotedWithTheCodeOfItsStatusAn
 		s.Equal(http.StatusText(refused.status)+"\n", recorder.Body.String())
 		s.Equal("13", recorder.Header().Get("Sec-Websocket-Version"))
 	}
+}
+
+// RequestClientSuite covers which client a request is counted under (requestClient).
+type RequestClientSuite struct {
+	suite.Suite
+}
+
+func TestRequestClientSuite(t *testing.T) {
+	suite.Run(t, new(RequestClientSuite))
+}
+
+// clientOf is the client a GET of target, served by the route pattern, is counted under when it
+// sends header as X-Stream-Client, or no header when header is empty.
+func (s *RequestClientSuite) clientOf(pattern, target, header string) string {
+	request := httptest.NewRequest(http.MethodGet, target, nil)
+	if header != "" {
+		request.Header.Set(clientHeader, header)
+	}
+	return requestClient(pattern, request)
+}
+
+// Defect: a browser's socket, which cannot send headers, counted as the API on every socket
+// route, the model stream among them.
+func (s *RequestClientSuite) TestASocketNamingItsClientInTheQueryIsCountedAsThatClient() {
+	for pattern, target := range map[string]string{
+		"/v1/agents/socket":               "/v1/agents/socket",
+		"/v1/agents/sessions/{id}/events": "/v1/agents/sessions/s1/events",
+		"/v1/dispatch":                    "/v1/dispatch",
+		"/v1/{modality}/stream":           "/v1/stt/stream",
+	} {
+		s.Equal(store.AuditSourceSDK, s.clientOf(pattern, target+"?X-Stream-Client=stream-agents-js-v0.9.0-browser", ""), pattern)
+	}
+	s.Equal(store.AuditSourceCLI, s.clientOf("/v1/agents/socket", "/v1/agents/socket?X-Stream-Client=+CLI+", ""))
+}
+
+// Defect: the query read on every route, so a plain request could name a client the header
+// rules never let it name; or read before the header, so a socket sending both is counted as
+// the query says; or a header of spaces taken as naming the API.
+func (s *RequestClientSuite) TestTheHeaderComesFirstAndTheQueryCountsOnASocketOnly() {
+	s.Equal(store.AuditSourceAPI, s.clientOf("/v1/agents/skills", "/v1/agents/skills?X-Stream-Client=cli", ""))
+	s.Equal(store.AuditSourceDashboard,
+		s.clientOf("/v1/agents/socket", "/v1/agents/socket?X-Stream-Client=cli", store.AuditSourceDashboard))
+	s.Equal(store.AuditSourceCLI, s.clientOf("/v1/agents/socket", "/v1/agents/socket?X-Stream-Client=cli", "  "))
+}
+
+// Defect: the query trusted for a value the header is never trusted for: a name nobody knows
+// stored as sent, or manage, which only the manage key proves.
+func (s *RequestClientSuite) TestAQueryNamingAClientNobodyKnowsIsCountedAsTheAPI() {
+	for _, named := range []string{"anything-else", store.AuditSourceManage, ""} {
+		s.Equal(store.AuditSourceAPI, s.clientOf("/v1/agents/socket", "/v1/agents/socket?X-Stream-Client="+named, ""), named)
+	}
+	s.Equal(store.AuditSourceAPI, s.clientOf("/v1/agents/socket", "/v1/agents/socket", ""))
 }

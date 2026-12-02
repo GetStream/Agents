@@ -11,7 +11,9 @@ import (
 
 	getstream "github.com/GetStream/getstream-go/v5"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
@@ -217,6 +219,10 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if eventType == getstream.EventTypeMessageDeleted {
+		s.receiveDeletedMessage(r.Context(), w, origin, payload)
+		return
+	}
 	if eventType == getstream.EventTypeMessageNew {
 		var event messageEvent
 		if err := json.Unmarshal(payload, &event); err != nil {
@@ -232,6 +238,40 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if written && s.acting(r.Context(), origin, eventType, payload) {
+			if s.async != nil && event.Message.ID != "" && !node.Forwarded(r.Context()) {
+				var place placement
+				if origin.customer != "" && s.routesByShard(r.Context()) {
+					var failure APIError
+					var refused bool
+					place, failure, refused = s.placed(r.Context(), origin.customer, "", "")
+					if refused {
+						s.unrecord(r.Context(), origin, eventType, payload)
+						writeError(w, failure)
+						return
+					}
+				}
+				task := chatinboundtasks.DispatchMessage{
+					StreamAppPK: origin.app,
+					MessageID:   event.Message.ID,
+					CustomerID:  origin.customer,
+					Deployment:  origin.deployment,
+					APIKey:      origin.apiKey,
+					Body:        payload,
+				}
+				if err := s.DispatchToShard(r.Context(), place, "", "message webhook", task,
+					async.WithTaskID(chatInboundTaskID(origin.app, event.Message.ID))); err != nil {
+					s.unrecord(r.Context(), origin, eventType, payload)
+					var apiErr APIError
+					if errors.As(err, &apiErr) {
+						writeError(w, apiErr)
+					} else {
+						writeError(w, unavailable("could not queue that message event; send it again"))
+					}
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 			origin.handOver = s.replayed(r, payload)
 			var refusal APIError
 			origin.refusal = &refusal
@@ -309,6 +349,7 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 		return false
 	}
 	if linked {
+		s.noteMessageCustomer(ctx, origin, thread.CustomerID)
 		// The worker that wrote it hands it to the agent (AnswerQueued): settled here.
 		if event.bridged() {
 			s.logger.Info("leaving a message the channel bridge wrote to its worker", "channel", thread.ChannelID, "message", event.Message.ID)
@@ -355,6 +396,7 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 			running = false
 		}
 		if running {
+			s.noteMessageCustomer(ctx, origin, found.Spec().CustomerID)
 			s.chatEpisode(ctx, origin, event, found.Spec())
 			// The session a worker opened to answer this channel answers in it, as a thread's
 			// does: the message is already there, so only the reply is written.
@@ -431,6 +473,7 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 	if !found {
 		return true
 	}
+	s.noteMessageCustomer(ctx, origin, customerID)
 	if may, err := s.mayStillWrite(ctx, origin, customerID); !may {
 		if err != nil && origin.queued {
 			s.logger.Error("not starting work for a customer whose app could not be read",
@@ -579,10 +622,7 @@ func (s *Server) heardText(ctx context.Context, spec session.Spec, origin hookOr
 		return withPhotoNote(event.Message.Text, event.photos(), unheardRecording, unheardRecordingWithMore)
 	}
 	if origin.queuedMessage != "" {
-		if err := s.store.ChatInbounds.KeepHeard(ctx, origin.app, origin.queuedMessage, note.Heard); err != nil {
-			s.logger.Warn("could not keep what the voice recording of a queued chat inbound message said",
-				"message", origin.queuedMessage, "stream_app", origin.app, "error", err)
-		}
+		s.saveAsyncHeard(ctx, origin.app, origin.queuedMessage, note.Heard)
 	}
 	return withVoiceNote(event.Message.Text, note.Heard)
 }

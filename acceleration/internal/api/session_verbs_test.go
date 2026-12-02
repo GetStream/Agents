@@ -382,7 +382,7 @@ func (s *SessionVerbsSuite) TestADeviceMayNotNameModelsOnAFork() {
 				} {
 					status, failure := device.failure(http.MethodPost, fork, sent)
 					s.Equal(http.StatusForbidden, status)
-					s.Contains(failure, "model_overwrites are sent server-side")
+					s.Contains(failure, "field model_overwrites can only be sent using server-side authentication")
 				}
 				s.Zero(s.forksOf(parent.Id), "a refused fork opens no session")
 			}

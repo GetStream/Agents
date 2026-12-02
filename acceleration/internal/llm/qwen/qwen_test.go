@@ -84,11 +84,11 @@ func (s *QwenSuite) TestThinkingIsTurnedOffOnTheWireByDefault() {
 	s.NotContains(body, "reasoning_effort")
 }
 
-func (s *QwenSuite) TestAnEffortIsRefusedWhileThinkingIsOff() {
-	provider, err := New(Options{APIKey: "k"})
-	s.Require().NoError(err)
+func (s *QwenSuite) TestAnEffortTurnsThinkingOnForThatRequest() {
+	body := s.send(Options{}, llm.ResponseParams{Reasoning: llm.ReasoningParams{Effort: "low"}})
 
-	s.Error(provider.Capabilities().Validate(llm.ResponseParams{Reasoning: llm.ReasoningParams{Effort: "low"}}))
+	s.Equal(true, body["enable_thinking"])
+	s.Equal("low", body["reasoning_effort"])
 }
 
 func (s *QwenSuite) TestThinkingTurnedOnSendsTheEffortAsked() {

@@ -41,7 +41,8 @@ func TestABackendNamingAReservedUserIdForASessionIsRefused(t *testing.T) {
 		failure, refused := refuseSessionRequest(backendAsking(), sent)
 
 		require.True(t, refused, field)
-		require.Contains(t, failure.Message, field+" may not start with !", field)
+		require.Contains(t, failure.Message, "may not start with !", field)
+		require.Contains(t, failure.Message, "(body."+field+": !anon)", field)
 	}
 }
 
@@ -82,7 +83,8 @@ func TestABackendsCallIdThatWouldBecomeAReservedAgentIdIsRefused(t *testing.T) {
 	})
 
 	require.True(t, refused)
-	require.Contains(t, failure.Message, "call.id may not start with !")
+	require.Contains(t, failure.Message, "may not start with !")
+	require.Contains(t, failure.Message, "(body.call.id: !anon)")
 }
 
 // Until its switch is on, the change keeps the old answer: the request is let through.
@@ -120,4 +122,34 @@ func TestOrdinaryCallersAreRecorded(t *testing.T) {
 	require.True(t, recordsActingFor(auth.Principal{
 		AppID: "cha7323-ordinary", UserID: "!anon", Kind: auth.KindAnonymous,
 	}), "only a backend's acting-for id is covered")
+}
+
+func TestAMemoryFilterNamingTheTurnLabelIsRefused(t *testing.T) {
+	failure, refused := refuseSessionRequest(backendAsking(), CreateSessionRequest{
+		Memory: &SessionMemory{UserId: new("alice"), Filter: &map[string]string{"agent_turn_id": "t1"}},
+	})
+
+	require.True(t, refused)
+	require.Equal(t, ErrorTypeInvalidRequest, failure.Type)
+	require.Contains(t, failure.Message, "may not name agent_turn_id")
+	require.Contains(t, failure.Message, "(body.memory.filter)")
+}
+
+func TestAMemoryFilterOfTheCallersOwnLabelsIsLetThrough(t *testing.T) {
+	_, refused := refuseSessionRequest(backendAsking(), CreateSessionRequest{
+		Memory: &SessionMemory{UserId: new("alice"), Filter: &map[string]string{"company": "acme"}},
+	})
+
+	require.False(t, refused)
+}
+
+func TestAMemoryFilterNamingTheMovedLabelIsRefused(t *testing.T) {
+	failure, refused := refuseSessionRequest(backendAsking(), CreateSessionRequest{
+		Memory: &SessionMemory{UserId: new("alice"), Filter: &map[string]string{"moved_from": "m1"}},
+	})
+
+	require.True(t, refused)
+	require.Equal(t, ErrorTypeInvalidRequest, failure.Type)
+	require.Contains(t, failure.Message, "may not name moved_from")
+	require.Contains(t, failure.Message, "(body.memory.filter)")
 }

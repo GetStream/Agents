@@ -1025,7 +1025,7 @@ const priceListNote = "\n\nStream staff only: it needs the manage key, and names
 func (s *Server) registerPriceLists(api huma.API) {
 	reads := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound}
 	writes := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable}
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getActivePriceList",
 		Method:      http.MethodGet,
 		Path:        "/v1/manage/price-lists/active",
@@ -1041,7 +1041,7 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The price list in force"}},
 		Errors:    reads,
 	}, s.getActivePriceList)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listPriceChanges",
 		Method:      http.MethodGet,
 		Path:        "/v1/manage/price-lists/changes",
@@ -1053,7 +1053,7 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of price changes"}},
 		Errors:    reads,
 	}, s.listPriceChanges)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getPriceChange",
 		Method:      http.MethodGet,
 		Path:        "/v1/manage/price-lists/changes/{name}",
@@ -1064,7 +1064,7 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Responses:   map[string]*huma.Response{"200": {Description: "The price change"}},
 		Errors:      reads,
 	}, s.getPriceChange)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "previewPriceChange",
 		Method:      http.MethodPost,
 		Path:        "/v1/manage/price-lists/changes/preview",
@@ -1083,7 +1083,7 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "What the change would do"}},
 		Errors:    reads,
 	}, s.previewPriceChange)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "createPriceChange",
 		Method:        http.MethodPost,
 		Path:          "/v1/manage/price-lists/changes",
@@ -1134,7 +1134,7 @@ func (s *Server) registerPriceLists(api huma.API) {
 		},
 		Errors: writes,
 	}, s.createPriceChange)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "cancelPriceChange",
 		Method:      http.MethodPost,
 		Path:        "/v1/manage/price-lists/changes/{name}/cancel",
