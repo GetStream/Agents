@@ -124,7 +124,7 @@ class AgentSessionTest {
         assertEquals("acme", handshake.header("X-Customer-Id"))
         assertEquals("jlahey", handshake.header("X-Stream-User-Id"))
         assertEquals(Backend.CLIENT, handshake.header("X-Stream-Client"))
-        assertEquals("stream-agents-kotlin/${BuildConfig.SDK_VERSION}", handshake.header("User-Agent"))
+        assertEquals("stream-agents-kotlin/${SDK_VERSION}", handshake.header("User-Agent"))
         assertEquals(
             mapOf("decisions" to listOf("false"), "resumable" to listOf("true"), "healthcheck" to listOf("true")),
             handshake.query,

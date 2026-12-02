@@ -115,20 +115,20 @@ class VisionAgentsTest {
         assertNull(arrived.header("Authorization"))
         assertNull(arrived.header("X-Stream-User-Id"))
         assertEquals(Backend.CLIENT, arrived.header("X-Stream-Client"))
-        assertEquals("stream-agents-kotlin/${BuildConfig.SDK_VERSION}", arrived.header("User-Agent"))
+        assertEquals("stream-agents-kotlin/${SDK_VERSION}", arrived.header("User-Agent"))
     }
 
     @Test
     fun `the client names the SDK first, then the OS and the device, as Stream's Android SDKs do`() {
         assertEquals(
-            "stream-agents-kotlin-v${BuildConfig.SDK_VERSION}|os=Android 16|api_version=36|device_model=Google Pixel 9",
+            "stream-agents-kotlin-v${SDK_VERSION}|os=Android 16|api_version=36|device_model=Google Pixel 9",
             Backend.client(os = "Android 16", apiLevel = 36, deviceModel = "Google Pixel 9"),
         )
         // The router counts it as the SDK by its start alone, in any case.
-        assertTrue(Backend.CLIENT.lowercase().startsWith("stream-agents-kotlin-v${BuildConfig.SDK_VERSION}|os="))
+        assertTrue(Backend.CLIENT.lowercase().startsWith("stream-agents-kotlin-v${SDK_VERSION}|os="))
         // OkHttp refuses a header with anything but printable ASCII, and | separates the fields.
         assertEquals(
-            "stream-agents-kotlin-v${BuildConfig.SDK_VERSION}|os=unknown|api_version=0|device_model=Xiaomi Redmi_K__ Pro",
+            "stream-agents-kotlin-v${SDK_VERSION}|os=unknown|api_version=0|device_model=Xiaomi Redmi_K__ Pro",
             Backend.client(os = "  ", apiLevel = 0, deviceModel = " Xiaomi Redmi\u00a0K|\u7d05 Pro "),
         )
     }
@@ -175,7 +175,7 @@ class VisionAgentsTest {
         assertNull(router.requests.first().header("X-Api-Key"))
         assertEquals("jwt", router.requests.first().header("Stream-Auth-Type"))
         assertEquals(Backend.CLIENT, router.requests.first().header("X-Stream-Client"))
-        assertEquals("stream-agents-kotlin/${BuildConfig.SDK_VERSION}", router.requests.first().header("User-Agent"))
+        assertEquals("stream-agents-kotlin/${SDK_VERSION}", router.requests.first().header("User-Agent"))
         assertNull(router.requests.first().header("X-Customer-Id"))
         keyed.close()
     }
@@ -1139,7 +1139,7 @@ class VisionAgentsTest {
         val arrived = router.requests.single()
         assertEquals("anonymous", arrived.header("Stream-Auth-Type"))
         assertEquals(Backend.CLIENT, arrived.header("X-Stream-Client"))
-        assertEquals("stream-agents-kotlin/${BuildConfig.SDK_VERSION}", arrived.header("User-Agent"))
+        assertEquals("stream-agents-kotlin/${SDK_VERSION}", arrived.header("User-Agent"))
         assertNull(arrived.header("Authorization"))
         assertEquals(listOf("key"), arrived.query["api_key"])
     }

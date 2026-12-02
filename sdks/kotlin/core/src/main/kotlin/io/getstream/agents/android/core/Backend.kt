@@ -120,14 +120,14 @@ public class Backend(
          * which separates the fields.
          */
         internal fun client(os: String, apiLevel: Int, deviceModel: String): String =
-            "stream-agents-kotlin-v" + BuildConfig.SDK_VERSION +
+            "stream-agents-kotlin-v" + SDK_VERSION +
                 "|os=" + field(os) + "|api_version=" + apiLevel + "|device_model=" + field(deviceModel)
 
         private fun field(raw: String): String =
             raw.map { if (it in ' '..'~' && it != '|') it else '_' }.joinToString("").trim().ifEmpty { "unknown" }
 
         /** This SDK and its release, for the router's request log, in place of OkHttp's own. */
-        internal const val USER_AGENT: String = "stream-agents-kotlin/" + BuildConfig.SDK_VERSION
+        internal const val USER_AGENT: String = "stream-agents-kotlin/" + SDK_VERSION
 
         /**
          * Stream's hosted router held to one [region], such as us-east4: requests to it are
