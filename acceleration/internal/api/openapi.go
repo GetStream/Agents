@@ -390,7 +390,10 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerSimulations(api)
 	s.registerCalls(api)
 	s.registerReviews(api)
-	sessions.Register(api, s.deps())
+	sessions.Register(api, sessions.Deps{
+		Container:        s.deps(),
+		AudioFloorClient: s.audioFloor,
+	})
 	s.registerRuns(api)
 	s.registerGuests(api)
 	s.registerSessions(api)
@@ -427,12 +430,11 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 // deps is what this server's controllers run on.
 func (s *Server) deps() deps.Container {
 	return deps.Container{
-		SessionManager:   s.sessions,
-		Database:         s.store,
-		StreamClients:    s.stream,
-		AudioFloorClient: s.audioFloor,
-		UserTeams:        s.userTeams,
-		Log:              s.logger,
+		SessionManager: s.sessions,
+		Database:       s.store,
+		StreamClients:  s.stream,
+		UserTeams:      s.userTeams,
+		Log:            s.logger,
 	}
 }
 

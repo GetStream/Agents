@@ -14,6 +14,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -47,9 +48,19 @@ func (s *CreateSessionControllerSuite) SetupTest() {
 	s.server = reqctx.WithServerSide(s.device, true)
 }
 
+// controllerDeps carries the real layers a session controller reads without importing the parent sessions package.
+type controllerDeps struct {
+	deps.Container
+	audioFloor *audiofloor.Client
+}
+
+func (d controllerDeps) AudioFloor() *audiofloor.Client {
+	return d.audioFloor
+}
+
 // controller runs on a deployment that has only a logger.
 func (s *CreateSessionControllerSuite) controller() CreateSession {
-	return CreateSession{Deps: deps.Container{Log: s.logger}}
+	return CreateSession{Deps: controllerDeps{Container: deps.Container{Log: s.logger}}}
 }
 
 // A request without a customer would open a session that nobody pays for and nobody owns.
@@ -81,7 +92,7 @@ func (s *CreateSessionControllerSuite) TestASessionThatNamesNoCallIsNotRefusedFo
 func (s *CreateSessionControllerSuite) TestACallWhoseAppCannotBeReadIsAFailure() {
 	call := payload.CreateSessionRequest{Call: &payload.SessionCall{Type: "default", Id: "call-1"}, StartVoice: new(true)}
 
-	err := CreateSession{Deps: deps.Container{Database: s.closedStore()}}.refuseCall(s.server, "app-1", call)
+	err := CreateSession{Deps: controllerDeps{Container: deps.Container{Database: s.closedStore()}}}.refuseCall(s.server, "app-1", call)
 
 	s.Error(err)
 	_, answered := apierr.Of(err)

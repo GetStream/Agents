@@ -3,12 +3,18 @@ package sessions
 import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 )
 
-// Deps is what the session feature asks the platform for: the union of what its controllers read. deps.Container
-// implements it.
-type Deps interface {
-	controller.Deps
+// Deps holds what the session feature runs on: the core process container plus the session-specific layers.
+type Deps struct {
+	deps.Container
+	AudioFloorClient *audiofloor.Client
 }
 
-var _ Deps = deps.Container{}
+// AudioFloor is the chorus-asr client, or nil on a deployment that has no chorus-asr server.
+func (d Deps) AudioFloor() *audiofloor.Client {
+	return d.AudioFloorClient
+}
+
+var _ controller.Deps = Deps{}

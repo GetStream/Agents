@@ -9,7 +9,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
@@ -20,12 +19,11 @@ import (
 //
 // A field may be nil when Container is built, because openapi.yaml is rendered from a server that has none of them.
 type Container struct {
-	SessionManager   *session.Manager
-	Database         *store.Store
-	StreamClients    *streamapp.Clients
-	AudioFloorClient *audiofloor.Client
-	UserTeams        *userteams.Resolver
-	Log              *slog.Logger
+	SessionManager *session.Manager
+	Database       *store.Store
+	StreamClients  *streamapp.Clients
+	UserTeams      *userteams.Resolver
+	Log            *slog.Logger
 }
 
 // Identity is who made the request. It fails with apierr.ErrMissingCustomer when the request has no customer.
@@ -59,11 +57,6 @@ func (c Container) Store() *store.Store {
 // Stream is the Stream clients, or nil on a deployment that has none.
 func (c Container) Stream() *streamapp.Clients {
 	return c.StreamClients
-}
-
-// AudioFloor is the chorus-asr client, or nil on a deployment that has no chorus-asr server.
-func (c Container) AudioFloor() *audiofloor.Client {
-	return c.AudioFloorClient
 }
 
 // Logger is the process's logger. It panics when there is none.
