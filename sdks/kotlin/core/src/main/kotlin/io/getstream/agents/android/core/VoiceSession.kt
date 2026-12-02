@@ -68,7 +68,7 @@ public class VoiceSession private constructor(
     private val joined = MutableStateFlow<Call?>(null)
     private val muted = MutableStateFlow(false)
     private val cameraOn = MutableStateFlow(false)
-    private val stoppedBy = MutableStateFlow<Throwable?>(null)
+    private val stoppedBy = MutableStateFlow<AgentsException?>(null)
 
     /** What the camera showed lately, while it is on, for the agent to look at. */
     private val frames = CameraFrames()
@@ -103,9 +103,10 @@ public class VoiceSession private constructor(
      * Why joining failed, or why the session stopped under the joined call, or null. Set rather
      * than thrown, since joining runs in an effect. A session that ended normally while the call
      * was joined leaves the call and says so here; one whose socket dropped keeps the call, since
-     * the agent may still be on it, and its failure shows here.
+     * the agent may still be on it, and its failure shows here. What Stream Video or the device
+     * failed with is an [AgentsException.Transport], with it as the cause.
      */
-    public val failure: StateFlow<Throwable?> = stoppedBy.asStateFlow()
+    public val failure: StateFlow<AgentsException?> = stoppedBy.asStateFlow()
 
     /**
      * Joins the call from this device.
@@ -206,7 +207,7 @@ public class VoiceSession private constructor(
             synchronized(lock) {
                 phase.failed(generation)?.let { idle ->
                     phase = idle
-                    error?.let { stoppedBy.value = it }
+                    AgentsException.reporting(error)?.let { stoppedBy.value = it }
                 }
             }
         }
@@ -303,7 +304,7 @@ public class VoiceSession private constructor(
         )
     }
 
-    private suspend fun leaveCall(closeSession: Boolean, because: Throwable? = null) {
+    private suspend fun leaveCall(closeSession: Boolean, because: AgentsException? = null) {
         val call = synchronized(lock) {
             // A leave of its own is not the session ending under the call. Cancelling it from
             // inside itself is harmless: detaching lets go whether or not it is cancelled, and the
@@ -399,7 +400,7 @@ public class VoiceSession private constructor(
             agents: StreamAgents,
             sessionId: String,
             tools: List<AgentTool> = emptyList(),
-        ): VoiceSession = VoiceSession(context, agents.attach(sessionId, tools), createdLocally = false)
+        ): VoiceSession = VoiceSession(context, agents.sessions.attach(sessionId, tools), createdLocally = false)
     }
 }
 

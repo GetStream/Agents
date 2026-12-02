@@ -106,8 +106,11 @@ public data class AgentEvent(
      * event is not one. The old grant keeps working until the step-up succeeds, and the same
      * call works afterwards in the same session.
      *
-     * An app cannot finish the step-up yet: `launchUrl` takes `handoffToken` only from a page
-     * on the dashboard's origin, as for a `connector_authorization` attachment.
+     * The person grants it as they sign in to a connector: in a session opened with a
+     * [SessionOptions.returnUrl] in the app's own scheme, open
+     * [ConnectorScopeRequired.authorizationUrl] in a Custom Tab, and the router carries the
+     * consent back to the app at that scheme. In a session opened without one, the launch page
+     * waits for a page of the dashboard to hand it the token, so an app cannot finish it.
      */
     public val connectorScopeRequired: ConnectorScopeRequired?
         get() = if (kind != Kind.ConnectorScopeRequired) null else ConnectorScopeRequired(
@@ -357,7 +360,13 @@ public data class AgentEvent(
         val launchUrl: String,
         val handoffToken: String,
         val expiresAt: Instant?,
-    )
+    ) {
+        /**
+         * What an app opens to grant it: [launchUrl] with [handoffToken] in its fragment, which
+         * no server and no Referer sees.
+         */
+        public val authorizationUrl: String get() = "$launchUrl#handoff_token=$handoffToken"
+    }
 
     public companion object {
         /**

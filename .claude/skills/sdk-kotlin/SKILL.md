@@ -139,12 +139,13 @@ frames with no network; most new event handling belongs there.
   changed), and read each message's custom data from `overlay(messages)`, by message id, into
   `AIUIDocument.from`. A call screen shows no channel; show the newest `Turn.ui` there through
   its `customData`, with an `AIUIHost` of its own.
-- A written reply's thinking and tool calls reach the socket as `reasoning_delta`,
-  `tool_started`, `tool_updated` (not `verbatim`) and `tool_ran`, which `Conversation` folds into
-  `Turn.steps` in order: a round of thinking `r1`, `r2`... opens on a delta after anything else
+- A written reply's thinking and tool calls reach the socket as `reasoning_delta` and each
+  call's `tool_call.*` state (an `AgentEvent.ToolCallState`, the one type a call's progress is
+  kept in), which `Conversation` folds into `Turn.steps` in order, leaving the `tool_started`,
+  `tool_updated` and `tool_ran` the router sends beside them alone so no call shows twice: a round of thinking `r1`, `r2`... opens on a delta after anything else
   and completes when the turn writes text or UI, calls a tool, answers or is cut off, and is timed
   from when the turn was asked or went on (a private `resumedAt`, counted in equality as
-  `uiWritten` is); a call runs until `tool_ran`, failed when it carries an `error`. A turn is
+  `uiWritten` is); a `TurnStep.ToolCall` holds its call's latest state as `call`. A turn is
   `isDone` on `responded` with no `pending_work`, or `interrupted`. An incognito session has no
   channel, so `chat()` throws: `AgentSession.turnMessages` (`TurnMessage.messages`) is the
   conversation in the channel's shape, one reply per question, steps as `type to fields` for
@@ -175,8 +176,12 @@ client, and a generated one would be public API we did not design.
 ## Errors
 
 One sealed `AgentsException`: `Http` (status, the router's reason, `Retry-After`), `Transport`,
-`SocketClosed` (code, reason), `Unreadable`, `Configuration`. Keep transport failure, an HTTP
-status, a decoded body and a close code distinct; never classify by parsing a message. A 401
+`SocketClosed` (code, reason), `Unreadable`, `Configuration`, `Reported` (code, context). Keep
+transport failure, an HTTP status, a decoded body and a close code distinct; never classify by
+parsing a message. Every `failure` the SDK publishes is one: `AgentSession.failure`,
+`VoiceSession.failure` (Stream Video's and the device's errors as `Transport`, with them as the
+cause) and `Conversation.failure`, the router's `error` frame as `Reported`.
+`AgentsException.reporting` is how an error becomes one, and a cancellation becomes none. A 401
 with a `TokenProvider` refreshes once and retries once, single-flighted behind a `Mutex`.
 
 `Http` is read by one function, `refusal` in `Requests.kt`, for a request and a refused socket

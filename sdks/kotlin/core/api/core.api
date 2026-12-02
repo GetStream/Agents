@@ -51,6 +51,7 @@ public final class io/getstream/agents/android/core/AgentEvent$ConnectorScopeReq
 	public static synthetic fun copy$default (Lio/getstream/agents/android/core/AgentEvent$ConnectorScopeRequired;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ILjava/lang/Object;)Lio/getstream/agents/android/core/AgentEvent$ConnectorScopeRequired;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAuthorizationId ()Ljava/lang/String;
+	public final fun getAuthorizationUrl ()Ljava/lang/String;
 	public final fun getConnectionId ()Ljava/lang/String;
 	public final fun getConnectorId ()Ljava/lang/String;
 	public final fun getExpiresAt ()Lkotlin/time/Instant;
@@ -279,7 +280,6 @@ public final class io/getstream/agents/android/core/AgentSession {
 	public final fun getId ()Ljava/lang/String;
 	public final fun getResponses ()Lio/getstream/agents/android/core/Responses;
 	public final fun getSession ()Lio/getstream/agents/android/core/Session;
-	public final fun getToolCalls ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun interrupt (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun interrupt$default (Lio/getstream/agents/android/core/AgentSession;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun isConnected ()Lkotlinx/coroutines/flow/StateFlow;
@@ -291,8 +291,6 @@ public final class io/getstream/agents/android/core/AgentSession {
 	public final fun start (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun startVoice (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun stopVoice (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public final fun toolCall (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
-	public final fun toolCallsForTurn (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public final fun unpin (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun update (Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Ljava/lang/Boolean;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun update$default (Lio/getstream/agents/android/core/AgentSession;Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Ljava/lang/Boolean;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -387,6 +385,15 @@ public final class io/getstream/agents/android/core/AgentsException$Http : io/ge
 	public final fun getType ()Ljava/lang/String;
 }
 
+public final class io/getstream/agents/android/core/AgentsException$Reported : io/getstream/agents/android/core/AgentsException {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCode ()Ljava/lang/String;
+	public final fun getContext ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class io/getstream/agents/android/core/AgentsException$SocketClosed : io/getstream/agents/android/core/AgentsException {
 	public fun <init> (ILjava/lang/String;)V
 	public final fun getCode ()I
@@ -444,15 +451,15 @@ public final class io/getstream/agents/android/core/ChatKt {
 
 public final class io/getstream/agents/android/core/Conversation {
 	public static final field PROMPT_INJECTION Ljava/lang/String;
-	public fun <init> (Ljava/util/List;Lio/getstream/agents/android/core/Conversation$State;Ljava/lang/String;)V
-	public synthetic fun <init> (Ljava/util/List;Lio/getstream/agents/android/core/Conversation$State;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/util/List;Lio/getstream/agents/android/core/Conversation$State;Lio/getstream/agents/android/core/AgentsException;)V
+	public synthetic fun <init> (Ljava/util/List;Lio/getstream/agents/android/core/Conversation$State;Lio/getstream/agents/android/core/AgentsException;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/util/List;
 	public final fun component2 ()Lio/getstream/agents/android/core/Conversation$State;
-	public final fun component3 ()Ljava/lang/String;
-	public final fun copy (Ljava/util/List;Lio/getstream/agents/android/core/Conversation$State;Ljava/lang/String;)Lio/getstream/agents/android/core/Conversation;
-	public static synthetic fun copy$default (Lio/getstream/agents/android/core/Conversation;Ljava/util/List;Lio/getstream/agents/android/core/Conversation$State;Ljava/lang/String;ILjava/lang/Object;)Lio/getstream/agents/android/core/Conversation;
+	public final fun component3 ()Lio/getstream/agents/android/core/AgentsException;
+	public final fun copy (Ljava/util/List;Lio/getstream/agents/android/core/Conversation$State;Lio/getstream/agents/android/core/AgentsException;)Lio/getstream/agents/android/core/Conversation;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/core/Conversation;Ljava/util/List;Lio/getstream/agents/android/core/Conversation$State;Lio/getstream/agents/android/core/AgentsException;ILjava/lang/Object;)Lio/getstream/agents/android/core/Conversation;
 	public fun equals (Ljava/lang/Object;)Z
-	public final fun getFailure ()Ljava/lang/String;
+	public final fun getFailure ()Lio/getstream/agents/android/core/AgentsException;
 	public final fun getState ()Lio/getstream/agents/android/core/Conversation$State;
 	public final fun getTurns ()Ljava/util/List;
 	public fun hashCode ()I
@@ -1244,6 +1251,8 @@ public final class io/getstream/agents/android/core/SessionSortField : java/lang
 }
 
 public final class io/getstream/agents/android/core/Sessions {
+	public final fun attach (Ljava/lang/String;Ljava/util/List;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun attach$default (Lio/getstream/agents/android/core/Sessions;Ljava/lang/String;Ljava/util/List;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun close (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun create (Lio/getstream/agents/android/core/SessionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun create$default (Lio/getstream/agents/android/core/Sessions;Lio/getstream/agents/android/core/SessionOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -1294,8 +1303,6 @@ public final class io/getstream/agents/android/core/StreamAgents : java/lang/Aut
 	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lokhttp3/OkHttpClient;Landroid/content/Context;)V
 	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lokhttp3/OkHttpClient;Landroid/content/Context;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun agent (Ljava/lang/String;)Lio/getstream/agents/android/core/Agent;
-	public final fun attach (Ljava/lang/String;Ljava/util/List;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public static synthetic fun attach$default (Lio/getstream/agents/android/core/StreamAgents;Ljava/lang/String;Ljava/util/List;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun chat (Lio/getstream/agents/android/core/SessionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun chat$default (Lio/getstream/agents/android/core/StreamAgents;Lio/getstream/agents/android/core/SessionOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun clearUser ()V
@@ -1479,35 +1486,17 @@ public final class io/getstream/agents/android/core/TurnStep$Reasoning : io/gets
 }
 
 public final class io/getstream/agents/android/core/TurnStep$ToolCall : io/getstream/agents/android/core/TurnStep {
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Lio/getstream/agents/android/core/TurnStep$ToolCall$Status;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Duration;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Lio/getstream/agents/android/core/TurnStep$ToolCall$Status;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Duration;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
-	public final fun component1 ()Ljava/lang/String;
-	public final fun component2 ()Ljava/lang/String;
-	public final fun component3 ()Lio/getstream/agents/android/core/TurnStep$ToolCall$Status;
-	public final fun component4 ()Ljava/lang/String;
-	public final fun component5 ()Lkotlin/time/Instant;
-	public final fun component6-FghU774 ()Lkotlin/time/Duration;
-	public final fun copy-BAu0izY (Ljava/lang/String;Ljava/lang/String;Lio/getstream/agents/android/core/TurnStep$ToolCall$Status;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Duration;)Lio/getstream/agents/android/core/TurnStep$ToolCall;
-	public static synthetic fun copy-BAu0izY$default (Lio/getstream/agents/android/core/TurnStep$ToolCall;Ljava/lang/String;Ljava/lang/String;Lio/getstream/agents/android/core/TurnStep$ToolCall$Status;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Duration;ILjava/lang/Object;)Lio/getstream/agents/android/core/TurnStep$ToolCall;
+	public fun <init> (Lio/getstream/agents/android/core/AgentEvent$ToolCallState;Lkotlin/time/Instant;)V
+	public final fun component1 ()Lio/getstream/agents/android/core/AgentEvent$ToolCallState;
+	public final fun component2 ()Lkotlin/time/Instant;
+	public final fun copy (Lio/getstream/agents/android/core/AgentEvent$ToolCallState;Lkotlin/time/Instant;)Lio/getstream/agents/android/core/TurnStep$ToolCall;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/core/TurnStep$ToolCall;Lio/getstream/agents/android/core/AgentEvent$ToolCallState;Lkotlin/time/Instant;ILjava/lang/Object;)Lio/getstream/agents/android/core/TurnStep$ToolCall;
 	public fun equals (Ljava/lang/Object;)Z
 	public fun getAt ()Lkotlin/time/Instant;
-	public final fun getDuration-FghU774 ()Lkotlin/time/Duration;
+	public final fun getCall ()Lio/getstream/agents/android/core/AgentEvent$ToolCallState;
 	public fun getId ()Ljava/lang/String;
-	public final fun getName ()Ljava/lang/String;
-	public final fun getStatus ()Lio/getstream/agents/android/core/TurnStep$ToolCall$Status;
-	public final fun getSummary ()Ljava/lang/String;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
-}
-
-public final class io/getstream/agents/android/core/TurnStep$ToolCall$Status : java/lang/Enum {
-	public static final field Completed Lio/getstream/agents/android/core/TurnStep$ToolCall$Status;
-	public static final field Failed Lio/getstream/agents/android/core/TurnStep$ToolCall$Status;
-	public static final field Running Lio/getstream/agents/android/core/TurnStep$ToolCall$Status;
-	public static fun getEntries ()Lkotlin/enums/EnumEntries;
-	public final fun getWire ()Ljava/lang/String;
-	public static fun valueOf (Ljava/lang/String;)Lio/getstream/agents/android/core/TurnStep$ToolCall$Status;
-	public static fun values ()[Lio/getstream/agents/android/core/TurnStep$ToolCall$Status;
 }
 
 public final class io/getstream/agents/android/core/TurnUI {

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -217,6 +218,48 @@ func (s *SessionEventsSuite) TestTheSocketCanMakeTheAgentSpeak() {
 		}
 		return false
 	}, settleFor, 5*time.Millisecond, "the socket could not make the agent talk")
+}
+
+func (s *SessionEventsSuite) TestAUsersDeviceCannotMakeTheAgentSpeakWordsTheModelDidNotChoose() {
+	said := "one moment, " + s.utils.uuid()
+	owner := s.data.createUser()
+	backend := s.serverClient.actingFor(owner)
+	opened := backend.createSession(CreateSessionRequest{StartVoice: pointerTo(true)})
+	watching := owner.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "say", "text": said}))
+
+	refused := s.await(watching, "error")
+	s.Equal("command", refused["context"])
+	s.Contains(refused["error"], "server-side only")
+	// Speech reaches the voice asynchronously: a line said after it shows the refused one never came.
+	next := "next, " + s.utils.uuid()
+	s.Require().Equal(http.StatusNoContent, backend.do(http.MethodPost,
+		"/v1/agents/sessions/"+opened.Id+"/say", SayRequest{Text: next}, nil))
+	s.Require().Eventually(func() bool { return slices.Contains(s.voice.spoken(), next) },
+		settleFor, 5*time.Millisecond)
+	s.NotContains(s.voice.spoken(), said, "a refused say never reaches the voice")
+}
+
+func (s *SessionEventsSuite) TestAGuestsDeviceCannotMakeTheAgentSpeak() {
+	s.assertSayIsRefusedTo(s.guestClient)
+}
+
+func (s *SessionEventsSuite) TestAnAnonymousDeviceCannotMakeTheAgentSpeak() {
+	s.assertSayIsRefusedTo(s.anonymousClient)
+}
+
+// assertSayIsRefusedTo has device open a call of its own, send say on its socket and be refused it
+// as server-side only.
+func (s *SessionEventsSuite) assertSayIsRefusedTo(device *testClient) {
+	opened := device.createSession(CreateSessionRequest{StartVoice: pointerTo(true)})
+	watching := device.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "say", "text": "one moment, " + s.utils.uuid()}))
+
+	refused := s.await(watching, "error")
+	s.Equal("command", refused["context"])
+	s.Contains(refused["error"], "server-side only")
 }
 
 func (s *SessionEventsSuite) TestTheCallDoesNotOutliveASocketThatEndsIt() {

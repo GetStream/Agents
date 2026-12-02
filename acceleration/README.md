@@ -2402,6 +2402,8 @@ is left out when the request has none:
 | `trace_id` | The trace of the request's span. None when tracing is off or the request was not sampled |
 | `operation_type` | The operation the route serves, named as its `operationId` with a capital first letter, such as `GetSession`. `path` is the request path, with a token route's secret segment shown as `{token}`. None for a request no operation served: an unknown path, a method a route does not take, a request refused for a spent day (429). A route the spec leaves out (a vendor's hook, a peer call) has a name of its own, such as `PhoneHook` |
 | `error_code` | The `code` of the error the request was answered with |
+| `error` | Why the request failed. For a refused connection or consent it is a sentence the router wrote, such as `no OAuth client is set for the connector`, because the answer's message can quote what the caller or the provider sent. For any other failure it is the error behind the answer |
+| `connector` | The connector of a connection a request created or read, such as `slack_bot`. None when the router did not find the connector, or the connection is not one the caller may reach |
 | `x_stream_client`, `stream_auth_type`, `user_agent` | The `X-Stream-Client`, `Stream-Auth-Type` and `User-Agent` headers, each cut to 256 bytes. `stream_auth_type` falls back to a socket's `stream-auth-type` query (`jwt` or `anonymous`) |
 | `request_size` | The request's `Content-Length`. None for a chunked body |
 | `user_id` | The end user of a request from a user's device, cut to 256 bytes. None for a backend's request, even one that names a user |

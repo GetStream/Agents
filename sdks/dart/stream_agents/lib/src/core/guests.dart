@@ -22,7 +22,9 @@ abstract interface class GuestStore {
   Future<void> clear();
 }
 
-/// The key a guest is kept under, the same one the JavaScript SDK uses.
+/// The key a guest is kept under.
+///
+/// It is fixed: changing it forgets every guest already stored.
 const guestStorageKey = 'stream-vision-agents-guest';
 
 /// A guest held in memory, which is remembered for as long as the process runs.

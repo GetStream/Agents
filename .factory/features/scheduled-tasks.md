@@ -51,7 +51,7 @@ The zone resolves from the tool call, the session, `users.timezone`, then the co
 `timezone_unknown` (`scheduling.go:153`). A zone the user names in `schedule_task` becomes
 theirs (`schedule_tools.go:235`). A session opened with a zone sets `users.timezone` when
 the zone differs. An anonymous caller or an incognito session does not
-(`internal/api/session_create.go:76`).
+(`RememberTimezone` in `internal/api/sessions/controller/create_session.go`).
 
 Each user may hold 25 active tasks per agent config (`scheduling.MaxActivePerUser`,
 `scheduling.go:72`). The config's `scheduling.max_tasks_per_user` (1 to 100,

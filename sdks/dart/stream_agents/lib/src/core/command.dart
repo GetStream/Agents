@@ -117,6 +117,6 @@ List<Map<String, Object?>> _parts(String text, List<AgentImage> images) => [
   for (final image in images)
     {
       'type': 'image_url',
-      'image_url': {'url': image.url, 'detail': ?image.detail},
+      'image_url': {'url': image.url, 'detail': ?image.detail?.name},
     },
 ];

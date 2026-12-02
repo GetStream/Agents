@@ -105,13 +105,13 @@ stream property. Answering a tool call does not depend on anybody listening: it 
 
 `package:web_socket`, one read loop per connection.
 
-- A close with 1000 (the router's "the session ended") or one we asked for finishes the stream;
-  anything else throws `SocketClosedException` with the code.
+- A close with 1000 (the router's "the session ended"), one naming no code (1005) or one we
+  asked for finishes the stream; anything else throws `SocketClosedException` with the code.
 - A frame that cannot be decoded is skipped, not fatal.
 - Closing is idempotent and sends 1000.
 - A handshake carries none of the SDK's headers, neither `X-Stream-Client` nor `User-Agent`
   (off the web, dart:io sends its own `Dart/<version>`): `package:web_socket` takes no headers,
-  so a socket's credentials are all in its query.
+  so a socket's credentials, and `X-Stream-Client`, are all in its query.
 - **No automatic reconnection.** `respond` and `tool_result` are not idempotent and the protocol
   has nothing to resume from. `AgentSession.connection` reports `Disconnected(failure)` and the
   caller decides.
@@ -145,7 +145,7 @@ it is wrapped and the SDK's semver is not the schema's.
 ## Errors
 
 `sealed class AgentsException implements Exception`: `RouterException` (status, message, the
-operation; `isServerSideOnly` on 403), `TransportException` (no answer at all),
+operation; `isServerSideOnly` on a 403 `server_side_only`), `TransportException` (no answer at all),
 `UnreadableException` (an answer that is not what the spec says), `SocketClosedException`.
 Callers `switch` over it exhaustively. Never classify by parsing a message. Argument mistakes
 are `ArgumentError`, thrown before any I/O.

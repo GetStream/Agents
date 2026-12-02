@@ -304,8 +304,13 @@ func (e *EndpointError) Unwrap() error {
 }
 
 // LoggedError is err as a log line has it: with why its endpoint was refused, when one was, and
-// that endpoint kept to its scheme and host.
+// that endpoint kept to its scheme and host. An error with text written for the log (LoggedText)
+// is logged as that text alone, since its message can quote what a caller or a provider sent.
 func LoggedError(err error) string {
+	var written interface{ LoggedText() string }
+	if errors.As(err, &written) && written.LoggedText() != "" {
+		return written.LoggedText()
+	}
 	if refused, ok := errors.AsType[*EndpointError](err); ok {
 		return KeepHosts(err.Error()) + ": " + refused.Err.Error()
 	}

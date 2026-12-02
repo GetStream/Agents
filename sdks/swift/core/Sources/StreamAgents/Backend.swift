@@ -76,7 +76,8 @@ public struct Backend: Sendable {
         return url
     }
 
-    /// The router's base URL, with no path.
+    /// The router's base URL, with no path. One given with a trailing slash, such as
+    /// `http://localhost:8080/`, is kept without it.
     public let url: URL
 
     /// The app's public API key. Beside a customer id it is Stream's alone: the router is still
@@ -94,7 +95,7 @@ public struct Backend: Sendable {
     let guests = Guests()
 
     public init(apiKey: String, url: URL = Backend.defaultURL, urlSession: URLSession = .shared) {
-        self.url = url
+        self.url = Self.base(url)
         self.apiKey = apiKey
         customerID = ""
         self.urlSession = urlSession
@@ -102,10 +103,20 @@ public struct Backend: Sendable {
 
     /// A router running locally with nothing in front of it.
     public init(url: URL, customerID: String, apiKey: String = "", urlSession: URLSession = .shared) {
-        self.url = url
+        self.url = Self.base(url)
         self.apiKey = apiKey
         self.customerID = customerID
         self.urlSession = urlSession
+    }
+
+    /// `url` without the slashes it ends in. The generated client joins every path onto it as
+    /// text, and the router routes `//v1/...` nowhere.
+    private static func base(_ url: URL) -> URL {
+        var text = url.absoluteString
+        while text.hasSuffix("/") {
+            text.removeLast()
+        }
+        return URL(string: text) ?? url
     }
 
     /// Who this is acting for, or nil until `setUser`.
@@ -466,6 +477,28 @@ struct CredentialMiddleware: DefaultAPIClientMiddleware {
     }
 }
 
+/// Refuses a request whose path has a segment that names nothing, before it goes out: an id or
+/// a name that was empty, `.` or `..`.
+///
+/// The generated client escapes a path parameter for a path, which leaves dots as they are, and
+/// URLSession sends them as written. A proxy that normalizes paths would then take `..` as going
+/// up, and `remove(toolNamed: "..")` would delete the session itself.
+struct SegmentMiddleware: DefaultAPIClientMiddleware {
+    func intercept(
+        _ request: Request,
+        next: (Request) async throws -> (Data, URLResponse)
+    ) async throws -> (Data, URLResponse) {
+        // Encoded, as sent: `URL.path` drops a trailing slash, which is where an empty last id is.
+        let path = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? ""
+        let segments = path.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
+        if segments.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) {
+            throw AgentsError.configuration(
+                "\(path) has a segment that names nothing: an id or a name cannot be empty, . or ..")
+        }
+        return try await next(request)
+    }
+}
+
 /// Throws every answer that is not a success as the `HTTPFailure` it reports, before the
 /// generated client reads it.
 ///
@@ -479,11 +512,7 @@ struct FailureMiddleware: DefaultAPIClientMiddleware {
     ) async throws -> (Data, URLResponse) {
         let (data, response) = try await next(request)
         if let response = response as? HTTPURLResponse, !(200..<300).contains(response.statusCode) {
-            throw AgentsError.http(
-                HTTPFailure(
-                    status: response.statusCode,
-                    requestID: response.value(forHTTPHeaderField: "X-Request-Id") ?? "",
-                    body: data.prefix(maximumFailureBody)))
+            throw AgentsError.http(HTTPFailure(response, body: data.prefix(maximumFailureBody)))
         }
         // The generated client decodes every success, an operation answering nothing included,
         // so a 204 with no body reads as the empty object.
@@ -561,7 +590,8 @@ extension Backend {
         DefaultAPI(
             basePath: url.absoluteString,
             transport: transport ?? RouterTransport(urlSession: urlSession),
-            // Outermost, so a 401 is a failure only once the credentials have had their retry.
-            middlewares: [FailureMiddleware(), CredentialMiddleware(backend: self)])
+            // Outermost, so nothing is asked for a path that names nothing, and a 401 is a failure
+            // only once the credentials have had their retry.
+            middlewares: [SegmentMiddleware(), FailureMiddleware(), CredentialMiddleware(backend: self)])
     }
 }

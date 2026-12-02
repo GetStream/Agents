@@ -4576,6 +4576,222 @@ func (s *AgentSuite) TestAStopIsNotSpentOnAnUtteranceANewTranscriberHeard() {
 	})
 }
 
+// A transcriber that takes the session over mid-call numbers the caller's utterances from one
+// again too, with the caller never having left.
+func (s *AgentSuite) TestAStopIsNotSpentOnAnUtteranceTheNextTranscriberHeardAfterAFailover() {
+	s.onFakeClock(func() {
+		s.backup = newStubSTT()
+		s.logs = &logLines{}
+		s.join(true)
+		participant := stt.Participant{ID: "alice"}
+		s.model.reply = nil
+		s.speak(participant)
+		s.says(participant, "tell me a long story")
+		s.eventually(func() bool { return countOf[Responding](s.reported()) == 1 && len(s.model.requests()) == 1 }, "the reply never started")
+		s.heardSomeOf(s.model.requests()[0].ID)
+		s.replyWentOut()
+		s.stopsIn(participant, 2)
+
+		s.transcriberRefuses()
+		s.model.reply = []string{"Here it is."}
+		s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 2, Text: "Yes.",
+			Language: "en", Confidence: 1})
+
+		s.eventually(func() bool { return len(s.model.requests()) == 2 }, "what the next transcriber heard was not answered")
+		s.False(s.askedAfterAStop(1), "what the next transcriber heard was taken for the stop's words")
+		s.eventually(func() bool { return countOf[Heard](s.reported()) == 2 }, "what the next transcriber heard is no turn")
+	})
+}
+
+// stopsIn has chorus-asr rule a stop on "Stop.", said over the agent in an utterance of the
+// participant's, and waits for the agent to stop.
+func (s *AgentSuite) stopsIn(participant stt.Participant, utterance int64) {
+	s.T().Helper()
+	pauseAsker{s.agent}.Overheard(participant, audiofloor.Ruled{
+		Check: audiofloor.Check{Ruling: harness.Decided{Disposition: harness.Wait, Floor: harness.Stop}},
+		Words: "Stop.", Speaking: true, Overheard: true, AudioMs: 700, WordsMs: 100, Utterance: utterance})
+	s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the stop was not acted on")
+}
+
+// The transcriber fails over while the flow controller is ruling on the caller's first turn. The
+// next transcriber's first utterance has that turn's number, and is still a turn.
+func (s *AgentSuite) TestAnUtteranceAfterAFailoverDuringARulingIsAnswered() {
+	s.onFakeClock(func() {
+		s.backup = newStubSTT()
+		s.logs = &logLines{}
+		s.join(true)
+		ruling := make(chan struct{})
+		s.flow.holdCreate = ruling
+		participant := stt.Participant{ID: "alice"}
+		s.speak(participant)
+		s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 1, Text: "My name is Dana.",
+			Language: "en", Confidence: 1})
+		s.eventually(func() bool { return len(s.flow.requests()) == 1 }, "the turn was never put to the flow controller")
+
+		s.transcriberRefuses()
+		close(ruling)
+		s.eventually(func() bool { return len(s.model.requests()) == 1 }, "the turn being ruled on was never answered")
+		s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 1, Text: "What name did I tell you?",
+			Language: "en", Confidence: 1})
+
+		s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the next transcriber's first utterance was never answered")
+	})
+}
+
+func (s *AgentSuite) TestWordsAnsweredBeforeAFailoverDuringARulingAreNotAskedAgain() {
+	s.onFakeClock(func() { s.failsOverAfterAnAnswer(1) })
+}
+
+func (s *AgentSuite) TestWordsAnsweredBeforeAFailoverAreNotAskedAgainUnderAnotherNumber() {
+	s.onFakeClock(func() { s.failsOverAfterAnAnswer(3) })
+}
+
+// failsOverAfterAnAnswer has the transcriber keep an utterance open after its answer, and fail
+// over while the words the caller added to it are being ruled on. The reply model is then asked
+// about the added words and the next transcriber's, and not about the answered ones again.
+func (s *AgentSuite) failsOverAfterAnAnswer(utterance int64) {
+	s.backup = newStubSTT()
+	s.logs = &logLines{}
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+	s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeReplacement, Utterance: utterance,
+		Text: "Cancel my order", Language: "en", Confidence: 1})
+	s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "the first turn was never answered")
+	ruling := make(chan struct{})
+	s.flow.holdCreate = ruling
+	asked := len(s.flow.requests())
+	s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeReplacement, Utterance: utterance,
+		Text: "Cancel my order and then", Language: "en", Confidence: 1})
+	s.eventually(func() bool { return len(s.flow.requests()) == asked+1 }, "the added words were never put to the flow controller")
+
+	s.transcriberRefuses()
+	s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 1, Text: "book a table",
+		Language: "en", Confidence: 1})
+	s.eventually(func() bool { return len(s.flow.requests()) >= asked+2 }, "what the next transcriber heard was never put to the flow controller")
+	close(ruling)
+
+	s.eventually(func() bool { return countOf[Spoke](s.reported()) == 2 }, "what the next transcriber heard was never answered")
+	requests := s.model.requests()
+	last := requests[len(requests)-1].Input
+	s.Equal("and then book a table", last[len(last)-1].Content)
+}
+
+// A participant the SFU reports as left and joined again gets a new transcriber while the old one
+// is still closing, and the old one's last final comes after that. It is its own utterance as it
+// settled, and takes the place of the words so far rather than following them.
+func (s *AgentSuite) TestALateFinalOfAReplacedTranscriberTakesThePlaceOfItsWordsSoFar() {
+	s.onFakeClock(func() {
+		ruling := s.joinHeldRuling()
+		alice := stt.Participant{ID: "alice"}
+		s.transcribes(s.ears, alice, stt.ModeReplacement, 1, "book a tab")
+		s.eventually(func() bool { return len(s.flow.requests()) == 1 }, "the words were never put to the flow controller")
+
+		replaced := s.leavesAndComesBack(alice)
+		s.transcribes(replaced, alice, stt.ModeFinal, 1, "Book a table.")
+		s.eventually(func() bool { return len(s.flow.requests()) == 2 }, "the late final was never put to the flow controller")
+		close(ruling)
+
+		s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "the late final was never answered")
+		s.Equal([]string{"Book a table."}, s.prompts())
+	})
+}
+
+// The late final of an utterance the agent has answered is not a second turn, however differently
+// it is written, and the new transcriber's first utterance still is one.
+func (s *AgentSuite) TestALateFinalOfAReplacedTranscriberIsNotAnsweredAgain() {
+	s.onFakeClock(func() {
+		close(s.joinHeldRuling())
+		alice := stt.Participant{ID: "alice"}
+		s.transcribes(s.ears, alice, stt.ModeReplacement, 1, "Order one two three")
+		s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "the first turn was never answered")
+
+		replaced := s.leavesAndComesBack(alice)
+		s.transcribes(replaced, alice, stt.ModeFinal, 1, "order 1 2 3.")
+		s.eventually(func() bool {
+			return len(s.logs.records("ignoring the transcriber restating an answered utterance")) == 1
+		}, "the late final was not taken for the answered utterance")
+		s.transcribes(s.ears, alice, stt.ModeFinal, 1, "What name did I tell you?")
+
+		s.eventually(func() bool { return countOf[Spoke](s.reported()) == 2 }, "what the new transcriber heard was never answered")
+		s.Equal([]string{"Order one two three", "What name did I tell you?"}, s.prompts())
+	})
+}
+
+// A late final that is a turn of its own is answered, and does not silence the new transcriber's
+// first utterance, which has its number.
+func (s *AgentSuite) TestALateFinalOfAReplacedTranscriberDoesNotSilenceTheNextOnesFirstUtterance() {
+	s.onFakeClock(func() {
+		close(s.joinHeldRuling())
+		alice := stt.Participant{ID: "alice"}
+
+		replaced := s.leavesAndComesBack(alice)
+		s.transcribes(replaced, alice, stt.ModeFinal, 1, "My name is Dana.")
+		s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "the late final was never answered")
+		s.transcribes(s.ears, alice, stt.ModeFinal, 1, "What name did I tell you?")
+
+		s.eventually(func() bool { return countOf[Spoke](s.reported()) == 2 }, "what the new transcriber heard was never answered")
+	})
+}
+
+// joinHeldRuling joins a call alice is heard on, with the flow controller ruling on nothing until
+// the channel is closed.
+func (s *AgentSuite) joinHeldRuling() chan struct{} {
+	s.T().Helper()
+	s.logs = &logLines{}
+	s.join(true)
+	ruling := make(chan struct{})
+	s.flow.holdCreate = ruling
+	s.speak(stt.Participant{ID: "alice"})
+	s.eventually(func() bool { return len(s.ears.transcribed()) == 1 }, "the audio never arrived")
+	return ruling
+}
+
+// transcribes has a transcriber report what participant said in an utterance.
+func (s *AgentSuite) transcribes(from *stubSTT, participant stt.Participant, mode stt.Mode, utterance int64, text string) {
+	from.emitter.Send(stt.Transcript{Participant: participant, Mode: mode, Utterance: utterance, Text: text,
+		Language: "en", Confidence: 1})
+}
+
+// leavesAndComesBack has participant reported as left and joined again, and heard by a new
+// transcriber, s.ears, while the old one, returned, is still closing.
+func (s *AgentSuite) leavesAndComesBack(participant stt.Participant) (replaced *stubSTT) {
+	s.T().Helper()
+	replaced = s.ears
+	release := make(chan struct{})
+	replaced.mu.Lock()
+	replaced.holdClose = release
+	replaced.mu.Unlock()
+	s.T().Cleanup(func() { close(release) })
+	s.edge.attending <- Attendance{Participant: participant, Joined: false}
+	s.eventually(func() bool { return !s.listening(participant.ID) }, "the caller who left is still listened to")
+	s.ears = newStubSTT()
+	s.edge.attending <- Attendance{Participant: participant, Joined: true}
+	s.eventually(func() bool { return countOf[ParticipantJoined](s.reported()) == 1 }, "the caller never came back")
+	s.speak(participant)
+	s.eventually(func() bool { return s.listening(participant.ID) }, "the caller who came back is not listened to")
+	return replaced
+}
+
+// transcriberRefuses has the transcriber refuse the session and the backup take it over: it is
+// the one heard from then on.
+func (s *AgentSuite) transcriberRefuses() {
+	s.T().Helper()
+	s.ears.emitter.Send(stt.Error{Err: errors.New("401 Unauthorized"), Fatal: true})
+	s.eventually(func() bool {
+		return len(s.logs.records("the transcriber refused the session, the next model took it over")) == 1
+	}, "no other transcriber took the session over")
+	s.ears = s.backup
+}
+
+// askedAfterAStop says the reply model's request, counted from 0, was about the words the agent
+// stopped talking for.
+func (s *AgentSuite) askedAfterAStop(request int) bool {
+	return slices.ContainsFunc(s.model.requests()[request].Input, func(message llm.Message) bool {
+		return strings.Contains(message.Content, harness.StoppedNote)
+	})
+}
+
 // Words the caller says after those a stop over the agent was ruled on, in the same breath,
 // make the utterance a turn, answered on all its words: "No, Porto." stopped on "No." is
 // answered "No, Porto.", as a stop ruled on the start of a request would otherwise cut it. The
@@ -9204,4 +9420,24 @@ func (s *AgentSuite) TestAStopRuledAtAPauseOverTheAgentStopsItOnTheCallersWordsA
 		s.eventually(func() bool { return s.voice.interrupted() == 1 }, "the voice kept talking")
 		s.Len(s.model.requests(), 1, "nothing answered: the caller's turn has not ended")
 	})
+}
+
+// Words put after their transcriber failed over are asked about with the checks made on them.
+func (s *AgentSuite) TestWordsPutAfterAFailoverCarryTheirFloorChecks() {
+	s.backup = newStubSTT()
+	s.logs = &logLines{}
+	s.actsOnChorusASR()
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+	s.eventually(func() bool { return s.listening(participant.ID) }, "the caller is not listened to")
+	s.agent.audioFloor.floorChecked(audiofloor.Checked{Participant: participant.ID, Source: 1, Utterance: 3, At: time.Now(), Paused: 300 * time.Millisecond})
+	s.transcribes(s.ears, participant, stt.ModeReplacement, 3, "book a table")
+	s.transcriberRefuses()
+
+	s.eventually(func() bool {
+		s.agent.audioFloor.mu.Lock()
+		defer s.agent.audioFloor.mu.Unlock()
+		return len(s.agent.audioFloor.held[participant.ID]) == 0
+	}, "the words' checks joined no turn")
 }
