@@ -197,7 +197,6 @@ func TestAGrantsTunnelOnTheTLSListenerKeepsTheListenersWriteDeadline(t *testing.
 	require.NoError(t, inner.Handshake())
 	require.NoError(t, raw.SetDeadline(time.Time{}))
 
-	// The bytes open a record of the tunnel's own TLS that never ends, so the tunnel waits for it.
 	pending := []byte{recordApplicationData, 3, 3, 0x40, 0}
 	ended := make(chan struct{})
 	go func() {
