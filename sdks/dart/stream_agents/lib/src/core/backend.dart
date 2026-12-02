@@ -111,7 +111,7 @@ final class Backend {
       _http = httpClient ?? http.Client(),
       _ownsHttp = httpClient == null {
     if (customerId.isEmpty && apiKey.isEmpty) {
-      throw ArgumentError('a backend needs a customerId or an apiKey');
+      throw ArgumentError('pass an apiKey, or a customerId for a local router');
     }
   }
 
@@ -130,7 +130,7 @@ final class Backend {
   /// Throws an [ArgumentError] for a name not shaped like a region.
   static Uri regionUrl(String region) {
     if (!_region.hasMatch(region)) {
-      throw ArgumentError.value(region, 'region', 'is not a region, such as us-east4');
+      throw ArgumentError('"$region" is not a region, such as us-east4');
     }
     return Uri.parse('https://accelerate-$region.gcp.stream-io-api.com');
   }
@@ -487,7 +487,7 @@ final class Backend {
     }
     final who = _identity;
     if (who == null) {
-      throw StateError('an apiKey needs a user token to go with it: call setUser first');
+      throw StateError('an api key needs a user token to go with it; call setUser first');
     }
     final pending = Future<String>(who.token);
     _pendingToken = pending;
@@ -641,8 +641,7 @@ final class Backend {
     for (final segment in path.split('/').skip(1)) {
       if (segment.isEmpty || segment == '.' || segment == '..') {
         throw ConfigurationException(
-          '"$path" holds an id that is empty, "." or "..", which as a path segment names '
-          'another path',
+          '$path has a segment that names nothing: an id or a name cannot be empty, . or ..',
         );
       }
     }
@@ -650,12 +649,12 @@ final class Backend {
 
   _Identity _requireStreamIdentity() {
     if (apiKey.isEmpty) {
-      throw ArgumentError('Stream Chat and Video need the Stream app\'s key: pass apiKey');
+      throw ArgumentError("Stream Chat and Video need the app's Stream key");
     }
     if (_identity case final who?) {
       return who;
     }
-    throw StateError('Stream Chat and Video need to know who is connecting: call setUser');
+    throw StateError('Stream Chat and Video need a user: call setUser');
   }
 }
 

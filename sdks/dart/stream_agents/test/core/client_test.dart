@@ -1199,7 +1199,7 @@ void main() {
         throwsA(
           isA<RouterException>()
               .having((e) => e.status, 'status', 404)
-              .having((e) => e.message, 'message', 'no such session')
+              .having((e) => e.reason, 'reason', 'no such session')
               .having((e) => e.operation, 'operation', 'getSession'),
         ),
       );
@@ -1220,13 +1220,33 @@ void main() {
               .having((e) => e.status, 'status', 500)
               .having((e) => e.type, 'type', RouterErrorType.internal)
               .having((e) => e.code, 'code', 'internal_error')
-              .having((e) => e.message, 'message', 'something went wrong')
+              .having((e) => e.reason, 'reason', 'something went wrong')
               .having(
                 (e) => e.docUrl,
                 'docUrl',
                 Uri.parse('https://getstream.io/agents/docs/api/errors/#internal_error'),
               )
               .having((e) => e.requestId, 'requestId', 'req-7f3a'),
+        ),
+      );
+    });
+
+    test('a refusal says its status, the router\'s words and the request id to quote', () async {
+      router.answer(
+        'GET /v1/agents/sessions/s1',
+        Answer(404, errorJson('not_found', 'session_not_found', 'no such session'), {
+          'X-Request-Id': 'req-7f3a',
+        }),
+      );
+
+      await expectLater(
+        agents.sessions.get('s1'),
+        throwsA(
+          isA<RouterException>().having(
+            (e) => e.message,
+            'message',
+            'the router answered 404: no such session (request req-7f3a)',
+          ),
         ),
       );
     });
@@ -1243,7 +1263,7 @@ void main() {
           isA<RouterException>()
               .having((e) => e.type, 'type', RouterErrorType.unknown)
               .having((e) => e.code, 'code', 'brewing')
-              .having((e) => e.message, 'message', 'short and stout'),
+              .having((e) => e.reason, 'reason', 'short and stout'),
         ),
       );
     });
@@ -1295,7 +1315,7 @@ void main() {
         throwsA(
           isA<RouterException>()
               .having((e) => e.status, 'status', 503)
-              .having((e) => e.message, 'message', '<html>try later</html>')
+              .having((e) => e.reason, 'reason', '<html>try later</html>')
               .having((e) => e.type, 'type', isNull)
               .having((e) => e.code, 'code', isNull)
               .having((e) => e.docUrl, 'docUrl', isNull)
@@ -1312,7 +1332,7 @@ void main() {
         agents.sessions.get('s1'),
         throwsA(
           isA<RouterException>()
-              .having((e) => e.message, 'message', '{"error":"no such session"}')
+              .having((e) => e.reason, 'reason', '{"error":"no such session"}')
               .having((e) => e.type, 'type', isNull)
               .having((e) => e.code, 'code', isNull)
               .having((e) => e.requestId, 'requestId', isNull)
@@ -1329,11 +1349,11 @@ void main() {
 
       await expectLater(
         agents.sessions.get('s1'),
-        throwsA(isA<RouterException>().having((e) => e.message, 'message', 'Service Unavailable')),
+        throwsA(isA<RouterException>().having((e) => e.reason, 'reason', 'Service Unavailable')),
       );
       await expectLater(
         agents.sessions.get('s1'),
-        throwsA(isA<RouterException>().having((e) => e.message.length, 'length', 1001)),
+        throwsA(isA<RouterException>().having((e) => e.reason.length, 'length', 1001)),
       );
     });
 
@@ -1602,7 +1622,7 @@ void main() {
 
       await expectLater(
         agents.sessions.responses('s1').rewind('r1'),
-        throwsA(isA<RouterException>().having((e) => e.message, 'message', contains('fork'))),
+        throwsA(isA<RouterException>().having((e) => e.reason, 'reason', contains('fork'))),
       );
     });
 

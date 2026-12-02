@@ -75,7 +75,7 @@ enum RouterErrorType {
 final class RouterException extends AgentsException {
   const RouterException(
     this.status,
-    this.message, {
+    this.reason, {
     this.operation = '',
     this.type,
     this.code,
@@ -87,11 +87,16 @@ final class RouterException extends AgentsException {
   /// The HTTP status.
   final int status;
 
-  /// What went wrong, for a person to read: the router's own words, the text of a body
-  /// something in front of it answered with, or the status phrase when there was neither.
-  /// Its wording may change; branch on [code].
+  /// What the router said went wrong: its own words, the text of a body something in front of
+  /// it answered with, or the status phrase when there was neither. Its wording may change;
+  /// branch on [code].
+  final String reason;
+
+  /// What went wrong, for a person to read: the status, [reason] and [requestId], such as
+  /// "the router answered 404: no such session (request 9f2c)".
   @override
-  final String message;
+  String get message =>
+      'the router answered $status: $reason${requestId == null ? '' : ' (request $requestId)'}';
 
   /// The operation id the request was for, empty when it was not one.
   final String operation;
@@ -125,9 +130,9 @@ final class RouterException extends AgentsException {
   @override
   String toString() =>
       'RouterException: the router answered $status'
-      '${operation.isEmpty ? '' : ' to $operation'}: $message'
+      '${operation.isEmpty ? '' : ' to $operation'}: $reason'
       '${code == null ? '' : ' ($code)'}'
-      '${requestId == null ? '' : ' [request $requestId]'}';
+      '${requestId == null ? '' : ' (request $requestId)'}';
 }
 
 /// The request never got an answer.
@@ -153,11 +158,17 @@ final class TransportException extends AgentsException {
   final bool sent;
 
   @override
-  String get message => 'could not get through: ${withoutCredentials('$cause')}';
+  String get message => 'could not get through: ${withoutCredentials(_words(cause))}';
 
   @override
   String toString() => 'TransportException: $message';
 }
+
+/// What [cause] says, without the type name its `toString` opens with by convention, such as
+/// `HttpException: `.
+String _words(Object cause) => '$cause'.replaceFirst(_typeName, '');
+
+final _typeName = RegExp(r'^[A-Z]\w*(Exception|Error): ');
 
 /// [text] with the credentials a socket URL carries in its query blanked out, so a message
 /// a person or a log reads never holds a token. Not exported.

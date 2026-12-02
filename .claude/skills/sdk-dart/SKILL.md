@@ -183,7 +183,7 @@ Never classify one by parsing its message.
 
 | Case | What it is |
 |---|---|
-| `RouterException` | the router answered and refused: status, message, operation; `isServerSideOnly` on a 403 `server_side_only` |
+| `RouterException` | the router answered and refused: status, `reason` (the router's words), operation; `isServerSideOnly` on a 403 `server_side_only` |
 | `TransportException` | could not get through: no answer at all, and on a voice session what Stream Video, the microphone or the camera threw, as `cause` |
 | `UnreadableException` | an answer that is not what the spec says |
 | `SocketClosedException` | the session socket ended before the session did |
@@ -192,6 +192,12 @@ Never classify one by parsing its message.
 | `ReportedException` | the agent's `error` frame: `code` to branch on, `context` (`stt`, `llm`, `tts`, `edge`), `message` never empty; compared by value, since `Conversation` is |
 | `CallFailedException` | Stream Video answered a join, mute or camera change with a failure rather than throwing |
 | `ConfigurationException` | what was asked for cannot be done as things stand: a session that ended or keeps no transcript, a voice session that left its call, a Stream client connected as somebody else or let go while it opens, anonymous guests refused, a shown tool call that is not the agent's or not this user's, an empty id |
+
+Every case has `message`, for a person, worded as Swift's `errorDescription` and Kotlin's
+`message` are: "the router answered 404: no such session (request …)", "could not get through:
+…" (the cause's words, without its type name), "could not read the router's answer: …", "the
+session socket closed (code): reason". A `ConfigurationException`'s text matches the reference's
+for the same refusal. `toString()` names the type for a log.
 
 Which to throw (agreed 2026-12-01):
 

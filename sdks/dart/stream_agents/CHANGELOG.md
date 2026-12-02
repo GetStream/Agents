@@ -119,7 +119,13 @@
 🔄 Changed
 
 - `TransportException` reads "could not get through" rather than "could not reach the router",
-  since on a voice session it also holds what Stream Video or the device failed with.
+  since on a voice session it also holds what Stream Video or the device failed with, and gives
+  the cause's own words without its type name.
+- `RouterException.message` is a sentence for a person, "the router answered 404: no such
+  session (request …)": read `reason` for the router's own words, which `message` was.
+- Refusal texts read as they do across the SDKs: "connect it as the same user", "Stream Chat and
+  Video need a user: call setUser", "an api key needs a user token to go with it; call setUser
+  first", and an id that names another path says so.
 - `session.start()` - a socket the router refused leaves the session as it was: the conversation
   does not end, `connection` stays not started with no `failure`, `events()` listeners stay, and
   calling `start()` again tries again. `say`, `interrupt` and the other commands throw a
@@ -147,6 +153,7 @@
 
 - `AgentsException.message` - what went wrong, for a person to read, on every case: show it
   rather than `toString()`, which names the type.
+- `RouterException.reason` - the router's own words, which `message` used to be.
 - `ReportedException` - what the agent reported going wrong in the conversation, with the `code`
   a program branches on, the `context` that failed and a `message` that is never empty.
 - `CallFailedException` - a call Stream Video would not join or change.
