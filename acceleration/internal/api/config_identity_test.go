@@ -290,9 +290,11 @@ func (s *SessionOwnershipSuite) TestASessionCarriedOnInAnotherProcessKeepsTheAge
 	guest.stopSession(opened.Id)
 
 	_, other := s.otherRouter(nil)
-	ctx := reqctx.WithCustomer(context.Background(), s.customerID())
-	ctx = reqctx.WithKind(ctx, auth.KindGuest)
-	ctx = routing.WithCaller(ctx, routing.Caller{UserID: guest.userID, Verified: true})
+	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
+		AppID:  s.customerID(),
+		Caller: routing.Caller{UserID: guest.userID, Verified: true},
+		Kind:   auth.KindGuest,
+	})
 	spec, err := other.reopenedFromRow(ctx, opened.Id)
 	s.Require().NoError(err)
 	spec.Caller, spec.CallerKind = CallerFrom(ctx), KindFrom(ctx)

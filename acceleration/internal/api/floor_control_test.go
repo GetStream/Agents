@@ -305,8 +305,10 @@ func (s *FloorControlSuite) TestASessionChoosesItsFloorControlServerSide() {
 	s.serverClient.stopSession(unchosen.Id)
 
 	_, other := s.otherRouter(nil)
-	ctx := reqctx.WithCustomer(context.Background(), s.customerID())
-	ctx = reqctx.WithKind(ctx, auth.KindServer)
+	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
+		AppID: s.customerID(),
+		Kind:  auth.KindServer,
+	})
 	reopened, err := other.reopenedFromRow(ctx, opened.Id)
 	s.Require().NoError(err)
 	s.Equal(store.FloorControl{Model: store.FloorControlChorusASR, MaxWaitMs: 1100}, reopened.FloorControl, "a reopened session keeps its own choice")

@@ -11,8 +11,10 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -46,19 +48,26 @@ func (s *CreateSessionControllerSuite) SetupTest() {
 	s.server = reqctx.WithServerSide(s.device, true)
 }
 
-// A request without a customer would open a session that nobody pays for and nobody owns.
-func (s *CreateSessionControllerSuite) TestARequestWithNoCustomerIsRefused() {
-	created, err := CreateSession{}.Handle(s.server, &payload.CreateSessionInput{})
-
-	s.Equal(apierr.ErrMissingCustomer, err)
-	s.Nil(created)
+// controllerDeps carries the real layers a session controller reads without importing the parent sessions package.
+type controllerDeps struct {
+	deps.Container
+	audioFloor *audiofloor.Client
 }
 
-// A router that only routes models would panic on the session manager it does not have.
-func (s *CreateSessionControllerSuite) TestARouterThatRunsNoSessionsSaysSo() {
-	created, err := CreateSession{}.Handle(reqctx.WithCustomer(s.server, "app-1"), &payload.CreateSessionInput{})
+func (d controllerDeps) AudioFloor() *audiofloor.Client {
+	return d.audioFloor
+}
 
-	s.Equal(apierr.ErrNoSessions, err)
+// controller runs on a deployment that has only a logger.
+func (s *CreateSessionControllerSuite) controller() CreateSession {
+	return CreateSession{Deps: controllerDeps{Container: deps.Container{Log: s.logger}}}
+}
+
+// A request without a customer would open a session that nobody pays for and nobody owns.
+func (s *CreateSessionControllerSuite) TestARequestWithNoCustomerIsRefused() {
+	created, err := s.controller().Handle(s.server, &payload.CreateSessionInput{})
+
+	s.Equal(apierr.ErrMissingCustomer, err)
 	s.Nil(created)
 }
 
@@ -83,7 +92,7 @@ func (s *CreateSessionControllerSuite) TestASessionThatNamesNoCallIsNotRefusedFo
 func (s *CreateSessionControllerSuite) TestACallWhoseAppCannotBeReadIsAFailure() {
 	call := payload.CreateSessionRequest{Call: &payload.SessionCall{Type: "default", Id: "call-1"}, StartVoice: new(true)}
 
-	err := refuseCall(s.server, nil, s.closedStore(), nil, "app-1", call)
+	err := CreateSession{Deps: controllerDeps{Container: deps.Container{Database: s.closedStore()}}}.refuseCall(s.server, "app-1", call)
 
 	s.Error(err)
 	_, answered := apierr.Of(err)
@@ -91,14 +100,14 @@ func (s *CreateSessionControllerSuite) TestACallWhoseAppCannotBeReadIsAFailure()
 }
 
 func (s *CreateSessionControllerSuite) refuses(request payload.CreateSessionRequest) error {
-	return refuseCall(s.server, nil, nil, nil, "app-1", request)
+	return s.controller().refuseCall(s.server, "app-1", request)
 }
 
 // answers checks what a caller reads when creating a session failed with err, the error wrapped as a layer above
 // its own would.
 func (s *CreateSessionControllerSuite) answers(ctx context.Context, err error, status int, errorType, code, message string) {
 	s.T().Helper()
-	answer, refused := apierr.Of(createSessionFailure(ctx, s.logger, "app-1", fmt.Errorf("outer: %w", err)))
+	answer, refused := apierr.Of(s.controller().createFailure(ctx, "app-1", fmt.Errorf("outer: %w", err)))
 	s.Require().True(refused, "%v", err)
 	s.Equal(status, answer.GetStatus())
 	s.EqualValues(errorType, answer.Type)
@@ -130,7 +139,7 @@ func (s *CreateSessionControllerSuite) TestACallNobodyAnsweredIsAConflictNamingH
 func (s *CreateSessionControllerSuite) TestAnUnknownDeploymentAppGoesOnUnchanged() {
 	err := fmt.Errorf("outer: %w: %w", streamapp.ErrDeploymentAppUnknown, session.ErrNotConfigured)
 
-	s.Same(err, createSessionFailure(s.server, s.logger, "app-1", err))
+	s.Same(err, s.controller().createFailure(s.server, "app-1", err))
 
 	s.Empty(s.logged.String())
 }
@@ -149,7 +158,7 @@ func (s *CreateSessionControllerSuite) TestOnlyAServerIsToldWhatAConnectorBindin
 func (s *CreateSessionControllerSuite) TestAnyOtherErrorGoesOnUnchanged() {
 	err := errors.New("dial tcp 10.0.0.7")
 
-	s.Same(err, createSessionFailure(s.server, s.logger, "app-1", err))
+	s.Same(err, s.controller().createFailure(s.server, "app-1", err))
 
 	s.Empty(s.logged.String())
 }

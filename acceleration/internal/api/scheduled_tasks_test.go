@@ -1321,6 +1321,30 @@ func (s *ScheduledTasksSuite) TestATaskWithNoSessionYetOpensOneAtItsFirstOccurre
 	s.awaitHeard("Remind them to stretch.", "the model was never sent the instructions")
 }
 
+// Catches a session a scheduled occurrence opened that no longer says which task and run it
+// belongs to: a dashboard could not tell it from a session the user opened.
+func (s *ScheduledTasksSuite) TestTheSessionAnOccurrenceOpensSaysWhichTaskAndRunItIs() {
+	config := s.agentWithScheduling(nil)
+	user := s.data.createUser()
+	now := time.Now()
+	next := now.Add(-time.Minute)
+	task := store.ScheduledTask{
+		CustomerID: s.customerID(), ConfigID: config, UserID: user.userID, APIKey: s.app.key,
+		CallerKind: "authenticated", Title: "Stretch",
+		Instructions: "Remind them to stretch.",
+		StartLocal:   now.UTC(), Timezone: "Europe/Amsterdam",
+		NextRunAt: &next, State: store.ScheduledTaskActive, CreatedBy: "api",
+	}
+	s.Require().NoError(s.store.ScheduledTasks.Insert(context.Background(), &task, 25))
+	s.runWorker()
+
+	run := s.delivered(task)
+	found, live := s.router.sessions.Get(run.SessionID, s.ownerOf(user))
+	s.Require().True(live)
+	s.Equal(task.ID, found.Spec().Custom["scheduled_task_id"])
+	s.Equal(run.ID, found.Spec().Custom["scheduled_run_id"])
+}
+
 func (s *ScheduledTasksSuite) TestAReduedOneShotInAFallBackSecondPassIsDueAtThatPass() {
 	config := s.agentWithScheduling(nil)
 	user := s.data.createUser()
@@ -1504,7 +1528,7 @@ func (s *ScheduledTasksSuite) TestACallerThatHangsUpAfterTheDeleteStillLeavesIts
 	_, err = hold.ExecContext(ctx, "SELECT 1 FROM scheduled_tasks WHERE id = ? FOR UPDATE", created.Id)
 	s.Require().NoError(err)
 
-	request, hangUp := context.WithCancel(reqctx.WithServerSide(reqctx.WithCustomer(ctx, s.customerID()), true))
+	request, hangUp := context.WithCancel(reqctx.WithIdentity(ctx, reqctx.Identity{AppID: s.customerID(), ServerSide: true}))
 	defer hangUp()
 	answered := make(chan error, 1)
 	go func() {
@@ -1539,7 +1563,7 @@ func (s *ScheduledTasksSuite) TestThePauseAfterADeleteGivesUpWhenATaskRowStaysLo
 	_, err = hold.ExecContext(ctx, "SELECT 1 FROM scheduled_tasks WHERE id = ? FOR UPDATE", created.Id)
 	s.Require().NoError(err)
 
-	request := reqctx.WithServerSide(reqctx.WithCustomer(ctx, s.customerID()), true)
+	request := reqctx.WithIdentity(ctx, reqctx.Identity{AppID: s.customerID(), ServerSide: true})
 	answered := make(chan error, 1)
 	go func() {
 		_, err := s.router.deleteAgentConfig(request, &deleteAgentConfigRequest{Id: config})

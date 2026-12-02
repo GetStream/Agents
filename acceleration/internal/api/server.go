@@ -1487,19 +1487,21 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 					return
 				}
 			}
-			ctx := reqctx.WithCustomer(r.Context(), principal.AppID)
+			ctx := reqctx.WithIdentity(r.Context(), reqctx.Identity{
+				AppID: principal.AppID,
+				Caller: routing.Caller{
+					UserID:     principal.UserID,
+					IP:         s.callerIP(r, principal.UserID),
+					ServerSide: principal.ServerSide,
+					Verified:   principal.UserID != "" && principal.Kind.Verified(),
+					Guest:      guest,
+				},
+				Kind:       principal.Kind,
+				ServerSide: principal.ServerSide,
+			})
 			ctx = reqctx.WithOrganization(ctx, principal.OrganizationID)
-			ctx = reqctx.WithServerSide(ctx, principal.ServerSide)
-			ctx = reqctx.WithKind(ctx, principal.Kind)
 			ctx = context.WithValue(ctx, requestKeyContextKey{}, s.vouchedKey(r, principal))
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
-			ctx = routing.WithCaller(ctx, routing.Caller{
-				UserID:     principal.UserID,
-				IP:         s.callerIP(r, principal.UserID),
-				ServerSide: principal.ServerSide,
-				Verified:   principal.UserID != "" && principal.Kind.Verified(),
-				Guest:      guest,
-			})
 			ctx = context.WithValue(ctx, actorContextKey{}, actorOf(r, principal.ServerSide))
 			ctx = routing.WithAttribution(ctx, attributionOf(principal))
 			r = r.WithContext(ctx)

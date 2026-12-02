@@ -521,9 +521,11 @@ func (s *AgentTeamsSuite) TestAChatCarriedOnFromItsRowIsCheckedAgainstTheUsersTe
 	opened := anya.createSession(s.recorded(s.configOf("red")))
 	anya.stopSession(opened.Id)
 	_, other := s.otherRouter(nil)
-	ctx := reqctx.WithCustomer(context.Background(), s.customerID())
-	ctx = reqctx.WithKind(ctx, auth.KindAuthenticated)
-	ctx = routing.WithCaller(ctx, routing.Caller{UserID: anya.userID, Verified: true})
+	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
+		AppID:  s.customerID(),
+		Caller: routing.Caller{UserID: anya.userID, Verified: true},
+		Kind:   auth.KindAuthenticated,
+	})
 
 	_, failure := other.reopenedFromRow(ctx, opened.Id)
 	s.Require().NoError(failure)

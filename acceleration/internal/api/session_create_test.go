@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -46,6 +47,33 @@ func (s *SessionCreateSuite) TestASessionIsHeldByTheIdTheDeviceChose() {
 	s.Equal(id, s.client.getSession(id).Id)
 }
 
+// A router that only routes models would answer with its own failure, since it has no session manager to ask.
+func (s *SessionCreateSuite) TestARouterThatRunsNoSessionsSaysSo() {
+	modelsOnly, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.Sessions = nil })
+
+	for _, caller := range []*testClient{s.client, s.serverClient} {
+		status, body := caller.on(modelsOnly).call(http.MethodPost, "/v1/agents/sessions", textSession(nil))
+
+		s.Equal(http.StatusBadRequest, status)
+		var answer ErrorResponse
+		s.Require().NoError(json.Unmarshal(body, &answer))
+		s.Equal(ErrorDetail{Message: "this deployment does not run sessions", Type: "invalid_request", Code: "not_configured",
+			DocURL: "https://getstream.io/agents/docs/api/errors/#not_configured"}, answer.Error)
+	}
+}
+
+// A log line that names no app would leave nobody able to tell whose session lacks a setting.
+func (s *SessionCreateSuite) TestAMissingSettingIsLoggedWithTheAppThatAsked() {
+	logged := &lockedLog{}
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.NewTextHandler(logged, nil)))
+
+	status, body := s.serverClient.on(node).call(http.MethodPost, "/v1/agents/sessions",
+		CreateSessionRequest{StartVoice: pointerTo(true), Phone: &SessionPhone{Number: "+15550100"}})
+
+	s.Equal(http.StatusBadRequest, status, "%s", body)
+	s.Contains(logged.String(), `msg="a session lacks a setting of this deployment" app_id=`+s.customerID()+" ")
+}
+
 // A database that fails is the router's failure, and its text names the database's address.
 func (s *SessionCreateSuite) TestASessionTheDatabaseCannotCheckIsAFailureWithNoDatabaseText() {
 	id := s.utils.uuid()
@@ -83,6 +111,26 @@ func (s *SessionCreateSuite) TestASessionIsHeldByTheIdTheBackendChose() {
 
 	s.Equal(id, s.serverClient.createSession(textSession(&id)).Id)
 	s.Equal(id, s.serverClient.getSession(id).Id)
+}
+
+// A device that chose the agent id of its voice session by choosing the session's id could write as another agent.
+func (s *SessionCreateSuite) TestADevicesVoiceSessionIsNotKeyedUnderTheIdItChose() {
+	id := s.utils.uuid()
+
+	opened := s.client.createSession(CreateSessionRequest{Id: &id, StartVoice: pointerTo(true)})
+
+	s.Equal(id, opened.Id)
+	s.NotEmpty(opened.AgentId)
+	s.NotEqual(id, opened.AgentId)
+}
+
+// A backend that is given a fresh agent id instead would not find its session's conversation under the id it chose.
+func (s *SessionCreateSuite) TestABackendsVoiceSessionIsKeyedUnderTheIdItChose() {
+	id := s.utils.uuid()
+
+	opened := s.serverClient.createSession(CreateSessionRequest{Id: &id, StartVoice: pointerTo(true)})
+
+	s.Equal(id, opened.AgentId)
 }
 
 func (s *SessionCreateSuite) TestASessionWithoutAnIdIsGivenAUUIDv7() {
