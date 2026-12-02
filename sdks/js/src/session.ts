@@ -826,8 +826,10 @@ export class Session {
    * model is offered them from the next turn: so do not wait for this from inside one of this
    * session's functions, which it would be waiting for. A name the session already has is
    * refused with a 409: to change a function, `removeTool` it first, so that no call runs half
-   * under each. Only the kind of caller that opened the session may (a device its own, a backend
-   * a backend's), and a name the session offers from elsewhere, such as a connector's, is a 409.
+   * under each. A name the router holds that this session did not add, as one a session of this
+   * conversation added before a page reloaded, is taken over: withdrawn and added again. Only
+   * the kind of caller that opened the session may (a device its own, a backend a backend's),
+   * and a name the session offers from elsewhere, such as a connector's, is a 409.
    * Refused with a 4xx, the router offers none of them and none is run here. When the answer is
    * lost, or is any other failure, such as a 502 from a gateway in front of a router that had
    * added them, the functions go on being run here, and adding one of their names again
@@ -851,14 +853,32 @@ export class Session {
       const fresh = declared
         .map(({ name }) => name)
         .filter((name) => !this.added.has(name) && (this.withdrawn.has(name) || !this.tools?.has(name)));
-      for (const name of fresh) {
-        this.added.set(name, more);
-      }
-      try {
-        await this.client.post("/v1/agents/sessions/{id}/tools", {
+      const post = () => {
+        for (const name of fresh) {
+          this.added.set(name, more);
+        }
+        return this.client.post("/v1/agents/sessions/{id}/tools", {
           path: { id: this.id },
           body: { tools: declared },
         });
+      };
+      try {
+        try {
+          await post();
+        } catch (cause) {
+          // The router holds a name this session never added: one an earlier session of the same
+          // caller on this conversation added and never gave back, as a page reloaded with a
+          // card open does. Its calls would go to a session that no longer runs it, so it is
+          // taken over: withdrawn, as a name nobody holds is fine, and added once more. A name
+          // the session offers from elsewhere, such as a connector's, is still a 409 then.
+          if (!(cause instanceof RouterError && cause.status === 409) || fresh.length === 0) {
+            throw cause;
+          }
+          for (const name of fresh) {
+            await this.withdraw(name, true);
+          }
+          await post();
+        }
       } catch (cause) {
         // Refused, the router offers none of them. Otherwise it may have added them, so their
         // calls are still run here until a later change of the name settles it.

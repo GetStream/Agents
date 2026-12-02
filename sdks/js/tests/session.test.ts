@@ -1574,6 +1574,38 @@ describe("Session", () => {
       await session.close();
     });
 
+    it("takes over a function an earlier session of this conversation added and never gave back", async () => {
+      // A page reloaded with a card open: the router still holds the card's function for the
+      // same caller, and would send its calls to this session, which runs nothing by the name.
+      const [session, connection] = await opened(own());
+      let held = true;
+      router.serve("POST", TOOLS, () => (held ? refusal(409, "conflict") : ((held = true), { status: 204 })));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, () => (held ? ((held = false), { status: 204 }) : refusal(404, "tool_not_found")));
+
+      await session.addTools(reserving("Reserved"));
+
+      assert.deepEqual(
+        router.received.filter(({ path }) => path.startsWith(TOOLS)).map(({ method }) => method),
+        ["POST", "DELETE", "POST"],
+      );
+      assert.equal(await reservation(connection), "Reserved T4.");
+      await session.close();
+    });
+
+    it("still refuses a name the session offers from elsewhere, which the caller cannot withdraw", async () => {
+      const [session, connection] = await opened(own());
+      router.serve("POST", TOOLS, refusal(409, "conflict"));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+
+      await assert.rejects(session.addTools(reserving("Reserved")), (cause: unknown) =>
+        cause instanceof RouterError && cause.status === 409,
+      );
+
+      assert.equal(router.requestsTo("POST", TOOLS).length, 2, "asked once more after withdrawing nothing");
+      assert.equal(await reservation(connection), undefined);
+      await session.close();
+    });
+
     it("keeps running a function whose adding got no answer, and withdraws it with a 404 as good", async () => {
       const [session, connection] = await opened(own());
       router.serve("POST", TOOLS, { drop: true });
