@@ -1224,7 +1224,7 @@ void main() {
               .having(
                 (e) => e.docUrl,
                 'docUrl',
-                Uri.parse('https://getstream.io/agents/docs/api/errors/#internal_error'),
+                'https://getstream.io/agents/docs/api/errors/#internal_error',
               )
               .having((e) => e.requestId, 'requestId', 'req-7f3a'),
         ),

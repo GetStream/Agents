@@ -187,7 +187,7 @@ Never classify one by parsing its message.
 | `RouterException` | the router answered and refused: status, `reason` (the router's words), operation; `isServerSideOnly` on a 403 `server_side_only` |
 | `TransportException` | could not get through: no answer at all, and on a voice session what Stream Video, the microphone or the camera threw, as `cause` |
 | `UnreadableException` | an answer that is not what the spec says |
-| `SocketClosedException` | the session socket ended before the session did |
+| `SocketClosedException` | the session socket ended before the session did: `code` (0 when it ended without one, as in Swift and Kotlin) and `reason` |
 | `GuestRenewalException` | a guest's token not renewed for them: signed out or replaced meanwhile, or answered as somebody new |
 | `FellBehindException` | a listener of `events()` fell 256 behind; its stream ended, the session goes on |
 | `ReportedException` | the agent's `error` frame: `code` to branch on, `context` (`stt`, `llm`, `tts`, `edge`), `message` never empty; compared by value, since `Conversation` is |
@@ -220,7 +220,7 @@ Dart's chat connect throws rather than answering a `Result`.
 
 `RouterException` also carries the envelope `{"error": {"message", "type", "code", "doc_url"}}`
 as `type` (a `RouterErrorType`, `unknown` for one newer than the SDK), `code` (an open string
-to branch on), `docUrl` and `requestId` (the `X-Request-Id` header, what a 500 is quoted by),
+to branch on), `docUrl` (the router's string, null when the body was not the router's) and `requestId` (the `X-Request-Id` header, what a 500 is quoted by),
 and `retryAfterSeconds`, the `Retry-After` header as whole seconds (null for a date).
 `_refusalOf` in `wire.dart` reads it by hand, since the generator only reaches request and
 success schemas; any other body keeps its trimmed text (at most 1000 characters) or the

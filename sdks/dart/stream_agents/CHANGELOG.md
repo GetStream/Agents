@@ -107,6 +107,10 @@
   `TransportException` with it as `cause`.
 - `CallFailure` is now `CallFailedException`, an `AgentsException`: a call Stream Video would not
   join or change, with what it said as `message`.
+- `SocketClosedException.code` is an `int` rather than an `int?`: 0 when the socket ended
+  without a close code, where it was null.
+- `RouterException.docUrl` is the `String?` the router wrote rather than a parsed `Uri?`: call
+  `Uri.parse(docUrl)` where a `Uri` is needed.
 - `AgentsException` has three more cases, `ReportedException`, `CallFailedException` and
   `ConfigurationException`, so a `switch` over it with no `default` needs them.
 - `ConfigurationException` replaces `StateError` and `ArgumentError` where a correct app can meet

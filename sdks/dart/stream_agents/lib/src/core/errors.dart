@@ -110,8 +110,9 @@ final class RouterException extends AgentsException {
   /// know. Null when the body was not the router's.
   final String? code;
 
-  /// Where [code] is explained.
-  final Uri? docUrl;
+  /// Where [code] is explained, as the router wrote it. Null when the body was not the
+  /// router's.
+  final String? docUrl;
 
   /// The response's `X-Request-Id`, which is what to quote to support: a 500 says only
   /// "something went wrong", and this is how the rest of it is found.
@@ -214,13 +215,12 @@ final class UnreadableException extends AgentsException {
 final class SocketClosedException extends AgentsException {
   const SocketClosedException(this.code, this.reason);
 
-  /// The WebSocket close code, or null when the connection dropped without one.
-  final int? code;
+  /// The WebSocket close code, or 0 when the connection ended without one.
+  final int code;
   final String reason;
 
   @override
-  String get message =>
-      'the session socket closed (${code ?? 'no code'})${reason.isEmpty ? '' : ': $reason'}';
+  String get message => 'the session socket closed ($code)${reason.isEmpty ? '' : ': $reason'}';
 
   @override
   String toString() => 'SocketClosedException: $message';

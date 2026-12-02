@@ -252,10 +252,7 @@ RouterException _refusalOf(http.Response response, String operation) {
         final String type => _errorTypeOf(type),
       },
       code: _text(error['code']),
-      docUrl: switch (_text(error['doc_url'])) {
-        null => null,
-        final String url => Uri.tryParse(url),
-      },
+      docUrl: _text(error['doc_url']),
       requestId: requestId,
       retryAfterSeconds: retryAfterSeconds,
     );
