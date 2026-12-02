@@ -1444,6 +1444,12 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 			ID: store.NewID(), Name: lookupOrder, Arguments: `{"order":"12"}`,
 		}}}, nil
 	})
+	// tooling with a call id longer than a frame repeats back, as a provider's may be.
+	reasoning.Register("long-tooling", func(routing.Spec) (llmrouter.Provider, error) {
+		return &scriptedLLM{reply: "Let me check.", calls: []llm.ToolCall{{
+			ID: store.NewID() + strings.Repeat("x", 128), Name: lookupOrder, Arguments: `{"order":"12"}`,
+		}}}, nil
+	})
 	// A model that says goodbye and hangs up on its first turn.
 	reasoning.Register("hanging-up", func(routing.Spec) (llmrouter.Provider, error) {
 		return &scriptedLLM{reply: "Goodbye.", calls: []llm.ToolCall{{ID: store.NewID(), Name: "end_call", Arguments: "{}"}}}, nil

@@ -67,6 +67,27 @@ func (s *StoreSuite) TestARunTakesEachTextChannelOnceUntilItIsGivenBack() {
 	s.False(take("acme", "whatsapp"), "giving one channel back leaves the other taken")
 }
 
+// A delivery by hand that panics after its outcome was written records failed: that write
+// finds the run finished, and leaves it.
+func (s *StoreSuite) TestARunByHandFinishedAlreadyKeepsItsOutcome() {
+	s.task("one", nil)
+	run := ScheduledTaskRun{
+		TaskID: "one", CustomerID: "acme", ScheduledFor: s.base, Trigger: ScheduledTaskTriggerManual,
+		Prompt: "Remind Sam to stretch.", State: ScheduledTaskRunRunning, Attempts: 1, StartedAt: &s.base,
+	}
+	s.Require().NoError(s.store.ScheduledTaskRuns.Insert(s.ctx, &run))
+	s.Require().NoError(s.store.ScheduledTaskRuns.FinishManual(s.ctx, "acme", run.ID, ScheduledTaskRunDelivered, "conversation", "session-1", ""))
+
+	s.Require().NoError(s.store.ScheduledTaskRuns.FinishManual(s.ctx, "acme", run.ID, ScheduledTaskRunFailed, "", "", "delivery_failed"))
+
+	read, err := s.store.ScheduledTaskRuns.Get(s.ctx, "acme", "one", run.ID)
+	s.Require().NoError(err)
+	s.Equal(ScheduledTaskRunDelivered, read.State)
+	s.Equal("conversation", read.DeliveredTo)
+	s.Equal("session-1", read.SessionID)
+	s.Nil(read.Error)
+}
+
 func (s *StoreSuite) TestAnotherCustomersFinishOfARunIdChangesNothing() {
 	s.task("one", nil)
 	run := ScheduledTaskRun{

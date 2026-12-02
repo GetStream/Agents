@@ -4,6 +4,8 @@ package api
 
 import (
 	"maps"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -191,8 +193,13 @@ func (s *SessionEventsSuite) TestAnApprovalOfACommandsCallWithoutTheTurnIsAnswer
 // commandsCallAsked opens a session asked by a durable command, and is the socket with the ids
 // of the client call the command's turn made.
 func (s *SessionEventsSuite) commandsCallAsked() (*websocket.Conn, map[string]any) {
+	return s.commandsCallAskedOn(s.askingForATool())
+}
+
+// commandsCallAskedOn is commandsCallAsked in a session opened with request.
+func (s *SessionEventsSuite) commandsCallAskedOn(request CreateSessionRequest) (*websocket.Conn, map[string]any) {
 	user := s.data.createUser()
-	opened := user.createSession(s.askingForATool())
+	opened := user.createSession(request)
 	watching := user.opens("/v1/agents/sessions/" + opened.Id + "/events")
 	s.Require().NoError(watching.WriteJSON(map[string]any{
 		"type": "respond", "text": "where is my order", "request_id": s.utils.uuid(),
@@ -223,4 +230,71 @@ func merged(frames ...map[string]any) map[string]any {
 		maps.Copy(all, one)
 	}
 	return all
+}
+
+// An id is repeated no longer than a request_id may be, so a watcher cannot fill every other
+// watcher's socket and the replay with what it sends.
+func (s *SessionEventsSuite) TestAToolApprovalIgnoredRepeatsNoMoreThanTheStartOfALongID() {
+	watching := s.watch(s.inWriting(CreateSessionRequest{}).Id)
+	long := strings.Repeat("x", 1<<20)
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{
+		"type": "tool_approval", "allowed": true, "tool_call_id": long, "request_id": long, "turn_id": long,
+	}))
+
+	ignored := s.await(watching, "tool_approval_ignored")
+	s.Equal(strings.Repeat("x", 128), ignored["tool_call_id"])
+	s.Equal(strings.Repeat("x", 128), ignored["request_id"])
+	s.Equal(strings.Repeat("x", 128), ignored["turn_id"])
+}
+
+// An approval of a command's call without its turn is answered with no more of a long
+// request_id than of any other id.
+func (s *SessionEventsSuite) TestAnApprovalWithoutTheTurnRepeatsNoMoreThanTheStartOfALongRequestID() {
+	watching, ids := s.commandsCallAsked()
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_approval",
+		"tool_call_id": ids["tool_call_id"], "request_id": strings.Repeat("x", 1<<20), "allowed": true}))
+
+	s.Equal(frame{"type": "tool_approval_ignored", "tool_call_id": ids["tool_call_id"], "request_id": strings.Repeat("x", 128),
+		"reason": errApprovalNeedsTurn.Error()}, frame(s.await(watching, "tool_approval_ignored")))
+}
+
+// A call the session knows is named by its whole id, which a provider's may make longer than an
+// id repeated back, so the sender matches the answer to the call it approved.
+func (s *SessionEventsSuite) TestAnApprovalWithoutTheTurnNamesACallWithALongIDByItsWholeID() {
+	watching, ids := s.longCallAsked()
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_approval",
+		"tool_call_id": ids["tool_call_id"], "request_id": ids["request_id"], "allowed": true}))
+
+	s.Equal(frame{"type": "tool_approval_ignored", "tool_call_id": ids["tool_call_id"], "request_id": ids["request_id"],
+		"reason": errApprovalNeedsTurn.Error()}, frame(s.await(watching, "tool_approval_ignored")))
+}
+
+// An approval on another turn reaches nothing, and is answered naming the call by its whole id,
+// as its tool_call did; the turn_id it sent is only what the sender sent.
+func (s *SessionEventsSuite) TestAnApprovalOnAnotherTurnNamesACallWithALongIDByItsWholeID() {
+	watching, ids := s.longCallAsked()
+
+	s.Require().NoError(watching.WriteJSON(merged(ids, map[string]any{"type": "tool_approval",
+		"turn_id": "turn-elsewhere", "allowed": true})))
+
+	s.Equal(frame(merged(ids, map[string]any{"type": "tool_approval_ignored", "turn_id": "turn-elsewhere",
+		"reason": errNoApprovalWaits.Error()})), frame(s.await(watching, "tool_approval_ignored")))
+}
+
+// longCallAsked is commandsCallAsked for a call whose id, as its provider made it, is longer
+// than an id repeated back.
+func (s *SessionEventsSuite) longCallAsked() (*websocket.Conn, map[string]any) {
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
+		Name: "orders-" + s.utils.uuid(), Llm: pointerTo("long-tooling/long-tool-model"),
+		Tools: &[]ToolGroup{{Name: "orders", Loading: pointerTo(ToolLoadingFull), Tools: []string{lookupOrder}}},
+	}, &config))
+	request := s.askingForATool()
+	request.ConfigId = &config.Id
+	watching, ids := s.commandsCallAskedOn(request)
+	s.Require().Greater(len(ids["tool_call_id"].(string)), maxEchoedID)
+	return watching, ids
 }

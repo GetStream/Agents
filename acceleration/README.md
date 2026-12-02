@@ -2060,7 +2060,8 @@ between:
 | `tavily/advanced`     | Crawls the pages it finds rather than trusting the snippet        |
 | `perplexity/sonar`    | A model searches the web and writes the answer                    |
 
-A session that names nothing gets `search-fast`. Sonar is a target rather than a fork:
+A session that names nothing gets `search-fast`, and one that names `none` gets no search
+tool. Sonar is a target rather than a fork:
 because it is a language model in the middle of a conversation, whether it is worth its
 latency is a routing decision.
 

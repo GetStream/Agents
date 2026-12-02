@@ -142,6 +142,20 @@ func (s *SessionEventsSuite) TestAToolResultSentTwiceIsAnsweredTheSecondTime() {
 		frame(s.await(watching, "tool_result_ignored")))
 }
 
+// A result on another turn reaches nothing, and is answered naming the call by its whole id, as
+// its tool_call did, so the sender can tell which of its calls it was; the call still waits.
+func (s *SessionEventsSuite) TestAToolResultOnAnotherTurnNamesACallWithALongIDByItsWholeID() {
+	watching, ids := s.longCallAsked()
+
+	s.Require().NoError(watching.WriteJSON(merged(ids, map[string]any{"type": "tool_result",
+		"turn_id": "turn-elsewhere", "output": "it ships tomorrow"})))
+
+	s.Equal(frame(merged(ids, map[string]any{"type": "tool_result_ignored", "turn_id": "turn-elsewhere",
+		"reason": errNoResultWaits.Error()})), frame(s.await(watching, "tool_result_ignored")))
+	s.Require().NoError(watching.WriteJSON(merged(ids, map[string]any{"type": "tool_result", "output": "it ships tomorrow"})))
+	s.Equal("it ships tomorrow", s.await(watching, "tool_ran")["result"])
+}
+
 // An id is repeated no longer than a request_id may be, so a watcher cannot fill the
 // replay with what it sends.
 func (s *SessionEventsSuite) TestAToolResultIgnoredRepeatsNoMoreThanTheStartOfALongID() {
@@ -205,4 +219,27 @@ func (s *SessionEventsSuite) TestAResultFromAWatcherThatDoesNotRunTheCallIsIgnor
 	}))
 
 	s.Equal(asked["id"], s.await(backend, "tool_result_ignored")["tool_call_id"], "every watcher is sent it")
+}
+
+// An unknown command is reported to every watcher naming its type, so it names no more of a
+// long one than of a long id.
+func (s *SessionEventsSuite) TestAnUnknownCommandIsReportedWithNoMoreThanTheStartOfALongType() {
+	watching := s.watch(s.inWriting(CreateSessionRequest{}).Id)
+	long := strings.Repeat("x", 1<<20)
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": long}))
+
+	s.Equal(`unknown command "`+strings.Repeat("x", 128)+`"`, s.await(watching, "error")["error"])
+}
+
+// A part of an unknown type is reported to every watcher naming its type, so it names no more
+// of a long one than of a long id.
+func (s *SessionEventsSuite) TestAnUnknownContentPartIsReportedWithNoMoreThanTheStartOfALongType() {
+	watching := s.watch(s.inWriting(CreateSessionRequest{}).Id)
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{
+		"type": "tool_result", "tool_call_id": "call-nobody-made", "output": []any{map[string]any{"type": strings.Repeat("x", 1<<20)}},
+	}))
+
+	s.Equal(`unknown content part type "`+strings.Repeat("x", 128)+`"`, s.await(watching, "error")["error"])
 }
