@@ -91,18 +91,9 @@ export class StreamPeers {
   private readonly videos = new Map<string, Built<VideoClient>>();
   /** Disconnecting the clients of whoever signed out or was replaced, which one built next waits for. */
   private leaving: Promise<void> = Promise.resolve();
-  private released = 0;
 
   constructor(backend: Backend) {
     this.backend = backend;
-  }
-
-  /**
-   * How many times built clients were let go here. A session that opened its channel or call
-   * before the count moved asks again, since the client it opened on may be disconnected.
-   */
-  get letGo(): number {
-    return this.released;
   }
 
   /** Uses the app's own clients from now on, whoever signs in, rather than building others. */
@@ -172,7 +163,6 @@ export class StreamPeers {
     if (left.length === 0) {
       return;
     }
-    this.released++;
     const gone = Promise.all(
       left.map(async ({ opening }) => {
         // One that never opened has nothing to disconnect, and its opener was told why. A

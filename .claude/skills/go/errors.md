@@ -5,7 +5,7 @@ Read alongside [SKILL.md](SKILL.md).
 ## Make and check
 
 - Return `error` last and a literal `nil` on success. Never return a typed nil pointer as an `error`: it is not `nil` to the caller. Check errors before using results that require success. For an `io.Reader`, consume any returned bytes first and preserve a bare `io.EOF` at the end of input.
-- Use lowercase messages with the package and operation. Omit "failed to" and trailing punctuation. Write `store: save voice binding: connection refused`.
+- An internal error, which only the log shows: use a lowercase message with the package and operation. Omit "failed to" and trailing punctuation. Write `store: save voice binding: connection refused`. A message that a caller sees follows "Messages for a caller" below.
 - Export a sentinel when callers need to recognize a condition, or a type when they need fields. Match with `errors.Is(err, ErrX)` or `errors.AsType[*XError](err)` (Go 1.26+, otherwise `errors.As`). Never compare a wrapped error with `==`, and never branch on error text (`strings.Contains(err.Error(), ...)`).
 
 ## Wrap
@@ -27,8 +27,32 @@ At the HTTP layer an error is translated, never wrapped: the caller gets a messa
 - Map recognized failures to an `APIError` with a caller-safe message (`invalidRequest`, `notFound`, `conflict`, `unavailable`, ... in `internal/api/apierror.go`, which wraps the constructors in `internal/api/apierr`; `unknownOr(err, store.ErrNoX, errUnknownX)` for a missing row). Its type sets the status. Use 404 only for a confirmed missing resource and 503 `unavailable` for temporary outages. A database or network failure is never a 404 or a 400.
 - Return unexpected errors unchanged. Huma hands them to `answerFailure` (`internal/api/requestid.go`), which logs them through `withRequestLog` with their stack under `X-Request-Id` and answers a generic 500 `internal_error`. A route served by hand answers its own refusals with `writeError(w, apiError)` and every other error with `writeFailure(w, r, err)`.
 - Keep internal error text out of responses: no `invalidRequest(err.Error())`, no `fmt.Sprintf("...: %v", err)` into a message. [Security rule 7](../security/go.md#7-secrets-stay-secret) tells which error text a caller can get. A store, vendor or network error carries hosts, ports, SQL, constraint names, URLs and bodies. With `CGO_ENABLED=0` a DNS failure names the cluster's DNS server, a `*net.OpError` names local and remote addresses, and a `*url.Error` names the method and full URL.
-- An error kept for a later read (a job's error, a binding's error, a turn's error) stores a fixed reason for the caller. The full text goes to the log.
-- If streaming has started, signal failure through the protocol (a fixed `error` frame, a close reason) or end the stream. The frame carries the same caller-safe text an HTTP answer would.
+- An error kept for a later read (a job's error, a binding's error, a turn's error) is the `error` field of a resource. It holds a message for a caller, never the text of an internal error, and an `error_code` field next to it holds the code. The full text goes to the log.
+- If streaming has started, signal failure through the protocol or end the stream. An error frame carries `error`, `code`, `error_type` and `doc_url`, with the values that the HTTP answer to the same failure has. A socket that closes because of a failure sends the error frame first, and the close reason is a short fixed text.
+
+## Messages for a caller
+
+These rules apply to the message of an `APIError`, the `error` of a socket error frame and the `error` field of a resource.
+
+- Write one clause in ASD-STE100. Start with a lowercase letter. Do not put a period at the end.
+- Start with the object and its ID. Then give its state: `the voice with ID "v_123" does not exist`. Do not omit the verb: `does not exist`, not `not found`.
+- Write the names of fields as they are in the JSON: `agent_id`, not "the agent ID".
+- Do not give internal details or the reason for the rule. Do not put a package prefix in the message: not `llm: ...`.
+- You can add one short clause that tells what to do, if one action fixes the problem: `the campaign with ID "c_1" is not a draft: stop it first`. Do not make the code more complex to give this clause.
+- Put each value in quotation marks (`%q`). Limit a value that the caller sent to 200 characters, as `refusedValueLimit` in `internal/api/openapi.go` does. Never put a secret in a message: an API key, a token or the phone number of an end user.
+
+Codes:
+
+- These code rules are for new errors. An existing error keeps its code and status, because a change breaks clients. Change them only when the task says so.
+- Each error that a caller sees has a code. A code tells the caller what to do, not where the error occurred. Each code has one status in all locations.
+- An incorrect field, or an ID in the request body that refers to nothing: a 400 `validation_failed`. Do not make a code for each field. The envelope has no field for each detail: Huma adds the location and the value of each field to the message (`validation failed: must be after start_at (body.end_at: ...)`). So the message of `invalid(prefix, "field", "message", value)` tells only what is wrong with the value, for example `must be after start_at`.
+- A resource in the path that does not exist: a 404 `not_found`, for each resource. The message gives the resource and its ID. The one exception is `session_not_found`, because the SDKs use it.
+- A function that this deployment does not have: `not_configured`. An incorrect state: `conflict`, or a code of its own when the caller must do a specific action first (`campaign_locked`, `import_running`).
+- A value that is the same as the value of an existing object keeps its own 409 code (`name_taken`, `limit_exists`).
+- A short failure of a dependency, after which the same request can succeed: `unavailable`. Use a different code only if the client must try again in a different way.
+- The envelope is `{"error": {"message", "type", "code", "doc_url"}}`, with string codes. It is different from the error of Stream Chat on purpose. Do not change it to match Chat.
+
+The model and the end user of an agent are not our readers. A tool failure sends its own text to the model only if the error is `harness.Correctable`. For all other failures the model gets "the tool failed". Do not send the text of each error to the model.
 
 ## Panic and cleanup
 

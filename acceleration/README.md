@@ -1036,7 +1036,7 @@ vendor rates in `prices/vendor.json`; customers are charged each entry's price, 
 | `openai/gpt-6.2-sol`              | high-quality | $2.00  | $0.10   | $10.00  |
 | `openai/gpt-6-astra`              | high-quality | $10.00 | $1.00   | $50.00  |
 | `openai/gpt-6.2-astra`            | high-quality | $8.00  | $0.40   | $40.00  |
-| `gemini/gemini-4-argon`          | high-quality | $2.00  | $0.10   | $10.00  |
+| `gemini/gemini-4-argon`          | high-quality | $4.00  | $0.20   | $20.00  |
 
 Gemma is self-hosted, so its rates are an estimate of what the deployment costs rather than
 a published price: Baseten's H100 rate divided by an assumed throughput. Cached prompt tokens
@@ -1049,7 +1049,7 @@ turns it back on and the reasoning then arrives as `ReasoningDelta` events, sepa
 the answer.
 
 Speech to speech has three shortcuts of its own. `sts-fast` is the model quickest to answer,
-pinned to `gemini/gemini-3.8-live`; `sts-vision` is a conversation the model can watch as
+pinned to `gemini/gemini-4-live`; `sts-vision` is a conversation the model can watch as
 well as hear, pinned to `openai/gpt-realtime-2.1`; and `sts-duplex` requires a model that can
 listen while producing audio. Realtime transport, barge-in or asynchronous tools alone do
 not establish full duplex. A native speech model owns transcription, turn-taking and speech,
@@ -1101,6 +1101,7 @@ target. The agent's `llm` field and its optional `subagent` do not select that b
 | `gemini/gemini-3.8-live`                  | low-latency  | tokens: $3.00 in, $12.00 out per million     |
 | `gemini/gemini-3.1-flash-live-preview`    | low-latency  | tokens: $3.00 in, $12.00 out per million     |
 | `gemini/gemini-3.8-live-extended-thinking` | high-quality | tokens: $3.00 in, $12.00 out per million    |
+| `gemini/gemini-4-live`                    | low-latency  | tokens: $3.00 in, $12.00 out per million     |
 | `xai/grok-voice-3.0`                      | low-latency  | the caller's audio: $4.80 an hour            |
 | `xai/grok-voice-think-fast-2.0`           | low-latency  | the caller's audio: $3.00 an hour            |
 | `qwen/qwen3.5-omni-plus-realtime`         | low-latency  | the caller's audio: $0.03 an hour            |
@@ -2060,7 +2061,8 @@ between:
 | `tavily/advanced`     | Crawls the pages it finds rather than trusting the snippet        |
 | `perplexity/sonar`    | A model searches the web and writes the answer                    |
 
-A session that names nothing gets `search-fast`. Sonar is a target rather than a fork:
+A session that names nothing gets `search-fast`, and one that names `none` gets no search
+tool. Sonar is a target rather than a fork:
 because it is a language model in the middle of a conversation, whether it is worth its
 latency is a routing decision.
 

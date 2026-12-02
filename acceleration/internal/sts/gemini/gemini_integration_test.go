@@ -20,7 +20,7 @@ type GeminiIntegrationSuite struct {
 // TestGeminiIntegrationSuite holds every model router.yaml routes here to the same call,
 // since what one Live model accepts at setup another can refuse.
 func TestGeminiIntegrationSuite(t *testing.T) {
-	for _, model := range []string{"gemini-3.1-flash-live-preview", "gemini-3.8-live", "gemini-3.8-live-extended-thinking"} {
+	for _, model := range []string{"gemini-3.1-flash-live-preview", "gemini-3.8-live", "gemini-3.8-live-extended-thinking", "gemini-4-live"} {
 		t.Run(model, func(t *testing.T) {
 			suite.Run(t, &GeminiIntegrationSuite{Suite: stssuite.Suite{
 				New: func(ask stssuite.Ask) sts.STS {
@@ -62,4 +62,27 @@ func TestGeminiNonBlockingIntegrationSuite(t *testing.T) {
 			}})
 		})
 	}
+}
+
+// TestGeminiThinkingIntegrationSuite holds 4 Live to the same call with thinking on, which
+// changes its lifecycle: a filler, a turn left IN_PROGRESS, then the answer. Its tools are
+// declared as the router declares them at that level.
+func TestGeminiThinkingIntegrationSuite(t *testing.T) {
+	const model, level = "gemini-4-live", "LOW"
+	suite.Run(t, &GeminiIntegrationSuite{Suite: stssuite.Suite{
+		New: func(ask stssuite.Ask) sts.STS {
+			provider, err := New(Options{
+				Model:            model,
+				Instructions:     ask.Instructions,
+				Tools:            ask.Tools,
+				ThinkingLevel:    level,
+				NonBlocking:      TakesNonBlocking(model, level),
+				InputTranscript:  true,
+				OutputTranscript: true,
+			})
+			require.NoError(t, err)
+			return provider
+		},
+		Requires: []string{apiKeyEnvVar},
+	}})
 }

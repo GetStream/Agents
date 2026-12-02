@@ -1,4 +1,5 @@
 export { AgentBranchError } from "./agent-branch-error.js";
+export { CallFailedError, callFailure } from "./call-failed-error.js";
 export { CallNotHeldError } from "./call-not-held-error.js";
 export { ConfigurationError } from "./configuration-error.js";
 export { ConversationClosedError } from "./conversation-closed-error.js";
@@ -7,7 +8,7 @@ export { HostingRefusedError } from "./hosting-refused-error.js";
 export { NoCallError } from "./no-call-error.js";
 export { NoFrames } from "./no-frames.js";
 export { reportListenerError } from "./report-listener-error.js";
-export { RouterError, clipped, errorOf, type RouterErrorType } from "./router-error.js";
+export { RouterError, clipped, errorOf, retryAfterMs, type RouterErrorType } from "./router-error.js";
 export { SocketClosedError } from "./socket-closed-error.js";
 export { SocketSilentError } from "./socket-silent-error.js";
 export { StreamAgentsError } from "./stream-agents-error.js";

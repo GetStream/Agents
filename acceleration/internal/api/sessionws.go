@@ -490,18 +490,28 @@ var errNoResultWaits = errors.New("tool_result reached no call waiting for it: t
 	"answered, cancelled or timed out, or its tool_call_id names none, or a call of a durable command " +
 	"was answered without the request_id and turn_id of its tool_call")
 
-// maxEchoedID is the most of an id tool_result_ignored repeats, the length a request_id may
-// have on the HTTP API.
+// maxEchoedID is the most of an id a frame repeats back, the length a request_id may have on
+// the HTTP API.
 const maxEchoedID = 128
 
-// echoedID is id as tool_result_ignored repeats it. Every watcher is sent that frame and it is
+// echoedID is id as a frame repeats it back. Every watcher is sent that frame and it is
 // kept for replay, so a watcher sending ids of a megabyte must not be able to fill the buffer
-// with them; no id the router hands out is longer than this.
+// with them. No request_id or turn_id the router hands out is longer than this; a provider's
+// tool call id may be, so a call is always looked up by the whole id.
 func echoedID(id string) string {
 	if len(id) <= maxEchoedID {
 		return id
 	}
 	return strings.ToValidUTF8(id[:maxEchoedID], "")
+}
+
+// echoedCallID is a call id as a frame repeats it back: whole for a call the session waits on,
+// as its tool_call named it, so the sender can match the frame to the call; else echoedID.
+func echoedCallID(found *session.Session, id string) string {
+	if found.WaitsForResult(id) {
+		return id
+	}
+	return echoedID(id)
 }
 
 // errUnreadableFrame ends a socket on a frame that is not JSON of the shape it reads.
@@ -562,17 +572,21 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		// Without a word back, a result naming no call it can settle looks to its sender as
 		// though it was taken, while the model waits out the call's timeout.
 		if !resolveTool(found, command.ToolCallID, command.CommandID, command.TurnID, parts, failure) {
-			found.IgnoreToolResult(echoedID(command.ToolCallID), echoedID(command.CommandID), echoedID(command.TurnID),
+			found.IgnoreToolResult(echoedCallID(found, command.ToolCallID), echoedID(command.CommandID), echoedID(command.TurnID),
 				errNoResultWaits)
 		}
 
 	case "tool_hold":
+		// A watcher that does not answer it names a call the session waits on, so the id logged
+		// here, as for a tool_result or tool_update, is its provider's and not one the sender sized.
 		if !found.Answers(seat, command.ToolCallID) {
 			s.logger.Debug("a hold from a watcher that does not run the call",
 				"session", found.ID(), "call", command.ToolCallID)
 			return true
 		}
-		found.HoldTool(command.ToolCallID)
+		// A call it does not find is cancelled to every watcher under the start of the id sent;
+		// one it finds, under its whole id.
+		found.HoldTool(command.ToolCallID, echoedID(command.ToolCallID))
 
 	case "tool_update":
 		if !found.Answers(seat, command.ToolCallID) {
@@ -605,12 +619,16 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		if command.CommandID == "" && found.WaitsForResult(command.ToolCallID) {
 			return true
 		}
-		// The sender cannot tell otherwise that the person's answer reached nothing.
+		// The sender cannot tell otherwise that the person's answer reached nothing. A call the
+		// session waits on is named by its whole id, which a provider's may make longer than an
+		// id repeated back; the request_id and turn_id are only what the sender sent.
 		if command.TurnID == "" && found.WaitsOnCommand(command.ToolCallID) {
-			found.IgnoreApproval(command.ToolCallID, command.CommandID, command.TurnID, errApprovalNeedsTurn)
+			found.IgnoreApproval(command.ToolCallID, echoedID(command.CommandID), echoedID(command.TurnID),
+				errApprovalNeedsTurn)
 			return true
 		}
-		found.IgnoreApproval(command.ToolCallID, command.CommandID, command.TurnID, errNoApprovalWaits)
+		found.IgnoreApproval(echoedCallID(found, command.ToolCallID), echoedID(command.CommandID), echoedID(command.TurnID),
+			errNoApprovalWaits)
 
 	case "say":
 		// say is server-side only: a device cannot have the agent say words the model did not choose.
@@ -675,7 +693,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		return false
 
 	default:
-		found.Report(invalidRequest(fmt.Sprintf("unknown command %q", command.Type)), "command")
+		found.Report(invalidRequest(fmt.Sprintf("unknown command %q", echoedID(command.Type))), "command")
 	}
 	return true
 }

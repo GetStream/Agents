@@ -57,7 +57,7 @@ import { AgentNotices } from './AgentNotices';
 import { VoiceMemoBar, VoiceMemoButton } from './VoiceMemo';
 
 import { crewBackend } from '../agent/agents';
-import { type Chat, type ChatState, chatStore, keyOf } from '../agent/conversation';
+import { type Chat, type ChatState, keyOf } from '../agent/conversation';
 import { VoiceMode } from '../components/VoiceMode';
 import { useAppContext } from '../contexts/AppContext';
 import { type Flow, FLOWS } from '../flows';
@@ -162,7 +162,7 @@ const EmptyContent = ({
   conversation: AIConversationController;
 }) => {
   const { awaitingAgent } = useAppContext();
-  const { isLoaded } = useStateStore(chatStore(chat), emptySelector);
+  const { isLoaded } = useStateStore(chat.state, emptySelector);
   if (awaitingAgent) {
     return (
       <View>
@@ -193,7 +193,7 @@ const useChatMessage = (messageId: string | undefined) => {
       }),
     [messageId],
   );
-  return useStateStore(chat ? chatStore(chat) : undefined, selector)?.message;
+  return useStateStore(chat?.state, selector)?.message;
 };
 
 const SOURCES_OPEN = { duration: 300, easing: Easing.out(Easing.ease) };

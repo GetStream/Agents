@@ -1,4 +1,4 @@
-import type { AgentActivity, AgentChat, AgentChatMessage } from "./agent-chat.js";
+import type { AgentActivity, AgentChat, AgentChatMessage, AgentChatState } from "./agent-chat.js";
 import {
   branchErrorOf,
   onRewound,
@@ -141,7 +141,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
   chat: AgentChat<M>,
   options: AgentChatTransportOptions<M, Message>,
 ): Required<AgentTransport<Message>> {
-  const reasoningText = (messageId: string, stepId: string) => chat.reasoning.get(messageId, stepId);
+  const reasoningText = (messageId: string, stepId: string) => chat.reasoningText(messageId, stepId);
   const workingText = options.workingText ?? defaultWorkingText;
   // What the latest question went out with, which asking it again keeps: its photos, what the
   // person did in a reply's UI, and how long the model may think.
@@ -151,11 +151,6 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
   let view: View<M> = LIVE;
   // Bumped by each switch and each send, so a switch that finishes after either shows nothing.
   let switches = 0;
-  // What a regenerate, an edit or an activation of this device hid. The channel drops them too,
-  // but stream-chat 9 says nothing when it does, so the feed would show them until its next event.
-  // A hidden message never comes back under its id: one brought back is sent again as a new one.
-  // An id the channel no longer holds is forgotten, so this holds no more than the channel does.
-  const hidden = new Set<string>();
   // The response the latest regenerate or edit went through, by the message it targets, which
   // its retry targets again though the first attempt may have hidden it: the one replaced while
   // it is asked, then the one that took its place, which a retry under a fresh request id, after
@@ -171,15 +166,8 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
     }
   };
 
-  /** The channel's messages without what this device hid. */
-  const visible = (): readonly M[] => {
-    const { messages } = chat.state.getLatestValue();
-    return hidden.size > 0 ? messages.filter((message) => !hidden.has(message.id)) : messages;
-  };
-
   /** What the conversation shows: the channel's messages, or another version from where they part. */
-  const shown = (messages: readonly M[]): readonly M[] => {
-    const kept = hidden.size > 0 ? messages.filter((message) => !hidden.has(message.id)) : messages;
+  const shown = (kept: readonly M[]): readonly M[] => {
     if (view.kind === "live") {
       return kept;
     }
@@ -210,30 +198,14 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
   };
 
   /**
-   * Runs a regenerate, an edit or an activation, and drops from the feed what it hid of the
-   * messages shown before it went, at once, as the session drops them from the channel.
+   * Runs a regenerate, an edit or an activation. What it hid has left the channel, and so the
+   * conversation, by the time it returns: the session drops it as the router answers.
    */
   const rewinding = async (run: () => Promise<RewoundTo | undefined>): Promise<void> => {
-    const before = visible();
-    let to: RewoundTo | undefined;
     try {
-      to = await run();
+      await run();
     } catch (error) {
       throw branchError(error);
-    }
-    const at = to ? before.findIndex((message) => message.id === to.message_id) : -1;
-    // Against what the channel holds, hidden messages included: what `before` holds is without
-    // them, and pruning against it would bring back what is still to be hidden.
-    const held = new Set(chat.state.getLatestValue().messages.map((message) => message.id));
-    for (const id of hidden) {
-      if (!held.has(id)) {
-        hidden.delete(id);
-      }
-    }
-    if (to && at >= 0) {
-      for (const message of before.slice(to.inclusive ? at : at + 1)) {
-        hidden.add(message.id);
-      }
     }
     refresh();
   };
@@ -356,7 +328,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
     connect(feed) {
       // The same message for each Stream message that didn't change, so only the messages an
       // update touched are made, and shown, afresh.
-      let adapted = new WeakMap<M, Message>();
+      const adapted = new WeakMap<M, Message>();
       const adapt = (message: M) => {
         let made = adapted.get(message);
         if (made === undefined) {
@@ -415,7 +387,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
           .catch(() => undefined);
       };
       let previous:
-        | { messages: readonly M[]; reasoningVersion: number; activity: AgentActivity | undefined; hasOlderMessages: boolean }
+        | { messages: readonly M[]; reasoning: AgentChatState<M>["reasoning"]; activity: AgentActivity | undefined; hasOlderMessages: boolean }
         | undefined;
       // Fed from the first value on, whatever `feed.isConnected` says yet: a controller that says
       // it is connected only once `connect` returns would otherwise miss the conversation as it
@@ -425,14 +397,14 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
           return;
         }
         follow(state.session);
-        const thought = previous !== undefined && previous.reasoningVersion !== state.reasoningVersion;
+        const before = previous?.reasoning;
+        const thought = before !== undefined && before !== state.reasoning;
         if (thought) {
-          // More of a reply's thinking arrived: that reply alone is shown afresh.
-          const reply = state.messages.find((message) => message.id === state.reasoningMessageId);
-          if (reply) {
-            adapted.delete(reply);
-          } else {
-            adapted = new WeakMap();
+          // More of a reply's thinking arrived: only the replies it arrived for are shown afresh.
+          for (const message of state.messages) {
+            if (state.reasoning[message.id] !== before[message.id]) {
+              adapted.delete(message);
+            }
           }
         }
         const failedChanged = (previous?.activity?.kind === "failed") !== (state.activity?.kind === "failed");
@@ -447,7 +419,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
         }
         previous = {
           messages: state.messages,
-          reasoningVersion: state.reasoningVersion,
+          reasoning: state.reasoning,
           activity: state.activity,
           hasOlderMessages: state.hasOlderMessages,
         };
@@ -621,7 +593,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
         refresh();
         return;
       }
-      const channel = visible();
+      const channel = chat.state.getLatestValue().messages;
       const forkId = forkOf(channel, first.id, view, source);
       if (forkId === undefined) {
         throw new Error("The message isn't in the conversation shown");

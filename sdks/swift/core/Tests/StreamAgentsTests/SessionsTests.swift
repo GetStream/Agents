@@ -384,6 +384,28 @@ import os
         #expect(answer["output"] == .string("local result"))
     }
 
+    /// Voice started or stopped on another device reaches this one as a `joined` that says
+    /// whether the agent is on the call, which the session's record here never learns of. Voice
+    /// started here afterwards is said by its answer, which was read after that `joined`.
+    @MainActor
+    @Test(arguments: [true, false])
+    func voiceStartedOrStoppedElsewhereSaysWhetherTheAgentIsOnTheCall(onCall: Bool) async throws {
+        let server = try RouterServer(upgrades: [
+            .frames([#"{"type":"joined","at":"2026-10-02T17:00:00Z","on_call":\#(onCall)}"#], then: .open)
+        ])
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        let session = try await agents.agent("myagent").sessions.create()
+        defer { Task { await session.close() } }
+
+        try await waitUntil { session.conversation.onCallReports == 1 }
+        #expect(session.isOnCall == onCall)
+        #expect(session.session.callID.isEmpty, "its record is as it was opened")
+
+        try await session.startVoice()
+        #expect(session.isOnCall)
+    }
+
     /// A session opened with `watch: false` has no socket and declares no tools, so what needs
     /// the socket says how to do without it, and closing it stops it over HTTP.
     @MainActor

@@ -46,7 +46,7 @@ describe("Dispatch", () => {
 
     assert.equal(connection.query.get("capacity"), "2");
     assert.equal(connection.query.get("customer_id"), "local");
-    assert.equal(dispatch.workerId, "worker_7");
+    assert.equal(dispatch.state.getLatestValue().workerId, "worker_7");
 
     dispatch.stop();
     await running;
@@ -252,13 +252,13 @@ describe("Dispatch", () => {
     await settle();
 
     assert.equal(held.length, 2, "the second call was not waiting behind the first");
-    assert.equal(dispatch.active, 2);
+    assert.equal(dispatch.state.getLatestValue().activeCount, 2);
 
     for (const finish of held) {
       finish();
     }
     await settle();
-    assert.equal(dispatch.active, 0);
+    assert.equal(dispatch.state.getLatestValue().activeCount, 0);
 
     dispatch.stop();
     await running;
@@ -533,7 +533,7 @@ describe("Dispatch", () => {
     await settle();
 
     assert.equal(held.length, 2, "the second call was waiting behind the first");
-    assert.equal(dispatch.active, 2);
+    assert.equal(dispatch.state.getLatestValue().activeCount, 2);
 
     for (const finish of held) {
       finish();

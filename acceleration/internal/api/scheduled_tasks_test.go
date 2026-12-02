@@ -2218,6 +2218,51 @@ func (s *ScheduledTasksSuite) TestATaskStoredWithARepeatNowRefusedStillReadsBack
 	s.Equal("Daily at 09:00 (Europe/Amsterdam)", read.Schedule.Description, "read as the base read it")
 }
 
+// The INTERVAL cap holds a repeat being written. A task stored before it keeps its interval:
+// it reads back with its next occurrence, and only a schedule written anew is held to the cap.
+func (s *ScheduledTasksSuite) TestATaskStoredWithAnIntervalPastTheCapReadsBackAndANewOneIsRefused() {
+	config := s.agentWithScheduling(nil)
+	user := s.data.createUser()
+	body := taskRequest(config)
+	body.Schedule = ScheduledTaskSchedule{At: pointerTo("2027-01-05T09:00:00"), Repeat: pointerTo("FREQ=DAILY;INTERVAL=5000"),
+		Timezone: pointerTo("Europe/Amsterdam")}
+	status, answered := s.taskFailure(s.serverClient.actingFor(user), http.MethodPost, "/v1/agents/scheduled-tasks", body)
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(scheduling.CodeInvalidRepeat, answered.Error.Code)
+	s.Empty(s.tasksOf(user))
+
+	body.Schedule.Repeat = pointerTo("FREQ=DAILY;INTERVAL=1000")
+	created := s.createTask(user, body)
+	task, err := s.store.ScheduledTasks.Get(context.Background(), s.customerID(), created.Id)
+	s.Require().NoError(err)
+	task.RRule = "FREQ=DAILY;INTERVAL=5000"
+	// 5000 days after 5 Jan 2027, 09:00 summer time in Amsterdam.
+	next := time.Date(2040, 9, 13, 7, 0, 0, 0, time.UTC)
+	task.NextRunAt = &next
+	s.Require().NoError(s.store.ScheduledTasks.Update(context.Background(), &task))
+
+	var read ScheduledTask
+	s.Require().Equal(http.StatusOK, user.do(http.MethodGet, "/v1/agents/scheduled-tasks/"+created.Id, nil, &read))
+	s.Equal("Every 5000 days at 09:00 (Europe/Amsterdam)", read.Schedule.Description)
+	s.Require().NotEmpty(read.Upcoming, "a stored INTERVAL past the cap still expands")
+	s.Equal("2040-09-13T09:00:00+02:00", read.Upcoming[0])
+
+	status, answered = s.taskFailure(user, http.MethodPatch, "/v1/agents/scheduled-tasks/"+created.Id,
+		UpdateScheduledTaskRequest{Schedule: &ScheduledTaskSchedule{At: pointerTo("2027-01-05T09:00:00"),
+			Repeat: pointerTo("FREQ=DAILY;INTERVAL=6000")}})
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(scheduling.CodeInvalidRepeat, answered.Error.Code)
+	s.Equal("FREQ=DAILY;INTERVAL=5000", s.tasksOf(user)[0].RRule, "a refused change leaves the task as it was")
+
+	// The stored repeat sent back with a new time is not a repeat being written. The backend
+	// moves it, as a device may not bring a run sooner than the one pending.
+	moved := s.editSchedule(s.serverClient.actingFor(user), created.Id, ScheduledTaskSchedule{At: pointerTo("2027-01-06T10:00:00"),
+		Repeat: pointerTo("FREQ=DAILY;INTERVAL=5000")})
+	s.Equal("FREQ=DAILY;INTERVAL=5000", moved.RRule)
+	s.Require().NotNil(moved.NextRunAt)
+	s.Equal(time.Date(2027, 1, 6, 9, 0, 0, 0, time.UTC), moved.NextRunAt.UTC(), "10:00 in Amsterdam, winter time")
+}
+
 func (s *ScheduledTasksSuite) TestTooManyTasksAnswersConflict() {
 	config := s.agentWithScheduling(func(request *AgentConfigRequest) {
 		request.Scheduling.MaxTasksPerUser = pointerTo(1)
@@ -3002,6 +3047,62 @@ func (s *ScheduledTasksSuite) TestTheAgentResendingTheStoredTimeOfDayKeepsCounti
 	stored := s.taskReloaded(store.ScheduledTask{ID: created.Id})
 	s.Equal(start, stored.StartLocal.UTC().Format("2006-01-02T15:04"), "the same time of day is not a new time")
 	s.Equal(left, s.upcomingOf(stored), "one of the three has already passed")
+}
+
+// storedPastTheIntervalCap stores the task as a daily repeat every 5000 days, as a task written
+// before the INTERVAL cap could be, due three days after the hour that is one to two hours
+// ahead, and returns when it is due.
+func (s *ScheduledTasksSuite) storedPastTheIntervalCap(created ScheduledTask) time.Time {
+	due := time.Now().UTC().Add(2*time.Hour).Truncate(time.Hour).AddDate(0, 0, 3)
+	_, err := s.store.GlobalDB().NewUpdate().Model((*store.ScheduledTask)(nil)).
+		Set("rrule = ?", "FREQ=DAILY;INTERVAL=5000").Set("timezone = ?", "UTC").
+		Set("start_local = ?", due).Set("next_run_at = ?", due).
+		Where("customer_id = ?", s.customerID()).Where("id = ?", created.Id).
+		Exec(context.Background())
+	s.Require().NoError(err)
+	return due
+}
+
+// A new time leaves the repeat as it is, so the agent moves a task stored past the INTERVAL
+// cap without the cap refusing the repeat it never touched.
+func (s *ScheduledTasksSuite) TestTheAgentMovesATaskStoredWithAnIntervalPastTheCap() {
+	config := s.agentWithScheduling(nil)
+	user := s.data.createUser()
+	created := s.createTask(user, taskRequest(config))
+	later := s.storedPastTheIntervalCap(created).AddDate(0, 0, 1).Add(time.Hour)
+	opened := s.openScheduling(user, config, nil)
+	watching := s.watch(user, opened.Id)
+
+	s.schedulingScript.plan(llm.ToolCall{ID: store.NewID(), Name: "update_scheduled_task",
+		Arguments: `{"id":"` + created.Id + `","action":"reschedule","at":"` + later.Format("2006-01-02T15:04") + `"}`})
+	s.sayAndApprove(user, opened.Id, watching, "a day and an hour later", "update_scheduled_task")
+	s.NotContains(s.ranResult(watching), `"error"`)
+
+	stored := s.taskReloaded(store.ScheduledTask{ID: created.Id})
+	s.Equal("FREQ=DAILY;INTERVAL=5000", stored.RRule, "the repeat stays as it was")
+	s.Require().NotNil(stored.NextRunAt)
+	s.Equal(later, stored.NextRunAt.UTC())
+	s.Equal([]time.Time{later, later.AddDate(0, 0, 5000)}, s.upcomingOf(stored)[:2])
+}
+
+// A repeat the agent sends is one being written, held to the cap whatever the task had.
+func (s *ScheduledTasksSuite) TestTheAgentGivingANewRepeatPastTheIntervalCapIsRefused() {
+	config := s.agentWithScheduling(nil)
+	user := s.data.createUser()
+	created := s.createTask(user, taskRequest(config))
+	due := s.storedPastTheIntervalCap(created)
+	opened := s.openScheduling(user, config, nil)
+	watching := s.watch(user, opened.Id)
+
+	s.schedulingScript.plan(llm.ToolCall{ID: store.NewID(), Name: "update_scheduled_task",
+		Arguments: `{"id":"` + created.Id + `","action":"reschedule","repeat":"FREQ=WEEKLY;INTERVAL=5000"}`})
+	s.say(user, opened.Id, "every 5000 weeks instead")
+	s.Contains(s.ranResult(watching), `"error":"invalid_repeat"`)
+
+	stored := s.taskReloaded(store.ScheduledTask{ID: created.Id})
+	s.Equal("FREQ=DAILY;INTERVAL=5000", stored.RRule, "a refused change leaves the task as it was")
+	s.Require().NotNil(stored.NextRunAt)
+	s.Equal(due, stored.NextRunAt.UTC())
 }
 
 func (s *ScheduledTasksSuite) TestTheAgentMovingToAnotherTimeOfDayCountsFromNow() {

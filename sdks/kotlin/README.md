@@ -56,8 +56,9 @@ chat.startVoice()
 val onCall = VoiceSession.of(context, chat)
 onCall.join()
 
-// Signing out: forgets the user, so nothing more is done for them, and closes the Stream Chat
-// and Video clients the SDK built.
+// Signing out: forgets the user, so nothing more is done for them, detaches their live
+// sessions (each socket closes and its tools stop answering; the conversations stay on the
+// router) and closes the Stream Chat and Video clients the SDK built.
 agents.clearUser()
 agents.disconnect()
 ```
@@ -78,7 +79,10 @@ session to ask for `chat()` or `join()` builds the client, and every session aft
 that one, so the user is one connection and one presence to Stream however many conversations
 are open. Leaving a call or closing a session disconnects nothing. Signing out (`clearUser` or
 `forgetGuest`), or setting another user, disconnects the clients built for the last one, and so
-does `agents.disconnect()`. The next user's clients open once those are gone, waiting no longer
+does `agents.disconnect()`. It also detaches every session still following a conversation for
+the last user, as `detach()` does: the socket closes, `conversation` stops changing and the
+tools stop answering, while the conversation stays on the router. The same user with a new
+token keeps all of it. The next user's clients open once those are gone, waiting no longer
 than the `OkHttpClient`'s connect and read timeouts for one that is still opening.
 
 An app that already has a `ChatClient` or a `StreamVideo` hands it over, connected as the same

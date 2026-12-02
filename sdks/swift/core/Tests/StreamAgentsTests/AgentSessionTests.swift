@@ -959,6 +959,7 @@ import os
           agentId: "a1", callId: method == "POST" ? "" : "s1", callType: "agent",
           createdAt: Date(), id: "s1", modality: .text, state: .live, userId: "jlahey")),
       tools: [])
+    #expect(session.isOnCall == (method == "DELETE"), "as the session was opened")
 
     if method == "POST" {
       try await session.startVoice()
@@ -967,6 +968,7 @@ import os
     }
 
     #expect(session.session.callID == callID)
+    #expect(session.isOnCall == !callID.isEmpty)
     let request = try await server.request()
     #expect(request.method == method)
     #expect(request.path == "/v1/agents/sessions/s1/voice")

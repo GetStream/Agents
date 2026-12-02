@@ -185,8 +185,9 @@ func documentHandWritten(api huma.API) {
 			"One no call waits for (answered already, cancelled, timed out, naming another call, or a " +
 			"call of a durable command without its `request_id` and `turn_id`) is answered with " +
 			"`tool_result_ignored`: the `tool_call_id`, `request_id` and `turn_id` it was sent with, " +
-			"each left out when it was and each cut to its first 128 bytes, and `reason`, a sentence " +
-			"saying why; the socket stays open. Every watcher is sent both. A result sent in the " +
+			"each left out when it was and each cut to its first 128 bytes but a `tool_call_id` the " +
+			"session still waits on, which is sent whole, and `reason`, a sentence saying why; the " +
+			"socket stays open. Every watcher is sent both. A result sent in the " +
 			"moment its call times out may be taken and lost without either. A result from a watcher " +
 			"that does not run a call still waiting for it is dropped without a word, since the " +
 			"watcher that runs it answers. Once the call waits no longer, a result from any watcher, " +
@@ -195,7 +196,8 @@ func documentHandWritten(api huma.API) {
 			"While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) " +
 			"to keep the call going when the caller talks over the agent, which would otherwise " +
 			"cancel a call to an `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it " +
-			"was held, or `tool_cancel` when the call had already stopped. " +
+			"was held, or `tool_cancel` when the call had already stopped, its `id` the call's whole id, " +
+			"or the first 128 bytes of the one sent when the session knows no such call. " +
 			"An explicit `interrupt` still cancels a held call. It may also send `tool_update` " +
 			"(`tool_call_id`, `text`, `verbatim`, `custom`) to say how the call is going: the agent tells a " +
 			"voice caller in its own words once nobody is talking, and a persistent conversation " +
@@ -224,10 +226,11 @@ func documentHandWritten(api huma.API) {
 			"minutes, it is not sent and the model is told so. It needs no `tool_result`. " +
 			"A `tool_approval` no call waits for (answered already, stopped, or naming another " +
 			"`request_id` or `turn_id`) is answered with `tool_approval_ignored`: the " +
-			"`tool_call_id`, `request_id` and `turn_id` it was sent with, each left out when it was, " +
-			"and `reason`, a sentence saying why; the socket stays open. Every watcher is sent it. " +
-			"The call of a durable command answered with its `request_id` and no `turn_id` is " +
-			"answered so too, its `reason` naming the missing `turn_id`. A call outside a durable " +
+			"`tool_call_id`, `request_id` and `turn_id` it was sent with, each left out when it was " +
+			"and each cut to its first 128 bytes but a `tool_call_id` the session still waits on, " +
+			"which is sent whole, and `reason`, a sentence saying why; the socket stays open. Every " +
+			"watcher is sent it. The call of a durable command answered with its `request_id` and no " +
+			"`turn_id` is answered so too, its `reason` naming the missing `turn_id`. A call outside a durable " +
 			"command waits for its `tool_result`, so an approval sent before it without a " +
 			"`request_id` gets no answer.\n" +
 			"`tool_result.output` is a string, or an array of parts `[{type: text|image_url, ...}]`. " +

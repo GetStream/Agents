@@ -31,6 +31,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -151,7 +152,13 @@ class TestRouter : AutoCloseable {
                     } catch (_: Exception) {
                         // The connection ended without a close handshake: still closed, with no reason.
                     }
-                    socketsClosed += runCatching { closeReason.await() }.getOrNull()
+                    // Recorded once the reason is known rather than awaited here: the server cancels
+                    // the session's coroutines as a close goes through, which could stop the wait
+                    // just before the reason came and record a normal close as none.
+                    closeReason.invokeOnCompletion { failed ->
+                        @OptIn(ExperimentalCoroutinesApi::class) // getCompleted, read only once it has completed.
+                        socketsClosed += if (failed == null) closeReason.getCompleted() else null
+                    }
                 }
                 for (step in script) {
                     when (step) {

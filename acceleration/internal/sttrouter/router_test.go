@@ -94,6 +94,7 @@ func (s *STTRouterSuite) TestTheModelsLeftOutOfTheEnglishShortcutAreStillReachab
 		"elevenlabs/scribe_v3_live",
 		"assemblyai/universal-3-6-pro",
 		"fish/transcribe-stream-1",
+		"fish/transcribe-stream-2",
 	} {
 		candidates, err := router.Resolve(s.ctx, name, nil)
 		s.Require().NoErrorf(err, "target %s", name)
