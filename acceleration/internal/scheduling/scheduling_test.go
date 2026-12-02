@@ -160,6 +160,23 @@ func TestAStoredRepeatWithAnIntervalPastTheNewCapStillRuns(t *testing.T) {
 	require.Equal(t, "FREQ=DAILY;INTERVAL=5000", schedule.Repeat)
 }
 
+// An edit that sends back a task's stored repeat, to move its time, zone or
+// until, reads it as the store does; a repeat it changes is held to the cap.
+func TestAnEditKeepingAStoredIntervalPastTheCapTakesItAndANewOneIsRefused(t *testing.T) {
+	stored := "FREQ=DAILY;INTERVAL=5000"
+	schedule := parse(t, Input{At: "2026-11-03T10:00", Repeat: stored, StoredRepeat: stored, Timezone: "UTC"})
+	require.Equal(t, stored, schedule.Repeat)
+	next, ok := schedule.Next(time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC))
+	require.True(t, ok)
+	require.Equal(t, time.Date(2040, 7, 12, 10, 0, 0, 0, time.UTC), next)
+
+	for _, repeat := range []string{"FREQ=DAILY;INTERVAL=5001", "FREQ=WEEKLY;INTERVAL=5000", "FREQ=DAILY;INTERVAL=5000;COUNT=2"} {
+		require.Equal(t, CodeInvalidRepeat, codeOf(t, Input{
+			At: "2026-11-03T10:00", Repeat: repeat, StoredRepeat: stored, Timezone: "UTC",
+		}), repeat)
+	}
+}
+
 // Up to maxStoredInterval every frequency expands without overflowing, so a
 // stored task reads whatever INTERVAL it was given within it.
 func TestAStoredIntervalUpToTheMostExpandsForEveryFrequency(t *testing.T) {

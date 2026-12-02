@@ -128,13 +128,16 @@ const (
 
 // Input is a schedule as a caller wrote it, before anything is resolved. The
 // zone is the one already chosen for the task (see ResolveZone); Parse refuses
-// an empty or unknown one rather than guessing.
+// an empty or unknown one rather than guessing. StoredRepeat is the repeat the
+// task already has, on an edit: a Repeat that is the same rule is not a repeat
+// being written, so it is read as FromStored reads it.
 type Input struct {
-	At       string
-	In       string
-	Repeat   string
-	Until    string
-	Timezone string
+	At           string
+	In           string
+	Repeat       string
+	Until        string
+	Timezone     string
+	StoredRepeat string
 }
 
 // Schedule is a validated schedule. StartLocal is the first occurrence as the
@@ -228,7 +231,7 @@ func Parse(input Input, now time.Time) (*Schedule, error) {
 		return nil, fail(CodeInvalidSchedule, "give exactly one of at (a local date and time) and in (how long from now)")
 	}
 
-	rule, err := parseRepeat(input.Repeat, maxInterval)
+	rule, err := parseRepeat(input.Repeat, input.mostInterval())
 	if err != nil {
 		return nil, err
 	}
@@ -299,6 +302,22 @@ func Parse(input Input, now time.Time) (*Schedule, error) {
 		}
 	}
 	return schedule, nil
+}
+
+// mostInterval is the INTERVAL the input's repeat may carry: maxInterval for a
+// repeat being written, maxStoredInterval for the task's stored one sent back
+// unchanged, so an edit of a task stored before the cap (a new time, zone or
+// until) does not refuse the repeat it leaves as it is.
+func (input Input) mostInterval() int {
+	stored, err := parseRepeat(input.StoredRepeat, maxStoredInterval)
+	if err != nil || stored == nil {
+		return maxInterval
+	}
+	sent, err := parseRepeat(input.Repeat, maxStoredInterval)
+	if err != nil || sent == nil || sent.String() != stored.String() {
+		return maxInterval
+	}
+	return maxStoredInterval
 }
 
 // FromStored rebuilds the schedule a stored task describes, without the

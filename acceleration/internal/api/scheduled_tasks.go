@@ -555,7 +555,7 @@ func (s *Server) rescheduleTask(ctx context.Context, task *store.ScheduledTask, 
 	parsed, err := scheduling.Parse(scheduling.Input{
 		At: at, In: value(written.In),
 		Repeat: value(written.Repeat), Until: value(written.Until),
-		Timezone: zone,
+		Timezone: zone, StoredRepeat: task.RRule,
 	}, now)
 	if err != nil {
 		return scheduleFailure(err)
