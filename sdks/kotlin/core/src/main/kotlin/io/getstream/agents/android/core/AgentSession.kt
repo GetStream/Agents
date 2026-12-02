@@ -59,6 +59,9 @@ private val FIRST_RETRY = 1.seconds
 /** The code the router closes a resumable socket with when it goes down. */
 private const val ROUTER_RESTARTING = 1012
 
+/** What a connection lost with no close frame reads as, which RFC 6455 keeps from the wire. */
+private const val CONNECTION_LOST = 1006
+
 /** The longest wait between two attempts to open a dropped socket again. */
 private val LAST_RETRY = 25.seconds
 
@@ -732,7 +735,11 @@ public class AgentSession internal constructor(
                 // The router closed it normally, which is how it says the session ended.
                 return stopped(null)
             } catch (e: AgentsException.SocketClosed) {
-                info("session ${session.id}: socket dropped (${e.code}${e.reason.ifEmpty { null }?.let { ": $it" }.orEmpty()})")
+                // The reason of a close the router sent, or of a drop decided here (0), says why. A
+                // connection lost with none has only the transport's message, which can name the
+                // router's host, so its code goes alone.
+                val why = e.reason.takeIf { e.code != CONNECTION_LOST && it.isNotEmpty() }
+                info("session ${session.id}: socket dropped (${e.code}${why?.let { ": $it" }.orEmpty()})")
                 if (call && e.code == ROUTER_RESTARTING) return stopped(e)
                 events = reconnect(call) ?: return
                 reconnected = true
