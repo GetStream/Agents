@@ -286,8 +286,6 @@ internal class SessionSocket(
         }
     }
 
-    private fun closedClient() = AgentsException.Configuration("the client is closed")
-
     /**
      * Sends one command. Fails with [AgentsException.SocketClosed] if the socket is not open,
      * including one the network dropped.
