@@ -76,7 +76,8 @@ public class StreamAgents(
 
     /**
      * Says who this device is acting for, and how to prove it. See [Backend.setUser]: another
-     * user than the one set disconnects the Stream clients built for the last one.
+     * user than the one set disconnects the Stream clients built for the last one and detaches
+     * their live sessions.
      */
     public fun setUser(user: User, token: TokenProvider): Unit = backend.setUser(user, token)
 
@@ -90,7 +91,10 @@ public class StreamAgents(
      */
     public fun setUser(guest: Guest): Unit = backend.setUser(guest)
 
-    /** Forgets the user, which is what signing out is. See [Backend.clearUser]. */
+    /**
+     * Forgets the user, which is what signing out is, and detaches their live sessions. See
+     * [Backend.clearUser].
+     */
     public fun clearUser(): Unit = backend.clearUser()
 
     /** One agent, by the name its config was synced under. */
@@ -138,7 +142,8 @@ public class StreamAgents(
 
     /**
      * Forgets the remembered guest without minting another, which is what signing out is, and
-     * disconnects the Stream clients built for them, as [Backend.clearUser] does.
+     * disconnects the Stream clients built for them and detaches their live sessions, as
+     * [Backend.clearUser] does.
      */
     public fun forgetGuest(store: GuestStore) {
         store.clear()

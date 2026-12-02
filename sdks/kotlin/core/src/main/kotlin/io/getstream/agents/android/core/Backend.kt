@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -207,6 +208,13 @@ public class Backend(
      */
     private var leaving: Job? = null
 
+    /**
+     * The sessions following a conversation for the user set now, which a change of user lets
+     * go of. A session joins as it starts and leaves once it stops following, so none is held
+     * here past that.
+     */
+    private val live = ConcurrentHashMap.newKeySet<AgentSession>()
+
     /** Who this is acting for, or null until [setUser]. */
     public val user: User? get() = identity?.user
 
@@ -217,16 +225,21 @@ public class Backend(
      * names the end user; behind a verifying deployment the token is the whole of it.
      *
      * Another user than the one set disconnects the Stream Chat and Video clients built for the
-     * last one, which would go on receiving what was theirs; the same user with a new token
-     * keeps them.
+     * last one, which would go on receiving what was theirs, and detaches every session still
+     * following a conversation for them, as [AgentSession.detach] does: its socket closes, its
+     * [AgentSession.conversation] stops changing and its tools stop answering, while the
+     * conversation stays on the router. The same user with a new token keeps all of it.
      */
     public fun setUser(user: User, token: TokenProvider) {
         if (user.id.isEmpty()) throw AgentsException.Configuration("a user needs an id")
-        synchronized(built) {
-            if (identity?.user?.id != user.id) letGo()
+        val left = synchronized(built) {
+            val changed = identity?.user?.id != user.id
+            if (changed) letGo()
             identity = Identity(user, token)
             cached = null
+            changed
         }
+        if (left) detachAll()
     }
 
     /** Says who this device is acting for, with a token that will not be refreshed. */
@@ -245,9 +258,12 @@ public class Backend(
 
     /**
      * Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
-     * clients built for them. The ones the app gave with `use` stay connected. A guest set again
-     * afterwards keeps the token they came with: they are renewed through a store only once
-     * [StreamAgents.guestUser] hands them out of it again.
+     * clients built for them. The ones the app gave with `use` stay connected. Every session still
+     * following a conversation for them is detached, as [AgentSession.detach] does: its socket
+     * closes, its [AgentSession.conversation] stops changing and its tools stop answering, while
+     * the conversation stays on the router. A guest set again afterwards keeps the token they
+     * came with: they are renewed through a store only once [StreamAgents.guestUser] hands them
+     * out of it again.
      */
     public fun clearUser() {
         synchronized(built) {
@@ -256,6 +272,28 @@ public class Backend(
             cached = null
             guestStores.clear()
         }
+        detachAll()
+    }
+
+    /** Counts [session] as following a conversation for the user set now, until it [left]. */
+    internal fun following(session: AgentSession) {
+        live += session
+    }
+
+    /** [session] stopped following its conversation. */
+    internal fun left(session: AgentSession) {
+        live -= session
+    }
+
+    /**
+     * Detaches every session following a conversation for the user who was set, so nothing more
+     * of theirs is shown or answered here. Each lets go of its socket, its scope and its tools
+     * before this returns, and the close frame goes out in the background.
+     */
+    private fun detachAll() {
+        val sessions = live.toList()
+        live.removeAll(sessions.toSet())
+        for (session in sessions) opening.launch(start = CoroutineStart.UNDISPATCHED) { session.detach() }
     }
 
     /**

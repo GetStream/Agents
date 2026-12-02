@@ -95,6 +95,7 @@ private val RESUMABLE = listOf("resumable" to "true", "healthcheck" to "true")
  * for its other watchers. Nothing ends it for you: one that is dropped without either keeps its
  * socket open, opened again when it drops, and its scope running, and the
  * router counts it as watching the conversation, until the session ends or the process does.
+ * Signing out, or setting another user, detaches it.
  *
  * One opened with [SessionOptions.watch] false has no socket: its turns go in through
  * [responses] and come back out of [Responses.items], and what needs the socket throws
@@ -327,6 +328,8 @@ public class AgentSession internal constructor(
         synchronized(lifecycle) {
             if (phase != Phase.Idle) return
             phase = Phase.Connecting
+            // Before the socket opens, so a change of user while it opens lets go of it too.
+            backend.following(this)
         }
         // Whether it is on a call is decided now: a text session moved onto one later keeps the
         // rules of one in writing, as its conversation outlives the call.
@@ -338,6 +341,7 @@ public class AgentSession internal constructor(
         } catch (e: Throwable) {
             // Nothing was opened, so it can be started again, unless it was closed meanwhile.
             synchronized(lifecycle) { if (phase == Phase.Connecting) phase = Phase.Idle }
+            backend.left(this)
             unwatch()
             throw e
         }
@@ -706,6 +710,7 @@ public class AgentSession internal constructor(
             phase = Phase.Closed
             connected.value = false
         }
+        backend.left(this)
         unwatch()
         hasStopped.value = true
         finishReaders()
@@ -1035,6 +1040,7 @@ public class AgentSession internal constructor(
             phase = Phase.Closed
             connected.value = false
         }
+        backend.left(this)
         unwatch()
         hasStopped.value = true
         held.value = emptyList()

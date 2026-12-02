@@ -2484,6 +2484,55 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `signing out detaches a live session, closing its socket and stopping its conversation and tools`() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val slow = AgentTool("slow", "Takes a while.") {
+            started.complete(Unit)
+            finish.await()
+            "done"
+        }
+        agents.setUser(User("john"), "t1")
+        val chat = agents.chat(SessionOptions(tools = listOf(slow)))
+        router.script.send(Script.Send("""{"type":"responding","turn_id":"t1","prompt":"What are your hours?"}"""))
+        router.script.send(Script.Send("""{"type":"tool_call","id":"c1","name":"slow","arguments":"{}","request_id":"r1","turn_id":"t1"}"""))
+        started.await()
+        val before = chat.conversation.value
+
+        agents.clearUser()
+
+        // Before the fix the socket stayed open and kept streaming the last user's conversation.
+        until { router.socketsClosed.isNotEmpty() }
+        assertFalse(chat.isConnected.value)
+        finish.complete(Unit)
+        delay(300)
+        assertTrue(router.sent.tryReceive().isFailure, "a tool answered for the user who signed out")
+        assertEquals(before.state, chat.conversation.value.state, "detached, the conversation is not ended")
+        assertEquals(before.turns, chat.conversation.value.turns)
+        assertTrue(router.requests.none { it.path.endsWith("/stop") }, "the conversation stays on the router")
+    }
+
+    @Test
+    fun `setting another user detaches a live session, and the same user with a new token keeps it`() = runBlocking {
+        val lookup = AgentTool("lookup_order", "Look up an order.") { "Order A-1042." }
+        agents.setUser(User("john"), "t1")
+        val chat = agents.chat(SessionOptions(tools = listOf(lookup)))
+
+        agents.setUser(User("john"), "t2")
+
+        router.script.send(Script.Send("""{"type":"tool_call","id":"c1","name":"lookup_order","arguments":"{}","request_id":"r1","turn_id":"t1"}"""))
+        assertEquals(JsonPrimitive("Order A-1042."), Json.parseToJsonElement(router.nextSent()).jsonObject["output"])
+        assertTrue(chat.isConnected.value, "a new token for the same user let the session go")
+        assertTrue(router.socketsClosed.isEmpty())
+
+        agents.setUser(User("jane"), "t3")
+
+        until { router.socketsClosed.isNotEmpty() }
+        assertFalse(chat.isConnected.value)
+        chat.close()
+    }
+
+    @Test
     fun `deleting asks the router to delete the session and ends the conversation here`() = runBlocking {
         router.answer = { if (it.method == "DELETE") Reply(204) else Reply(201, SESSION) }
         val chat = agents.chat()
