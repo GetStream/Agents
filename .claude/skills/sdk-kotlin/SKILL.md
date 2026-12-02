@@ -197,6 +197,10 @@ with a `TokenProvider` refreshes once and retries once, single-flighted behind a
 only while the user set is the one it was sent for (`expireToken(refused, sentFor)`, the user id
 read before the token): a body written for one user is never sent again as the next.
 
+A log line names no host or URL. `warn` takes no throwable, since logcat would print its stack
+trace and OkHttp's messages in it name the router's host and port; what failed goes in as
+`described(e)`, its type, an `Http`'s status and request id, or a `Configuration`'s own sentence.
+
 `Http` is read by one function, `refusal` in `Requests.kt`, for a request and a refused socket
 handshake alike: `reason` is the envelope's `message`, beside `type`, `code` and `docUrl` as
 strings (the router adds values), and `requestId` is `X-Request-Id`, what a 500 is quoted by. A

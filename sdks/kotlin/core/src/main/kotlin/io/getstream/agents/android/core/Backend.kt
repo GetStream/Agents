@@ -352,7 +352,7 @@ public class Backend(
     } catch (e: Exception) {
         // Nothing reaches the app through Stream's own clients, so why is written where it shows,
         // logcat: such as a guest renewed into somebody new, whom setUser has to be given.
-        warn("a token for Stream Chat or Video could not be had, so it is empty", e)
+        warn("a token for Stream Chat or Video could not be had, so it is empty (${described(e)})")
         ""
     }
 
@@ -458,9 +458,9 @@ public class Backend(
             entry.disconnect(client)
         } catch (e: CancellationException) {
             currentCoroutineContext().ensureActive()
-            warn("a Stream client could not be disconnected", e)
+            warn("a Stream client could not be disconnected (${described(e)})")
         } catch (e: Exception) {
-            warn("a Stream client could not be disconnected", e)
+            warn("a Stream client could not be disconnected (${described(e)})")
         }
     }
 

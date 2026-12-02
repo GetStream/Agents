@@ -65,7 +65,10 @@ class StreamClientsTest {
         assertEquals("", backend.refreshedStreamToken(refused = ""))
 
         val said = Log.logged.drop(before).single()
-        assertEquals(Log.Entry(Log.WARN, "StreamAgents", "a token for Stream Chat or Video could not be had, so it is empty", refusal), said)
+        assertEquals(
+            Log.Entry(Log.WARN, "StreamAgents", "a token for Stream Chat or Video could not be had, so it is empty (Configuration: pass the new guest to setUser)", null),
+            said,
+        )
     }
 
     @Test
@@ -84,6 +87,20 @@ class StreamClientsTest {
 
         assertTrue("setUser named john" in another.message.orEmpty(), another.message)
         assertTrue("no user is set" in signedOut.message.orEmpty(), signedOut.message)
+    }
+
+    @Test
+    fun `a token Chat or Video cannot be had for want of the network names no host in logcat`() = runTest {
+        val backend = Backend(apiKey = "key")
+        // OkHttp's message for a router it could not reach names its host and port.
+        backend.setUser(User("john")) { throw AgentsException.Transport(java.net.ConnectException("Failed to connect to /10.0.2.2:8080")) }
+        val before = Log.logged.size
+
+        backend.refreshedStreamToken(refused = "")
+
+        val said = Log.logged.drop(before).single()
+        assertEquals("a token for Stream Chat or Video could not be had, so it is empty (Transport)", said.message)
+        assertEquals(null, said.throwable, "a throwable prints its stack trace, and its causes' messages with it")
     }
 
     @Test
@@ -330,8 +347,8 @@ class StreamClientsTest {
         val said = Log.logged.drop(before).filter { it.tag == "StreamAgents" }
         assertEquals(
             setOf(
-                Log.Entry(Log.WARN, "StreamAgents", "a Stream client could not be disconnected", gone),
-                Log.Entry(Log.WARN, "StreamAgents", "a Stream client could not be disconnected", offline),
+                Log.Entry(Log.WARN, "StreamAgents", "a Stream client could not be disconnected (CancellationException)", null),
+                Log.Entry(Log.WARN, "StreamAgents", "a Stream client could not be disconnected (IOException)", null),
             ),
             said.toSet(),
         )

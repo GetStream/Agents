@@ -1709,6 +1709,7 @@ class AgentSessionTest {
         signedIn.close()
     }
 
+    @Test
     fun `a socket refused twice for its token says so rather than asking again`() = runBlocking {
         val asked = AtomicInteger()
         val signedIn = StreamAgents(url = router.url, apiKey = "key")
@@ -1990,6 +1991,22 @@ class AgentSessionTest {
             assertTrue("session ${chat.session.id}: socket dropped (1006)" in said, "no drop line in $said")
             assertTrue(said.none { router.url.substringAfter("://") in it || "unexpected end" in it }, "$said")
             chat.close()
+        }
+    }
+
+    @Test
+    fun `a session closed with the router out of reach names no host in logcat`() = runBlocking {
+        val session = agents.sessions.get("s1")
+        val gone = java.net.ServerSocket(0).use { "127.0.0.1:${it.localPort}" }
+        StreamAgents(url = "http://$gone", customerId = "acme").use { offline ->
+            val chat = AgentSession(offline.backend, session, emptyList())
+            val before = Log.logged.size
+
+            chat.close()
+
+            val said = Log.logged.drop(before).single { it.tag == "StreamAgents" && it.priority == Log.WARN }
+            assertEquals("session s1 was let go of, but the router could not be told to stop it (Transport)", said.message)
+            assertNull(said.throwable, "a throwable prints its stack trace, and OkHttp's message in it names $gone")
         }
     }
 

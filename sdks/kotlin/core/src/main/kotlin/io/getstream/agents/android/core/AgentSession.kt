@@ -252,11 +252,11 @@ public class AgentSession internal constructor(
      * subscribed before this returns, so it misses nothing sent after.
      *
      * A handler that throws, an `Error` such as `TODO()`'s included, is not called again for that
-     * event, and goes on hearing the next ones: what it threw is written to logcat, tagged
-     * `StreamAgents`, and neither stops the session nor crashes the app. So does a
+     * event, and goes on hearing the next ones: the type of what it threw is written to logcat,
+     * tagged `StreamAgents`, and neither stops the session nor crashes the app. So does a
      * `CancellationException` of the handler's own, such as the one `withTimeout` throws:
      * only cancelling the returned job, or closing the session, ends the subscription. Catch inside
-     * the handler to deal with a failure yourself.
+     * the handler to deal with a failure yourself, or to see its stack trace.
      */
     public fun on(kind: AgentEvent.Kind, handler: suspend (AgentEvent) -> Unit): Job =
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -269,7 +269,7 @@ public class AgentSession internal constructor(
                     currentCoroutineContext().ensureActive()
                     // The session's scope has no handler of its own, so a throw left to escape
                     // here would reach the thread's and crash the app over one handler's mistake.
-                    warn("a handler of ${kind.wire} events threw, and goes on hearing them", e)
+                    warn("a handler of ${kind.wire} events threw, and goes on hearing them (${described(e)})")
                 }
             }
         }
@@ -630,7 +630,7 @@ public class AgentSession internal constructor(
             // A 404 is a session already gone, which is what closing wanted; anything else leaves
             // it to the router's own timeout, as nothing here watches it any more.
             if (!(e is AgentsException.Http && e.status == 404)) {
-                warn("session ${session.id} was let go of, but the router could not be told to stop it", e)
+                warn("session ${session.id} was let go of, but the router could not be told to stop it (${described(e)})")
             }
         }
     }
