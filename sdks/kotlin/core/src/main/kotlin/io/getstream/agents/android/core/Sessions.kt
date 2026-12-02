@@ -228,6 +228,10 @@ public class Sessions internal constructor(
      * With [start] false it comes back before its socket opens, which can take seconds while the
      * router carries an ended conversation on, so a screen can show the conversation's history
      * meanwhile. [AgentSession.start] then follows it.
+     *
+     * [tools] are what answer the tools the session was opened with: the router hands this device
+     * the calls of its side's tools, and offers the model nothing new. A tool the session never
+     * had is given to it with [AgentSession.addTools].
      */
     public suspend fun attach(
         id: String,

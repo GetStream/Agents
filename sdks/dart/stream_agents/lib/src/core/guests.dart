@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'generated/api.dart' as api;
 import 'models.dart';
 import 'wire.dart';
 
@@ -41,12 +42,87 @@ final class MemoryGuestStore implements GuestStore {
   Future<void> clear() async => _value = null;
 }
 
+/// Which store each guest handed out came from, so their token can be renewed through it, and
+/// what each refresh secret was spent on.
+final class Guests {
+  final _stores = <String, GuestStore>{};
+
+  /// The renewals under way or done, by the secret spent.
+  ///
+  /// One is kept once it succeeded: a caller that read the secret before the store was written
+  /// gets what it was spent on rather than spending it again.
+  final _renewals = <String, Future<api.GuestUser>>{};
+
+  /// The count each store is at: a new one each time it is cleared or handed a new guest here.
+  final _generations = <GuestStore, int>{};
+
+  /// The last count handed out, to any store, so no count is handed out twice.
+  var _counted = 0;
+
+  /// Counts a failed clear took back, each to the count it replaced.
+  final _undone = <int, int>{};
+
+  void remember(GuestStore store, String id) => _stores[id] = store;
+
+  /// Forgets every guest handed out of [store], so none is renewed through it any more.
+  void forget(GuestStore store) => _stores.removeWhere((_, held) => identical(held, store));
+
+  GuestStore? storeOf(String id) => _stores[id];
+
+  /// The count [store] is at, a new one each time it is cleared or handed a new guest here.
+  ///
+  /// A renewal that began at another count writes nothing back, since the guest it renews is no
+  /// longer the one held.
+  int generationOf(GuestStore store) => _generations[store] ?? 0;
+
+  /// Counts [store] as cleared or handed a new guest, before either happens, and answers the
+  /// new count.
+  int replaced(GuestStore store) => _generations[store] = ++_counted;
+
+  /// Takes back [counted], which [replaced] answered for a clear that failed, putting [before]
+  /// back, unless [store] was counted again since.
+  ///
+  /// A renewal that began at [counted] is then for the guest the store still holds. [counted]
+  /// is never handed out again, so a later clear is not mistaken for this one.
+  void restore(GuestStore store, {required int counted, required int before}) {
+    if (generationOf(store) == counted) {
+      _generations[store] = before;
+      _undone[counted] = before;
+    }
+  }
+
+  /// Whether a renewal that began when [store] was at [generation] is for the guest it holds.
+  bool holds(GuestStore store, int generation) {
+    var count = generation;
+    while (_undone.containsKey(count)) {
+      count = _undone[count]!;
+    }
+    return count == generationOf(store);
+  }
+
+  /// Spends [secret] with [renew], unless it already went to a renewal, which is answered
+  /// instead.
+  ///
+  /// One that failed is forgotten, so the secret can be tried again.
+  Future<api.GuestUser> renewing(String secret, Future<api.GuestUser> Function() renew) async {
+    final renewal = _renewals.putIfAbsent(secret, renew);
+    try {
+      return await renewal;
+    } catch (_) {
+      if (identical(_renewals[secret], renewal)) {
+        _renewals.remove(secret);
+      }
+      rethrow;
+    }
+  }
+}
+
 /// What a store holds: the guest, and the refresh secret that brings them back once their
 /// token has expired.
 ///
-/// The secret is kept here and not on [GuestUser]: it is a credential for coming back as this
+/// The secret is kept here and not on [Guest]: it is a credential for coming back as this
 /// guest, and nothing an app does with a guest needs it.
-typedef RememberedGuest = ({GuestUser guest, String? refreshSecret});
+typedef RememberedGuest = ({Guest guest, String? refreshSecret});
 
 /// The guest a store holds, or null for nothing or something unreadable under the key.
 ///
@@ -59,18 +135,22 @@ Future<RememberedGuest?> readGuest(GuestStore store) async {
   }
   try {
     final decoded = jsonDecode(held);
-    if (decoded is! Map || decoded['id'] is! String || decoded['token'] is! String) {
+    if (decoded is! Map ||
+        decoded['id'] is! String ||
+        decoded['token'] is! String ||
+        decoded['id'] == '' ||
+        decoded['token'] == '') {
       return null;
     }
     final expires = decoded['expires_at'];
     final secret = decoded['refresh_secret'];
     return (
-      guest: GuestUser(
+      guest: Guest(
         id: decoded['id'] as String,
         token: decoded['token'] as String,
         name: decoded['name'] is String ? decoded['name'] as String : '',
         custom: decoded['custom'] is Map
-            ? (decoded['custom'] as Map).cast<String, Object?>()
+            ? Map.unmodifiable((decoded['custom'] as Map).cast<String, Object?>())
             : const {},
         expiresAt: expires is String ? parseRouterDate(expires) : null,
       ),
@@ -83,7 +163,7 @@ Future<RememberedGuest?> readGuest(GuestStore store) async {
 
 /// Remembers [guest] with the refresh secret the router handed out with it, which replaces
 /// the one held before: each works once.
-Future<void> writeGuest(GuestStore store, GuestUser guest, {String? refreshSecret}) => store.write(
+Future<void> writeGuest(GuestStore store, Guest guest, {String? refreshSecret}) => store.write(
   jsonEncode({
     'id': guest.id,
     'token': guest.token,

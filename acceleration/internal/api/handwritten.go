@@ -40,7 +40,9 @@ func documentHandWritten(api huma.API) {
 		Summary: "Watch the conversation and answer the model's tool calls",
 		Description: "A WebSocket, which OpenAPI cannot describe past the upgrade. Frames are JSON objects " +
 			"carrying a `type` and the fields of that event.\n" +
-			"The server sends what the conversation did: `joined`, `heard`, `responding`, " +
+			"The server sends what the conversation did: `joined` (on_call: whether the agent is on the " +
+			"session's call, false for one holding the conversation in writing; sent again each time voice " +
+			"starts or stops, and the only frame that says it did), `heard`, `responding`, " +
 			"`response_delta`, `reasoning_delta` (turn_id and text: the next piece of the model's thinking " +
 			"on a written reply, never spoken), `responded` (pending_work remains true while tools or delegated work " +
 			"are outstanding), `said` (a line the agent says as written rather than asking the model, " +
@@ -159,7 +161,9 @@ func documentHandWritten(api huma.API) {
 			"uncertain writes. Ordinary status watchers should leave this disabled. Persistent text " +
 			"command recovery is unchanged.\n" +
 			"The client sends `tool_result` to answer a `tool_call`, and `say`, `respond`, " +
-			"`interrupt` (optionally naming a `request_id`) or `close` to act on the session. A " +
+			"`interrupt` (optionally naming a `request_id`) or `close` to act on the session. `say` " +
+			"is server-side only. From an end user's device the socket answers with an `error` " +
+			"(`context` `command`), says nothing and stays open. A " +
 			"session's instructions are its agent config's, so there is no command to change them. " +
 			"A `tool_call` is the only frame that must be answered: everything else is a " +
 			"report. It carries `id`, `name`, `arguments`, `turn_id`, `session_id`, `user` (`id` " +
@@ -198,7 +202,8 @@ func documentHandWritten(api huma.API) {
 			"shows `text` as the summary of the call's step until it ends. On speech-to-speech, " +
 			"OpenAI Realtime, Gemini 3.1 Flash Live and Gemini 3.8 Live are told while the call is open; " +
 			"other models only report it. With `verbatim` true, " +
-			"the agent says or posts `text` as written instead. A newer update replaces one not yet " +
+			"the agent says or posts `text` as written instead. From an end user's device `verbatim` " +
+			"is ignored, so the update is handled as one without it. A newer update replaces one not yet " +
 			"said, and a call's result replaces both. `custom`, an object, replaces the call's `custom` " +
 			"in its `ToolCallState`; an update with `custom` and no `text` changes nothing else and " +
 			"is not said. Every watcher is sent `tool_updated` (`id`, " +

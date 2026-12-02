@@ -1698,7 +1698,7 @@ func (s *Session) StopVoice(ctx context.Context) error {
 
 // swap moves the conversation onto a new agent, on the call or in writing, and closes the
 // one that held it. The new agent is joined before anything changes, so a call that cannot
-// be joined leaves the session as it was.
+// be joined leaves the session as it was, as does a session that begins to close meanwhile.
 func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 	moved, err := s.move(ctx)
 	if err != nil {
@@ -1736,8 +1736,20 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 	}
 
 	old := s.current()
+	// Counted under s.mu, where Close marks the session closing before it waits on running:
+	// Close then waits for the agent built here, or this swap builds none.
+	s.mu.Lock()
+	closing := s.state == Closing || s.state == Ended
+	if !closing {
+		s.running.Add(1)
+	}
+	s.mu.Unlock()
+	if closing {
+		return stack.Wrap(errors.New("session: the session has ended"))
+	}
 	fresh, err := s.build(ctx, next)
 	if err != nil {
+		s.running.Done()
 		return stack.Wrap(err)
 	}
 	if voice && s.supersede != nil {
@@ -1760,7 +1772,6 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 	if shouldGreet && run != nil {
 		run.holdGreeting(s.sayGreeting(ctx, fresh, next))
 	}
-	s.running.Add(1)
 	go s.consume(fresh, transcript, run)
 	if err := fresh.Join(context.WithoutCancel(ctx)); err != nil {
 		_ = fresh.Close()
@@ -1770,7 +1781,18 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 		s.sayGreeting(ctx, fresh, next)()
 	}
 
-	s.held.Store(fresh)
+	// Stored under s.mu, where Close marks the session closing before it closes the agent
+	// that holds it: Close closes this agent, or this swap does.
+	s.mu.Lock()
+	closing = s.state == Closing || s.state == Ended
+	if !closing {
+		s.held.Store(fresh)
+	}
+	s.mu.Unlock()
+	if closing {
+		_ = fresh.Close()
+		return stack.Wrap(errors.New("session: the session has ended"))
+	}
 	// The agent that left is gone with the run it was on: the new one has not left.
 	s.agentLeft.Store(false)
 	// A run's joins and Joined arrive while it joins, before it is stored, so the old run is
@@ -2164,11 +2186,10 @@ func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presenc
 		s.observeTurn(event, &lost)
 		s.remember(event)
 		s.record(event)
-		// An agent the session moved off (swap) leaves while the conversation carries on with
-		// the one it moved onto, and a watcher reads a left as the conversation over: it is
-		// only logged. Close takes neither moving nor commandMu, so the agent it closes can be
-		// one a swap moves off meanwhile: a closing session's left is sent.
-		if _, left := event.(agent.Left); left && s.current() != held && !s.closingNow() {
+		// The left event of an agent the session no longer uses (after a swap, or a refused voice
+		// start) is only logged, even if it arrives after Close began, since a watcher reads a
+		// left as the conversation ending and the conversation goes on with the current agent.
+		if _, left := event.(agent.Left); left && s.current() != held {
 			s.recordLog(event)
 		} else {
 			s.broadcast(event)

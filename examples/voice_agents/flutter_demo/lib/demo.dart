@@ -51,13 +51,12 @@ abstract final class Demo {
   /// The user this device talks as, to whom a call waiting for approval is addressed.
   static const userId = 'demo-caller';
 
-  static final agents = StreamAgents(
-    url: routerUrl,
-    customerId: customerId,
-    apiKey: streamApiKey,
-    userId: userId,
-    token: _streamToken,
-  );
+  static final agents =
+      StreamAgents(url: routerUrl, customerId: customerId, apiKey: streamApiKey)
+        ..setUser(
+          const StreamUser(id: userId, name: 'Demo caller'),
+          token: _streamToken,
+        );
 
   // Asks the backend for a Stream user token, which the chat and the call connect with.
   static Future<String> _streamToken() async {

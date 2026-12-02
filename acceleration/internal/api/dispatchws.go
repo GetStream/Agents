@@ -683,7 +683,7 @@ func (s *Server) hostTools(ctx context.Context, worker *dispatch.Worker, agentID
 // config's name, so a misspelled name would host tools nothing ever calls while the worker
 // looks healthy. A router without configs, or one that cannot read them now, takes the offer.
 func (s *Server) unknownHostedAgent(ctx context.Context, customerID, agentID string) string {
-	if s.configs == nil || agentID == "" {
+	if s.store == nil || agentID == "" {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, hostedAgentLookup)

@@ -540,6 +540,8 @@ func (a *Agent) startCascade(prep *prepared) {
 // harness replaces the one the agent had; without one, the agent keeps its own.
 func (a *Agent) startNative(prep *prepared) {
 	p := newPipeline(a.ctx, true)
+	// The cascade's flow controller went with it, if the session was on one.
+	a.converse.Unruled()
 	var drained chan struct{}
 	a.mu.Lock()
 	a.pipe = p

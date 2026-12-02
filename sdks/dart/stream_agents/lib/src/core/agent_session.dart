@@ -87,7 +87,8 @@ final class AgentSession {
   /// Asking the agent something, this conversation's turns as the router wrote them down,
   /// and rewinding to one.
   ///
-  /// What is asked here shows in [conversation] at once, before the router has answered.
+  /// What is asked here shows in [conversation] at once, before the router has answered. A
+  /// question the router refused, or one that never left the device, is taken back out.
   late final Responses responses = heldResponses(_sessions, session.id, asking: _asked);
 
   /// Takes pictures with this device's camera when the agent asks to see, or null to leave

@@ -166,6 +166,83 @@ class ConversationTest {
     }
 
     @Test
+    fun `questions typed on a call before they are heard back show once each`() {
+        for (replyBetween in listOf(true, false)) {
+            var conversation = Conversation()
+                .said("what are your hours")
+                .said("and on sundays")
+                .after(heardTyped("what are your hours"))
+            if (replyBetween) conversation = conversation.after(respondingTo("what are your hours", "t1"))
+            conversation = conversation.after(heardTyped("and on sundays"))
+            if (!replyBetween) conversation = conversation.after(respondingTo("what are your hours", "t1"))
+            conversation = conversation.after(respondingTo("and on sundays", "t2"))
+
+            assertEquals(
+                listOf("what are your hours", "and on sundays"),
+                conversation.turns.filterNot { it.isAgent }.map { it.text },
+                "the reply to the first ${if (replyBetween) "before" else "after"} the second is heard back",
+            )
+        }
+    }
+
+    /**
+     * What the person did in a card goes to the router with their words, and it hears back and
+     * answers both, the note after a blank line. That is still the question typed.
+     */
+    @Test
+    fun `a question carrying what the person did in a card is still the one typed`() {
+        val told = """Book Kaneo\n\n(They did this in the openui UI of your earlier reply \"Two tables are free tonight.\": book, with {\"place\":\"kaneo\"})"""
+        for (onACall in listOf(true, false)) {
+            var conversation = Conversation().said("Book Kaneo")
+            if (onACall) conversation = conversation.after(heardTyped(told))
+            conversation = conversation.after(
+                respondingTo(told, "t1"),
+                """{"type":"responded","turn_id":"t1","text":"Booked."}""",
+                """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"Book Kaneo"}""",
+            )
+
+            assertEquals(
+                listOf("Book Kaneo", "Book Kaneo"),
+                conversation.turns.filterNot { it.isAgent }.map { it.text },
+                if (onACall) "heard back on a call" else "answered in writing",
+            )
+        }
+    }
+
+    @Test
+    fun `the same words typed twice on a call show twice`() {
+        val conversation = Conversation()
+            .said("yes")
+            .said("yes")
+            .after(
+                heardTyped("yes"),
+                respondingTo("yes", "t1"),
+                heardTyped("yes"),
+                respondingTo("yes", "t2"),
+            )
+
+        assertEquals(listOf("yes", "yes"), conversation.turns.filterNot { it.isAgent }.map { it.text })
+    }
+
+    @Test
+    fun `a question answered in writing is not taken for the same words said on a call later`() {
+        val conversation = Conversation()
+            .said("yes")
+            .after(
+                respondingTo("yes", "t1"),
+                """{"type":"responded","turn_id":"t1","text":"Booked."}""",
+            )
+            .said("thanks")
+            .after(
+                respondingTo("thanks", "t2"),
+                """{"type":"responded","turn_id":"t2","text":"Anytime."}""",
+                """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"yes"}""",
+            )
+
+        assertEquals(listOf("yes", "thanks", "yes"), conversation.turns.filterNot { it.isAgent }.map { it.text })
+    }
+
+    @Test
     fun `a question asked is not shown twice when the router echoes it, and one taken back is gone`() {
         val asked = Conversation().asked("q1", "what are your hours")
 
@@ -333,6 +410,16 @@ class ConversationTest {
         ).forEach { (frame, said) ->
             assertEquals(said, Conversation().after(frame).failure?.message, frame)
         }
+    }
+
+    @Test
+    fun `a question asked after a failure puts it behind it`() {
+        val failed = Conversation().after("""{"type":"error","context":"llm","error":"overloaded"}""")
+
+        val asked = failed.said("Again?")
+
+        assertNull(asked.failure)
+        assertEquals("Again?", asked.turns.single().text)
     }
 
     @Test
@@ -923,6 +1010,29 @@ class ConversationTest {
     }
 
     @Test
+    fun `a turn's tool calls are its tool steps in the order called, each as last reported`() {
+        val conversation = Conversation().after(
+            """{"type":"heard","turn_id":"p1","text":"Lisbon?"}""",
+            """{"type":"responding","turn_id":"t1","prompt":"Lisbon?"}""",
+            """{"type":"reasoning_delta","turn_id":"t1","text":"The weather tool knows."}""",
+            """{"type":"tool_call.started","tool_call_id":"call_1","tool":"weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0}""",
+            """{"type":"tool_call.started","tool_call_id":"call_2","tool":"calendar","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:05Z","duration_ms":0}""",
+            """{"type":"tool_call.finished","tool_call_id":"call_1","tool":"weather","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":3000}""",
+            """{"type":"responding","turn_id":"t2","prompt":"And tomorrow?"}""",
+            """{"type":"reasoning_delta","turn_id":"t2","text":"Same again."}""",
+        )
+
+        val (person, first, second) = conversation.turns
+        assertEquals(listOf("call_1", "call_2"), first.toolCalls.map { it.id })
+        assertEquals(
+            listOf(AgentEvent.ToolCallState.Status.Success, AgentEvent.ToolCallState.Status.InProgress),
+            first.toolCalls.map { it.status },
+        )
+        assertEquals(emptyList(), second.toolCalls)
+        assertEquals(emptyList(), person.toolCalls)
+    }
+
+    @Test
     fun `a written reply's thinking and tool calls are its steps, in the order they happened`() {
         val start = Instant.fromEpochSeconds(1_000)
         fun at(seconds: Double) = start + (seconds * 1000).toLong().milliseconds
@@ -1100,6 +1210,25 @@ class ConversationTest {
     }
 
     @Test
+    fun `a reply the screen could not check loses what it streamed, as a refused one does`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"reasoning_delta","turn_id":"t1","text":"Reading the page."}""",
+            """{"type":"response_delta","turn_id":"t1","text":"The page says to "}""",
+            """{"type":"ui_delta","turn_id":"t1","format":"openui","mode":"full","delta":"root = Card([])\n"}""",
+            """{"code":"prompt_injection_unchecked","context":"llm","error":"what the agent read could not be checked for prompt injection in time, so its answer was held: try the request again","type":"error"}""",
+            """{"pending_work":false,"type":"responded","turn_id":"t1","text":""}""",
+        )
+
+        val turn = conversation.turns.single()
+        assertEquals("", turn.text)
+        assertNull(turn.ui)
+        assertTrue(turn.isDone)
+        assertEquals(listOf("r1"), turn.steps.map { it.id })
+        assertEquals("prompt_injection_unchecked", assertIs<AgentsException.Reported>(conversation.failure).code)
+    }
+
+    @Test
     fun `any other error leaves the reply as written`() {
         val conversation = Conversation().after(
             """{"type":"responding","turn_id":"t1"}""",
@@ -1112,3 +1241,11 @@ class ConversationTest {
 }
 
 private fun Conversation.at(at: Instant, frame: String): Conversation = reduce(event(frame), at)
+
+/** A typed question heard back, as the router writes it: its participant is the typed caller. */
+private fun heardTyped(text: String): String =
+    """{"type":"heard","participant":{"id":"caller","user_id":"","name":""},"text":"$text","language":""}"""
+
+/** The reply to [prompt] beginning, as the router writes it. */
+private fun respondingTo(prompt: String, turn: String): String =
+    """{"type":"responding","turn_id":"$turn","participant":{"id":"caller","user_id":"","name":""},"prompt":"$prompt"}"""

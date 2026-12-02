@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -368,7 +369,7 @@ func (s *KnowledgeFilesSuite) TestARemovalWhoseCallerHungUpAfterThePassagesWentI
 	s.Require().Equal(KnowledgeDocumentStateIndexed, s.settled(sent.Id).State)
 	removing, err := s.store.KnowledgeDocuments.Get(context.Background(), s.customerID(), sent.Id)
 	s.Require().NoError(err)
-	ctx, hangUp := context.WithCancel(context.WithValue(routing.WithAttribution(context.Background(), routing.Attribution{APIKey: s.app.key}), customerContextKey{}, s.customerID()))
+	ctx, hangUp := context.WithCancel(reqctx.WithCustomer(routing.WithAttribution(context.Background(), routing.Attribution{APIKey: s.app.key}), s.customerID()))
 	// The file is put back as if the read had not taken it, to see the removal forget it.
 	removing.ObjectKey = s.customerID() + "/kept/finished.md"
 	_, err = s.knowledgeBucket.Write(context.Background(), removing.ObjectKey, "text/markdown", strings.NewReader("kept"))
@@ -1293,8 +1294,8 @@ func (s *KnowledgeFilesSuite) TestABaseWhoseLastDocumentAnotherRemovalTookIsDele
 // Once the base is dropped its delete is finished whether or not its caller still waits.
 func (s *KnowledgeFilesSuite) TestABaseWhoseCallerHungUpOnceItWasDroppedIsDeleted() {
 	s.Require().Equal(http.StatusOK, s.post("a.md", 2))
-	ctx, hangUp := context.WithCancel(context.WithValue(
-		routing.WithAttribution(context.Background(), routing.Attribution{APIKey: s.app.key}), customerContextKey{}, s.customerID()))
+	ctx, hangUp := context.WithCancel(reqctx.WithCustomer(
+		routing.WithAttribution(context.Background(), routing.Attribution{APIKey: s.app.key}), s.customerID()))
 	s.knowledge.onceAfterDrop(hangUp)
 
 	_, err := s.router.deleteKnowledge(ctx, &deleteKnowledgeRequest{Namespace: s.namespace})
