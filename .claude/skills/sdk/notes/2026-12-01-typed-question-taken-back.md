@@ -2,7 +2,7 @@
 
 Swift, Kotlin and Dart remember a typed question as unheard by its turn id. JavaScript keeps the turn itself in a `WeakSet<Turn>` (`conversation.ts:144`) and matches by identity, to the same effect. Only the router's echo of it is skipped; any other `heard`, the same words included, is a line of its own, so "yes" said twice on a call shows twice.
 
-Dart matches an echo to the oldest unheard question of the same words typed since the agent last spoke. Swift, Kotlin and JavaScript look only at the last turn, so a question typed twice before its echo shows three times there: the first echo marks the second question heard, the second echo becomes a new line, and the first question stays unheard for good.
+Every SDK matches an echo to the oldest unheard question of those words, so a question typed twice before its echo shows twice (see `2026-12-01-typed-question-echo.md`).
 
 In Swift and Dart a new question clears `failure`, as the next reply does (and in Dart the next line heard). Kotlin's `Conversation.asked` (`Conversation.kt:269`) keeps it, so one turn's error stays on screen while the next question is asked.
 
