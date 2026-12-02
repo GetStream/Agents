@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"bytes"
 	"io"
 	"net"
 	"os"
@@ -75,7 +76,12 @@ func (s *SendDeadlineSuite) TestASandboxThatKeepsReadingIsNeverCut() {
 // timeout goes through when the sandbox keeps reading, 256 bytes every 50 ms, since each byte it takes is progress.
 // TLS writes a record of up to 16 KiB in one write, so a sandbox that reads below a record per timeout needs this.
 func (s *SendDeadlineSuite) TestASandboxThatTakesOneLongWriteSlowlyButSteadilyGetsIt() {
+	sent := make([]byte, 4<<10)
+	for i := range sent {
+		sent[i] = byte(i % 251)
+	}
 	sandbox, read := s.sandbox, make(chan struct{})
+	var got []byte
 	go func() {
 		defer close(read)
 		piece := make([]byte, 256)
@@ -84,15 +90,17 @@ func (s *SendDeadlineSuite) TestASandboxThatTakesOneLongWriteSlowlyButSteadilyGe
 			if _, err := io.ReadFull(sandbox, piece); err != nil {
 				return
 			}
+			got = append(got, piece...)
 		}
 	}()
 
-	n, err := s.conn.Write(make([]byte, 4<<10))
+	n, err := s.conn.Write(sent)
 	_ = s.conn.Close()
 	<-read
 
 	s.NoError(err)
-	s.Equal(4<<10, n)
+	s.Equal(len(sent), n)
+	s.True(bytes.Equal(sent, got), "the sandbox must read the bytes in the order sent, each once")
 	s.Zero(s.stalls)
 }
 
