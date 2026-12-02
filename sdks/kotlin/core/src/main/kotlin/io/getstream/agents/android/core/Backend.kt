@@ -176,9 +176,25 @@ public class Backend(
         }
     }
 
-    /** Ktor's client, built off the caller's thread the first time it is needed. */
-    internal suspend fun http(): HttpClient =
-        if (client.isInitialized()) client.value else withContext(Dispatchers.IO) { client.value }
+    /** Whether [close] was called, after which no request is made and no client is kept. */
+    @Volatile private var closed = false
+
+    /**
+     * Ktor's client, built off the caller's thread the first time it is needed. Once [close] was
+     * called there is none: it fails with [closedClient]. One that [close] found still being built,
+     * and so could not close, is closed here as it is finished, in the same block, so a caller that
+     * went away meanwhile does not leave it open.
+     */
+    internal suspend fun http(): HttpClient {
+        if (closed) throw closedClient()
+        val built = if (client.isInitialized()) {
+            client.value
+        } else {
+            withContext(Dispatchers.IO) { client.value.also { if (closed) it.close() } }
+        }
+        if (closed) throw closedClient()
+        return built
+    }
 
     private val lock = Mutex()
     /** What the model is told when one of the app's tools throws. See [StreamAgents.onToolError]. */
@@ -559,6 +575,8 @@ public class Backend(
     }
 
     override fun close() {
+        // Before the client is looked at: one still being built then sees it once it is finished.
+        closed = true
         opening.cancel()
         if (client.isInitialized()) client.value.close()
     }
@@ -578,3 +596,6 @@ public class Backend(
 
     private class Built(val opening: Deferred<Any>, val disconnect: suspend (Any) -> Unit)
 }
+
+/** What a request or a socket fails with once the client it would go through is closed. */
+internal fun closedClient(): AgentsException.Configuration = AgentsException.Configuration("the client is closed")
