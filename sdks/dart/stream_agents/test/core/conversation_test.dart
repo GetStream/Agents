@@ -5,6 +5,12 @@ import 'package:stream_agents/src/core/core.dart';
 /// that side fails here rather than in somebody's app.
 AgentEvent frame(String json) => AgentEvent.tryParse(json)!;
 
+/// The duration of a finished tool call whose `duration_ms` is [ms], written as is.
+Duration durationOf(String ms) => frame(
+  '{"type":"tool_call.finished","tool_call_id":"c1","tool":"search","status":"success",'
+  '"duration_ms":$ms}',
+).toolCallState!.duration;
+
 void main() {
   group('Conversation', () {
     test('a reply arrives one delta at a time', () {
@@ -81,6 +87,54 @@ void main() {
           .apply(frame('{"type":"heard","participant":{},"text":"what are your hours"}'));
 
       expect(conversation.turns, hasLength(1));
+    });
+
+    test('a line said twice on a call is shown twice', () {
+      final conversation = const Conversation()
+          .apply(frame('{"type":"heard","participant":{},"text":"yes"}'))
+          .apply(frame('{"type":"heard","participant":{},"text":"yes"}'));
+
+      expect(conversation.turns.map((turn) => turn.text), ['yes', 'yes']);
+    });
+
+    test('a typed question said again after its echo is shown again', () {
+      final conversation = const Conversation()
+          .said('what are your hours')
+          .apply(frame('{"type":"heard","participant":{},"text":"what are your hours"}'))
+          .apply(frame('{"type":"heard","participant":{},"text":"what are your hours"}'));
+
+      expect(conversation.turns.map((turn) => turn.text), [
+        'what are your hours',
+        'what are your hours',
+      ]);
+    });
+
+    test('a question typed twice before its echo is shown twice', () {
+      final conversation = const Conversation()
+          .said('what are your hours')
+          .said('what are your hours')
+          .apply(frame('{"type":"heard","participant":{},"text":"what are your hours"}'))
+          .apply(frame('{"type":"heard","participant":{},"text":"what are your hours"}'));
+
+      expect(conversation.turns.map((turn) => turn.text), [
+        'what are your hours',
+        'what are your hours',
+      ]);
+    });
+
+    test('a question typed before the agent answered is not what is heard after it', () {
+      final conversation = const Conversation()
+          .said('yes')
+          .apply(frame('{"type":"responding","turn_id":"t1"}'))
+          .apply(frame('{"type":"heard","participant":{},"text":"yes"}'));
+
+      expect(conversation.turns.map((turn) => turn.text), ['yes', '', 'yes']);
+    });
+
+    test('a question taken back leaves the conversation as it was', () {
+      final asked = const Conversation().said('what are your hours');
+
+      expect(asked.withoutTurn(asked.turns.single.id), const Conversation());
     });
 
     test('a delegated skill is named while it runs', () {
@@ -739,6 +793,12 @@ void main() {
       expect(conversation.failure, 'the voice is unknown');
     });
 
+    test('a new question clears the failure', () {
+      const failed = Conversation(failure: 'the voice is unknown');
+
+      expect(failed.said('try again').failure, isNull);
+    });
+
     test('a failure is cleared once the conversation moves on to a new turn', () {
       const failed = Conversation(failure: 'the voice is unknown');
 
@@ -1092,6 +1152,20 @@ void main() {
       expect(event['nested'], {
         'a': [1, 2],
       });
+    });
+
+    test('reads a tool call duration no Duration holds as none', () {
+      for (final ms in ['1e400', '1e300', '-1e300', '9223372036854776.0']) {
+        expect(durationOf(ms), Duration.zero, reason: ms);
+      }
+    });
+
+    test('reads the longest tool call duration a Duration holds', () {
+      expect(durationOf('9223372036854774'), const Duration(milliseconds: 9223372036854774));
+    });
+
+    test('reads a tool call duration in part milliseconds as whole ones', () {
+      expect(durationOf('12.9'), const Duration(milliseconds: 12));
     });
 
     test('reads nothing out of a frame that is not an object with a type', () {

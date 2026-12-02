@@ -1999,6 +1999,54 @@ describe("Session", () => {
     await session.close();
   });
 
+  /** Sends `frames` and waits until the session has read them all. */
+  async function reads(session: Session, connection: Connection, frames: Record<string, unknown>[]): Promise<void> {
+    const read = (async () => {
+      const kinds: string[] = [];
+      for await (const event of session.events()) {
+        kinds.push(event.kind);
+        if (kinds.length === frames.length) {
+          return;
+        }
+      }
+    })();
+    for (const frame of frames) {
+      connection.send(frame);
+    }
+    await read;
+  }
+
+  it("holds no reply for a voice once another process stops it, though it had been heard", async () => {
+    // Voice stopping sends the agent in writing's joined and no left, and this process's
+    // voice.started still says on: only the joined's on_call says the call is over.
+    const [session, connection] = await opened();
+
+    await reads(session, connection, [
+      { type: "joined", on_call: true },
+      { type: "speaking", turn_id: "turn-0", synthesis_id: "turn-0", text: "Hi." },
+      { type: "joined", on_call: false },
+      { type: "response_delta", turn_id: "turn-1", text: "In writing now." },
+    ]);
+
+    assert.equal(session.voice.started, true, "this process was not told");
+    assert.equal(session.speech.heard("turn-1"), undefined, "a reply in writing is shown as it is");
+    await session.close();
+  });
+
+  it("holds a reply for its voice once another process starts it again", async () => {
+    // Nothing is heard before the reply, so only the joined puts it back on the call.
+    const [session, connection] = await opened();
+
+    await reads(session, connection, [
+      { type: "joined", on_call: false },
+      { type: "joined", on_call: true },
+      { type: "response_delta", turn_id: "turn-1", text: "Back on the call." },
+    ]);
+
+    assert.deepEqual(session.speech.heard("turn-1"), { chars: 0, done: false });
+    await session.close();
+  });
+
   it("abandons the reply to one request, or whatever is being said", async () => {
     const [session, connection] = await opened();
 

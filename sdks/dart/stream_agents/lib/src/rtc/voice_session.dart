@@ -276,7 +276,6 @@ final class VoiceSession {
     if (closeSession) {
       await session.close();
     } else {
-      // ignore: invalid_use_of_internal_member
       await session.detach();
     }
   }

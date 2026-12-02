@@ -40,7 +40,7 @@ func (s *Server) listCustomModels(ctx context.Context, request *listCustomModels
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -72,7 +72,7 @@ func (s *Server) createCustomModel(ctx context.Context, request *createCustomMod
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -94,7 +94,7 @@ func (s *Server) getCustomModel(ctx context.Context, request *getCustomModelRequ
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -114,7 +114,7 @@ func (s *Server) updateCustomModel(ctx context.Context, request *updateCustomMod
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -143,7 +143,7 @@ func (s *Server) deleteCustomModel(ctx context.Context, request *deleteCustomMod
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 

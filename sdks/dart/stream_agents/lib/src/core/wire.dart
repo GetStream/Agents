@@ -27,10 +27,13 @@ abstract interface class Wire {
 
 /// The wire over `package:http`.
 final class HttpWire implements Wire {
-  HttpWire(this.backend, this.client);
+  HttpWire(this.backend, this.client, {this.answering = const Duration(seconds: 30)});
 
   final Backend backend;
   final http.Client client;
+
+  /// How long a request has to be answered, body included.
+  final Duration answering;
 
   @override
   Future<Object?> send(
@@ -88,16 +91,23 @@ final class HttpWire implements Wire {
   }) async {
     // A redirect is answered as the refusal it is rather than followed, so the credential
     // never goes to another origin.
-    final request = http.Request(method, backend.requestUri(path, query))..followRedirects = false;
-    request.headers.addAll(
-      anonymously
-          ? const {
-              'Stream-Auth-Type': 'anonymous',
-              'X-Stream-Client': streamClient,
-              'User-Agent': ?userAgent,
-            }
-          : await backend.headers(),
-    );
+    final request = _Watched(method, backend.requestUri(path, query))..followRedirects = false;
+    try {
+      request.headers.addAll(
+        anonymously
+            ? const {
+                'Stream-Auth-Type': 'anonymous',
+                'X-Stream-Client': streamClient,
+                'User-Agent': ?userAgent,
+              }
+            : await backend.headers(),
+      );
+    } on TransportException catch (error, stack) {
+      // The token's own request failed, so this one never left.
+      Error.throwWithStackTrace(TransportException.internal(error.cause, sent: false), stack);
+    } on UnreadableException catch (error, stack) {
+      Error.throwWithStackTrace(UnreadableException.internal(error.what, sent: false), stack);
+    }
     if (body != null) {
       request.headers['Content-Type'] = 'application/json';
       request.body = body;
@@ -112,17 +122,80 @@ final class HttpWire implements Wire {
           reasonPhrase: streamed.reasonPhrase,
           request: request,
         );
-      }().timeout(_answering);
-    } on http.ClientException catch (error) {
-      throw TransportException(error);
+      }().timeout(answering);
+    } on AgentsException {
+      rethrow;
+    } on http.ClientException catch (error, stack) {
+      Error.throwWithStackTrace(TransportException.internal(error, sent: request.sent), stack);
     } on TimeoutException {
-      throw TransportException('$operation got no answer within ${_answering.inSeconds} seconds');
+      request.abandon();
+      throw TransportException.internal(
+        '$operation got no answer within ${answering.inSeconds} seconds',
+        sent: request.sent,
+      );
+    } on Exception catch (error, stack) {
+      // A request the HTTP client refused to build, such as a header value with a newline,
+      // which asking again cannot fix. One thrown once the request was sent, such as by an
+      // app's client decoding the answer, is a transport failure like any other.
+      if (error is FormatException && !request.sent) {
+        rethrow;
+      }
+      // Anything else the HTTP client throws, such as a failed TLS handshake, which it does not
+      // wrap.
+      Error.throwWithStackTrace(TransportException.internal(error, sent: request.sent), stack);
     }
   }
 }
 
-/// How long a request has to be answered, body included.
-const _answering = Duration(seconds: 30);
+/// A request that knows whether the HTTP client started writing it.
+///
+/// The default client outside a browser writes it only once the connection is open, its TLS
+/// handshake included, so one that failed before then never reached the router. A client that
+/// reads it before connecting, as a browser does, or sends a copy of it, counts as started.
+final class _Watched extends http.Request {
+  _Watched(super.method, super.url);
+
+  var _written = false;
+  var _copied = false;
+
+  /// Whether the HTTP client may have sent this request: it started writing it, or read its
+  /// body without finalizing it, as a client that sends a copy does.
+  ///
+  /// One the client failed before reading, such as a closed one, or the wire gave up on before
+  /// then, was never sent.
+  bool get sent => _written || _copied;
+
+  @override
+  Uint8List get bodyBytes {
+    if (!finalized) {
+      _copied = true;
+    }
+    return super.bodyBytes;
+  }
+
+  var _abandoned = false;
+
+  /// Keeps a request the wire gave up on from being written when its connection opens late,
+  /// so one reported as never sent stays unsent.
+  void abandon() => _abandoned = true;
+
+  @override
+  http.ByteStream finalize() {
+    final body = super.finalize();
+    return http.ByteStream(
+      Stream.multi((out) {
+        if (_abandoned) {
+          out
+            ..addError(http.RequestAbortedException(url))
+            ..close();
+          return;
+        }
+        _written = true;
+        out.addStream(body).whenComplete(out.close);
+      }),
+    );
+  }
+}
 
 /// The largest body read, far past anything the router answers.
 const _largestBody = 16 * 1024 * 1024;

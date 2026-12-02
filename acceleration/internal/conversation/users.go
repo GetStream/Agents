@@ -64,7 +64,7 @@ func CreateMissingUsers(ctx context.Context, client *getstream.Stream, users map
 
 // UserTeams is the teams Chat holds for a user, read from Stream each time it is called: the
 // backend moves a person between teams, and a copy kept for long would let them into the old
-// one. The router holds what it reads only briefly (api's heldTeams). A user Chat does not have
+// one. The router holds what it reads only briefly (userteams' heldTeams). A user Chat does not have
 // is in no team.
 func UserTeams(ctx context.Context, client *getstream.Stream, userID string) ([]string, error) {
 	limit := 1

@@ -38,7 +38,10 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
@@ -91,20 +94,6 @@ const CustomerHeader = auth.CustomerHeader
 // CustomerParam carries the same identifier on the sockets, because the browser WebSocket
 // API cannot set a header.
 const CustomerParam = auth.CustomerParam
-
-// customerContextKey holds the customer identifier extracted from the request.
-type customerContextKey struct{}
-
-// organizationContextKey holds the organization the customer belongs to, which is what a
-// rate limit and a bill are counted against.
-type organizationContextKey struct{}
-
-// serverSideContextKey holds whether the caller is a process the customer runs.
-type serverSideContextKey struct{}
-
-// kindContextKey holds what sort of caller it is, which is what qualifies the end user's
-// name when one person's sessions are kept from another's.
-type kindContextKey struct{}
 
 // requestKeyContextKey holds the key of the app the proxy vouched for the request with.
 type requestKeyContextKey struct{}
@@ -177,6 +166,8 @@ type Options struct {
 	// customer: tokens, guests and the transcripts read back. Absent when the deployment
 	// has no Stream app at all, in which case those paths say so.
 	Stream *streamapp.Clients
+	// UserTeams reads the teams of end users. When it is nil, the server builds one from Store and Stream.
+	UserTeams *userteams.Resolver
 	// ProxyDeclaresKind is auth.proxy_declares_kind: the proxy in front says which kind of
 	// caller it verified. The server tokens it forwards are trusted only with it, since
 	// without it every caller passes as a backend.
@@ -372,7 +363,6 @@ type Server struct {
 	prices             *pricing.Active
 	billable           []pricing.Item
 	store              *store.Store
-	configs            *store.Store
 	activity           *activity.Recorder
 	live               *live.Client
 	phone              *phone.Service
@@ -538,7 +528,7 @@ type Server struct {
 	operations map[string]operationSummary
 	upgrader   websocket.Upgrader
 	popularity *popularity
-	teams      *heldTeams
+	userTeams  *userteams.Resolver
 	logger     *slog.Logger
 	// release is Options.Release.
 	release string
@@ -610,7 +600,6 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	configs := options.Store
 	pricer := options.Pricer
 	if pricer == nil && options.Prices != nil {
 		pricer = options.Prices
@@ -626,13 +615,15 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		}
 		pricer = list
 	}
+	if options.UserTeams == nil {
+		options.UserTeams = userteams.NewResolver(options.Store, options.Stream, logger)
+	}
 	server := &Server{
 		routers:            options.Routers,
 		pricer:             pricer,
 		prices:             options.Prices,
 		billable:           options.Billable,
 		store:              options.Store,
-		configs:            configs,
 		activity:           options.Activity,
 		live:               options.Live,
 		phone:              options.Phone,
@@ -708,7 +699,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		manageKey:          options.ManageKey,
 		activityKeys:       options.ActivityKeys,
 		popularity:         newPopularity(options.Store, logger),
-		teams:              newHeldTeams(),
+		userTeams:          options.UserTeams,
 		logger:             logger,
 		release:            options.Release,
 		draining:           make(chan struct{}),
@@ -1176,9 +1167,14 @@ func (s *Server) withRequestLog(routes *chi.Mux, next http.Handler) http.Handler
 		fields = append(fields, failure.closed.fields()...)
 		if failure.err != nil {
 			fields = append(fields, "error", core.LoggedError(failure.err))
+		} else if recorder.reason != "" {
+			fields = append(fields, "error", string(recorder.reason))
 		}
 		if failure.trace != "" {
 			fields = append(fields, "stack", failure.trace)
+		}
+		if failure.connector != "" {
+			fields = append(fields, "connector", failure.connector)
 		}
 		fields = append(fields, s.accessFields(r, recorder, failure.operation)...)
 		if recorder.status() >= http.StatusInternalServerError {
@@ -1283,6 +1279,8 @@ type loggedResponse struct {
 	hijacked bool
 	// refusal is the error code the request was answered with (noteRefusal).
 	refusal string
+	// reason is why the request was refused, as the access line says it (noteReason).
+	reason apierr.LoggedReason
 }
 
 // status reports what the caller was told, filling in the two codes a handler can answer
@@ -1466,8 +1464,8 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 		if errors.Is(err, auth.ErrInvalidUsageCategories) {
 			// The credential was good, so the access line names the app and the refusal is
 			// counted under it, which shows staff the app that keeps sending bad categories.
-			ctx := context.WithValue(r.Context(), customerContextKey{}, principal.AppID)
-			ctx = context.WithValue(ctx, organizationContextKey{}, principal.OrganizationID)
+			ctx := reqctx.WithCustomer(r.Context(), principal.AppID)
+			ctx = reqctx.WithOrganization(ctx, principal.OrganizationID)
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
 			s.refuseLogged(w, r.WithContext(ctx), APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidUsageCategories,
 				Message: strings.TrimPrefix(err.Error(), "auth: ")})
@@ -1496,19 +1494,21 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 					return
 				}
 			}
-			ctx := context.WithValue(r.Context(), customerContextKey{}, principal.AppID)
-			ctx = context.WithValue(ctx, organizationContextKey{}, principal.OrganizationID)
-			ctx = context.WithValue(ctx, serverSideContextKey{}, principal.ServerSide)
-			ctx = context.WithValue(ctx, kindContextKey{}, principal.Kind)
+			ctx := reqctx.WithIdentity(r.Context(), reqctx.Identity{
+				OrganizationID: principal.OrganizationID,
+				AppID:          principal.AppID,
+				Caller: routing.Caller{
+					UserID:     principal.UserID,
+					IP:         s.callerIP(r, principal.UserID),
+					ServerSide: principal.ServerSide,
+					Verified:   principal.UserID != "" && principal.Kind.Verified(),
+					Guest:      guest,
+				},
+				Kind:       principal.Kind,
+				ServerSide: principal.ServerSide,
+			})
 			ctx = context.WithValue(ctx, requestKeyContextKey{}, s.vouchedKey(r, principal))
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
-			ctx = routing.WithCaller(ctx, routing.Caller{
-				UserID:     principal.UserID,
-				IP:         s.callerIP(r, principal.UserID),
-				ServerSide: principal.ServerSide,
-				Verified:   principal.UserID != "" && principal.Kind.Verified(),
-				Guest:      guest,
-			})
 			ctx = context.WithValue(ctx, actorContextKey{}, actorOf(r, principal.ServerSide))
 			ctx = routing.WithAttribution(ctx, attributionOf(principal))
 			r = r.WithContext(ctx)
@@ -1752,40 +1752,20 @@ func withCORS(mode auth.Mode, next http.Handler) http.Handler {
 }
 
 // CustomerFrom returns the customer identifier carried by the request.
-func CustomerFrom(ctx context.Context) (string, bool) {
-	customerID, ok := ctx.Value(customerContextKey{}).(string)
-	return customerID, ok && customerID != ""
-}
+func CustomerFrom(ctx context.Context) (string, bool) { return reqctx.CustomerFrom(ctx) }
 
-// OrganizationFrom returns the organization the request's customer belongs to. It is empty
-// in a deployment that names a customer without naming an organization.
-func OrganizationFrom(ctx context.Context) string {
-	organizationID, _ := ctx.Value(organizationContextKey{}).(string)
-	return organizationID
-}
+// OrganizationFrom returns the organization the request's customer belongs to.
+func OrganizationFrom(ctx context.Context) string { return reqctx.OrganizationFrom(ctx) }
 
 // ServerSideFrom reports whether the request came from a process the customer runs rather
 // than from an end user's device.
-func ServerSideFrom(ctx context.Context) bool {
-	serverSide, _ := ctx.Value(serverSideContextKey{}).(bool)
-	return serverSide
-}
+func ServerSideFrom(ctx context.Context) bool { return reqctx.ServerSideFrom(ctx) }
 
-// CallerFrom returns the end user the request is for and where they made it from, which is
-// what a daily limit is counted against. It is empty for a request nobody authenticated,
-// and empty means nothing is counted. A backend acting for a named user has one and is
-// still counted nothing, which withQuota decides by asking whether the caller is
-// server-side rather than by asking whether there is one.
-func CallerFrom(ctx context.Context) routing.Caller {
-	caller, _ := routing.CallerFrom(ctx)
-	return caller
-}
+// CallerFrom returns the end user the request is for and where they made it from.
+func CallerFrom(ctx context.Context) routing.Caller { return reqctx.CallerFrom(ctx) }
 
 // KindFrom returns what sort of caller made the request.
-func KindFrom(ctx context.Context) auth.Kind {
-	kind, _ := ctx.Value(kindContextKey{}).(auth.Kind)
-	return kind
-}
+func KindFrom(ctx context.Context) auth.Kind { return reqctx.KindFrom(ctx) }
 
 // requestKeyFrom is the app's key the request was made with, empty where no proxy said.
 func requestKeyFrom(ctx context.Context) string {
@@ -2609,10 +2589,7 @@ func perMillion(rate pricing.Rate) float64 {
 	return rate.USD * (1_000_000 / float64(rate.Per))
 }
 
-var errMissingCustomer = APIError{
-	Type: ErrorTypeAuthentication, Code: codeMissingCustomer,
-	Message: "the " + CustomerHeader + " header is required",
-}
+var errMissingCustomer = apierr.ErrMissingCustomer
 
 func unknownModality(modality Modality) APIError {
 	return APIError{

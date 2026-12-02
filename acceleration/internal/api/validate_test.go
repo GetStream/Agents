@@ -18,6 +18,8 @@ import (
 	"github.com/danielgtaylor/huma/v2/humatest"
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 )
 
 type probeBody struct {
@@ -56,7 +58,7 @@ func probeAPI(t *testing.T) humatest.TestAPI {
 	_, api := humatest.New(t, huma.DefaultConfig("probe", "1"))
 	api.UseMiddleware(func(ctx huma.Context, next func(huma.Context)) {
 		if ctx.Header("X-Backend") != "" {
-			ctx = huma.WithValue(ctx, serverSideContextKey{}, true)
+			ctx = huma.WithContext(ctx, reqctx.WithServerSide(ctx.Context(), true))
 		}
 		next(ctx)
 	})

@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
-import 'package:stream_agents/src/core/backend.dart' show expireBackendToken, sdkVersion;
+import 'package:stream_agents/src/core/backend.dart'
+    show expireBackendToken, sdkVersion, streamClient;
 import 'package:stream_agents/src/core/core.dart';
 import 'package:yaml/yaml.dart';
 
@@ -69,6 +70,26 @@ void main() {
   });
 
   group('Backend', () {
+    test('refuses an id that is empty or a dot segment before any request', () async {
+      for (final id in ['', '.', '..']) {
+        await expectLater(agents.sessions.get(id), throwsArgumentError, reason: '"$id"');
+        await expectLater(agents.scheduledTasks.get(id), throwsArgumentError, reason: '"$id"');
+      }
+      expect(router.arrived, isEmpty);
+    });
+
+    test('refuses an id that is empty or a dot segment before opening a socket', () async {
+      for (final id in ['', '.', '..']) {
+        final session = AgentSession(
+          Session(id: id, createdAt: DateTime.utc(2026)),
+          backend: agents.backend,
+          sessions: agents.sessions,
+        );
+        await expectLater(session.start(), throwsArgumentError, reason: '"$id"');
+      }
+      expect(router.upgrades, isEmpty);
+    });
+
     test('answers a redirect as a refusal, so the token never reaches another origin', () async {
       final elsewhere = await TestRouter.start();
       addTearDown(elsewhere.close);
@@ -330,6 +351,7 @@ void main() {
         'customer_id': 'acme',
         'user_id': 'ada',
         'stream-auth-type': 'jwt',
+        'X-Stream-Client': streamClient,
       });
     });
 
@@ -348,6 +370,7 @@ void main() {
           'token': 'token',
           'authorization': 'token',
           'stream-auth-type': 'jwt',
+          'X-Stream-Client': streamClient,
         });
       }
     });
@@ -1121,6 +1144,22 @@ void main() {
       );
     });
 
+    test('a 403 for anything but a server-side path is not one', () async {
+      router.answer(
+        'GET /v1/agents/sessions/s1',
+        Answer(403, errorJson('permission', 'account_suspended', 'the account is suspended')),
+      );
+
+      await expectLater(
+        agents.sessions.get('s1'),
+        throwsA(
+          isA<RouterException>()
+              .having((e) => e.status, 'status', 403)
+              .having((e) => e.isServerSideOnly, 'isServerSideOnly', false),
+        ),
+      );
+    });
+
     test('a 403 is a server-side only path, and says so', () async {
       router.answer(
         'GET /v1/agents/sessions/s1',
@@ -1206,6 +1245,25 @@ void main() {
       await expectLater(unreachable.sessions.get('s1'), throwsA(isA<TransportException>()));
       unreachable.close();
     });
+
+    test('a TLS handshake that fails is a transport failure', () async {
+      // The router speaks plain HTTP, so a TLS handshake with it fails.
+      final tls = StreamAgents(
+        url: router.url.replace(scheme: 'https'),
+        customerId: 'acme',
+      );
+
+      await expectLater(tls.sessions.get('s1'), throwsA(isA<TransportException>()));
+      tls.close();
+    });
+
+    test('a header the HTTP client refuses is not a transport failure', () async {
+      // A token ending in a newline is not a header value.
+      final keyed = StreamAgents(url: router.url, apiKey: 'key', token: () async => 'tok\n');
+
+      await expectLater(keyed.sessions.get('s1'), throwsFormatException);
+      keyed.close();
+    });
   });
 
   group('Responses', () {
@@ -1219,7 +1277,7 @@ void main() {
           .responses('s1')
           .create(
             'What is my name?',
-            images: [const AgentImage('https://x/cat.png', detail: 'low')],
+            images: [const AgentImage('https://x/cat.png', detail: ImageDetail.low)],
           );
 
       expect(response.id, 'r1');

@@ -105,6 +105,26 @@ func (s *KnowledgeUrlsSuite) TestSomethingThatIsNotAFetchablePageIsRefused() {
 	s.Contains(failure, "mailto:sales@example.com")
 }
 
+func (s *KnowledgeUrlsSuite) TestAPageThatIsNotPublicIsRefusedAndNotStored() {
+	for _, page := range []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"http://[fd00:ec2::254]/",
+		"http://0xa9fea9fe/",
+		"http://127.0.0.1:6379/",
+		"http://example.com@169.254.169.254/",
+	} {
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/knowledge/urls",
+			map[string]any{"namespace": "docs", "url": page})
+
+		s.Equal(http.StatusBadRequest, status, page)
+		s.Contains(failure, page+" is not a public page that can be fetched")
+	}
+	var listed []KnowledgeUrl
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet,
+		"/v1/agents/knowledge/urls?namespace=docs", nil, &listed))
+	s.Empty(listed)
+}
+
 func (s *KnowledgeUrlsSuite) TestAPageThatCannotBeStoredIsAnInternalError() {
 	s.failQueries("knowledge_urls")
 
