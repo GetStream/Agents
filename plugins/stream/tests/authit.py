@@ -457,7 +457,8 @@ def _describe(fields: Any) -> str:
     """An error answer's code and message: the parts that say why, and never a token."""
     if not isinstance(fields, dict):
         return ""
-    inner = fields.get("error") if isinstance(fields.get("error"), dict) else fields
+    error = fields.get("error")
+    inner: dict[str, Any] = error if isinstance(error, dict) else fields
     if "code" not in inner and "message" not in inner:
         return ""
     return f" ({inner.get('code')}: {inner.get('message')})"
