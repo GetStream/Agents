@@ -410,8 +410,8 @@ export class Agent {
    * Carries on a conversation held in writing, by the id of the session it was held in, and
    * starts watching it. One that ended is reopened with what was said in it.
    */
-  resume(id: string, options: ResumeOptions = {}): Promise<Session> {
-    return this.client.agent(this.name).sessions.resume(id, { tools: this.tools, ...options });
+  attach(id: string, options: ResumeOptions = {}): Promise<Session> {
+    return this.client.agent(this.name).sessions.attach(id, { tools: this.tools, ...options });
   }
 
   /**

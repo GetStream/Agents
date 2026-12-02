@@ -931,12 +931,12 @@ describe("Session reconnecting", () => {
     await session.close();
   });
 
-  it("takes reconnect options through sessions.create, resume and fork, and sends them nowhere", async () => {
+  it("takes reconnect options through sessions.create, attach and fork, and sends them nowhere", async () => {
     router.serve("POST", "/v1/agents/sessions/sess_1/fork", { status: 201, body: LIVE });
     const agent = api.agent("support");
     const asked = [
       () => agent.sessions.create({ reconnect: false }),
-      () => agent.sessions.resume("sess_1", { reconnect: false }),
+      () => agent.sessions.attach("sess_1", { reconnect: false }),
       () => agent.sessions.fork("sess_1", { reconnect: false }),
     ];
     for (const open of asked) {

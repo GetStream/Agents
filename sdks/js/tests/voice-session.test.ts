@@ -450,7 +450,7 @@ describe("VoiceSession", () => {
     assert.equal(log.at(-1), "leave");
     assert.equal(call, undefined);
     assert.match(failure?.message ?? "", /signed out/);
-    assert.match(failure?.message ?? "", /sessions\.resume/, "says how to carry on");
+    assert.match(failure?.message ?? "", /sessions\.attach/, "says how to carry on");
     assert.doesNotMatch(failure?.message ?? "", /has ended/, "the conversation goes on for their other devices");
     assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 0);
     await assert.rejects(() => voice.join(), /signed out/);
