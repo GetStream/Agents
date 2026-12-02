@@ -112,7 +112,10 @@ type timed struct {
 func (t timed) RoundTrip(request *http.Request) (*http.Response, error) {
 	start := time.Now()
 	var body *waitedBody
-	if request.Body != nil && request.Body != http.NoBody {
+	// A body held in memory has a GetBody and is sent as it is: net/http writes its headers and a body it recognises
+	// in one go, and a wrapper would hide it, so the headers would go out in a write of their own. Its reads wait for
+	// nothing, either.
+	if request.Body != nil && request.Body != http.NoBody && request.GetBody == nil {
 		// A round tripper must not change the request it is given, so next gets a copy that has the timed body.
 		body = &waitedBody{ReadCloser: request.Body}
 		sent := *request

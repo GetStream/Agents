@@ -2,6 +2,7 @@ package egress
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -263,4 +265,38 @@ func (s *UpstreamSecondsSuite) TestARequestWithNoBodyReachesTheHostWithoutOne() 
 		s.Equal(2.0, s.sum())
 	})
 	s.Equal("0 []", seen)
+}
+
+// writeCounted is a connection that counts its writes.
+type writeCounted struct {
+	net.Conn
+	writes *atomic.Int32
+}
+
+func (c writeCounted) Write(p []byte) (int, error) {
+	c.writes.Add(1)
+	return c.Conn.Write(p)
+}
+
+// TestABodyHeldInMemoryReachesTheHostInOneWrite: a body held in memory, such as the BigQuery dry run's, goes out with
+// its headers in one write, as on the base. net/http does that only for a body type it recognises, so a wrapped body
+// would send the headers on their own first.
+func (s *UpstreamSecondsSuite) TestABodyHeldInMemoryReachesTheHostInOneWrite() {
+	var writes atomic.Int32
+	synctest.Test(s.T(), func(t *testing.T) {
+		dial := host{}.transport().DialContext
+		transport := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dial(ctx, network, address)
+			return writeCounted{Conn: conn, writes: &writes}, err
+		}}
+		defer transport.CloseIdleConnections()
+		request, err := http.NewRequest(http.MethodPost, "http://"+s.label+"/q", bytes.NewReader([]byte(`{"query":"SELECT 1","dryRun":true}`)))
+		s.Require().NoError(err)
+
+		response, err := timed{next: transport, host: s.label}.RoundTrip(request)
+
+		s.Require().NoError(err)
+		_ = response.Body.Close()
+	})
+	s.Equal(int32(1), writes.Load())
 }
