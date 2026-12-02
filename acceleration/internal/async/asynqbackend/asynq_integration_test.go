@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"runtime/pprof"
@@ -15,12 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynqbackend"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	_ "github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
@@ -41,6 +42,80 @@ func redisAddrOrSkip(t *testing.T) string {
 	}
 	_ = conn.Close()
 	return addr
+}
+
+// redisBackend is a started AsynqBackend whose queues carry a prefix of their own, so tests
+// sharing one Redis (standalone or Cluster) never see each other's tasks.
+type redisBackend struct {
+	backend *asynqbackend.AsynqBackend
+	prefix  string
+}
+
+// startRedisBackend stops the backend and deletes its queues when the test ends.
+func startRedisBackend(t testing.TB, addr string, reg *async.Registry) *redisBackend {
+	t.Helper()
+	prefix := "test-" + rand.Text() + ":"
+	cfg := config.Defaults().Async
+	cfg.Backend = config.AsyncBackendAsynq
+	cfg.Worker.Enabled = true
+	cfg.Worker.Queues = []string{"all"}
+	cfg.Worker.Concurrency = 4
+	cfg.Worker.ShutdownTimeout = 5 * time.Second
+	cfg.Scheduler.Enabled = false
+
+	conn := asynqbackend.QueueRedis(config.Redis{Addr: addr}, nil)
+	backend, err := asynqbackend.NewAsynqBackend(asynqbackend.AsynqOptions{
+		Config:        cfg,
+		Registry:      reg,
+		GlobalRedis:   conn,
+		ShardRedis:    conn,
+		QueuePrefix:   prefix,
+		CheckInterval: 50 * time.Millisecond,
+		Metrics:       async.NewMetrics(nil),
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := backend.Start(ctx); err != nil {
+		cancel()
+		_ = backend.Close()
+		t.Fatalf("start the backend: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		if insp := backend.Inspector(async.ScopeShard); insp != nil {
+			for q := range async.QueueCatalog {
+				_ = insp.DeleteQueue(prefix+string(q), true)
+			}
+		}
+		_ = backend.Close()
+	})
+	return &redisBackend{backend: backend, prefix: prefix}
+}
+
+// waitIdle waits until the queue has no pending and no active task.
+func (r *redisBackend) waitIdle(ctx context.Context, queue async.Queue) error {
+	insp := r.backend.Inspector(async.ScopeShard)
+	if insp == nil {
+		return fmt.Errorf("no inspector")
+	}
+	wireQ := r.prefix + string(queue)
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		info, err := insp.GetQueueInfo(wireQ)
+		if err == asynq.ErrQueueNotFound {
+			return nil
+		}
+		if err == nil && info.Pending == 0 && info.Active == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait idle %s: %w", queue, ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 type asynqFailingTask struct {
@@ -71,35 +146,35 @@ func TestAsynqTerminalFailureDoesNotArchiveAndAllowsTaskIDReuse(t *testing.T) {
 	h.fail.Store(true)
 	async.Register(reg, h)
 
-	rt := asynctest.Redis(t, config.Redis{Addr: addr}, nil, reg)
+	rt := startRedisBackend(t, addr, reg)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	// Enqueue unknown task type is rejected before hitting Redis.
-	_, err := rt.Dispatcher().EnqueueRaw(ctx, "test:does_not_exist", []byte(`{}`), async.ScopeShard, async.EnqueueOptions{
+	_, err := rt.backend.EnqueueRaw(ctx, "test:does_not_exist", []byte(`{}`), async.ScopeShard, async.EnqueueOptions{
 		Queue: async.QueueMaintenance,
 	})
 	require.ErrorIs(t, err, async.ErrUnknownTaskType)
 
 	// Terminal failure via SkipRetry must not archive the task payload in Redis
 	// and must let a later enqueue reuse the same TaskID.
-	_, err = async.Enqueue(ctx, rt.Dispatcher(), asynqFailingTask{ID: "1"},
+	_, err = async.Enqueue(ctx, rt.backend, asynqFailingTask{ID: "1"},
 		async.WithTaskID("reuse-id-1"), async.WithMaxRetry(0))
 	require.NoError(t, err)
-	require.NoError(t, rt.WaitIdle(ctx, async.QueueMaintenance))
+	require.NoError(t, rt.waitIdle(ctx, async.QueueMaintenance))
 	require.Eventually(t, func() bool { return h.ran.Load() == 1 }, 5*time.Second, 25*time.Millisecond)
 
-	insp := rt.Backend.Inspector(async.ScopeShard)
+	insp := rt.backend.Inspector(async.ScopeShard)
 	require.NotNil(t, insp)
-	info, err := insp.GetQueueInfo(rt.Prefix + string(async.QueueMaintenance))
+	info, err := insp.GetQueueInfo(rt.prefix + string(async.QueueMaintenance))
 	require.NoError(t, err)
 	assert.Equal(t, 0, info.Archived, "terminal failure must not archive task payload in Redis")
 
 	h.fail.Store(false)
-	_, err = async.Enqueue(ctx, rt.Dispatcher(), asynqFailingTask{ID: "2"},
+	_, err = async.Enqueue(ctx, rt.backend, asynqFailingTask{ID: "2"},
 		async.WithTaskID("reuse-id-1"), async.WithMaxRetry(0))
 	require.NoError(t, err)
-	require.NoError(t, rt.WaitIdle(ctx, async.QueueMaintenance))
+	require.NoError(t, rt.waitIdle(ctx, async.QueueMaintenance))
 	require.Eventually(t, func() bool { return h.ran.Load() == 2 }, 5*time.Second, 25*time.Millisecond)
 }
 
@@ -108,9 +183,9 @@ func TestAsynqPublishedTasksConflictWithTheErrorsOfTask(t *testing.T) {
 	addr := redisAddrOrSkip(t)
 	reg := async.NewRegistry()
 	async.Register(reg, &asynqFailingHandler{})
-	rt := asynctest.Redis(t, config.Redis{Addr: addr}, nil, reg)
+	rt := startRedisBackend(t, addr, reg)
 	ctx := t.Context()
-	tasks := async.NewManager(rt.Dispatcher())
+	tasks := async.NewManager(rt.backend)
 	later := async.WithProcessIn(time.Hour)
 
 	_, err := tasks.Publish(ctx, asynqFailingTask{ID: "1"}, async.WithTaskID("conflict-id"), later)
@@ -128,9 +203,9 @@ func TestAsynqACancelledTaskFreesItsID(t *testing.T) {
 	addr := redisAddrOrSkip(t)
 	reg := async.NewRegistry()
 	async.Register(reg, &asynqFailingHandler{})
-	rt := asynctest.Redis(t, config.Redis{Addr: addr}, nil, reg)
+	rt := startRedisBackend(t, addr, reg)
 	ctx := t.Context()
-	tasks := async.NewManager(rt.Dispatcher())
+	tasks := async.NewManager(rt.backend)
 	later := async.WithProcessIn(time.Hour)
 
 	id, err := tasks.Publish(ctx, asynqFailingTask{ID: "1"}, async.WithTaskID("cancelled-id"), later)

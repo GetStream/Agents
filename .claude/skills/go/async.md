@@ -267,9 +267,9 @@ without running `T()`:
 tr := asynctest.New(t, asynctest.RecordOnly(omnitasks.SummarizeEpisode{}))
 ```
 
-### Redis Integration Tests (`asynctest.Redis`)
+### Redis Integration Tests
 
-When testing real `asynq` behavior (Redis Cluster `MOVED`, `TaskID` uniqueness, shutdown drain),
-use `asynctest.Redis(t, redisCfg, sharedClient, reg)`. It isolates every test with a unique
-queue prefix (`test-<hex>:`) rather than colliding on Redis DB numbers and cleans up all
-queues automatically on `t.Cleanup`.
+Tests of real `asynq` behavior (Redis Cluster `MOVED`, `TaskID` uniqueness, shutdown drain)
+live beside the backend, in `internal/async/asynqbackend/asynq_integration_test.go`. Its
+`startRedisBackend(t, addr, reg)` isolates every test with a unique queue prefix rather than
+colliding on Redis DB numbers, and deletes the queues on `t.Cleanup`.

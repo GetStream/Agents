@@ -56,8 +56,8 @@ type AsynqOptions struct {
 	Registry    *async.Registry
 	GlobalRedis asynq.RedisConnOpt
 	ShardRedis  asynq.RedisConnOpt
-	// QueuePrefix optionally prefixes every Redis queue name (used by asynctest.Redis
-	// to isolate tests without colliding on Redis DB numbers).
+	// QueuePrefix optionally prefixes every Redis queue name (used by tests to isolate
+	// themselves without colliding on Redis DB numbers).
 	QueuePrefix string
 	// CheckInterval overrides asynq polling and default retry intervals (used in tests).
 	CheckInterval time.Duration
@@ -582,7 +582,7 @@ func (b *AsynqBackend) shutdownLocked() error {
 	return errors.Join(errs...)
 }
 
-// Inspector returns the underlying asynq.Inspector for scope (used by asynctest.Redis).
+// Inspector returns the underlying asynq.Inspector for scope (used by tests).
 func (b *AsynqBackend) Inspector(scope async.Scope) *asynq.Inspector {
 	sc := b.forScope(scope)
 	if sc == nil {
