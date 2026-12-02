@@ -80,7 +80,9 @@ final class HttpWire implements Wire {
     try {
       return jsonDecode(utf8.decode(response.bodyBytes));
     } on FormatException catch (error) {
-      throw UnreadableException('$operation answered with something other than JSON: $error');
+      throw UnreadableException(
+        '$operation answered with something other than JSON: ${error.message}',
+      );
     }
   }
 

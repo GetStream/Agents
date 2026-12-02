@@ -1,3 +1,4 @@
+import 'package:http/http.dart' as http;
 import 'package:meta/meta.dart';
 
 /// What went wrong talking to the router, or, for a voice session, to Stream Video or the
@@ -164,11 +165,15 @@ final class TransportException extends AgentsException {
   String toString() => 'TransportException: $message';
 }
 
-/// What [cause] says, without the type name its `toString` opens with by convention, such as
+/// What [cause] says: an HTTP client failure's own message, without the URL it adds, or else
+/// its text without the type name its `toString` opens with by convention, such as
 /// `HttpException: `.
-String _words(Object cause) => '$cause'.replaceFirst(_typeName, '');
+String _words(Object cause) => switch (cause) {
+  http.ClientException(:final message) => message,
+  _ => '$cause'.replaceFirst(_typeName, ''),
+};
 
-final _typeName = RegExp(r'^[A-Z]\w*(Exception|Error): ');
+final _typeName = RegExp(r'^\w*(Exception|Error): ');
 
 /// [text] with the credentials a socket URL carries in its query blanked out, so a message
 /// a person or a log reads never holds a token. Not exported.

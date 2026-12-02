@@ -398,7 +398,11 @@ final class VoiceSession {
     );
     // With nobody set, the client is still the last user's, who signed out.
     final user =
-        backend.user ?? (throw StateError('Stream Chat and Video need a user: call setUser'));
+        backend.user ??
+        (throw StateError(
+          'the video client is connected as ${client.currentUser.id} but no user is set: '
+          'connect it as the same user, or the call is somebody else\'s',
+        ));
     if (client.currentUser.id != user.id) {
       throw ConfigurationException(
         'the video client is connected as ${client.currentUser.id} but setUser named '

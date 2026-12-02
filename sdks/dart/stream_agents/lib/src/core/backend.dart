@@ -341,7 +341,10 @@ final class Backend {
   /// the provider asked again, unless a fresh one is already on its way, so two clients
   /// refreshing at once fetch one token.
   Future<StreamCredentials> streamCredentials({bool refresh = false}) async {
-    final who = _requireStreamIdentity();
+    final who = _requireStreamIdentity(
+      "Stream Chat and Video need the app's Stream key and a user: build StreamAgents with "
+      'apiKey and call setUser',
+    );
     if (refresh && _fetchedToken != null) {
       _dropToken();
     }
@@ -393,7 +396,10 @@ final class Backend {
     if (_given[kind] case final T client) {
       return client;
     }
-    final who = _requireStreamIdentity();
+    final who = _requireStreamIdentity(
+      '$kind connects to Stream rather than to the router, so it needs the app\'s Stream key and '
+      'a user: build StreamAgents with apiKey and call setUser',
+    );
     final key = '$kind:$apiKey:${who.user.id}';
     final entry = _built.putIfAbsent(key, () {
       final leaving = _leaving;
@@ -647,14 +653,16 @@ final class Backend {
     }
   }
 
-  _Identity _requireStreamIdentity() {
+  /// Who Stream Chat and Video connect as, refused with [refusal]: an [ArgumentError] with no
+  /// key, a [StateError] with no user.
+  _Identity _requireStreamIdentity(String refusal) {
     if (apiKey.isEmpty) {
-      throw ArgumentError("Stream Chat and Video need the app's Stream key");
+      throw ArgumentError(refusal);
     }
     if (_identity case final who?) {
       return who;
     }
-    throw StateError('Stream Chat and Video need a user: call setUser');
+    throw StateError(refusal);
   }
 }
 

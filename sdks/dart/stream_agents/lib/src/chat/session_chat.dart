@@ -47,7 +47,10 @@ extension SessionChat on AgentSession {
     final user = backend.user;
     // With nobody set, a client still connected is the last user's, who signed out.
     if (connected != null && user == null) {
-      throw StateError('Stream Chat and Video need a user: call setUser');
+      throw StateError(
+        'the chat client is connected as $connected but no user is set: connect it as the same '
+        'user, or the conversation is somebody else\'s',
+      );
     }
     if (connected != null && connected != user?.id) {
       throw ConfigurationException(

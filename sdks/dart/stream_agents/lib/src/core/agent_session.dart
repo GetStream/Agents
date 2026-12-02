@@ -394,7 +394,7 @@ final class AgentSession {
     if (call.targetUserId.isNotEmpty && call.targetUserId != _backend.user?.id) {
       throw ConfigurationException(
         'tool call ${call.id} waits for ${call.targetUserId}, whose it is to answer, not '
-        '${_backend.user?.id}',
+        '${_backend.user?.id ?? 'no user'}',
       );
     }
     final socket = _held();
