@@ -800,9 +800,75 @@ stt:
         trains_on_data: "yes"
         retention: unspecified
 
-    # Fish Audio's transcribe-stream-1, their realtime transcriber for voice agents. It
-    # ends a turn when the words read as finished rather than on a silence alone, and
-    # tells the caller's turns from noise and other voices, which are never reported. No
+    # Fish Audio's transcribe-stream-2, launched 2026-12-02 to follow transcribe-stream-1 on
+    # the same socket, messages and limits; only the model header differs, and the
+    # provider refuses a session the server opened on another model, since it opens an
+    # unknown header on transcribe-stream-1. Fish's own benchmarks give it 401 ms to first
+    # text against 730 ms for stream-1 (docs.fish.audio, Transcribe 2, read 2026-12-02).
+    # No benchmark line: Artificial Analysis have not measured it. No shortcut names either
+    # Fish model; a request naming the provider fish ranks the two by health, and being
+    # declared first only breaks a tie.
+    #
+    # The languages are the 29 it labels a transcript with, the same as stream-1's. Its
+    # language_hints take at most one code and a code it does not know closes the session,
+    # so a request's hints are not sent; text_format and primary_speaker are not sent
+    # either, since no router option asks for them.
+    #
+    # $0.26 an hour from 2027-01-01 08:00 UTC, billed per second of session time, the
+    # connection open or the audio sent if longer. Until then Fish charge a launch price of
+    # $0.12; vendor.json holds $0.26, since a deployment's price is seeded once and never
+    # moved, and a seeded $0.12 would bill below cost from January.
+    - provider: fish
+      model: transcribe-stream-2
+      description: "Fish Audio's newer live transcriber: finds the turn's end from the words and ignores sounds that are not the caller."
+      languages:
+        [
+          ar,
+          cs,
+          da,
+          de,
+          el,
+          en,
+          es,
+          fa,
+          fi,
+          fr,
+          hi,
+          hu,
+          id,
+          it,
+          ja,
+          ko,
+          mk,
+          ms,
+          nl,
+          pl,
+          pt,
+          ro,
+          ru,
+          sv,
+          th,
+          tl,
+          tr,
+          vi,
+          zh,
+        ]
+      realtime: true
+      tier: low-latency
+      # What transcribe-stream-1 declares, for the same reason: the same context.terms and
+      # silence_timeout_ms are all this package sends of what the model can do.
+      supports: [keyterms, endpointing]
+      # The same account and terms as transcribe-stream-1 (fish.audio/terms and
+      # fish.audio/privacy, read 2026-12-02).
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    # Fish Audio's transcribe-stream-1, their realtime transcriber for voice agents, which
+    # transcribe-stream-2 above follows. It stays declared for callers who name it; Fish
+    # list it as legacy with no end date. It ends a turn when the words read as finished
+    # rather than on a silence alone, and tells the caller's turns from noise and other
+    # voices, which are never reported. No
     # benchmark line: Artificial Analysis have not measured it yet. On the shared fixture
     # it settled about a second after the last word and got every word.
     #
