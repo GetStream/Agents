@@ -32,7 +32,10 @@ public data class SessionOptions(
     val title: String? = null,
     /** A longer note about the conversation, searched alongside the title. */
     val description: String? = null,
-    /** What the conversation belongs to. Also recorded as its "project" cost tag. */
+    /**
+     * What the conversation belongs to, which groups and filters sessions. Sent from a device it
+     * tags no usage: only a backend's is the session's "project" cost tag.
+     */
     val projectId: String? = null,
     /** Anything of yours to remember about the session. Sessions can be queried by it. */
     val custom: JsonObject? = null,
