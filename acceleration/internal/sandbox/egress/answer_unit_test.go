@@ -71,6 +71,31 @@ func (s *SendDeadlineSuite) TestASandboxThatKeepsReadingIsNeverCut() {
 	s.Zero(s.stalls)
 }
 
+// TestASandboxThatTakesOneLongWriteSlowlyButSteadilyGetsIt: a single write longer than the sandbox reads within one
+// timeout goes through when the sandbox keeps reading, 256 bytes every 50 ms, since each byte it takes is progress.
+// TLS writes a record of up to 16 KiB in one write, so a sandbox that reads below a record per timeout needs this.
+func (s *SendDeadlineSuite) TestASandboxThatTakesOneLongWriteSlowlyButSteadilyGetsIt() {
+	sandbox, read := s.sandbox, make(chan struct{})
+	go func() {
+		defer close(read)
+		piece := make([]byte, 256)
+		for i := 0; i < 16; i++ {
+			time.Sleep(50 * time.Millisecond)
+			if _, err := io.ReadFull(sandbox, piece); err != nil {
+				return
+			}
+		}
+	}()
+
+	n, err := s.conn.Write(make([]byte, 4<<10))
+	_ = s.conn.Close()
+	<-read
+
+	s.NoError(err)
+	s.Equal(4<<10, n)
+	s.Zero(s.stalls)
+}
+
 // TestAnEarlierDeadlineTheServerSetIsKept: a write deadline the server sets that comes before the timeout, such as
 // the handshake's, still ends the write, and it is not reported as the sandbox's stall.
 func (s *SendDeadlineSuite) TestAnEarlierDeadlineTheServerSetIsKept() {

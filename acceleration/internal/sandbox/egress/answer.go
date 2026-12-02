@@ -8,15 +8,16 @@ import (
 	"time"
 )
 
-// sendDeadline is the sandbox's end of a grant's tunnel. Each write to it waits at most timeout for the sandbox to
-// take its bytes, so a sandbox that stops reading an answer cannot hold the tunnel, the request's kept body and its
-// budget share for as long as it keeps the connection open. A write past the deadline fails, and TLS then fails every
-// later write (crypto/tls, Conn.SetWriteDeadline), so the server closes the tunnel and cancels the request to the host
-// (net/http, checkConnErrorWriter).
+// sendDeadline limits how long a write to the sandbox may wait for the sandbox to take its bytes, so a sandbox that
+// stops reading cannot hold its tunnel open. While the tunnel is held, so are the request's kept body and its share of
+// the budget. A write waits at most timeout for the sandbox to take some of its bytes, and another timeout each time
+// it does, so a sandbox that keeps reading is never cut, however slowly it reads. A write that waits a whole timeout
+// with no byte taken fails. TLS then fails every later write (crypto/tls, Conn.SetWriteDeadline), so the server
+// closes the tunnel and cancels the request to the host (net/http, checkConnErrorWriter).
 type sendDeadline struct {
 	net.Conn
 	timeout time.Duration
-	// stalled runs once, when a write fails at this deadline.
+	// stalled is called once, the first time a write fails because it waited a whole timeout with no byte taken.
 	stalled func()
 	once    sync.Once
 	mu      sync.Mutex
@@ -26,18 +27,25 @@ type sendDeadline struct {
 }
 
 func (c *sendDeadline) Write(p []byte) (int, error) {
-	c.mu.Lock()
-	deadline, own := time.Now().Add(c.timeout), true
-	if !c.set.IsZero() && c.set.Before(deadline) {
-		deadline, own = c.set, false
+	written := 0
+	for {
+		c.mu.Lock()
+		deadline, own := time.Now().Add(c.timeout), true
+		if !c.set.IsZero() && c.set.Before(deadline) {
+			deadline, own = c.set, false
+		}
+		_ = c.Conn.SetWriteDeadline(deadline)
+		c.mu.Unlock()
+		n, err := c.Conn.Write(p[written:])
+		written += n
+		if own && n > 0 && errors.Is(err, os.ErrDeadlineExceeded) {
+			continue
+		}
+		if own && errors.Is(err, os.ErrDeadlineExceeded) {
+			c.once.Do(c.stalled)
+		}
+		return written, err
 	}
-	_ = c.Conn.SetWriteDeadline(deadline)
-	c.mu.Unlock()
-	n, err := c.Conn.Write(p)
-	if own && errors.Is(err, os.ErrDeadlineExceeded) {
-		c.once.Do(c.stalled)
-	}
-	return n, err
 }
 
 func (c *sendDeadline) SetWriteDeadline(t time.Time) error {
