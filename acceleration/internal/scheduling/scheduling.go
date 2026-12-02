@@ -116,10 +116,12 @@ const (
 	// INTERVAL*7 days and a MONTHLY one by adding INTERVAL to the month, which it
 	// then divides through a float64: near the integer limit the month sum
 	// overflows and indexes its month tables out of range (a panic), and past a
-	// seventh of it the weekly step wraps round to a week. Up to MaxInt32 every
-	// such sum stays exact, and no more is needed: rrule-go ends at the year
-	// 9999, under 3.7 million days from any start, so a larger INTERVAL would
-	// name no further occurrence anyway.
+	// seventh of it the weekly step wraps round to a week. With a 64-bit int,
+	// as on the amd64 and arm64 the router is built for, every such sum stays
+	// exact up to MaxInt32; a 32-bit int holds no more than MaxInt32, so there
+	// the weekly step and the month sum would overflow below it. No more is
+	// needed: rrule-go ends at the year 9999, under 3.7 million days from any
+	// start, so a larger INTERVAL would name no further occurrence anyway.
 	maxStoredInterval = math.MaxInt32
 	// maxInHours is a leap year: the most a year ahead can be.
 	maxInHours = 366 * 24

@@ -151,9 +151,9 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   `TestStoreSuite/TestARunByHandFinishedAlreadyKeepsItsOutcome`.
 - **INTERVAL is capped at 1000 where it is written, not where it is read.** `Parse` (a create, an
   edit, the agent's tools) refuses more than `maxInterval`. `FromStored` reads up to
-  `maxStoredInterval` (MaxInt32), so a task stored before the cap keeps running at its interval;
-  past that, where rrule-go's month sum overflows and panics or its weekly step wraps round, the
-  task does not read and is paused as unreadable. An edit that
+  `maxStoredInterval` (MaxInt32, exact with a 64-bit int), so a task stored before the cap keeps
+  running at its interval; past that, where rrule-go's month sum overflows and panics or its
+  weekly step wraps round, the task does not read and is paused as unreadable. An edit that
   leaves the repeat as it is (the agent's update with no `repeat`, or a PATCH that sends the
   stored one back) passes it as `Input.StoredRepeat`, and `Parse` reads that same rule up to
   `maxStoredInterval`, so a task stored past the cap can still be moved; a repeat that differs is
