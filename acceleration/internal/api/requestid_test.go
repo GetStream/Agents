@@ -327,3 +327,31 @@ func TestARefusalIsLoggedWithItsReasonAndNoStack(t *testing.T) {
 	require.Contains(t, logged.String(), "error=")
 	require.NotContains(t, logged.String(), "stack=")
 }
+
+// Huma refuses a body that does not parse with the body's text as its value, and a credential
+// in it would go back in the answer and into the request log.
+func TestABodyThatDoesNotParseIsRefusedWithoutItsText(t *testing.T) {
+	handler, logged := served(t, func() error { return nil })
+	secret := "RS-" + uuid.NewString()
+
+	response := postSync(handler, `{"name":"jean","refresh_secret":"`+secret+`",}`)
+
+	require.Equal(t, http.StatusBadRequest, response.Code)
+	require.NotContains(t, response.Body.String(), secret)
+	require.NotContains(t, logged.String(), secret)
+	require.Contains(t, logged.String(), "status=400")
+	require.Contains(t, response.Body.String(), "(body)", "the refusal still says where it is")
+	require.Contains(t, response.Body.String(), "invalid character", "the refusal still says what is wrong")
+}
+
+// The control: a single short value at a field is still repeated back, so the caller sees
+// what it sent.
+func TestAShortValueAFieldRefusesIsRepeatedBack(t *testing.T) {
+	handler, logged := served(t, func() error { return nil })
+
+	response := postSync(handler, `{"name":12345}`)
+
+	require.Equal(t, http.StatusBadRequest, response.Code)
+	require.Contains(t, response.Body.String(), "12345")
+	require.Contains(t, logged.String(), "12345")
+}
