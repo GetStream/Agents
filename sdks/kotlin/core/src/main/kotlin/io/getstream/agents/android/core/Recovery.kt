@@ -13,7 +13,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * How long the device may be without a network and still be moving from one to another rather
  * than offline. A Wi-Fi to cellular handover says Wi-Fi went before cellular is the default, a few
  * hundred milliseconds apart; airplane mode going off, or a real outage, leaves the device with
- * none for seconds. Back on a metered network within this, the socket is opened again at once.
+ * none for seconds. Back on cellular within this, the socket is opened again at once.
  */
 private val HANDOVER = 1.seconds
 
@@ -36,10 +36,10 @@ internal class Recovery(private val time: TimeSource = TimeSource.Monotonic) {
     sealed interface Signal {
         /**
          * [network] is the default network, the first reading of one included: anything that
-         * tells one network from another, such as Android's `Network`. [metered] when it is one
-         * the user pays for by use, such as cellular, which a better one often follows.
+         * tells one network from another, such as Android's `Network`. [cellular] when it is a
+         * mobile network, which Wi-Fi often follows.
          */
-        data class NetworkAvailable(val network: Any, val metered: Boolean = false) : Signal
+        data class NetworkAvailable(val network: Any, val cellular: Boolean = false) : Signal
 
         /** The default network [network] went, and no other took its place. */
         data class NetworkLost(val network: Any) : Signal
@@ -86,7 +86,7 @@ internal class Recovery(private val time: TimeSource = TimeSource.Monotonic) {
 
         /**
          * Waits for the network to settle, over in a [Signal.Settled], before the socket is
-         * opened again: one that came back metered after the device was offline is often followed
+         * opened again: cellular coming back after the device was offline is often followed
          * seconds later by Wi-Fi.
          */
         Settle,
@@ -102,7 +102,7 @@ internal class Recovery(private val time: TimeSource = TimeSource.Monotonic) {
     private var lostAt: TimeMark? = null
 
     /**
-     * Whether the network came back metered and the socket waits to see if another takes its
+     * Whether the network came back on cellular and the socket waits to see if another takes its
      * place, so that it is opened once, on that one, rather than on both. Offline until then.
      */
     private var settling = false
@@ -149,13 +149,13 @@ internal class Recovery(private val time: TimeSource = TimeSource.Monotonic) {
                 current = signal.network
                 lostAt = null
                 when {
-                    // Another took the place of the metered one while the socket waited, which
-                    // was never opened on that one: it is opened now, on this.
+                    // Another took the place of cellular while the socket waited, which was never
+                    // opened on that one: it is opened now, on this.
                     settling -> if (signal.network == before) Decision.None else settle()
-                    // Back on a metered network after being offline: opened on it now, the socket
-                    // would be let go and opened again if Wi-Fi took its place a few seconds
-                    // later. One that came within a moment of the loss is a handover, not that.
-                    was == false && signal.metered && (offlineFor == null || offlineFor >= HANDOVER) -> {
+                    // Back on cellular after being offline: opened on it now, the socket would be
+                    // let go and opened again if Wi-Fi took its place a few seconds later. One
+                    // that came within a moment of the loss is a handover, not that.
+                    was == false && signal.cellular && (offlineFor == null || offlineFor >= HANDOVER) -> {
                         settling = true
                         Decision.Settle
                     }
