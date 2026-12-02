@@ -80,8 +80,8 @@ func Register(api *humabind.API, d deps.Container) {
 ```
 
 `api.With` returns a copy of the API with validators for this resource only. They run after the ones
-`newAPI` adds. `humabind.Require` answers `not_configured` on a deployment that lacks a required layer,
-so the controller reads `Sessions()` without a check.
+`newAPI` adds. `humabind.Require` refuses every request with the error it is given when its condition is false.
+Sessions passes `apierr.ErrNoSessions`, so the controller reads `Sessions()` without a check.
 
 A new resource's `Register` is called from `Server.newAPI` in `openapi.go`, after
 `api.UseValidator(validators...)`: a validator only runs for controllers registered after it.
@@ -102,7 +102,7 @@ Never return `errors.New` for a client error, and never import `internal/api`.
   clients, the audio floor, the user-teams resolver, the logger), and `Server.newAPI` passes it to each
   resource's `Register`.
 - Keep `deps.Container` limited to core process-wide components. Pass feature- or resource-specific
-  services directly to that resource's `Register` (e.g. `dlc.Register(api, d, s.dlc, s.gate)`) rather
+  services directly to that resource's `Register` rather
   than growing `Container` with every subsystem.
 - `Deps` is an interface in the resource's controller package, as `sessions/controller/deps.go` is.
   A method goes on it only when more than one resource needs it: who made the request, the config it

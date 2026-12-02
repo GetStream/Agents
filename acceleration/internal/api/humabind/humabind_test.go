@@ -224,6 +224,8 @@ func (s *HumabindSuite) TestACopyRegistersOnTheSameAPI() {
 	s.NotNil(s.api.OpenAPI().Paths["/v1/items/{id}"])
 }
 
+// Catches a Require that lets a request through when its condition is false: a deployment without
+// the layer would reach a controller that panics on it.
 func (s *HumabindSuite) TestRequireRefusesRequestsWhenConditionIsFalse() {
 	s.echoes(s.api.With(humabind.Require(false, huma.Error400BadRequest("not configured"))), "/missing")
 
@@ -236,6 +238,7 @@ func (s *HumabindSuite) TestRequireRefusesRequestsWhenConditionIsFalse() {
 	s.Contains(rec.Body.String(), "not configured")
 }
 
+// Catches a Require that refuses every request, so a deployment with the layer answers nothing.
 func (s *HumabindSuite) TestRequireAllowsRequestsWhenConditionIsTrue() {
 	s.echoes(s.api.With(humabind.Require(true, huma.Error400BadRequest("not configured"))), "/present")
 

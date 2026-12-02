@@ -773,7 +773,8 @@ func (s *Spec) KeepProject(row store.AgentSession) {
 	s.Project, s.ProjectTag = row.Project, row.TaggedProject()
 }
 
-// SetCustom sets a caller-defined custom field on the spec.
+// SetCustom sets one custom field the router itself puts on a session (the scheduled and channel
+// markers), creating the map when it is nil.
 func (s *Spec) SetCustom(key string, value any) {
 	if s.Custom == nil {
 		s.Custom = map[string]any{}
