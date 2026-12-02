@@ -263,6 +263,30 @@ func (s *SessionEventsSuite) TestAnApprovalWithoutTheTurnRepeatsNoMoreThanTheSta
 // A call the session knows is named by its whole id, which a provider's may make longer than an
 // id repeated back, so the sender matches the answer to the call it approved.
 func (s *SessionEventsSuite) TestAnApprovalWithoutTheTurnNamesACallWithALongIDByItsWholeID() {
+	watching, ids := s.longCallAsked()
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_approval",
+		"tool_call_id": ids["tool_call_id"], "request_id": ids["request_id"], "allowed": true}))
+
+	s.Equal(frame{"type": "tool_approval_ignored", "tool_call_id": ids["tool_call_id"], "request_id": ids["request_id"],
+		"reason": errApprovalNeedsTurn.Error()}, frame(s.await(watching, "tool_approval_ignored")))
+}
+
+// An approval on another turn reaches nothing, and is answered naming the call by its whole id,
+// as its tool_call did; the turn_id it sent is only what the sender sent.
+func (s *SessionEventsSuite) TestAnApprovalOnAnotherTurnNamesACallWithALongIDByItsWholeID() {
+	watching, ids := s.longCallAsked()
+
+	s.Require().NoError(watching.WriteJSON(merged(ids, map[string]any{"type": "tool_approval",
+		"turn_id": "turn-elsewhere", "allowed": true})))
+
+	s.Equal(frame(merged(ids, map[string]any{"type": "tool_approval_ignored", "turn_id": "turn-elsewhere",
+		"reason": errNoApprovalWaits.Error()})), frame(s.await(watching, "tool_approval_ignored")))
+}
+
+// longCallAsked is commandsCallAsked for a call whose id, as its provider made it, is longer
+// than an id repeated back.
+func (s *SessionEventsSuite) longCallAsked() (*websocket.Conn, map[string]any) {
 	var config AgentConfig
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
 		Name: "orders-" + s.utils.uuid(), Llm: pointerTo("long-tooling/long-tool-model"),
@@ -271,11 +295,6 @@ func (s *SessionEventsSuite) TestAnApprovalWithoutTheTurnNamesACallWithALongIDBy
 	request := s.askingForATool()
 	request.ConfigId = &config.Id
 	watching, ids := s.commandsCallAskedOn(request)
-	s.Require().Greater(len(ids["tool_call_id"].(string)), 128)
-
-	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_approval",
-		"tool_call_id": ids["tool_call_id"], "request_id": ids["request_id"], "allowed": true}))
-
-	s.Equal(frame{"type": "tool_approval_ignored", "tool_call_id": ids["tool_call_id"], "request_id": ids["request_id"],
-		"reason": errApprovalNeedsTurn.Error()}, frame(s.await(watching, "tool_approval_ignored")))
+	s.Require().Greater(len(ids["tool_call_id"].(string)), maxEchoedID)
+	return watching, ids
 }

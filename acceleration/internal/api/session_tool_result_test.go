@@ -142,6 +142,20 @@ func (s *SessionEventsSuite) TestAToolResultSentTwiceIsAnsweredTheSecondTime() {
 		frame(s.await(watching, "tool_result_ignored")))
 }
 
+// A result on another turn reaches nothing, and is answered naming the call by its whole id, as
+// its tool_call did, so the sender can tell which of its calls it was; the call still waits.
+func (s *SessionEventsSuite) TestAToolResultOnAnotherTurnNamesACallWithALongIDByItsWholeID() {
+	watching, ids := s.longCallAsked()
+
+	s.Require().NoError(watching.WriteJSON(merged(ids, map[string]any{"type": "tool_result",
+		"turn_id": "turn-elsewhere", "output": "it ships tomorrow"})))
+
+	s.Equal(frame(merged(ids, map[string]any{"type": "tool_result_ignored", "turn_id": "turn-elsewhere",
+		"reason": errNoResultWaits.Error()})), frame(s.await(watching, "tool_result_ignored")))
+	s.Require().NoError(watching.WriteJSON(merged(ids, map[string]any{"type": "tool_result", "output": "it ships tomorrow"})))
+	s.Equal("it ships tomorrow", s.await(watching, "tool_ran")["result"])
+}
+
 // An id is repeated no longer than a request_id may be, so a watcher cannot fill the
 // replay with what it sends.
 func (s *SessionEventsSuite) TestAToolResultIgnoredRepeatsNoMoreThanTheStartOfALongID() {
