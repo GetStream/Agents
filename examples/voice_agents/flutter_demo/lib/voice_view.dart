@@ -144,7 +144,9 @@ class _VoiceViewState extends State<VoiceView> {
         ..add(voice.session.conversation.stream.listen(_handleConversation))
         // A tool asked first, or its question was answered: the approval card comes or goes.
         ..add(voice.session.approvals.stream.listen((_) => setState(() {})))
-        ..add(voice.state.stream.listen(_handleVoiceState));
+        ..add(voice.call.stream.listen((_) => _voiceChanged()))
+        ..add(voice.isMuted.stream.listen((_) => _voiceChanged()))
+        ..add(voice.failure.stream.listen((_) => _voiceChanged()));
       await voice.join();
       // Let go of while it joined, because the conversation ended or the screen went away:
       // leaving then found no call yet, so the call it just joined is left here.
@@ -160,8 +162,8 @@ class _VoiceViewState extends State<VoiceView> {
     }
   }
 
-  void _handleVoiceState(VoiceState state) {
-    if (state.call != null && _meter == null) {
+  void _voiceChanged() {
+    if (_inCall && _meter == null) {
       _lastTick = _clock.elapsed;
       _meter = Timer.periodic(_meterInterval, (_) => _tick());
     }
@@ -177,7 +179,8 @@ class _VoiceViewState extends State<VoiceView> {
     final elapsed = now - _lastTick;
     _lastTick = now;
 
-    final participants = voice.call?.state.value.callParticipants ?? const [];
+    final participants =
+        voice.call.value?.state.value.callParticipants ?? const [];
     final person = participants.where((p) => p.isLocal).firstOrNull;
     final agent = participants
         .where((p) => !p.isLocal && p.isAudioEnabled)
@@ -266,7 +269,7 @@ class _VoiceViewState extends State<VoiceView> {
     _captions = Captions();
   }
 
-  bool get _inCall => _voice?.state.value.call != null;
+  bool get _inCall => _voice?.call.value != null;
 
   @override
   Widget build(BuildContext context) {
@@ -383,14 +386,15 @@ class _CallControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final state = voice.state.value;
-    final muted = state.isMuted;
+    final joined = voice.call.value != null;
+    final muted = voice.isMuted.value;
+    final failure = voice.failure.value;
     final icons = context.streamIcons;
     return Column(
       mainAxisSize: MainAxisSize.min,
       spacing: 16,
       children: [
-        if (state.failure case final failure?)
+        if (failure != null)
           Text(
             '$failure',
             textAlign: TextAlign.center,
@@ -407,7 +411,7 @@ class _CallControls extends StatelessWidget {
               size: .large,
               isSelected: muted,
               tooltip: muted ? 'Unmute' : 'Mute',
-              onPressed: state.isJoined ? () => voice.setMuted(!muted) : null,
+              onPressed: joined ? () => voice.setMuted(!muted) : null,
               icon: Icon(muted ? icons.voiceOffFill : icons.voiceFill),
             ),
             StreamButton.icon(
@@ -416,9 +420,7 @@ class _CallControls extends StatelessWidget {
               tooltip: 'Hang up',
               // Not until the call is joined, or failed to: leaving while it is still being
               // joined would let the join land after it, in a call nobody can leave.
-              onPressed: state.isJoined || state.failure != null
-                  ? onHangUp
-                  : null,
+              onPressed: joined || failure != null ? onHangUp : null,
               icon: Icon(icons.phoneDownFill),
             ),
           ],

@@ -28,26 +28,30 @@
   `streamCredentials()` hands over a fetched token.
 - `Sessions.agent` is private: it is the name passed to `agents.agent(name)`.
 - `VoiceCallView` and `AgentVideoView` are removed: the package ships no widgets. Draw the
-  call's controls over `voice.state` with `setMuted`, `setCameraEnabled` and `end`, and call
-  `voice.join()` yourself. Render the call's video from `VoiceState.call` with
+  call's controls over `voice.isMuted`, `voice.isCameraEnabled` and `voice.failure` with
+  `setMuted`, `setCameraEnabled` and `end`, and call `voice.join()` yourself. Render the call's
+  video from `voice.call` with
   `stream_video_flutter`, added to the app's own dependencies.
 - `AgentsException` has a fifth case, `GuestRenewalException`: a guest's token not renewed for
   them, because they were signed out or replaced meanwhile, or the router answered with somebody
   new. A `switch` over every case needs one more.
-- `VoiceState.isJoining` and `isEnded` are removed. A join is under way until `voice.join()`
-  returns; after `leave` or `end`, `join` joins nothing and sets `VoiceState.failure` to a
+- `VoiceState` and `VoiceSession.state` are removed: `VoiceSession` has `call`, `isMuted`,
+  `isCameraEnabled` and `failure`, each a `LiveValue` of its own. `voice.call` was the call and
+  is now a `LiveValue`: read `voice.call.value`, and `voice.call.value != null` for `isJoined`.
+  `isJoining` and `isEnded` have no replacement: a join is under way until `voice.join()`
+  returns; after `leave` or `end`, `join` joins nothing and sets `VoiceSession.failure` to a
   `StateError` saying why.
 - `VoiceSession.setMuted` before the call is joined is kept, and `join` turns the microphone on
   only if not muted. It was dropped before, and `join` always turned the microphone on.
 - `VoiceSession.setMuted` while the call is being joined reaches the call as soon as it is joined.
   It was dropped before.
 - A `VoiceSession` whose session ends while the call is joined, closed from another screen or
-  ended by the router, leaves the call, and `VoiceState.failure` is a `StateError` saying so.
-- `VoiceSession.join` once its session has ended joins nothing, and sets `VoiceState.failure` to
-  a `StateError` saying so. It joined the call before.
+  ended by the router, leaves the call, and `VoiceSession.failure` is a `StateError` saying so.
+- `VoiceSession.join` once its session has ended joins nothing, and sets `VoiceSession.failure`
+  to a `StateError` saying so. It joined the call before.
 - A `VoiceSession` whose session socket dropped while the call is joined keeps the call, since
-  the agent may still be on it, and `VoiceState.failure` is the session's failure. A join, mute
-  or camera change that works keeps it.
+  the agent may still be on it, and `VoiceSession.failure` is the session's failure, even after
+  a join that works.
 - `sessions.create` opens the session and follows it, as `chat` and `voice` do: it returns an
   `AgentSession` once the socket is open, and answers the device's tools. It returned a `Session`
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with
@@ -99,6 +103,8 @@
 
 🔄 Changed
 
+- `VoiceSession.leave` and `end` keep `isMuted` as it was; they set it to false.
+- A `VoiceSession` mute or camera change that works leaves `failure` as it is; it cleared it.
 - `session.start()` - a socket the router refused leaves the session as it was: the conversation
   does not end, `connection` stays not started with no `failure`, `events()` listeners stay, and
   calling `start()` again tries again. `say`, `interrupt` and the other commands throw a
@@ -182,7 +188,7 @@
 - A guest signed out with `forgetGuest`, or replaced by a fresh guest, while their token was
   being renewed was written back to the store, so the next launch signed them in again. The
   renewal now leaves the store as it is, and the request or `guestUser` call it was for throws a
-  `GuestRenewalException`, which `VoiceSession.join` reports in `VoiceState.failure`.
+  `GuestRenewalException`, which `VoiceSession.join` reports in `VoiceSession.failure`.
 - Once the token expired, the Stream Chat and Video clients the SDK built each renewed it, the
   second throwing away the token the first had just been handed. The second now takes it, so an
   expiry costs one renewal (for a guest, one refresh secret) rather than two.

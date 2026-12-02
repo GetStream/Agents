@@ -42,7 +42,7 @@ type goes in its area's barrel.
 
 - `core` has no Flutter import and no Stream dependency. `dart:io` stays out of `lib/` too, so
   it runs on the web: `package:http` and `package:web_socket` pick the platform themselves.
-- `rtc` keeps Stream Video's types out of `core`. `VoiceState.call` is the one Stream type it
+- `rtc` keeps Stream Video's types out of `core`. `VoiceSession.call` is the one Stream type it
   exposes, because rendering video needs it.
 - **No conversation views.** The views are Stream Chat's AI components,
   `stream_chat_flutter_ai`, which the app adds itself, as the Swift SDK leaves them to
@@ -234,7 +234,7 @@ by `close()` when the SDK made it) and mints guests itself (`Backend.guest`), wh
 ## Views
 
 The SDK ships no widgets, as Swift and Kotlin ship no views: the call's controls and its video
-are the app's, drawn over `voice.state` and `VoiceState.call`. A conversation is shown with
+are the app's, drawn over `voice.isMuted`, `voice.isCameraEnabled`, `voice.failure` and `voice.call`. A conversation is shown with
 Stream Chat's AI components, and
 [`flutter_demo`](../../../examples/voice_agents/flutter_demo) is where that composition lives and
 is kept working. What the router writes is what it renders:
@@ -272,7 +272,7 @@ CallConnectOptions(microphone:, camera:, cameraFacingMode: FacingMode.environmen
 speakerDefaultOn: true))` (which creates the call too), `setMicrophoneEnabled`,
 `setCameraEnabled(constraints: CameraConstraints(...))`, `call.leave()`, `dispose()`,
 `call.state.value`, `call.getTrack(...).captureScreenshot()`.
-Results are `Result<T>`; a `Failure` becomes `VoiceState.failure`.
+Results are `Result<T>`; a `Failure` becomes `VoiceSession.failure`.
 
 - A token provider, not a token: `tokenLoader` asks the agents' token function again when the
   token expires an hour in.

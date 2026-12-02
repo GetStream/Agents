@@ -232,11 +232,11 @@ final voice = await VoiceSession.start(agents, agent: 'support');
 await voice.join();
 ```
 
-`voice.state` is a `LiveValue<VoiceState>`: whether the device is muted, whether the camera is
-on, and why joining failed. The app draws the call's controls over it, with `setMuted`,
-`setCameraEnabled` and `end`. `voice.session` is the `AgentSession`, with the same transcript as a
-written conversation. To show the agent while it talks, use `AIVoiceGlowView` or
-`AIVoiceWaveView` from `stream_chat_flutter_ai`.
+`voice.call`, `voice.isMuted`, `voice.isCameraEnabled` and `voice.failure` are `LiveValue`s: the
+call once joined, whether the device is muted, whether the camera is on, and why joining failed.
+The app draws the call's controls over them, with `setMuted`, `setCameraEnabled` and `end`.
+`voice.session` is the `AgentSession`, with the same transcript as a written conversation. To show
+the agent while it talks, use `AIVoiceGlowView` or `AIVoiceWaveView` from `stream_chat_flutter_ai`.
 
 `voice.leave()` leaves the call, and ends the session only if this device started it.
 `voice.end()` leaves the call and ends the session, whoever started it.
@@ -249,7 +249,7 @@ await voice.join(camera: true); // or later: await voice.setCameraEnabled(true);
 
 With the camera on, when the agent's vision skill asks what the camera shows, the session
 answers with pictures of the call's own video, taken then, as JPEGs. Nothing is taken until the
-agent asks. To show the video, render the participants of `voice.state.value.call` with
+agent asks. To show the video, render the participants of `voice.call.value` with
 `stream_video_flutter`.
 
 ### The Stream Video client
@@ -278,7 +278,7 @@ a new token keeps it. The app's own is left alone.
 - `Sessions`, `Responses` - past conversations and their turns
 - `SessionOptions` - tools, memory, time zone, incognito and the other settings for a session
 - `LiveReasoning` - an agent's reasoning, put back together from the channel's live updates
-- `VoiceSession`, `VoiceState` - the call and its state
+- `VoiceSession` - the call, and its state as `LiveValue`s
 - `AgentsException` - what a failed call throws: `RouterException`, `TransportException` and
   the others, and the `FellBehindException` a listener of `events()` gets when it falls behind
 
