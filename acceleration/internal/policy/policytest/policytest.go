@@ -15,7 +15,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
-	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
@@ -39,12 +38,11 @@ type Money struct {
 // settings changed. It skips the test without Postgres.
 func Start(t testing.TB, name string, change ...func(*policy.Settings)) *Money {
 	t.Helper()
-	return StartHooked(t, name, nil, change...)
+	return start(t, name, nil, change...)
 }
 
-// StartHooked is Start with hooks on the global database. They are added before the enforcer
-// starts querying it, since bun adds a hook with no lock.
-func StartHooked(t testing.TB, name string, hooks []bun.QueryHook, change ...func(*policy.Settings)) *Money {
+// start is Start with migrated called on the store before anything queries it.
+func start(t testing.TB, name string, migrated func(*store.Store), change ...func(*policy.Settings)) *Money {
 	t.Helper()
 	dsn := os.Getenv("ROUTER_POSTGRES_DSN")
 	if dsn == "" {
@@ -54,8 +52,8 @@ func StartHooked(t testing.TB, name string, hooks []bun.QueryHook, change ...fun
 	opened, err := store.Open(testenv.Database(dsn, name))
 	require.NoError(t, err)
 	require.NoError(t, opened.Migrate(ctx))
-	for _, hook := range hooks {
-		opened.GlobalDB().AddQueryHook(hook)
+	if migrated != nil {
+		migrated(opened)
 	}
 	t.Cleanup(func() { _ = opened.Close() })
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
