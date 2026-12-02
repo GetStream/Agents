@@ -41,6 +41,8 @@ class FakeSession {
   detached = 0;
   deleted = 0;
   voiceStarted = false;
+  /** How many times voice was asked to stop. */
+  voiceStops = 0;
   readonly asked: { text: string; options: Record<string, unknown> }[] = [];
   /** What a session publishes, here as it is when nothing has happened yet. */
   readonly state = new StateStore<SessionState>({
@@ -69,6 +71,7 @@ class FakeSession {
       this.state.partialNext({ isOnCall: true });
     },
     stop: async () => {
+      this.voiceStops += 1;
       this.voiceStarted = false;
       this.state.partialNext({ isOnCall: false });
     },
@@ -309,6 +312,32 @@ describe("ChatScreen", () => {
     sessions[0]!.state.partialNext({ isOnCall: false });
 
     expect(screen.get().isVoiceShown).toBe(false);
+  });
+
+  it("does not stop voice again when it stopped on another device, which could end a call started since", async () => {
+    const { deps, sessions, open } = router();
+    const screen = new ChatScreen(undefined, deps, () => undefined);
+    open();
+    await screen.talk();
+
+    sessions[0]!.state.partialNext({ isOnCall: false });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(screen.get().isVoiceShown).toBe(false);
+    expect(sessions[0]!.voiceStops).toBe(0);
+  });
+
+  it("still stops voice when the person hangs up", async () => {
+    const { deps, sessions, open } = router();
+    const screen = new ChatScreen(undefined, deps, () => undefined);
+    open();
+    await screen.talk();
+
+    screen.hangUp();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(sessions[0]!.voiceStops).toBe(1);
+    expect(sessions[0]!.state.getLatestValue().isOnCall).toBe(false);
   });
 
   it("closes voice mode at once when the conversation ended as voice started", async () => {

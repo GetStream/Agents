@@ -201,10 +201,12 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
         for (const stop of stops.splice(0)) stop();
       };
       let over = false;
-      const end = () => {
+      // `stopped`: voice is off already, so asking the router to stop it again would only race
+      // a start that came after, and could end that call instead.
+      const end = (stopped = false) => {
         if (over) return;
         over = true;
-        this.hangUp();
+        this.close(!stopped);
       };
       // What is followed is let go of with voice mode, or at once when it ended while subscribing.
       const follow = (stop: () => void) => (over ? stop() : void stops.push(stop));
@@ -213,7 +215,8 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
       // straight away.
       follow(
         session.state.subscribeWithSelector(connectionOf, ({ connection, isOnCall }) => {
-          if (connection.kind === "disconnected" || !isOnCall) end();
+          if (!isOnCall) end(true);
+          else if (connection.kind === "disconnected") end();
         }),
       );
       if (over) return;
@@ -244,6 +247,11 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
    * and goes back to the chat. Leaving a call the chat's session is on keeps the session.
    */
   hangUp(): void {
+    this.close(true);
+  }
+
+  /** Goes back to the chat, stopping voice on the session too when `stopVoice`. */
+  private close(stopVoice: boolean): void {
     const { voice, session, isVoiceShown } = this.get();
     this.stopVoice?.();
     this.stopVoice = undefined;
@@ -252,7 +260,7 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
     void (async () => {
       await voice?.leave().catch(() => undefined);
       // The agent had left already, if this fails, which is what stopping voice was for.
-      await session?.voice.stop().catch(() => undefined);
+      if (stopVoice) await session?.voice.stop().catch(() => undefined);
     })();
   }
 
