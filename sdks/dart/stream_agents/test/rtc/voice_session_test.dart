@@ -149,6 +149,21 @@ void main() {
       await voice.end();
     });
 
+    test('a join with no user set joins nothing, and says to set one', () async {
+      final keyed = StreamAgents(url: router.url, customerId: 'acme', apiKey: 'stream-key');
+      final voice = await VoiceSession.attach(keyed, 'voice-1');
+
+      await voice.join();
+
+      expect(
+        voice.state.value.failure,
+        isA<ConfigurationException>().having((e) => e.message, 'message', contains('setUser')),
+      );
+      expect(voice.call, isNull);
+      await voice.end();
+      keyed.close();
+    });
+
     test('a video client connected as somebody else joins no call of theirs', () async {
       final keyed = StreamAgents(url: router.url, customerId: 'acme', apiKey: 'stream-key')
         ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
@@ -188,7 +203,14 @@ void main() {
 
       await voice.join();
 
-      expect(voice.state.value.failure, isA<ConfigurationException>());
+      expect(
+        voice.state.value.failure,
+        isA<ConfigurationException>().having(
+          (e) => e.message,
+          'message',
+          contains('connected as ada but no user is set'),
+        ),
+      );
 
       expect(voice.call, isNull);
       await voice.end();

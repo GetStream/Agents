@@ -375,8 +375,9 @@ final class VoiceSession {
 
   Future<video.StreamVideo> _client() async {
     final backend = session.backend;
+    // A client handed over needs no key, and is checked against the user below.
     // ignore: invalid_use_of_internal_member
-    if (backend.user == null || backend.apiKey.isEmpty && !backend.gave(_kind)) {
+    if (!backend.gave(_kind) && (backend.user == null || backend.apiKey.isEmpty)) {
       throw const ConfigurationException(
         '$_kind connects to Stream rather than to the router, so it needs the app\'s Stream key '
         'and a user: build StreamAgents with apiKey and call setUser',

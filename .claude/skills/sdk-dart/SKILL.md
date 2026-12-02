@@ -100,7 +100,7 @@ id.
   missing key is an `ArgumentError` and no user set a `StateError` from `session.chat()`. A
   client connected as somebody other than the user set is a `ConfigurationException`, refused by
   `session.chat()` (thrown) and `VoiceSession.join()` rather than at hand-over, since the user
-  can change after it. `join()` throws nothing: a missing key or user is a
+  can change after it. `join()` throws no refusal: a missing key or user is a
   `ConfigurationException` in `VoiceState.failure` too, since an app calls `join()` unawaited.
 - Chat connects `stream.User(id, name, image)` and video `User.regular(userId, name, image)`,
   so both show the user's name and picture.
@@ -208,7 +208,7 @@ Which to throw (agreed 2026-12-01):
   a region name, a filter only a backend may send), thrown before any I/O.
 - A `StateError` for a call order that is always wrong: a request or chat before `setUser`, a
   command before `start()` or on an unwatched session. `VoiceSession.join()` is the exception:
-  it throws nothing, and publishes even those as a `ConfigurationException`.
+  it publishes even those as a `ConfigurationException` rather than throwing.
 - Every published `failure` (`AgentSession`, `Conversation`, `VoiceState`) is an
   `AgentsException?`. `AgentsException.reporting(error)` (`@internal`) is the one mapping: an
   `AgentsException` as it is, anything else a `TransportException` holding it.
