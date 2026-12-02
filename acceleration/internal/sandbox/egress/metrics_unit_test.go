@@ -98,6 +98,20 @@ func feeding(feed func()) (wait func()) {
 	return func() { <-done }
 }
 
+// endingLate is a body whose pieces come at once, and whose end, or its failure, comes after tail with no byte before it.
+func endingLate(pieces int, tail time.Duration, failure error) body {
+	return func() (io.Reader, func()) {
+		reader, writer := io.Pipe()
+		return reader, func() {
+			for range pieces {
+				_, _ = writer.Write([]byte("0032want "))
+			}
+			time.Sleep(tail)
+			_ = writer.CloseWithError(failure)
+		}
+	}
+}
+
 // uploading is a body that the sandbox sends in len(gaps) pieces, each after its gap, then ends or, with failure,
 // fails.
 func uploading(gaps []time.Duration, failure error) body {
@@ -148,12 +162,19 @@ func (s *UpstreamSecondsSuite) TestASlowUploadIsNotTheHostsTime() {
 	s.Equal(2.0, seconds)
 }
 
-// TestABodyThatStoppedArrivingIsNotTheHostsTime: a body that fails after 60 seconds with no byte, as the proxy's body
-// timeout cuts one off, ends the round trip with that error and is timed nothing.
-func (s *UpstreamSecondsSuite) TestABodyThatStoppedArrivingIsNotTheHostsTime() {
-	upload := uploading([]time.Duration{60 * time.Second}, errBodyStalled)
+// TestABodyWhoseEndComesLateIsNotTheHostsTime: a body that sends its piece at once and ends ten seconds later, as a
+// chunked body does when its last chunk is late, is timed the two seconds the host took after the end.
+func (s *UpstreamSecondsSuite) TestABodyWhoseEndComesLateIsNotTheHostsTime() {
+	seconds, err := s.observed(host{answer: 2 * time.Second}, endingLate(1, 10*time.Second, nil))
 
-	seconds, err := s.observed(host{answer: 2 * time.Second}, upload)
+	s.Require().NoError(err)
+	s.Equal(2.0, seconds)
+}
+
+// TestABodyThatStoppedArrivingIsNotTheHostsTime: a body that fails after 60 seconds with no byte at all, as the proxy's
+// body timeout cuts one off, ends the round trip with that error and is timed nothing.
+func (s *UpstreamSecondsSuite) TestABodyThatStoppedArrivingIsNotTheHostsTime() {
+	seconds, err := s.observed(host{answer: 2 * time.Second}, endingLate(0, 60*time.Second, errBodyStalled))
 
 	s.Require().ErrorIs(err, errBodyStalled)
 	s.Zero(seconds)
