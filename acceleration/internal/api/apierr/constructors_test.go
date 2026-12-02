@@ -1,0 +1,85 @@
+package apierr
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+)
+
+// A constructor that takes another type's code or status would send a client down the wrong branch.
+func (s *APIErrSuite) TestEveryConstructorAnswersItsOwnStatusTypeAndCode() {
+	for _, want := range []struct {
+		failure   APIError
+		status    int
+		errorType string
+		code      string
+	}{
+		{InvalidRequest("x"), 400, "invalid_request", "invalid_request"},
+		{Unauthenticated("x"), 401, "authentication", "unauthenticated"},
+		{PaymentRequired("top_up", "x"), 402, "payment_required", "top_up"},
+		{Forbidden("x"), 403, "permission", "forbidden"},
+		{NotFound("x"), 404, "not_found", "not_found"},
+		{Conflict("x"), 409, "conflict", "conflict"},
+		{Gone("x"), 410, "gone", "gone"},
+		{PayloadTooLarge("x"), 413, "payload_too_large", "payload_too_large"},
+		{RateLimited("x"), 429, "rate_limited", "rate_limited"},
+		{Unavailable("x"), 503, "unavailable", "unavailable"},
+		{NotConfigured("x"), 400, "invalid_request", "not_configured"},
+		{InvalidTimezone("x"), 400, "invalid_request", "invalid_timezone"},
+		{New(ErrorTypeNotAcceptable, "x"), 406, "not_acceptable", "not_acceptable"},
+	} {
+		s.Equal(want.status, want.failure.Status(), want.code)
+		s.Equal(want.errorType, string(want.failure.Type), want.code)
+		s.Equal(want.code, want.failure.Code)
+		s.Equal("x", want.failure.Message, want.code)
+	}
+}
+
+// The session package's prefix would read as noise to the person who named the function.
+func (s *APIErrSuite) TestAToolThatIsNotConfiguredIsNamedWithoutThePackagePrefix() {
+	failure := ToolNotConfigured(errors.New(`session: no tool group names "book"`))
+
+	s.Equal(APIError{Type: "invalid_request", Code: "tool_not_configured",
+		Message: `no tool group names "book": name it in a tool group under tools in agent.yaml or the agent config`}, failure)
+}
+
+// A database failure answered as a missing resource would tell the caller that its resource is gone.
+func (s *APIErrSuite) TestOnlyTheMissingRowIsAnsweredAsUnknown() {
+	missing := errors.New("store: no such row")
+	other := errors.New("dial tcp 10.0.0.7")
+
+	s.Equal(ErrUnknownConfig, UnknownOr(fmt.Errorf("read: %w", missing), missing, ErrUnknownConfig))
+	s.Equal(other, UnknownOr(other, missing, ErrUnknownConfig))
+	s.NoError(UnknownOr(nil, missing, ErrUnknownConfig))
+}
+
+// A 5xx answered with its own message would tell the caller what failed inside the router.
+func (s *APIErrSuite) TestAnInternalFailureSaysNothingOfWhatFailed() {
+	want := APIError{Type: "internal", Code: "internal_error", Message: "something went wrong"}
+
+	s.Equal(want, Internal())
+	s.Equal(want, StatusError(http.StatusInternalServerError, "dial tcp 10.0.0.7"))
+	s.Equal(want, StatusError(http.StatusBadGateway, "dial tcp 10.0.0.7"))
+}
+
+// A client branches on these strings, so a changed one is an API change.
+func (s *APIErrSuite) TestEveryCodeIsSentAsTheStringClientsBranchOn() {
+	for want, code := range map[string]string{
+		"missing_customer":        codeMissingCustomer,
+		"not_configured":          CodeNotConfigured,
+		"agent_config_not_found":  CodeAgentConfigNotFound,
+		"session_not_found":       CodeSessionNotFound,
+		"invalid_timezone":        CodeInvalidTimezone,
+		"call_unanswered":         CodeCallUnanswered,
+		"tool_not_configured":     codeToolNotConfigured,
+		"account_suspended":       CodeAccountSuspended,
+		"insufficient_credits":    CodeInsufficientCredits,
+		"top_up_required":         CodeTopUpRequired,
+		"system_limit_reached":    CodeSystemLimitReached,
+		"spend_limit_reached":     CodeSpendLimitReached,
+		"user_limit_reached":      CodeUserLimitReached,
+		"spend_check_unavailable": CodeSpendCheckUnavailable,
+	} {
+		s.Equal(want, code)
+	}
+}

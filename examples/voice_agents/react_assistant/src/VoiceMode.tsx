@@ -22,7 +22,7 @@ import { createOpenUIRenderer } from "stream-chat-react/openui";
 import type { Session } from "@stream-io/stream-agents";
 import { Captions, type Caption } from "./captions";
 import { CameraIcon, CameraOffIcon, CloseIcon, HangUpIcon, MicIcon, MicOffIcon } from "./icons";
-import type { ChatScreen } from "./chatScreen";
+import { latestCallUITurn, type ChatScreen } from "./chatScreen";
 import { useStore } from "./store";
 import { tripComponents } from "./tripComponents";
 import { VoiceMeter } from "./voiceMeter";
@@ -46,17 +46,6 @@ const callShown = ({ call, isMuted, isCameraEnabled, failure }: VoiceState) => (
 /** What the agent asks and what it reports going wrong, so a reply streaming into the transcript redraws none of it. */
 const asksAndFails = ({ approvals, failure }: SessionState) => ({ approvals, failure });
 
-/** The latest agent turn with UI: the same until that turn changes. */
-const latestUITurn = ({ turns }: SessionState) => {
-  for (let i = turns.length - 1; i >= 0; i--) {
-    const turn = turns[i]!;
-    if (turn.speaker === "agent" && turn.ui) {
-      return [turn as Turn & { readonly ui: NonNullable<Turn["ui"]> }] as const;
-    }
-  }
-  return [undefined] as const;
-};
-
 /**
  * Talking to Juno, over the conversation that was open: in its pane beside the sidebar on a wide
  * window, over everything on a narrow one.
@@ -72,11 +61,12 @@ export function VoiceMode({ screen, session }: { screen: ChatScreen; session: Se
   // The same object while the session is, so the glow and captions are not started afresh on
   // every redraw, which would count what is said on this call as said before it.
   const chat = useMemo(() => ({ session }), [session]);
-  const { voice, voiceFailure, voiceOpenedAt } = useStore(screen);
+  const { voice, voiceFailure, voiceOpenedAt, turnsBeforeCall } = useStore(screen);
   const snapshot = useStateStore(voice?.state ?? NOT_JOINED, callShown);
   // Only the parts this shows, so the reply streaming into the transcript redraws none of it.
   const { approvals, failure } = useSessionState(session, asksAndFails);
-  const [latestVoiceTurn] = useSessionState(session, latestUITurn);
+  // The UI of what is said on the call: the chat's, from before it, the chat showed already.
+  const [latestVoiceTurn] = useSessionState(session, ({ turns }) => [latestCallUITurn(turns, turnsBeforeCall)] as const);
   // What the agent cannot do on the call right now: the call stays up when it fails, so without
   // this voice mode would go on saying it is listening to someone it cannot hear. A failure from
   // before voice mode opened belongs to the chat.

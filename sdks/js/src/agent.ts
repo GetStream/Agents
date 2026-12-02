@@ -151,6 +151,13 @@ export interface Declaration {
    */
   connectors?: ConnectorDeclaration[];
   /**
+   * The groups of functions this process registers that the agent may offer, each with how its
+   * tools are offered (`loading`) and how long their arguments and results are kept
+   * (`output_retention`). A function no group names is never offered. Undefined when agent.yaml
+   * says nothing, which leaves the stored groups; empty when it lists none, which removes them.
+   */
+  tools?: Schemas["ToolGroup"][];
+  /**
    * The lines the agent answers on besides its Stream Chat channel, each a number the app
    * connected on the router.
    */
@@ -836,6 +843,8 @@ function declaredRequest(declared: Declaration): Partial<Schemas["SyncAgentReque
     ...(declared.search ? { search: declared.search } : {}),
     ...(declared.image === undefined ? {} : { image: declared.image }),
     ...(declared.greeting ? { greeting: declared.greeting } : {}),
+    // An empty list is sent, since that is how a file removes the stored groups.
+    ...(declared.tools ? { tools: declared.tools } : {}),
     ...(declared.channels ? { channels: declared.channels } : {}),
     ...(declared.scheduling ? { scheduling: declared.scheduling } : {}),
     ...(declared.floorControl ? { floor_control: declared.floorControl } : {}),

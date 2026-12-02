@@ -209,6 +209,44 @@ import Testing
         #expect(page.nextCursor == "c2")
     }
 
+    /// What a history list needs of each session: the agent it was opened against, when it was
+    /// last answered, which the list is in order of, when it ended, what it was forked from, and
+    /// whether it kept anything. One never answered, still held and opened fresh has none of them.
+    @Test func aSessionReadsWhoItWasWithWhenItWasLastAnsweredAndWhereItCameFrom() async throws {
+        let server = try SessionServer(
+            answer: .init(
+                status: 200, headers: ["Content-Type": "application/json"],
+                body: #"""
+                    {"items":[
+                      {"id":"s2","agent_id":"a1","agent":"support","config_id":"cfg-7","call_id":"","call_type":"default",
+                       "created_at":"2026-10-02T17:00:00Z","last_response_at":"2026-11-11T09:30:00Z",
+                       "closed_at":"2026-11-11T09:45:00.5Z","forked_from":"s1","incognito":true,
+                       "modality":"text","state":"ended","user_id":"jlahey"},
+                      {"id":"s3","agent_id":"a1","call_id":"","call_type":"default","created_at":"2026-10-02T17:00:00Z",
+                       "modality":"text","state":"live","user_id":"jlahey"}
+                    ],"has_more":false}
+                    """#))
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+
+        let page = try await agents.sessions.query()
+
+        let answered = page.items[0]
+        #expect(answered.agent == "support")
+        #expect(answered.configID == "cfg-7")
+        #expect(answered.lastResponseAt == Date(timeIntervalSince1970: 1_794_389_400))
+        #expect(answered.closedAt == Date(timeIntervalSince1970: 1_794_390_300.5))
+        #expect(answered.forkedFrom == "s1")
+        #expect(answered.isIncognito)
+        let fresh = page.items[1]
+        #expect(fresh.agent == "")
+        #expect(fresh.configID == "")
+        #expect(fresh.lastResponseAt == nil)
+        #expect(fresh.closedAt == nil)
+        #expect(fresh.forkedFrom == "")
+        #expect(!fresh.isIncognito)
+    }
+
     @Test func aPinByIDSendsPinnedAndReadsWhenItWasPinned() async throws {
         let server = try SessionServer()
         defer { server.listener.cancel() }

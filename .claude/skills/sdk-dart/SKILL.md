@@ -62,28 +62,53 @@ installs a process-wide instance and collides with a host that has its own.
 
 ## Stream is set up once
 
-The key, `userId` and token are the one identity for the router, Stream Chat and Stream Video.
-`Backend` fetches the token single-flighted once and reuses it across router requests, socket
-handshakes and Stream clients, refreshing only on an HTTP 401 (with a single retry) or
-`streamCredentials(refresh: true)`. `Backend.shared(kind, open:, disconnect:)` holds one client
-per `kind:apiKey:userId`: sessions asking at once share one opening, one that failed to open is
-opened again, and `withUser` keeps the registry so another user gets their own. `Backend.give`
-holds the app's own client, which `StreamAgents.disconnect()` never touches; it closes only what
-`shared` built. Beside a `customerId` the key is Stream's alone and the router is reached by
-customer id.
+The key, and the user and token `setUser` is given, are the one identity for the router, Stream
+Chat and Stream Video. The client is built without a user, as in Swift and Kotlin:
+`setUser(StreamUser(id:, name:, image:), token:)` names one, `setGuest(guest)` acts as a guest
+(Dart has no overloading, so not a `setUser` taking a guest), and `clearUser()` (or
+`forgetGuest`, which also clears the store) signs out. `StreamUser` is not `User`, which
+`stream_chat` and `stream_video` both export. An empty id fails an assert where the `StreamUser`
+(or `Guest`, which also needs a token) is made, and `setUser` refuses one with an `ArgumentError`
+in a release build, where asserts do not run.
+
+`Backend` follows Kotlin's shape: one `_identity` (user and token provider) replaced whole by
+`setUser` and cleared by `clearUser`, a token fetched single-flighted once and reused across router
+requests, socket handshakes and Stream clients, refreshing only on an HTTP 401 (with a single retry)
+or `streamCredentials(refresh: true)`. Setting or clearing the user drops the token held, and a
+fetch started for the previous user is never kept. `Backend.shared(kind, open:, disconnect:)` holds
+one built client per `kind:apiKey:user.id`: sessions asking at once share one opening, which starts
+at once so it opens as the user it is kept under, and one that failed to open is opened again.
+Signing out (`clearUser`, `forgetGuest`) lets every built client go, and `setUser` with another user
+id lets the last user's go: each is taken out of `_built` at once and disconnected by one background
+future, `_leaving`, after any earlier one, reporting a goodbye that throws as uncaught and
+disconnecting the rest all the same. An opening let go while it waited is never opened. An opening
+waits for `_leaving` when there is one, so two of a kind are never connected at once; a session
+still waiting on a client that was let go gets a `StateError`, as on `disconnect()`, which lets go
+the same way and waits for `_leaving`. The same user with a new token keeps them. As in Swift and
+unlike Kotlin, `clearUser` keeps `Backend.guests`, so a guest set again after it is still renewed
+through their store. `Backend.forgetGuest` clears the store and forgets its guests, so one set again
+after it keeps the token they came with, and a renewal for a guest set before it writes nothing
+back. `Backend.give` holds the app's own client by kind, kept whoever signs in, which `disconnect()`
+never touches. Beside a `customerId` the key is Stream's alone and the router is reached by customer
+id.
 
 - `chat`: `agents.useChat(client)` and `session.chat()`, which answers the
   conversation's `Channel`, unwatched. A session with no conversation is a `StateError`.
 - `rtc`: `agents.useVideo(client)` and `VoiceSession.join()`, which joins the
   session's `callType:callId`. Leaving disposes nothing.
 - Dart has no overloading, hence `useChat` and `useVideo` rather than Kotlin's `use`. A
-  client for another user, or a missing key, user or token, is an `ArgumentError`.
+  missing key is an `ArgumentError`. No user set is a `StateError`, and so is a client connected
+  as somebody other than the user set, refused by `session.chat()` and `VoiceSession.join()`
+  rather than at hand-over, since the user can change after it.
+- Chat connects `stream.User(id, name, image)` and video `User.regular(userId, name, image)`,
+  so both show the user's name and picture.
 
-`shared`, `give`, `headers`, `requestUri`, `disconnectStream` and `anonymous` are `@internal`, as
-are the constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`: an app
-reaches them through `StreamAgents`, `useChat` and `useVideo`. The token provider is private
-(`_tokenProvider`): it is passed in as `token:` and never read back. `socketUri` stays public
-beside the exported `SessionSocket`, for a caller following a session itself.
+`shared`, `give`, `headers`, `requestUri`, `disconnectStream`, `anonymous`, `operations`, `guest`
+and `guests` are `@internal`, as are the constructors of `AgentSession`, `Sessions`,
+`ScheduledTasks` and `SearchRouter`: an app reaches them through `StreamAgents`, `useChat` and
+`useVideo`. The token provider is private (in `_identity`): it is passed to `setUser` as `token:`
+and never read back. `socketUri` stays public beside the exported `SessionSocket`, for a caller
+following a session itself.
 
 ## State
 
@@ -96,25 +121,33 @@ The state machine is an **immutable value**, `Conversation`, with `apply(event)`
 next value (or `this` when nothing changed, so equality skips a rebuild). That is what makes it
 testable without a network, and it is where new event handling goes.
 
-`AgentSession.events()` hands each caller its own bounded stream (256), and finishes a listener
-that falls that far behind rather than buffering without bound. Never one shared broadcast
-stream property. Answering a tool call does not depend on anybody listening: it happens inside
-`AgentSession`'s own read loop.
+`AgentSession.events()` hands each caller its own bounded stream (256), and ends a listener
+that falls that far behind with `FellBehindException`, after the events it holds, rather than
+buffering without bound or finishing as though the session had. `on()` is not bounded: its
+subscriber is sent only its kind, and its handler runs as each event arrives. Never one shared
+broadcast stream property. Answering a tool call does not depend on anybody listening: it
+happens inside `AgentSession`'s own read loop.
 
 ## The socket
 
 `package:web_socket`, one read loop per connection.
 
-- A close with 1000 (the router's "the session ended") or one we asked for finishes the stream;
-  anything else throws `SocketClosedException` with the code.
+- A close with 1000 (the router's "the session ended"), one naming no code (1005) or one we
+  asked for finishes the stream; anything else throws `SocketClosedException` with the code.
 - A frame that cannot be decoded is skipped, not fatal.
 - Closing is idempotent and sends 1000.
 - A handshake carries none of the SDK's headers, neither `X-Stream-Client` nor `User-Agent`
   (off the web, dart:io sends its own `Dart/<version>`): `package:web_socket` takes no headers,
-  so a socket's credentials are all in its query.
+  so a socket's credentials, and `X-Stream-Client`, are all in its query.
 - **No automatic reconnection.** `respond` and `tool_result` are not idempotent and the protocol
   has nothing to resume from. `AgentSession.connection` reports `Disconnected(failure)` and the
   caller decides.
+- A socket that never opened is not a stopped one: a refused upgrade, or a router that cannot be
+  reached, leaves the session as it was (`connection` not started, the conversation and
+  `events()` listeners kept) and `start()` tries again. A refused upgrade is dialled once more
+  first, with the token it sent dropped, unless the session was closed meanwhile: with no
+  status to read (see Errors), every refusal is taken for an expired token, as Kotlin takes a
+  401. A socket of a customer-id router, which sends no token, is dialled once.
 - A tool result echoes `request_id` and `turn_id` only when the call carried a `request_id`; a
   bare `turn_id` routes to a path that fails for a persisted session.
 - `StreamAgents.attach` returns once the socket is open, and throws if it cannot;
@@ -145,10 +178,12 @@ it is wrapped and the SDK's semver is not the schema's.
 ## Errors
 
 `sealed class AgentsException implements Exception`: `RouterException` (status, message, the
-operation; `isServerSideOnly` on 403), `TransportException` (no answer at all),
-`UnreadableException` (an answer that is not what the spec says), `SocketClosedException`.
-Callers `switch` over it exhaustively. Never classify by parsing a message. Argument mistakes
-are `ArgumentError`, thrown before any I/O.
+operation; `isServerSideOnly` on a 403 `server_side_only`), `TransportException` (no answer at all),
+`UnreadableException` (an answer that is not what the spec says), `SocketClosedException`,
+`GuestRenewalException` (a guest's token not renewed for them, as Kotlin's `Configuration` and
+Swift's `configuration` are for the same case), and `FellBehindException` (a listener of
+`events()` 256 behind). Callers `switch` over it exhaustively. Never classify by parsing a
+message. Argument mistakes are `ArgumentError`, thrown before any I/O.
 
 `RouterException` also carries the envelope `{"error": {"message", "type", "code", "doc_url"}}`
 as `type` (a `RouterErrorType`, `unknown` for one newer than the SDK), `code` (an open string
@@ -158,27 +193,43 @@ and `retryAfterSeconds`, the `Retry-After` header as whole seconds (null for a d
 success schemas; any other body keeps its trimmed text (at most 1000 characters) or the
 status phrase as the message, with the request id and the wait and nothing else. A refused socket
 handshake stays a `TransportException`: `package:web_socket` gives a message only, no status,
-headers or body.
+headers or body. Its `cause` is a `RefusedUpgrade`, hidden from the barrel, which is how
+`AgentSession` tells a refusal from a router it could not reach (off the web, the platform's
+own exception, also wrapped in a `TransportException`).
 
 ## Public API
 
 ```dart
 final agents = StreamAgents(url: url, customerId: 'acme');
+agents.setUser(const StreamUser(id: 'ada', name: 'Ada'), token: tokenProvider);
 final session = await agents.agent('support').sessions.create();
 ```
 
-The constructor does no I/O. Advanced forms take an options value (`SessionOptions`,
+The constructor does no I/O and takes no user: one client lives as long as the app, and the
+user changes on it, never by building a copy. Advanced forms take an options value (`SessionOptions`,
 `ForkOptions`, `ScheduledTaskQuery`), not thirty named parameters.
 
-Names chosen to not collide with what a Flutter app imports: `SearchRouter` (not `Router`),
+Names chosen to not collide with what a Flutter app imports: `StreamUser` (not `User`), `SearchRouter` (not `Router`),
 `AgentImage` (not `ImageSource`), commands suffixed `Command`. Stream Chat also exports a
 `Command`; a host importing both hides one.
 
-Guests: `guestUser` reuses what the `GuestStore` holds until a minute before it expires, then
-asks again with its id and the `refresh_secret` stored beside it (`readGuest` and `writeGuest`
-keep it off the public `GuestUser`). A secret works once, so whatever comes back replaces what was
-stored; one lost or spent gets a new guest. The store is the host's (shared preferences, secure storage);
-`MemoryGuestStore` is for tests and CLIs.
+Guests: `guestUser(options: GuestOptions(...), store:)` reuses what the `GuestStore` holds
+until a minute before it expires, then asks again with its id and the `refresh_secret` stored
+beside it (`readGuest` and `writeGuest` keep it off the public `Guest`). A secret works once, so
+whatever comes back replaces what was stored; one lost or spent gets a new guest, and two
+renewals at once share one request (`Backend.guests`, by secret). The store is the host's
+(shared preferences, secure storage); `MemoryGuestStore` is for tests and CLIs. There is no
+file store, since core does not import `dart:io`.
+
+A guest's token lasts a day (`guestTokenValidity`, `acceleration/internal/api/guests.go:31`), and
+the router refuses an expired one in auth, before the guest handler reads the refresh secret. So
+`setGuest` acts with a provider that hands out the guest's token and, asked again after the router
+refused it, renews it through the store the guest came from (`Backend.guests` remembers which),
+throwing a `GuestRenewalException` when the renewal answers with somebody new. While acting for a
+guest from a store, a guest mint goes anonymously (`Backend.anonymous`): the secret is the proof. A
+guest from no store keeps its token. `Backend` owns the HTTP client (`Backend(httpClient:)`, closed
+by `close()` when the SDK made it) and mints guests itself (`Backend.guest`), which
+`StreamAgents.guestUser` delegates to.
 
 ## Views
 
@@ -194,16 +245,21 @@ is kept working. What the router writes is what it renders:
 - A reasoning step stores only its opening. The whole of it comes a window at a time on the
   `message.updated` events; `LiveReasoning` in `chat` puts it back together, and the demo's
   `AIMessage.reasoningText` reads it.
-- A tool that asks first is answered by an `AIToolApprover` whose `decide` finds the reply
-  showing the call `awaiting_approval` and calls `session.decideShown` with its step and the
-  reply's `support_runtime` (`command_id`, `turn_id`), or `session.decide` for a call only the
-  session holds; on a call, by an `AIToolApprovalCard` over `session.approvals`. A call the
+- A tool that asks first is answered by an `AIToolApprover` whose `decide` asks
+  `session.shownToolCall(messages, id)` for the reply showing the call `awaiting_approval` and
+  calls `session.decideShown` with it, or `session.decide` for a call only the session holds.
+  `shownToolCall` (in `chat`) reads only a reply whose author is `Session.agentId`, and a step
+  whose `target_user_id` is empty or `backend.user`'s id: anybody in the channel can post a card.
+  `decideShown` checks the same on the `ShownToolCall` it is handed (`writtenBy`,
+  `targetUserId`) and throws an `ArgumentError` before sending anything, or a `StateError` when `Session.agentId` is empty. "This user" is
+  `backend.user?.id`, never `Session.userId`: the router fills that with the name the agent joined
+  the call as (`vision-agent` by default), for a text session too; on a call, by an `AIToolApprovalCard` over `session.approvals`. A call the
   router holds itself (a connector's under `require_approval`, the agent's scheduling tools for a repeating task, #2533) never
   reaches `approvals`, so only `decideShown` answers it.
 - An incognito session has no channel, and `chat()` throws. `Conversation` folds
   `reasoning_delta`, `tool_started`, `tool_updated` and `tool_ran` into `Turn.steps` and
   `Turn.isDone`, as Kotlin's does; `session.turnMessages` gives the channel's message shape, and
-  a waiting call asks `backend.userId`, not `Session.userId` (the agent's name on the call).
+  a waiting call asks `backend.user?.id`, not `Session.userId` (the agent's name on the call).
   `flutter_demo`'s `AgentChat.unkept` shows it.
 - `AIConversationView` lays the channel out in turns, `ChatComposer` asks and stops, and
   `AIVoiceGlowView` / `AIVoiceWaveView` show the agent on a call.

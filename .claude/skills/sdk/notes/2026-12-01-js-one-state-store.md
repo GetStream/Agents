@@ -7,4 +7,4 @@ The JavaScript SDK keeps what a page shows in one store per object, `state`, a `
 
 JavaScript also lets go of a session when the person it was opened as signs out (`connection` is `disconnected` with `signed_out`), where it used to keep the socket and reopen the channel on the next person's Stream clients. `GetStream/Agents#2736` disconnects Swift's Stream clients on sign-out; whether its sessions stop watching too is worth checking.
 
-A gap for the router, not the SDKs: no frame says another device started or stopped voice, so a client that did not make the change does not know the agent joined or left the call.
+The router now says when voice starts or stops, wherever the change was made: `joined` carries `on_call` (#2851). JavaScript folds it into `isOnCall`, and ignores `left`.

@@ -690,7 +690,7 @@ describe("Session", () => {
       ],
     );
     assert.equal(toolCalls.get("call_1")?.started_at, "2026-11-18T09:00:00Z");
-    assert.equal(first?.done, undefined, "its tools' result is answered in a turn of its own");
+    assert.equal(first?.done, true, "done with once the turn that answers its tools' result began");
     assert.deepEqual(
       second?.steps?.map((step) => step.kind === "reasoning" && [step.id, step.status]),
       [["r1", "completed"]],
@@ -1578,6 +1578,65 @@ describe("Session", () => {
       await session.close();
     });
 
+    it("takes over a function an earlier session of this conversation added and never gave back", async () => {
+      // A page reloaded with a card open: the router still holds the card's function for the
+      // same caller, and would send its calls to this session, which runs nothing by the name.
+      const [session, connection] = await opened(own());
+      let held = true;
+      router.serve("POST", TOOLS, () => (held ? refusal(409, "conflict") : ((held = true), { status: 204 })));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, () => (held ? ((held = false), { status: 204 }) : refusal(404, "tool_not_found")));
+
+      await session.addTools(reserving("Reserved"));
+
+      assert.deepEqual(
+        router.received.filter(({ path }) => path.startsWith(TOOLS)).map(({ method }) => method),
+        ["POST", "DELETE", "POST"],
+      );
+      assert.equal(await reservation(connection), "Reserved T4.");
+      await session.close();
+    });
+
+    it("leaves the conversation the tools it had when a batch is refused for a name that is not the caller's", async () => {
+      // reserve_table is the caller's, from an earlier page; calendar is a connector's.
+      const [session, connection] = await opened(own());
+      const offered = new Set(["reserve_table", "calendar"]);
+      const callers = new Set(["reserve_table"]);
+      router.serve("POST", TOOLS, ({ body }) => {
+        const names = (body as { tools: { name: string }[] }).tools.map(({ name }) => name);
+        if (names.some((name) => offered.has(name))) return refusal(409, "conflict");
+        names.forEach((name) => (offered.add(name), callers.add(name)));
+        return { status: 204 };
+      });
+      for (const name of ["reserve_table", "calendar"]) {
+        router.serve("DELETE", `${TOOLS}/${name}`, () =>
+          callers.delete(name) && offered.delete(name) ? { status: 204 } : refusal(404, "tool_not_found"),
+        );
+      }
+      const batch = reserving("Reserved").register({ name: "calendar", description: "Read the calendar", run: () => "free" });
+
+      await assert.rejects(session.addTools(batch), (cause: unknown) => cause instanceof RouterError && cause.status === 409);
+
+      assert.ok(offered.has("reserve_table"), "the caller's tool is offered still");
+      assert.ok(offered.has("calendar"), "the connector's too");
+      // Given back by this session, it is run here now.
+      assert.equal(await reservation(connection), "Reserved T4.");
+      await session.close();
+    });
+
+    it("still refuses a name the session offers from elsewhere, which the caller cannot withdraw", async () => {
+      const [session, connection] = await opened(own());
+      router.serve("POST", TOOLS, refusal(409, "conflict"));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+
+      await assert.rejects(session.addTools(reserving("Reserved")), (cause: unknown) =>
+        cause instanceof RouterError && cause.status === 409,
+      );
+
+      assert.equal(router.requestsTo("POST", TOOLS).length, 2, "asked once more after withdrawing nothing");
+      assert.equal(await reservation(connection), undefined);
+      await session.close();
+    });
+
     it("keeps running a function whose adding got no answer, and withdraws it with a 404 as good", async () => {
       const [session, connection] = await opened(own());
       router.serve("POST", TOOLS, { drop: true });
@@ -2014,6 +2073,55 @@ describe("Session", () => {
 
     assert.equal(session.speech.heard("turn-1"), undefined, "a reply in writing is shown as it is");
     assert.deepEqual(session.speech.heard("turn-2"), { chars: 0, done: false });
+    await session.close();
+  });
+
+  /** Sends `frames` and waits until the session has read them all. */
+  async function reads(session: Session, connection: Connection, frames: Record<string, unknown>[]): Promise<void> {
+    const read = (async () => {
+      const kinds: string[] = [];
+      for await (const event of session.events()) {
+        kinds.push(event.kind);
+        if (kinds.length === frames.length) {
+          return;
+        }
+      }
+    })();
+    for (const frame of frames) {
+      connection.send(frame);
+    }
+    await read;
+  }
+
+  it("holds no reply for a voice once another process stops it, though it had been heard", async () => {
+    // Voice stopping sends the agent in writing's joined and no left: only the joined's on_call
+    // says the call is over, and the session's state follows it.
+    const [session, connection] = await opened();
+
+    await reads(session, connection, [
+      { type: "joined", on_call: true },
+      { type: "speaking", turn_id: "turn-0", synthesis_id: "turn-0", text: "Hi." },
+      { type: "joined", on_call: false },
+      { type: "response_delta", turn_id: "turn-1", text: "In writing now." },
+    ]);
+
+    assert.equal(session.state.getLatestValue().isOnCall, false, "the state says the call is over");
+    assert.equal(session.speech.heard("turn-1"), undefined, "a reply in writing is shown as it is");
+    await session.close();
+  });
+
+  it("holds a reply for its voice once another process starts it again", async () => {
+    // Nothing is heard before the reply, so only the joined puts it back on the call.
+    const [session, connection] = await opened();
+
+    await reads(session, connection, [
+      { type: "joined", on_call: false },
+      { type: "joined", on_call: true },
+      { type: "response_delta", turn_id: "turn-1", text: "Back on the call." },
+    ]);
+
+    assert.equal(session.state.getLatestValue().isOnCall, true);
+    assert.deepEqual(session.speech.heard("turn-1"), { chars: 0, done: false });
     await session.close();
   });
 

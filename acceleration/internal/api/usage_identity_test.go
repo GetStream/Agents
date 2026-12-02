@@ -15,6 +15,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -131,9 +132,11 @@ func (s *UsageIdentitySuite) TestAChatCarriedOnInAnotherProcessKeepsItsKeyAndCat
 	opener.stopSession(opened.Id)
 	_, other := s.otherRouter(nil)
 	// What the request carrying it on there says: its own key and categories.
-	ctx := context.WithValue(context.Background(), customerContextKey{}, s.customerID())
-	ctx = context.WithValue(ctx, kindContextKey{}, auth.KindAuthenticated)
-	ctx = routing.WithCaller(ctx, routing.Caller{UserID: opener.userID})
+	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
+		AppID:  s.customerID(),
+		Caller: routing.Caller{UserID: opener.userID},
+		Kind:   auth.KindAuthenticated,
+	})
 	ctx = routing.WithAttribution(ctx, routing.Attribution{
 		APIKey: "key-of-whoever-carries-it-on", UserID: opener.userID, UsageCategories: []string{"project:elsewhere"},
 	})

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -126,11 +127,12 @@ func (s *HumabindSuite) TestValidatorsRefuseInOrderBeforeTheController() {
 			return nil
 		}
 	}
-	s.api.UseValidator(
+	api := humabind.New(
+		s.api.API,
 		refuse("first", huma.Error403Forbidden("not yours")),
 		refuse("second", huma.Error409Conflict("taken")),
 	)
-	humabind.Post(s.api, "/v1/items", bodyEchoController{
+	humabind.Post(api, "/v1/items", bodyEchoController{
 		spec: endpoint.Spec{
 			Name:   "createItem",
 			Status: http.StatusCreated,
@@ -149,6 +151,100 @@ func (s *HumabindSuite) TestValidatorsRefuseInOrderBeforeTheController() {
 		s.router.ServeHTTP(rec, req)
 		s.Equal(status, rec.Code, name)
 	}
+}
+
+// echoes registers the echo controller on api at path.
+func (s *HumabindSuite) echoes(api *humabind.API, path string) {
+	humabind.Post(api, path, bodyEchoController{spec: endpoint.Spec{Name: "echo" + path, Status: http.StatusCreated}})
+}
+
+// refuses is a validator that answers failure to a request that sends one of names.
+func (s *HumabindSuite) refuses(failure error, names ...string) humabind.ValidateFunc {
+	return func(_ context.Context, input any) error {
+		if slices.Contains(names, input.(*echoInput).Body.Name) {
+			return failure
+		}
+		return nil
+	}
+}
+
+// answers is the status a request that sends name is answered with at path.
+func (s *HumabindSuite) answers(path, name string) int {
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{"name":"`+name+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.router.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+// A validator that ran before the API's own would answer a device's request before its server-side fields are checked.
+func (s *HumabindSuite) TestValidatorsOfACopyRunInOrderAfterTheOnesOfTheAPI() {
+	base := humabind.New(s.api.API, s.refuses(huma.Error403Forbidden("not yours"), "all"))
+	s.echoes(base.With(
+		s.refuses(huma.Error409Conflict("taken"), "all", "copy"),
+		s.refuses(huma.Error410Gone("gone"), "all", "copy", "last"),
+	), "/copy")
+
+	s.Equal(http.StatusForbidden, s.answers("/copy", "all"))
+	s.Equal(http.StatusConflict, s.answers("/copy", "copy"))
+	s.Equal(http.StatusGone, s.answers("/copy", "last"))
+	s.Equal(http.StatusCreated, s.answers("/copy", "alpha"))
+}
+
+// A validator that leaked would refuse the requests of another resource. Passing a slice with spare capacity into New
+// would let a copy that shares its backing array overwrite a sibling's validator, or let caller mutations leak in.
+func (s *HumabindSuite) TestValidatorsOfACopyRunOnlyForTheCopy() {
+	shared := make([]humabind.ValidateFunc, 1, 4)
+	shared[0] = s.refuses(nil)
+	base := humabind.New(s.api.API, shared...)
+	shared[0] = s.refuses(huma.Error403Forbidden("mutated"), "alpha")
+
+	first := base.With(s.refuses(huma.Error409Conflict("taken"), "first"))
+	second := base.With(s.refuses(huma.Error410Gone("gone"), "second"))
+	s.echoes(base, "/original")
+	s.echoes(first, "/first")
+	s.echoes(second, "/second")
+
+	for path, refused := range map[string]string{"/original": "", "/first": "first", "/second": "second"} {
+		for name, status := range map[string]int{
+			"alpha": http.StatusCreated, "first": http.StatusConflict, "second": http.StatusGone,
+		} {
+			if name != refused {
+				status = http.StatusCreated
+			}
+			s.Equal(status, s.answers(path, name), "%s sent to %s", name, path)
+		}
+	}
+}
+
+// A copy that lost the API it wraps would register its operations where no request reaches them.
+func (s *HumabindSuite) TestACopyRegistersOnTheSameAPI() {
+	grouped := humabind.New(huma.NewGroup(s.api.API, "/v1"))
+
+	humabind.Get(grouped.With(), "/items/{id}", pathLookupController{})
+
+	s.NotNil(s.api.OpenAPI().Paths["/v1/items/{id}"])
+}
+
+// Catches a Require that lets a request through when its condition is false: a deployment without
+// the layer would reach a controller that panics on it.
+func (s *HumabindSuite) TestRequireRefusesRequestsWhenConditionIsFalse() {
+	s.echoes(s.api.With(humabind.Require(false, huma.Error400BadRequest("not configured"))), "/missing")
+
+	req := httptest.NewRequest(http.MethodPost, "/missing", bytes.NewBufferString(`{"name":"alpha"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.router.ServeHTTP(rec, req)
+
+	s.Equal(http.StatusBadRequest, rec.Code)
+	s.Contains(rec.Body.String(), "not configured")
+}
+
+// Catches a Require that refuses every request, so a deployment with the layer answers nothing.
+func (s *HumabindSuite) TestRequireAllowsRequestsWhenConditionIsTrue() {
+	s.echoes(s.api.With(humabind.Require(true, huma.Error400BadRequest("not configured"))), "/present")
+
+	s.Equal(http.StatusCreated, s.answers("/present", "alpha"))
 }
 
 func (s *HumabindSuite) TestBodyControllerRefusesMissingRequestBody() {

@@ -3,37 +3,28 @@ package controller
 
 import (
 	"context"
+	"log/slog"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 )
 
-// Identity is who made a request.
-type Identity struct {
-	AppID  string
-	Caller routing.Caller
-	Kind   auth.Kind
-}
-
-// Deps is what the session controllers need from the router. When a method returns an error,
-// the controller answers the request with it.
+// Deps is what the session controllers ask for: the core platform layers plus session-specific dependencies.
+// sessions.Deps implements it.
 //
-// It is a migration adapter that detaches the controllers from api.Server, not the pattern for
-// new controllers, which take the owning process-wide layers directly.
+// Logger panics when it is not wired, so a controller does not check it. Sessions, Store, Stream and AudioFloor are
+// nil on a deployment that lacks them: routes that require a layer guard it in routes.go with humabind.Require, and
+// code on optional paths handles nil.
 type Deps interface {
-	// Identity returns an error when the request names no customer.
-	Identity(ctx context.Context) (Identity, error)
-	// Sessions returns an error when this deployment runs no sessions.
-	Sessions() (*session.Manager, error)
-	RefuseCall(ctx context.Context, appID string, request payload.CreateSessionRequest) error
-	RefuseFloorControl(ctx context.Context, request payload.CreateSessionRequest) error
+	Identity(ctx context.Context) (reqctx.Identity, error)
 	ConfigFor(ctx context.Context, appID string, configID, name *string) (*store.AgentConfig, error)
-	SpecOf(ctx context.Context, request payload.CreateSessionRequest, appID string, config *store.AgentConfig) session.Spec
-	ThreadConversation(ctx context.Context, appID string, spec *session.Spec) context.Context
-	CreateFailure(ctx context.Context, appID string, err error) error
-	RememberTimezone(ctx context.Context, appID string, spec session.Spec)
-	SessionOf(ctx context.Context, found *session.Session) payload.Session
+
+	Sessions() *session.Manager
+	Store() *store.Store
+	Stream() *streamapp.Clients
+	AudioFloor() *audiofloor.Client
+	Logger() *slog.Logger
 }

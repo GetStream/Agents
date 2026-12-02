@@ -390,7 +390,8 @@ final class Conversation {
     : _uiWritten = const {},
       _resumedAt = const {},
       _delegated = const [],
-      _cut = const {};
+      _cut = const {},
+      _unheard = const {};
 
   const Conversation._(
     this.turns,
@@ -400,14 +401,17 @@ final class Conversation {
     this._resumedAt,
     this._delegated,
     this._cut,
+    this._unheard,
   );
 
   /// Oldest first. The agent's turn in flight is the last entry and grows as deltas arrive.
   final List<Turn> turns;
   final ConversationState state;
 
-  /// What the agent reported going wrong, or null. Reported rather than thrown, because
-  /// nobody is awaiting the socket.
+  /// What the agent reported going wrong, or null.
+  ///
+  /// Reported rather than thrown, because nobody is awaiting the socket. The next question,
+  /// the next line heard or the next reply clears it.
   final String? failure;
 
   /// What each turn's UI block has written so far, unmerged, until the turn's UI is settled.
@@ -423,26 +427,35 @@ final class Conversation {
   /// Interrupted agent turns, never a patch's base.
   final Set<String> _cut;
 
-  /// Whatever the caller typed, shown before the router has confirmed hearing it.
-  Conversation said(String text, {DateTime? at}) => _with(
-    turns: [
-      ...turns,
-      Turn(
-        id: _localId(),
-        speaker: const ParticipantSpeaker(),
-        text: text,
-        at: at ?? DateTime.now(),
-      ),
-    ],
-  );
+  /// The questions typed here that the router has not said it heard yet, by turn id.
+  ///
+  /// A `heard` with the same words is that question coming back, not somebody saying it again.
+  final Set<String> _unheard;
 
-  /// The conversation without the turn [id], such as a question the router refused. A card the
-  /// agent is still writing keeps what it has written so far.
+  /// Whatever the caller typed, shown before the router has confirmed hearing it.
+  ///
+  /// The router's echo of it is not shown again, but the same words heard after the echo are a
+  /// line of their own. A new question clears [failure].
+  Conversation said(String text, {DateTime? at}) {
+    final id = _localId();
+    return _with(
+      turns: [
+        ...turns,
+        Turn(id: id, speaker: const ParticipantSpeaker(), text: text, at: at ?? DateTime.now()),
+      ],
+      failure: null,
+      unheard: {..._unheard, id},
+    );
+  }
+
+  /// The conversation without the turn [id], such as a question that started no turn. A card
+  /// the agent is still writing keeps what it has written so far.
   Conversation withoutTurn(String id) => _with(
     turns: [
       for (final turn in turns)
         if (turn.id != id) turn,
     ],
+    unheard: _unheard.contains(id) ? ({..._unheard}..remove(id)) : null,
   );
 
   /// The conversation with this state instead.
@@ -457,10 +470,12 @@ final class Conversation {
     final now = at ?? DateTime.now();
     switch (event.kind) {
       case AgentEventKind.heard:
-        // A text session echoes what was typed, which is already here. A call transcribes
-        // what was spoken, which is the first anyone hears of it.
-        if (_matchesLastParticipantTurn(event.text)) {
-          return failure == null ? withState(_resting) : _with(state: _resting, failure: null);
+        // What was typed is already here, so its echo is only marked heard. A call
+        // transcribes what was spoken, which is the first anyone hears of it, and the same
+        // words said twice are two lines.
+        final typed = _typedAndUnheard(event.text);
+        if (typed != null) {
+          return _with(state: _resting, failure: null, unheard: {..._unheard}..remove(typed));
         }
         return _with(
           turns: [
@@ -661,9 +676,23 @@ final class Conversation {
 
   static List<String> _skills(List<_Delegation> delegated) => [for (final d in delegated) d.skill];
 
+  /// The oldest question typed here since the agent last spoke, not heard back yet, of these
+  /// words, so the same words typed twice are each heard back once.
+  ///
   /// What was typed is shown trimmed, so the echo is compared trimmed too.
-  bool _matchesLastParticipantTurn(String text) =>
-      turns.isNotEmpty && !turns.last.speaker.isAgent && turns.last.text == text.trim();
+  String? _typedAndUnheard(String text) {
+    final words = text.trim();
+    String? oldest;
+    for (final turn in turns.reversed) {
+      if (turn.speaker.isAgent) {
+        break;
+      }
+      if (_unheard.contains(turn.id) && turn.text == words) {
+        oldest = turn.id;
+      }
+    }
+    return oldest;
+  }
 
   /// Changes the agent turn this event belongs to, starting one if the router sent a delta
   /// for a turn we never saw begin.
@@ -802,6 +831,7 @@ final class Conversation {
     Map<String, DateTime>? resumedAt,
     List<_Delegation>? delegated,
     Set<String>? cut,
+    Set<String>? unheard,
   }) => Conversation._(
     turns ?? this.turns,
     state ?? this.state,
@@ -810,11 +840,12 @@ final class Conversation {
     resumedAt ?? _resumedAt,
     delegated ?? _delegated,
     cut ?? _cut,
+    unheard ?? _unheard,
   );
 
-  /// The UI written so far, [_resumedAt] and the turns cut off count, or a frame that changes
-  /// only them would be lost to a holder that skips equal values, and the next one would land on
-  /// stale state.
+  /// The UI written so far, [_resumedAt], the turns cut off and the questions not heard back
+  /// yet count, or a frame that changes only them would be lost to a holder that skips equal
+  /// values, and the next one would land on stale state.
   @override
   bool operator ==(Object other) =>
       other is Conversation &&
@@ -824,7 +855,8 @@ final class Conversation {
       _sameEntries(other._uiWritten, _uiWritten) &&
       _sameEntries(other._resumedAt, _resumedAt) &&
       _same(other._delegated, _delegated) &&
-      _sameCut(other._cut, _cut);
+      _sameSet(other._cut, _cut) &&
+      _sameSet(other._unheard, _unheard);
 
   @override
   int get hashCode => Object.hash(
@@ -835,6 +867,7 @@ final class Conversation {
     Object.hashAllUnordered(_resumedAt.values),
     Object.hashAll(_delegated),
     Object.hashAllUnordered(_cut),
+    Object.hashAllUnordered(_unheard),
   );
 }
 
@@ -1007,7 +1040,7 @@ bool _sameEntries<T>(Map<String, T> a, Map<String, T> b) {
   return true;
 }
 
-bool _sameCut(Set<String> a, Set<String> b) =>
+bool _sameSet(Set<String> a, Set<String> b) =>
     identical(a, b) || (a.length == b.length && a.containsAll(b));
 
 bool _same<T>(List<T> a, List<T> b) {

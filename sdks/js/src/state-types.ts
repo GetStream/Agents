@@ -114,9 +114,8 @@ export type SessionState = {
    */
   readonly failure: AgentFailure | undefined;
   /**
-   * Whether the agent is on the session's call, as `session` last said: it names a call while
-   * voice is started. The socket does not say when another device starts or stops voice, so
-   * this follows what this client did and what the router last answered it.
+   * Whether the agent is on the session's call: as `session` last said, which names a call while
+   * voice is started, and as the socket says when voice starts or stops, here or elsewhere.
    */
   readonly isOnCall: boolean;
   /** Where the agent's voice last was, or undefined before it spoke. */

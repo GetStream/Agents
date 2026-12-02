@@ -19,6 +19,8 @@ describe("useTool", () => {
   let connection: Connection;
   /** The names the router offers the model, kept the way it keeps them. */
   let offered: Set<string>;
+  /** The names the caller added, which it may withdraw. */
+  let callers: Set<string>;
   let failures: Error[];
   /** What the hook answers: the last outcome reported, as its state would hold it. */
   let failure: Error | undefined;
@@ -39,6 +41,7 @@ describe("useTool", () => {
       },
     });
     offered = new Set();
+    callers = new Set();
     failures = [];
     failure = undefined;
     queue = { current: Promise.resolve() };
@@ -47,10 +50,17 @@ describe("useTool", () => {
       if (names.some((name) => offered.has(name))) {
         return taken;
       }
-      names.forEach((name) => offered.add(name));
+      names.forEach((name) => {
+        offered.add(name);
+        callers.add(name);
+      });
       return { status: 204 };
     });
-    router.serve("DELETE", `${TOOLS}/read_cart`, () => (offered.delete("read_cart") ? { status: 204 } : missing));
+    // As the router has it: only the caller's own tools can be withdrawn. One `offered` names
+    // without the caller adding it is another source's, such as a connector's.
+    router.serve("DELETE", `${TOOLS}/read_cart`, () =>
+      callers.delete("read_cart") && offered.delete("read_cart") ? { status: 204 } : missing,
+    );
   });
 
   afterEach(async () => {
@@ -115,6 +125,7 @@ describe("useTool", () => {
     let answer: (reply: { status: number }) => void = () => undefined;
     router.serve("POST", TOOLS, () => {
       offered.add("read_cart");
+      callers.add("read_cart");
       return new Promise((resolve) => (answer = resolve));
     });
     const unmount = mount({ current: cart(["socks"]) });

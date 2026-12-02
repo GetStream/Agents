@@ -100,4 +100,17 @@ describe("the state each object is to hold", () => {
     assert.deepEqual(seen, [0, 1, 2]);
     assert.equal(store.getLatestValue().count, 2);
   });
+
+  it("tells a selector of a selection that shrank, as a message taken out of a list", () => {
+    // state-store 1.3.0 compared only the keys of the new selection, so an array that lost its
+    // last item read as unchanged and a page kept showing it.
+    const store = new StateStore<{ messages: readonly string[] }>({ messages: [] });
+    const lengths: number[] = [];
+    store.subscribeWithSelector(({ messages }) => messages, (messages) => lengths.push(messages.length));
+
+    store.partialNext({ messages: ["m1"] });
+    store.partialNext({ messages: [] });
+
+    assert.deepEqual(lengths, [0, 1, 0]);
+  });
 });

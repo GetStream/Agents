@@ -21,6 +21,20 @@ Work happens on the `main` branch here, and the agents docs live in getstream.io
 | `sdks/go/` | The Go SDK, released from `main` as `sdks/go/vX.Y.Z`. `go.work` ties the Go modules together. See the `sdk-go` skill |
 | `performance_benchmark/` | Load benchmark: ramps real WebRTC callers against the router's mock models until it breaks |
 
+## Go
+
+For any change to Go code or Go tests in this repository, use the `go` skill
+(`.claude/skills/go/SKILL.md`) first. Also read the file for what you change, by its full path:
+
+- An error, or the text of one (an `APIError`, a socket error frame, a tool result that a model
+  reads, an error stored for a later read): `.claude/skills/go/errors.md`.
+- A table, a column, a query, a model, a repository or a Redis key: `.claude/skills/go/store.md`.
+- A log line, or a value that you log: `.claude/skills/go/logging.md`.
+- A goroutine or background work: `.claude/skills/go/async.md`.
+- What an HTTP request accepts (a request field, a struct tag, a `Resolve` rule):
+  `.claude/skills/go/api.md`.
+- A test: `.claude/skills/go-testing/SKILL.md`, and also the file above for what the test checks.
+
 ## SDK changes
 
 When you need to make an SDK change start by only changing Go
@@ -47,6 +61,11 @@ That serves the router on `:8080`, with Postgres 19 on `:55432` and Redis on `:5
 in the `vision-agents_pgdata19` volume. Rerun it after router changes so you never test an old
 build. Those two ports are also what the standalone `va-pg` and `va-redis` containers use, so
 stop those first if they are running.
+
+Never rename the default project: the data lives in `vision-agents_pgdata19`. For a second,
+isolated stack (its own containers, volume and `<name>-router` image), use
+`docker compose -p <name>` with `ROUTER_PUBLISH_PORT`, `USAGE_PUBLISH_PORT`,
+`POSTGRES_PUBLISH_PORT` and `REDIS_PUBLISH_PORT` set in the shell; see DEVELOPMENT.md.
 
 Postgres 16 data in the old `vision-agents_pgdata` volume is not read by the 19 image. To keep
 it, dump it with a 16 server and restore it into the new one before starting the router:
@@ -127,7 +146,7 @@ is never edited by hand.
   - `TestRequestsFollowTheValidationRules` and `TestRequestStructsFollowTheValidationRules` fail on a
     `serverside` field that nil cannot say, a `serverside` tag whose value is not `"true"`, a pointer
     body tagged `required`, and `SkipValidateBody`.
-- Fail with an `APIError` (`internal/api/apierror.go`): `invalidRequest(...)`, `notFound(...)`
+- Fail with an `APIError` (`internal/api/apierror.go`, which wraps the constructors in `internal/api/apierr`): `invalidRequest(...)`, `notFound(...)`
   and their siblings, whose type decides the status. A failure answered from several places is
   an `APIError` value of its own, named `errX` (`errUnknownConfig`, `errNoSessions`, built with
   `notConfigured(...)` for a feature the deployment lacks), returned as is: one code, one status,
@@ -225,10 +244,6 @@ For a security review of the router's API or of the clusters it runs on, read th
 skill (`.claude/skills/security/SKILL.md`).
 
 ## Testing
-
-For Go tests, read the `go-testing` skill (`.claude/skills/go-testing/SKILL.md`) first: testify
-suites, the shared `RouterSuite` for integration tests, and how to wait for async writes.
-Before you write Go, read the `go` skill (`.claude/skills/go/SKILL.md`): errors, logging, spans and comments.
 
 Before you run more than one coding agent at once (parallel PRs, reviewers, fixers), read the
 `parallel-agents` skill (`.claude/skills/parallel-agents/SKILL.md`): test databases, migration

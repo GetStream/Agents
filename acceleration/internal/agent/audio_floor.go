@@ -304,6 +304,9 @@ func (v *audioFloor) claimWords(participant string, utterance int64, turn *harne
 	if utterance == 0 || turn.Unfinished {
 		return
 	}
+	// The checks keep the number their transcriber gave, and the words' number is negative once
+	// another transcriber took over (replacedNumber).
+	utterance = max(utterance, -utterance)
 	v.mu.Lock()
 	var claimed []store.FloorCheck
 	if v.floors[participant] == nil {
@@ -559,6 +562,18 @@ func (p pauseAsker) GivenWay() bool {
 // spent by (answerHeardBefore): some of its answer to their turn, as its voice played it, or
 // a line of its own.
 func (p pauseAsker) HeardBefore(at time.Time) bool { return p.a.answerHeardBefore(at) }
+
+// PreSpeculate starts speculating a reply on a free-floor pause check that reached the soft
+// end-of-turn bar with words in hand, held until the official bar confirms.
+func (p pauseAsker) PreSpeculate(participant stt.Participant, text string) {
+	p.a.preSpeculate(participant, text)
+}
+
+// CancelPreSpeculate drops a pre-EOT speculation when the caller resumes speaking before
+// the turn ends.
+func (p pauseAsker) CancelPreSpeculate(participant stt.Participant) {
+	p.a.cancelPreSpeculation(participant.ID)
+}
 
 // answerHeardBefore says whether the caller had heard any of the agent's answer to their turn, the
 // speech a stop over it silences, before at, when they began the utterance the stop was ruled

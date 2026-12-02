@@ -71,6 +71,50 @@ describe("SessionFold", () => {
       assert.deepEqual(kinds, ["responding", "responding", "responding", "idle"]);
     });
 
+    it("is done with a reply whose work is still to come once the turn that carries it on begins", () => {
+      const states = folded(
+        { type: "responding", turn_id: "t1" },
+        { type: "responded", turn_id: "t1", text: "One moment.", pending_work: true },
+        { type: "heard", text: "Thanks." },
+        { type: "responding", turn_id: "t2" },
+      );
+      assert.equal(states[2]!.turns[0]!.done, undefined);
+      // A page showing each turn would otherwise show the first being written for ever.
+      assert.deepEqual(
+        states[3]!.turns.map((turn) => [turn.id, turn.done]),
+        [["t1", true], ["p1", undefined], ["t2", undefined]],
+      );
+    });
+
+    it("leaves a reply whose tools were stopped, since no turn comes to carry it on", () => {
+      const call = { tool_call_id: "c1", tool: "search", turn_id: "t1", started_at: "2026-01-01T00:00:00Z" };
+      const other = { ...call, tool_call_id: "c2" };
+      const states = folded(
+        { type: "responding", turn_id: "t1" },
+        { type: "tool_call.started", ...call, status: "in_progress" },
+        { type: "tool_call.started", ...other, status: "in_progress" },
+        { type: "responded", turn_id: "t1", text: "", pending_work: true },
+        // The person stopped the reply while its tools ran: the router cancels each and says no more.
+        { type: "tool_call.finished", ...call, status: "cancelled" },
+        { type: "tool_call.finished", ...other, status: "cancelled" },
+      );
+      assert.deepEqual(
+        states.slice(3).map((state) => [state.activity.kind, state.turns[0]!.done]),
+        [["responding", undefined], ["responding", undefined], ["idle", true]],
+      );
+    });
+
+    it("stays on a reply whose call the person declined, which the model answers in a turn of its own", () => {
+      const call = { tool_call_id: "c1", tool: "refund", turn_id: "t1", started_at: "2026-01-01T00:00:00Z" };
+      const state = after(
+        { type: "responding", turn_id: "t1" },
+        { type: "tool_call.started", ...call, status: "waiting" },
+        { type: "responded", turn_id: "t1", text: "", pending_work: true },
+        { type: "tool_call.finished", ...call, status: "cancelled", rejected_at: "2026-01-01T00:00:05Z" },
+      );
+      assert.equal(state.activity.kind, "responding");
+    });
+
     it("names the skills working, and answers once the last is done", () => {
       const states = folded(
         { type: "responding", turn_id: "t1" },
@@ -541,6 +585,19 @@ describe("SessionFold", () => {
       assert.equal(into.state.isOnCall, true);
       into.apply({ type: "session", session: { id: "s1", call_id: "" } as Schemas["Session"] });
       assert.equal(into.state.isOnCall, false);
+    });
+
+    it("follows voice started or stopped elsewhere from joined's on_call, and takes no left for the end", () => {
+      // Stopped elsewhere: the agent in writing joins with on_call false, then the one on the
+      // call leaves. Started again: the agent on the call joins first, then the other leaves.
+      const into = fold({ call_id: "agent:s1" });
+      into.apply({ type: "frame", frame: { type: "joined", on_call: false } });
+      into.apply({ type: "frame", frame: { type: "left" } });
+      assert.equal(into.state.isOnCall, false);
+
+      into.apply({ type: "frame", frame: { type: "joined", on_call: true } });
+      into.apply({ type: "frame", frame: { type: "left" } });
+      assert.equal(into.state.isOnCall, true);
     });
 
     it("does not take an agent joining or leaving for the call starting or stopping", () => {

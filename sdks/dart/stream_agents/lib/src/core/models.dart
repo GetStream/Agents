@@ -77,10 +77,11 @@ final class Session {
   final String callId;
   final String callType;
 
-  /// Who the agent is on the call, which is also who its replies are written as in chat.
+  /// Who the agent is on the call.
   final String userId;
 
-  /// Keys the transcript and the statistics.
+  /// Keys the transcript and the statistics, and is who the agent's replies are written as in
+  /// chat.
   final String agentId;
   final bool isText;
   final SessionState state;
@@ -307,31 +308,59 @@ final class ResponseItem {
 ///
 /// The [token] is a Stream user token with role guest: it is what the chat and video SDKs
 /// connect with, and what a router verifying tokens takes as this guest.
-final class GuestUser {
-  const GuestUser({
+final class Guest {
+  const Guest({
     required this.id,
     required this.token,
     this.name = '',
     this.custom = const {},
     this.expiresAt,
-  });
+  }) : assert(id != '', 'a guest needs an id'),
+       assert(token != '', 'a guest needs a token');
 
   final String id;
   final String token;
   final String name;
+
+  /// What the app attached to the guest. Equality reads it, so a map passed in is not changed
+  /// afterwards; guests the SDK hands out carry an unmodifiable one.
   final Map<String, Object?> custom;
 
-  /// When the token stops working. A guest coming back after it is minted a fresh one.
+  /// When the token stops working, or null when the router did not say.
   final DateTime? expiresAt;
 
+  /// Equal when every field is, the name, custom and expiry included: a guest read back from a
+  /// store equals the one written to it, and one whose name, custom or expiry changed does not.
   @override
-  bool operator ==(Object other) => other is GuestUser && other.id == id && other.token == token;
+  bool operator ==(Object other) =>
+      other is Guest &&
+      other.id == id &&
+      other.token == token &&
+      other.name == name &&
+      _sameJson(other.custom, custom) &&
+      other.expiresAt == expiresAt;
 
   @override
-  int get hashCode => Object.hash(id, token);
+  int get hashCode => Object.hash(id, token, name, expiresAt);
 
+  /// Who the guest is, never their token.
   @override
-  String toString() => 'GuestUser($id)';
+  String toString() =>
+      'Guest(id: $id, token: [redacted], name: $name, custom: $custom, expiresAt: $expiresAt)';
+}
+
+/// Who a new guest is, for a transcript a person reads later.
+final class GuestOptions {
+  const GuestOptions({this.name, this.custom, this.fresh = false});
+
+  final String? name;
+  final Map<String, Object?>? custom;
+
+  /// Mint a new guest even if one is remembered.
+  ///
+  /// For a "not me" button: the person holding the phone is somebody else, and the remembered
+  /// guest would hand them the last one's conversations.
+  final bool fresh;
 }
 
 /// An image handed to the model alongside a question.
@@ -341,9 +370,14 @@ final class AgentImage {
   /// An absolute HTTP(S) URL or a base64 data URI.
   final String url;
 
-  /// `auto`, `low` or `high`.
-  final String? detail;
+  /// How closely the model looks.
+  ///
+  /// Null lets the model decide.
+  final ImageDetail? detail;
 }
+
+/// How closely the model looks at an [AgentImage].
+enum ImageDetail { auto, low, high }
 
 /// What a session should be, for the cases the shorthands do not cover.
 ///
@@ -426,7 +460,9 @@ final class SessionOptions {
   ///
   /// False opens it without a socket: [tools] are not declared, nothing here answers a call,
   /// and `say`, `interrupt`, `decide`, `events` and `addTools` throw a [StateError]. Turns go
-  /// in through `responses.create` and are read back from `responses.items`.
+  /// in through `responses.create` and are read back from `responses.items`. A session opened
+  /// with `voice()` is followed whatever this says, since the call's transcript and tools are
+  /// what it is for.
   final bool watch;
 
   /// Whether the model is told its config's UI instructions in this session.
@@ -437,8 +473,10 @@ final class SessionOptions {
   final bool? ui;
 }
 
-/// What a session remembers about the user [Backend.userId] names. It is always theirs: a
-/// device recalls nobody else's. With no user id, nothing is recalled or kept.
+/// What a session remembers about the user [Backend.setUser] names.
+///
+/// It is always theirs: a device recalls nobody else's. With no user set, nothing is recalled
+/// or kept.
 final class SessionMemory {
   const SessionMemory({this.filter = const {}, this.appId});
 

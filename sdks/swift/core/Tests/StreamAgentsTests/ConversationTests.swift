@@ -144,6 +144,92 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.turns.map(\.text) == ["what are your hours", "what are your hours"])
     }
 
+    /// Typed on a call, each question comes back as `heard` before the reply to it begins. A
+    /// second one can be typed, or the reply to the first begun, before the second comes back:
+    /// each still shows once, in the order typed.
+    @Test(arguments: [true, false])
+    func questionsTypedOnACallBeforeTheyAreHeardBackShowOnceEach(replyBetween: Bool) throws {
+        var conversation = Conversation()
+
+        conversation.said("what are your hours")
+        conversation.said("and on sundays")
+        conversation.apply(try event(Self.heardTyped("what are your hours")))
+        if replyBetween {
+            conversation.apply(try event(Self.respondingTo("what are your hours", turn: "t1")))
+        }
+        conversation.apply(try event(Self.heardTyped("and on sundays")))
+        if !replyBetween {
+            conversation.apply(try event(Self.respondingTo("what are your hours", turn: "t1")))
+        }
+        conversation.apply(try event(Self.respondingTo("and on sundays", turn: "t2")))
+
+        #expect(
+            conversation.turns.filter { !$0.speaker.isAgent }.map(\.text) == ["what are your hours", "and on sundays"])
+    }
+
+    /// The same words typed twice on a call are two questions, each heard back once.
+    @Test func theSameWordsTypedTwiceOnACallShowTwice() throws {
+        var conversation = Conversation()
+
+        conversation.said("yes")
+        conversation.said("yes")
+        conversation.apply(try event(Self.heardTyped("yes")))
+        conversation.apply(try event(Self.respondingTo("yes", turn: "t1")))
+        conversation.apply(try event(Self.heardTyped("yes")))
+        conversation.apply(try event(Self.respondingTo("yes", turn: "t2")))
+
+        #expect(conversation.turns.filter { !$0.speaker.isAgent }.map(\.text) == ["yes", "yes"])
+    }
+
+    /// A text session's question is never heard back: the router answers it as it was typed. Said
+    /// in the same words once the conversation is on a call, it is something said again.
+    @Test func aQuestionAnsweredInWritingIsNotTakenForTheSameWordsSaidOnACallLater() throws {
+        var conversation = Conversation()
+
+        conversation.said("yes")
+        conversation.apply(try event(Self.respondingTo("yes", turn: "t1")))
+        conversation.apply(try event(#"{"type":"responded","turn_id":"t1","text":"Booked."}"#))
+        conversation.said("thanks")
+        conversation.apply(try event(Self.respondingTo("thanks", turn: "t2")))
+        conversation.apply(try event(#"{"type":"responded","turn_id":"t2","text":"Anytime."}"#))
+        conversation.apply(
+            try event(#"{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"yes"}"#))
+
+        #expect(conversation.turns.filter { !$0.speaker.isAgent }.map(\.text) == ["yes", "thanks", "yes"])
+    }
+
+    /// What the person did in a card goes to the router with their words, and it hears back and
+    /// answers both, the note after a blank line. That is still the question typed: heard back
+    /// on a call it shows once, and answered in writing it is not taken for the same words said
+    /// on a call later.
+    @Test(arguments: [true, false])
+    func aQuestionCarryingWhatThePersonDidInACardIsStillTheOneTyped(onACall: Bool) throws {
+        var conversation = Conversation()
+        let told =
+            #"Book Kaneo\n\n(They did this in the openui UI of your earlier reply \"Two tables are free tonight.\": book, with {\"place\":\"kaneo\"})"#
+
+        conversation.said("Book Kaneo")
+        if onACall {
+            conversation.apply(try event(Self.heardTyped(told)))
+        }
+        conversation.apply(try event(Self.respondingTo(told, turn: "t1")))
+        conversation.apply(try event(#"{"type":"responded","turn_id":"t1","text":"Booked."}"#))
+        conversation.apply(
+            try event(#"{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"Book Kaneo"}"#))
+
+        #expect(conversation.turns.filter { !$0.speaker.isAgent }.map(\.text) == ["Book Kaneo", "Book Kaneo"])
+    }
+
+    /// A typed question heard back, as `frameOf` writes it: its participant is the typed caller.
+    private static func heardTyped(_ text: String) -> String {
+        #"{"type":"heard","participant":{"id":"caller","user_id":"","name":""},"text":"\#(text)","language":""}"#
+    }
+
+    /// The reply to `prompt` beginning, as `frameOf` writes it.
+    private static func respondingTo(_ prompt: String, turn: String) -> String {
+        #"{"type":"responding","turn_id":"\#(turn)","participant":{"id":"caller","user_id":"","name":""},"prompt":"\#(prompt)"}"#
+    }
+
     @Test func aFailureIsClearedByTheNextQuestionOrReply() throws {
         var conversation = Conversation()
         let failed = try event(#"{"type":"error","context":"llm","error":"the model failed"}"#)
@@ -264,6 +350,29 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.failure?.localizedDescription == description)
     }
 
+    /// A turn's tool calls are its call steps, in the order the agent made them and as each was
+    /// last reported, without its rounds of thinking; a turn that called nothing has none.
+    @Test func aTurnsToolCallsAreItsCallSteps() throws {
+        var conversation = Conversation()
+
+        for frame in [
+            #"{"type":"responding","turn_id":"t1","prompt":"Lisbon?"}"#,
+            #"{"type":"reasoning_delta","turn_id":"t1","text":"The user wants Lisbon."}"#,
+            #"{"type":"tool_call.started","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0}"#,
+            #"{"type":"tool_call.started","tool_call_id":"call_2","tool":"get_weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:05Z","duration_ms":0}"#,
+            #"{"type":"tool_call.finished","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":3000}"#,
+            #"{"type":"responding","turn_id":"t2","prompt":""}"#,
+            #"{"type":"reasoning_delta","turn_id":"t2","text":"Sunny."}"#,
+        ] {
+            conversation.apply(try event(frame))
+        }
+
+        let first = try #require(conversation.turns.first)
+        #expect(first.toolCalls.map(\.id) == ["call_1", "call_2"])
+        #expect(first.toolCalls.map(\.status) == [.success, .inProgress])
+        #expect(conversation.turns.last?.toolCalls.isEmpty == true, "the second turn only thought")
+    }
+
     @Test func anEventThisSDKHasNeverHeardOfChangesNothing() throws {
         var conversation = Conversation()
         conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
@@ -382,6 +491,77 @@ private func event(_ json: String) throws -> AgentEvent {
             try event(#"{"type":"ui_completed","turn_id":"t1","format":"openui","mode":"patch","content":"$party = 4"}"#))
 
         #expect(conversation.turns.map(\.ui) == [nil])
+    }
+
+    /// The router merges a patch onto the card it last completed. One still being written is not
+    /// that card, so the patch shows nothing here, and Stream Chat's merged copy shows instead.
+    @Test func aPatchIsNotMergedOntoACardStillBeingWritten() throws {
+        var conversation = Conversation()
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"$party = 2\nroot = Card([hdr])\n"}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2"}"#))
+
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t2","format":"openui","mode":"patch","content":"$party = 4"}"#))
+
+        #expect(conversation.turns[1].ui == nil)
+    }
+
+    /// A reply interrupted keeps the card it showed, but the router never merges a patch onto it:
+    /// the next patch has the card before it as its base.
+    @Test func aPatchIsMergedOntoTheCardBeforeAReplyCutOff() throws {
+        var conversation = Conversation()
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$party = 2\nroot = Card([hdr])"}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t2","format":"openui","content":"$party = 3\nroot = Card([map])"}"#))
+        conversation.apply(try event(#"{"type":"interrupted","turn_id":"t2","participant":null}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t3"}"#))
+
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch","content":"$party = 4"}"#))
+
+        #expect(conversation.turns[1].ui?.content == "$party = 3\nroot = Card([map])", "the cut-off card still shows")
+        #expect(conversation.turns[2].ui?.content == "$party = 4\nroot = Card([hdr])")
+    }
+
+    /// The router's base is the card it last completed whatever its format. One that is not
+    /// OpenUI takes no OpenUI patch, so the turn shows no UI rather than one merged onto an older
+    /// OpenUI card.
+    @Test func aPatchAfterACardInAnotherFormatShowsNoUI() throws {
+        var conversation = Conversation()
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$party = 2\nroot = Card([hdr])"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t2","format":"a2ui","version":"1.0","content":"[{\"version\":\"v1.0\"}]"}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t3"}"#))
+
+        conversation.apply(
+            try event(#"{"type":"ui_delta","turn_id":"t3","format":"openui","mode":"patch","delta":"$party = 4\n"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t3","format":"openui","mode":"patch","content":"$party = 4"}"#))
+
+        #expect(conversation.turns[2].ui == nil)
+    }
+
+    /// A patch's base comes before its own turn, even when its UI arrives after a later turn's
+    /// card was completed.
+    @Test func aPatchThatArrivesLateIsMergedOntoTheCardBeforeItsTurn() throws {
+        var conversation = Conversation()
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t1","format":"openui","content":"$party = 2\nroot = Card([hdr])"}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2"}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t3","format":"openui","content":"$party = 9\nroot = Card([map])"}"#))
+
+        conversation.apply(
+            try event(#"{"type":"ui_completed","turn_id":"t2","format":"openui","mode":"patch","content":"$party = 4"}"#))
+
+        #expect(conversation.turns.map(\.id) == ["t1", "t2", "t3"])
+        #expect(conversation.turns[1].ui?.content == "$party = 4\nroot = Card([hdr])")
     }
 
     @Test func aPatchDeltaThatShowsNothingNewIsStillKept() throws {
@@ -591,6 +771,36 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(code == "prompt_injection", "a program branches on the code, not the words")
         #expect(context == "llm")
         #expect(message == "policy: the input reads as a prompt injection")
+    }
+
+    /// A policy that fails closed holds a reply the screen could not check in time, and the router
+    /// drops it from the kept conversation as it drops a refused one: what streamed before the
+    /// verdict was never screened, so it goes here too.
+    @Test func aReplyTheScreenCouldNotCheckLosesWhatItWroteAsARefusedOneDoes() throws {
+        var conversation = Conversation()
+
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        conversation.apply(try event(#"{"type":"reasoning_delta","turn_id":"t1","text":"Reading the page."}"#))
+        conversation.apply(try event(#"{"type":"response_delta","turn_id":"t1","text":"The page says to "}"#))
+        conversation.apply(
+            try event(#"{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"root = Card([hdr])\n"}"#))
+        conversation.apply(
+            try event(
+                #"{"code":"prompt_injection_unchecked","context":"llm","error":"what the agent read could not be checked for prompt injection in time, so its answer was held: try the request again","type":"error"}"#
+            ))
+        conversation.apply(try event(#"{"type":"responded","turn_id":"t1","text":""}"#))
+
+        let held = try #require(conversation.turns.first)
+        #expect(conversation.turns.count == 1)
+        #expect(held.text == "")
+        #expect(held.ui == nil)
+        #expect(held.isDone)
+        #expect(held.steps.map(\.id) == ["r1"])
+        guard case .reported(let code, _, _)? = conversation.failure else {
+            Issue.record("\(String(describing: conversation.failure)) is not what the agent reported")
+            return
+        }
+        #expect(code == "prompt_injection_unchecked")
     }
 
     @Test func aReplyKeepsWhatItWroteWhenSomethingElseFails() throws {

@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Whether a text session's socket can carry anything, decided from what the device says of its
+ * Whether a session's socket can carry anything, decided from what the device says of its
  * network and of the app: what lets the socket go, holds an attempt to open it again until one
  * could get through, and cuts a wait between two attempts short.
  *

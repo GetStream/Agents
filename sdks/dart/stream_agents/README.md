@@ -66,19 +66,23 @@ what a Stream Video app needs.
 
 ### Create the client
 
-Create one `StreamAgents` per signed-in user and reuse it. The token is a Stream user token
-from your backend, signed with your Stream secret. `token` is asked once, then again after a 401
-or when Stream Chat or Stream Video say the token expired.
+Create one `StreamAgents` for the app and reuse it, then say who is signed in with `setUser`.
+The token is a Stream user token from your backend, signed with your Stream secret. It is asked
+once, then again after a 401 or when Stream Chat or Stream Video say the token expired. The name
+and image are what chat and the call show.
 
 ```dart
 import 'package:stream_agents/stream_agents.dart';
 
-final agents = StreamAgents(
-  apiKey: 'your_api_key',
-  userId: 'jlahey',
+final agents = StreamAgents(apiKey: 'your_api_key');
+agents.setUser(
+  const StreamUser(id: 'jlahey', name: 'Jim Lahey'),
   token: () => yourBackend.agentToken(),
 );
 ```
+
+Call `setUser` again when somebody else signs in, `setGuest(guest)` to act as a guest, and
+`clearUser()` to sign out.
 
 ### Start a conversation
 
@@ -90,7 +94,8 @@ await session.responses.create('What are your opening hours?');
 `sessions.create` opens the session and follows it: it returns once the socket is open, so the
 device's tools are answered from the first turn. `SessionOptions(startVoice: true)` puts the agent
 on the session's call instead of holding it in writing. `chat()` and `voice()` are the same call
-with `startVoice` false and true.
+with `startVoice` false and true, and `voice()` always follows the session, since the call's
+transcript and tools are what it is for.
 
 `SessionOptions(watch: false)` opens it without a socket, for a caller reading and writing turns
 over HTTP alone: no tool is declared, turns go in through `responses.create` and are read back
@@ -178,7 +183,15 @@ agents.useChat(yourChatClient);
 
 Otherwise the SDK connects a `StreamChatClient` with the agents' API key, user and token the
 first time a session asks, and reuses it for that user's sessions on the same `StreamAgents`.
-`agents.disconnect()` closes the client the SDK connected and leaves the app's own alone.
+Signing out (`clearUser` or `forgetGuest`), or `setUser` with another user, disconnects the
+client the SDK connected for the last user, and so does `agents.disconnect()`; the same user with
+a new token keeps it. The app's own is left alone.
+
+An approval card tapped in that channel is answered with
+`session.decideShown(shown, allowed: allowed)`, where `shown` is
+`session.shownToolCall(channel.state!.messages, toolCallId)`. `shownToolCall` reads the call
+only from a reply the agent wrote, still waiting and asking this user, since anybody in the
+channel can post a card, and an allowed call runs with the arguments it shows.
 
 Asking an incognito session for its channel throws a `StateError`, since it keeps none.
 
@@ -249,12 +262,14 @@ agents.useVideo(yourStreamVideo);
 
 Otherwise the SDK connects a `StreamVideo` with the agents' API key, user and token the first
 time a session joins, and reuses it for that user's calls on the same `StreamAgents`.
-`agents.disconnect()` closes the client the SDK connected and leaves the app's own alone.
+Signing out (`clearUser` or `forgetGuest`), or `setUser` with another user, disconnects the
+client the SDK connected for the last user, and so does `agents.disconnect()`; the same user with
+a new token keeps it. The app's own is left alone.
 
 ## Main types
 
-- `StreamAgents` - the client: `agent(name)`, `sessions`, `guestUser`, `withUser`, `useChat`,
-  `useVideo`, `disconnect`
+- `StreamAgents` - the client: `agent(name)`, `sessions`, `guestUser`, `setUser`, `setGuest`,
+  `clearUser`, `useChat`, `useVideo`, `disconnect`
 - `AgentSession` - one conversation: `responses`, `conversation`, `events()`, `decide`,
   `addTools`, `removeTool`, `fork`, `update`, `chat`, `close`, `delete`
 - `Conversation`, `Turn`, `ConversationState` - the transcript and what the agent is doing
@@ -265,7 +280,7 @@ time a session joins, and reuses it for that user's calls on the same `StreamAge
 - `LiveReasoning` - an agent's reasoning, put back together from the channel's live updates
 - `VoiceSession`, `VoiceState` - the call and its state
 - `AgentsException` - what a failed call throws: `RouterException`, `TransportException` and
-  the others
+  the others, and the `FellBehindException` a listener of `events()` gets when it falls behind
 
 ## License
 

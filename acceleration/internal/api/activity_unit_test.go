@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/suite"
 
@@ -180,6 +182,35 @@ func (s *RefusalCodeSuite) TestAFailureThatIsNoAPIErrorIsCountedAsAnInternalErro
 func (s *RefusalCodeSuite) TestAnAPIErrorIsCountedWithItsOwnCode() {
 	s.Equal(errUnknownConfig.Code, refusalCode(errUnknownConfig))
 	s.Equal(errUnknownConfig.Code, refusalCode(fmt.Errorf("config: %w", errUnknownConfig)))
+}
+
+// NoteRefusalsSuite covers the code noteRefusals counts for an APIError an operation returned.
+type NoteRefusalsSuite struct {
+	suite.Suite
+}
+
+func TestNoteRefusalsSuite(t *testing.T) {
+	suite.Run(t, new(NoteRefusalsSuite))
+}
+
+// Defect: noteRefusals matching only a plain APIError, so a refusal that carries headers
+// (refusal.MoneyAnswer) is answered but counted with no code; or that refusal losing its Retry-After.
+func (s *NoteRefusalsSuite) TestARefusalWithHeadersIsCountedWithItsCodeAndKeepsRetryAfter() {
+	router := chi.NewRouter()
+	config := huma.DefaultConfig("test", "0")
+	config.Transformers = []huma.Transformer{noteRefusals}
+	register(humachi.New(router, config), huma.Operation{OperationID: "spend", Method: http.MethodPost, Path: "/spend"},
+		func(context.Context, *struct{}) (*struct{}, error) {
+			return nil, refusedRequest(policy.ErrSpendCheckUnavailable)
+		})
+	response := httptest.NewRecorder()
+	logged := &loggedResponse{ResponseWriter: response}
+
+	router.ServeHTTP(logged, httptest.NewRequest(http.MethodPost, "/spend", nil))
+
+	s.Equal(http.StatusServiceUnavailable, response.Code)
+	s.Equal("5", response.Header().Get("Retry-After"))
+	s.Equal(codeSpendCheckUnavailable, logged.refusal)
 }
 
 // Defect: an arriving call refused about money counted with another code than a session request

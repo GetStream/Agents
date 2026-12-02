@@ -6,13 +6,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 func backendAsking(categories ...string) context.Context {
-	ctx := context.WithValue(context.Background(), serverSideContextKey{}, true)
+	ctx := reqctx.WithServerSide(context.Background(), true)
 	return routing.WithAttribution(ctx, routing.Attribution{UsageCategories: categories})
 }
 
@@ -39,16 +39,11 @@ func TestABackendNamesATeamOrTheOneItsTokenWasSignedFor(t *testing.T) {
 }
 
 func TestASessionReportsTheTeamItsUsageIsCountedUnder(t *testing.T) {
-	var rendered Session
-	describe(&rendered, session.Spec{Team: "sales", Attribution: routing.Attribution{UsageCategories: []string{"team:finance"}}})
-	require.Equal(t, new("finance"), rendered.Team, "the token's team, which the session is counted under")
-
 	stored := Session{}
 	mergeStored(&stored, &store.AgentSession{Team: "finance"})
 	require.Equal(t, new("finance"), stored.Team)
 
 	none := Session{}
-	describe(&none, session.Spec{})
 	mergeStored(&none, &store.AgentSession{})
 	require.Nil(t, none.Team, "a session counted under no team reports none")
 }

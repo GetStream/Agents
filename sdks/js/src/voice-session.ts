@@ -208,7 +208,7 @@ export class VoiceSession {
   join(options: { camera?: boolean } = {}): Promise<void> {
     const phase = this.phase;
     if (phase.kind !== "leaving" && !isLive(this.session.state.getLatestValue())) {
-      const cause = ended();
+      const cause = ended(this.session.state.getLatestValue());
       if (phase.kind === "ready") {
         // It never joined and now cannot, so it is not connecting any more.
         this.phase = { kind: "failed" };
@@ -235,7 +235,7 @@ export class VoiceSession {
         return;
       }
       if (!isLive(this.session.state.getLatestValue())) {
-        const cause = ended();
+        const cause = ended(this.session.state.getLatestValue());
         this.moved(done, { kind: "left" });
         this.failed(cause);
         throw cause;
@@ -505,7 +505,7 @@ export class VoiceSession {
       this.change({ failure: callFailure(connection.cause) });
       return;
     }
-    void this.hangUp("keep", ended()).catch(() => undefined);
+    void this.hangUp("keep", ended(session)).catch(() => undefined);
   }
 
   /** The agent is heard on the call, or this device left it: nothing is starting any more. */
@@ -632,8 +632,18 @@ const followed = ({ activity, speech, isAwaitingSpeech, connection }: SessionSta
   connection,
 });
 
-/** Why a session whose conversation has ended cannot be joined. */
-function ended(): ConfigurationError {
+/**
+ * Why a call cannot go on: its session ended, or was let go of when the person it was opened as
+ * signed out, which leaves the conversation going for their other devices.
+ */
+function ended({ connection }: Pick<SessionState, "connection">): ConfigurationError {
+  if (connection.kind === "disconnected" && connection.reason === "signed_out") {
+    return new ConfigurationError(
+      "the person this session was opened as signed out, so this device left its call, which " +
+        "goes on for their other devices: carry the conversation on with sessions.resume(id) " +
+        "as whoever is signed in now",
+    );
+  }
   return new ConfigurationError("this session has ended; start or attach a voice session again");
 }
 

@@ -617,6 +617,114 @@ func (s *ConverseSuite) TestAQueuedTurnANewerUtteranceOpensWithIsNotOwedAgain() 
 	s.Equal(1.0, testutil.ToFloat64(staleQueuedTurns)-dropped)
 }
 
+func (s *ConverseSuite) TestATurnQueuedAcrossANewTranscriberIsNotDroppedByItsFirstUtterance() {
+	// A new transcriber numbers from one again: its utterance 1 is a new utterance, not the
+	// caller adding to the queued turn that the old transcriber numbered 1.
+	s.queueSettledTurn("book a table", 1, harness.Continue)
+	s.converse.renumbered(caller.ID)
+
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeFinal, Utterance: 1, Text: "what name did I tell you",
+	}, s.talking())
+
+	s.converse.mu.Lock()
+	defer s.converse.mu.Unlock()
+	s.Require().NotNil(s.converse.queued, "the queued turn is still owed an answer")
+	s.Equal("book a table", s.converse.queued.candidate.Text)
+}
+
+func (s *ConverseSuite) TestATurnQueuedByARulingMadeAcrossANewTranscriberIsNotDroppedByItsFirstUtterance() {
+	// The transcriber is replaced while the ruling is in flight, and the ruling then queues the
+	// turn: the queue keeps no number of the old transcriber's.
+	s.build(DuplexOptions{})
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table",
+	}, s.quiet())
+	ready := s.held()
+	s.Require().Equal(ActAsk, s.converse.Settled(ready, s.talking()).Kind)
+	s.converse.renumbered(caller.ID)
+	s.Require().Equal([]ActionKind{ActQueue}, kinds(s.converse.Ruled(harness.Decided{
+		CandidateID: ready.ID, Disposition: harness.Respond, Floor: harness.Continue,
+	}, s.talking())))
+
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeFinal, Utterance: 1, Text: "what name did I tell you",
+	}, s.talking())
+
+	s.converse.mu.Lock()
+	defer s.converse.mu.Unlock()
+	s.Require().NotNil(s.converse.queued, "the queued turn is still owed an answer")
+	s.Equal("book a table", s.converse.queued.candidate.Text)
+}
+
+func (s *ConverseSuite) TestATurnPutBeforeANewTranscriberAndQueuedAfterIsNotDroppedByItsFirstUtterance() {
+	// The floor is already being asked about when the turn settles, so it is queued with no
+	// ruling of its own (Settled), after the transcriber was replaced.
+	s.build(DuplexOptions{})
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeReplacement, Utterance: 1, Text: "Way",
+	}, s.talking())
+	ready := s.held()
+	s.converse.renumbered(caller.ID)
+	s.Require().Equal(ActQueue, s.converse.Settled(ready, s.talking()).Kind)
+
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeFinal, Utterance: 1, Text: "what name did I tell you",
+	}, s.talking())
+
+	s.converse.mu.Lock()
+	defer s.converse.mu.Unlock()
+	s.Require().NotNil(s.converse.queued, "the queued turn is still owed an answer")
+	s.Equal("Way", s.converse.queued.candidate.Text)
+}
+
+func (s *ConverseSuite) TestAQueuedTurnGoneOnWithToANewTranscriberIsNotAnsweredOnItsOwn() {
+	// The old transcriber's number says nothing about the new one's utterance, so the words do.
+	s.queueSettledTurn("the name for the booking is", 1, harness.Continue)
+	s.converse.renumbered(caller.ID)
+
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeReplacement, Utterance: 1, Text: "the name for the booking is Quillon",
+	}, s.talking())
+
+	s.converse.mu.Lock()
+	defer s.converse.mu.Unlock()
+	s.Nil(s.converse.queued, "the queued turn is part of what the caller is still saying")
+}
+
+func (s *ConverseSuite) TestAQueuedTurnRestatedShorterToANewTranscriberOwesTheRestOfIt() {
+	s.queueSettledTurn("okay wait make it seven", 1, harness.Continue)
+	s.converse.renumbered(caller.ID)
+
+	s.Equal("make it seven", s.answerFinal("okay wait", 1).Unanswered)
+}
+
+func (s *ConverseSuite) TestAQueuedTurnKeepsItsNumberWhenAnotherParticipantGetsANewTranscriber() {
+	// The caller adds to the queued turn in the same utterance, the transcriber writing its
+	// start differently, so only the number says it is the same utterance.
+	s.queueSettledTurn("book a table at 7", 1, harness.Continue)
+	s.converse.renumbered("somebody else")
+
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeFinal, Utterance: 1, Text: "Book a table at seven for two",
+	}, s.talking())
+
+	s.converse.mu.Lock()
+	defer s.converse.mu.Unlock()
+	s.Nil(s.converse.queued, "the queued turn is part of what the caller is still saying")
+}
+
+func (s *ConverseSuite) TestATurnNoRulingWillComeOnIsNoLongerPut() {
+	s.build(DuplexOptions{})
+	ready := s.settle("book a table", s.quiet())
+	s.Require().Equal(ActAsk, s.converse.Settled(ready, s.quiet()).Kind)
+
+	s.converse.Unruled()
+
+	_, put := s.converse.settled(ready.ID)
+	s.False(put)
+}
+
 func (s *ConverseSuite) TestQueuedWordsAreOwedToOneAnswerOnly() {
 	dropped := testutil.ToFloat64(staleQueuedTurns)
 	queued := s.queueSettledTurn("a window seat too", 0, harness.Continue)

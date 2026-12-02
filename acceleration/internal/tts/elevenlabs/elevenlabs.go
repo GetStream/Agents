@@ -186,11 +186,21 @@ type generationConf struct {
 // serverMessage is a frame sent by ElevenLabs.
 type serverMessage struct {
 	// Audio is base64-encoded PCM in the requested output format.
-	Audio     string `json:"audio"`
-	ContextID string `json:"contextId"`
-	IsFinal   bool   `json:"isFinal"`
-	Error     string `json:"error"`
-	Message   string `json:"message"`
+	Audio               string     `json:"audio"`
+	ContextID           string     `json:"contextId"`
+	IsFinal             bool       `json:"isFinal"`
+	Alignment           *alignment `json:"alignment"`
+	NormalizedAlignment *alignment `json:"normalizedAlignment"`
+	Error               string     `json:"error"`
+	Message             string     `json:"message"`
+}
+
+// alignment is the per-character timing ElevenLabs sends alongside audio chunks.
+type alignment struct {
+	Chars            []string  `json:"chars"`
+	CharStartTimes   []float64 `json:"charStartTimesMs"`
+	CharsDurationsMs []float64 `json:"charsDurationsMs"`
+	CharDurationsMs  []float64 `json:"charDurationsMs"`
 }
 
 // maxTerminalIDs bounds the set of recently interrupted or disconnected utterance IDs
@@ -222,6 +232,10 @@ type utterance struct {
 	socket    *socket
 	announced chan struct{}
 	state     utteranceState
+	// audioMs and alignedEndMs are owned by the socket's readLoop goroutine to shift
+	// chunk-relative charStartTimesMs onto the synthesis timeline when a model resets them.
+	audioMs      float64
+	alignedEndMs float64
 }
 
 // socket owns one physical WebSocket generation. A reader and every utterance stay
@@ -706,6 +720,7 @@ func (t *TTS) url() string {
 	// auto_mode lets the server decide when it has enough text, which is what keeps
 	// time-to-first-audio low without the caller tuning anything.
 	query.Set("auto_mode", "true")
+	query.Set("sync_alignment", "true")
 	if t.options.Language != "" && slices.Contains(multilingualModels, t.options.Model) {
 		query.Set("language_code", strings.ToLower(t.options.Language))
 	}
@@ -960,15 +975,79 @@ func (t *TTS) handleMessage(sock *socket, message serverMessage) {
 		return
 	}
 
-	if message.Audio != "" {
-		t.handleAudio(sock, message)
+	hasAudio := message.Audio != ""
+	var beforeAudioMs float64
+	if hasAudio {
+		beforeAudioMs = t.handleAudio(sock, message)
+	}
+	if align := alignmentOf(message); align != nil {
+		if current, ok := t.lookup(sock, message.ContextID); ok {
+			if words := wordsFromAlignment(align); len(words) > 0 {
+				base := current.audioMs
+				if hasAudio {
+					base = beforeAudioMs
+				}
+				if offset := max(base, current.alignedEndMs); offset > 0 && words[0].StartMs < offset {
+					for i := range words {
+						words[i].StartMs += offset
+						words[i].EndMs += offset
+					}
+				}
+				current.alignedEndMs = words[len(words)-1].EndMs
+				t.emitter.Send(tts.WordTimings{SynthesisID: current.tracker.ID, Words: words})
+			}
+		}
 	}
 	if message.IsFinal {
 		t.complete(sock, message.ContextID)
 	}
 }
 
-func (t *TTS) handleAudio(sock *socket, message serverMessage) {
+func alignmentOf(message serverMessage) *alignment {
+	if message.Alignment != nil {
+		return message.Alignment
+	}
+	return message.NormalizedAlignment
+}
+
+// wordsFromAlignment groups character timings into word timings delimited by whitespace.
+func wordsFromAlignment(a *alignment) []tts.WordTiming {
+	durations := a.CharsDurationsMs
+	if len(durations) == 0 {
+		durations = a.CharDurationsMs
+	}
+	n := min(len(a.Chars), len(a.CharStartTimes), len(durations))
+	if n == 0 {
+		return nil
+	}
+	var (
+		words   []tts.WordTiming
+		word    strings.Builder
+		startMs float64
+		endMs   float64
+	)
+	for i := range n {
+		ch := a.Chars[i]
+		if strings.TrimSpace(ch) == "" {
+			if word.Len() > 0 {
+				words = append(words, tts.WordTiming{Word: word.String(), StartMs: startMs, EndMs: endMs})
+				word.Reset()
+			}
+			continue
+		}
+		if word.Len() == 0 {
+			startMs = a.CharStartTimes[i]
+		}
+		word.WriteString(ch)
+		endMs = a.CharStartTimes[i] + durations[i]
+	}
+	if word.Len() > 0 {
+		words = append(words, tts.WordTiming{Word: word.String(), StartMs: startMs, EndMs: endMs})
+	}
+	return words
+}
+
+func (t *TTS) handleAudio(sock *socket, message serverMessage) float64 {
 	raw, err := base64.StdEncoding.DecodeString(message.Audio)
 	if err != nil {
 		t.emitter.Send(tts.Error{
@@ -978,15 +1057,19 @@ func (t *TTS) handleAudio(sock *socket, message serverMessage) {
 			Err:         fmt.Errorf("decode audio: %w", err),
 			Context:     "audio",
 		})
-		return
+		return 0
 	}
 
 	current, ok := t.lookup(sock, message.ContextID)
 	if !ok {
 		// The utterance was interrupted or already settled, so this audio is stale.
-		return
+		return 0
 	}
-	t.emitter.Send(current.tracker.Chunk(audio.FromBytes(raw, t.options.SampleRate, 1)))
+	pcm := audio.FromBytes(raw, t.options.SampleRate, 1)
+	before := current.audioMs
+	current.audioMs += pcm.DurationMs()
+	t.emitter.Send(current.tracker.Chunk(pcm))
+	return before
 }
 
 // complete settles an utterance and emits its summary. It is a no-op for one that has

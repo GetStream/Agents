@@ -18,10 +18,15 @@ import kotlinx.serialization.json.JsonObject
  * The agent makes a task in a conversation, when the person asks for one, and the app's backend
  * can make one in their name. A device cannot: what the agent is told when a task comes due is
  * the backend's to write. What is here is what a person does with a reminder they already have:
- * find it, move it, pause it and cancel it.
+ * find it, move it later, pause it and cancel it.
  *
- *     val page = agents.scheduledTasks.list()
- *     agents.scheduledTasks.update(page.items[0].id, next = ScheduledTask.Next.After("PT15M"))
+ * A snooze moves the run still to come later, here by 15 minutes, since a device never moves one
+ * sooner:
+ *
+ *     val task = agents.scheduledTasks.list().items[0]
+ *     val due = task.nextRunAt ?: return
+ *     val later = due - Clock.System.now() + 15.minutes
+ *     agents.scheduledTasks.update(task.id, next = ScheduledTask.Next.After(later.toIsoString()))
  */
 public class ScheduledTasks internal constructor(private val backend: Backend) {
     /**
@@ -41,10 +46,10 @@ public class ScheduledTasks internal constructor(private val backend: Backend) {
      * Changes a task and returns it as it now is. Null leaves a field as it is.
      *
      * [schedule] replaces the whole schedule, but for a timezone it leaves out. [next] moves only
-     * the next occurrence: a snooze, or a skip when it lands past the one after. Either lands 15
-     * minutes from now at the soonest, unless it is no earlier than the current next occurrence.
-     * An empty [deliverTo] is the conversation alone, and [quietHours] with both ends empty clears
-     * the hold.
+     * the next occurrence: a snooze, or a skip when it lands past the one after. Either moves it
+     * only to or past the next occurrence still to come, never sooner, and [next] with none to
+     * come is refused; both are a 400 whose code is `interval_too_short`. An empty [deliverTo] is
+     * the conversation alone, and [quietHours] with both ends empty clears the hold.
      *
      * A 409 whose [AgentsException.Http.code] is `task_changed` means the task changed while this
      * was being saved, and nothing was: [get] it again and retry. A completed task is a final

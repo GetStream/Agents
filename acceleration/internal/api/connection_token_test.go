@@ -439,6 +439,7 @@ func keyValues() map[string]any {
 // pr-w3d-t45/author-1.md).
 type ConnectionTokenOffSuite struct {
 	RouterSuite
+	logged *lockedLog
 }
 
 func TestConnectionTokenOffSuite(t *testing.T) {
@@ -446,6 +447,8 @@ func TestConnectionTokenOffSuite(t *testing.T) {
 }
 
 func (s *ConnectionTokenOffSuite) SetupSuite() {
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.connectorsOff = true
 	s.RouterSuite.SetupSuite()
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
@@ -453,6 +456,25 @@ func (s *ConnectionTokenOffSuite) SetupSuite() {
 
 func (s *ConnectionTokenOffSuite) SetupTest() {
 	s.useApp(s.data.createApp())
+}
+
+// Defect: a consent refused because connectors are off logged as a bare not_configured, with no
+// connector and no reason.
+func (s *ConnectionTokenOffSuite) TestARefusedConsentLogsItsConnectorAndWhy() {
+	definition, err := s.store.ConnectorDefinitions.Latest(context.Background(), s.customerID(), "linear")
+	s.Require().NoError(err)
+	connection := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: "linear",
+		DefinitionRevision: definition.Revision, OwnerType: store.OwnerApp, AuthScheme: oauth2code.Name}
+	s.Require().NoError(s.store.ConnectorConnections.Insert(context.Background(),
+		core.Registry{Schemes: map[string]core.Scheme{oauth2code.Name: namedScheme(oauth2code.Name)}}, &connection))
+	id := s.utils.uuid()
+
+	status, _ := s.serverClient.with(RequestIDHeader, id).call(http.MethodPost, "/v1/agents/connections/"+connection.ID+"/authorizations", nil)
+
+	s.Equal(http.StatusBadRequest, status)
+	line := s.logged.accessLine(s.T(), id)
+	s.Contains(line, " connector=linear ")
+	s.Contains(line, ` error="connectors are not enabled on this deployment" `)
 }
 
 func (s *ConnectionTokenOffSuite) TestAnUnknownConnectionIsNotFoundAsItsReadIs() {
