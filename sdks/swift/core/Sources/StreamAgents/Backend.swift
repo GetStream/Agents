@@ -134,7 +134,8 @@ public struct Backend: Sendable {
     /// On a local router the token is not read, and the user id is what names the end user.
     /// Another user than the one set disconnects the Stream Chat and Video clients built for the
     /// last one and detaches the sessions opened as them, as `clearUser` does; the same user with
-    /// a new token keeps both.
+    /// a new token keeps both. A session opened before any user was set, as a local router
+    /// allows, is nobody's, and the first `setUser` detaches it.
     public func setUser(_ user: User, token: @escaping TokenProvider) {
         identity.set(user, token: { try await Self.ask(token) })
     }

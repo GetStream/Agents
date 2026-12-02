@@ -1700,6 +1700,23 @@ import os
         #expect(session.state == .ended)
     }
 
+    /// A session opened before any user was set, as a local router allows, is nobody's: the
+    /// first user set detaches it, as another user would.
+    @MainActor
+    @Test func aSessionOpenedBeforeAnyUserIsDetachedByTheFirst() async throws {
+        let server = try RouterServer()
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        let session = try await agents.sessions.create()
+        #expect(session.isConnected)
+
+        agents.setUser(User(id: "ada"), token: "")
+
+        let carried = try #require(try await server.closes.first { @Sendable _ in true }, "the socket is closed")
+        #expect(carried.isEmpty, "nothing is sent to end the session")
+        #expect(session.state == .ended)
+    }
+
     /// A session released without `close()` or `detach()` closes its socket, rather than keeping
     /// it open with nothing to answer its tools, and leaves the session running, as detaching
     /// does. A reader of its events is not left waiting.
