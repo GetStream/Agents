@@ -39,6 +39,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
@@ -860,54 +861,64 @@ func (s *Server) Handler() http.Handler {
 		writeError(w, notFound("no such route"))
 	})
 	mux.MethodNotAllowed(methodNotAllowed)
-	handle(mux, "GET /v1/agents/logs", "ListAgentLogs", s.listAgentLogs)
-	handle(mux, "GET /v1/agents/logs/stream", "StreamAgentLogs", s.streamAgentLogs)
-	handle(mux, "GET /v1/agents/logs/{id}", "GetAgentLog", s.getAgentLog)
-	handle(mux, "GET /v1/data/export", "ExportData", s.exportData)
-	handle(mux, "POST /v1/data/import", "ImportData", s.importData)
-	handle(mux, "POST "+knowledgeFilesPath, "UploadKnowledgeFile", s.uploadKnowledgeFile)
-	handle(mux, "GET /v1/data/changes", "ListDataChanges", s.listDataChanges)
-	handle(mux, "POST "+scheduledPeerPath, "ScheduledTaskDeliver", s.deliverScheduledForPeer)
-	handle(mux, "POST "+chatInboundPeerPath, "ChatInboundAnswer", s.answerChatInboundForPeer)
-	handle(mux, "POST "+internalTaskEnqueuePath, "InternalTaskEnqueue", s.handleInternalEnqueue)
-	handle(mux, "POST "+internalEventDispatchPath, "InternalEventDispatch", s.handleInternalEnqueue)
-	handle(mux, "POST "+threadTurnPeerPath, "ThreadTurnAnswer", s.answerThreadTurnForPeer)
-	handle(mux, "POST "+unansweredPeerPath, "PhoneEndUnanswered", s.endUnansweredForPeer)
-	handle(mux, "POST "+machinePeerPath, "PhoneMachine", s.tellMachineForPeer)
-	handle(mux, "GET /v1/agents/sessions/{id}/events", "WatchSession", s.watchSession)
-	handle(mux, "GET /v1/agents/socket", "OpenSocketSession", s.openSocketSession)
-	handle(mux, "GET /v1/{modality}/stream", "StreamModality", s.streamModality)
-	handle(mux, "GET /v1/dispatch", "DispatchCalls", s.dispatchCalls)
-	handle(mux, "GET /v1/phone/answer/{token}", "PhoneAnswer", s.inTokenShard("", s.answerPhoneCall))
-	handle(mux, "POST /v1/phone/answer/{token}", "PhoneAnswer", s.inTokenShard("", s.answerPhoneCall))
-	handle(mux, "POST /v1/phone/status/{token}", "ReceiveCallStatus", s.inTokenShard("status", s.receiveCallStatus))
-	handle(mux, "POST /v1/phone/machine/{token}", "ReceiveCallMachine", s.inTokenShard("machine report", s.receiveCallMachine))
-	handle(mux, "POST "+phone.CallHookPath, "PhoneHook", s.receiveCallEvent)
-	handle(mux, "POST "+phone.CallHookPath+"/{app}", "PhoneHook", s.receiveCallEvent)
-	handle(mux, "POST "+telnyxCallHookPath, "ReceiveTelnyxCall", s.receiveTelnyxCall)
-	handle(mux, "POST "+telnyxEventsHookPath, "ReceiveTelnyxEvent", s.receiveTelnyxEvent)
-	handle(mux, "POST "+twilioCallHookPath, "ReceiveTwilioCall", s.receiveTwilioCall)
-	handle(mux, "POST "+twilioEventsHookPath, "ReceiveTwilioEvent", s.receiveTwilioEvent)
-	handle(mux, "POST "+chat.MessageHookPath, "ChatHook", s.receiveMessageEvent)
-	handle(mux, "POST "+chat.MessageHookPath+"/{app}", "ChatHook", s.receiveMessageEvent)
-	handle(mux, "POST "+chatInboundPath, "ReceiveChatDelivery", s.receiveChatInbound)
-	handle(mux, "GET "+connectorLaunchPath+"{id}", "GetConnectorLaunchPage", s.serveConnectorLaunch)
-	handle(mux, "POST "+connectorLaunchPath+"{id}", "HandOffConnectorLaunch", s.handOffConnectorLaunch)
-	handle(mux, "GET "+ConnectorCallbackPath, "FinishConnectorConsent", s.finishConnectorConsent)
-	handle(mux, "GET "+ConnectorClientMetadataPath, "GetConnectorClientMetadata", s.serveConnectorClientMetadata)
-	handle(mux, "POST "+connectorEventsPath+"{connector_id}", "ReceiveConnectorEvent", s.receiveConnectorEvent)
-	handle(mux, "POST "+providerAppEventsPath+"{connector_id}/{provider_app_id}", "ReceiveProviderAppEvent", s.receiveProviderAppEvent)
-	handle(mux, "GET "+providerAppEventsPath+"{connector_id}/{provider_app_id}", "AnswerProviderAppHandshake", s.answerProviderAppHandshake)
+	mount := func(pattern, name string, handler http.HandlerFunc) { handle(mux, pattern, name, handler) }
+	routes.MountRouterAPI(mount,
+		routes.Route{Pattern: "GET /v1/agents/logs", Name: "ListAgentLogs", Handler: s.listAgentLogs},
+		routes.Route{Pattern: "GET /v1/agents/logs/stream", Name: "StreamAgentLogs", Handler: s.streamAgentLogs},
+		routes.Route{Pattern: "GET /v1/agents/logs/{id}", Name: "GetAgentLog", Handler: s.getAgentLog},
+		routes.Route{Pattern: "GET /v1/data/export", Name: "ExportData", Handler: s.exportData},
+		routes.Route{Pattern: "POST /v1/data/import", Name: "ImportData", Handler: s.importData},
+		routes.Route{Pattern: "POST " + knowledgeFilesPath, Name: "UploadKnowledgeFile", Handler: s.uploadKnowledgeFile},
+		routes.Route{Pattern: "GET /v1/data/changes", Name: "ListDataChanges", Handler: s.listDataChanges},
+		routes.Route{Pattern: "GET /v1/agents/sessions/{id}/events", Name: "WatchSession", Handler: s.watchSession},
+		routes.Route{Pattern: "GET /v1/agents/socket", Name: "OpenSocketSession", Handler: s.openSocketSession},
+		routes.Route{Pattern: "GET /v1/{modality}/stream", Name: "StreamModality", Handler: s.streamModality},
+		routes.Route{Pattern: "GET /v1/dispatch", Name: "DispatchCalls", Handler: s.dispatchCalls},
+	)
 	// With connectors off (no transports) the proxy is no route at all, as before it existed.
 	if s.connectorTransports != nil {
 		for _, method := range proxyMethods {
-			handle(mux, method+" "+connectionProxyPath+"*", "ProxyConnection"+method[:1]+strings.ToLower(method[1:]), s.proxyConnection)
+			routes.MountRouterAPI(mount, routes.Route{Pattern: method + " " + connectionProxyPath + "*",
+				Name: "ProxyConnection" + method[:1] + strings.ToLower(method[1:]), Handler: s.proxyConnection})
 		}
 	}
-	handle(mux, "POST "+mcpevents.Path+"{token}", "ReceiveConnectionEvent", s.receiveConnectionEvent)
-	handle(mux, "GET "+channels.HookPath+"{token}", "VerifyChannelHook", s.receiveChannelMessage)
-	handle(mux, "POST "+channels.HookPath+"{token}", "ReceiveChannelMessage", s.receiveChannelMessage)
-	handle(mux, "POST "+dlc.HookPath, "ReceiveDLCReport", s.receiveDLCReport)
+	routes.MountPeers(mount,
+		routes.Route{Pattern: "POST " + scheduledPeerPath, Name: "ScheduledTaskDeliver", Handler: s.deliverScheduledForPeer},
+		routes.Route{Pattern: "POST " + chatInboundPeerPath, Name: "ChatInboundAnswer", Handler: s.answerChatInboundForPeer},
+		routes.Route{Pattern: "POST " + internalTaskEnqueuePath, Name: "InternalTaskEnqueue", Handler: s.handleInternalEnqueue},
+		routes.Route{Pattern: "POST " + internalEventDispatchPath, Name: "InternalEventDispatch", Handler: s.handleInternalEnqueue},
+		routes.Route{Pattern: "POST " + threadTurnPeerPath, Name: "ThreadTurnAnswer", Handler: s.answerThreadTurnForPeer},
+		routes.Route{Pattern: "POST " + unansweredPeerPath, Name: "PhoneEndUnanswered", Handler: s.endUnansweredForPeer},
+		routes.Route{Pattern: "POST " + machinePeerPath, Name: "PhoneMachine", Handler: s.tellMachineForPeer},
+	)
+	routes.MountWebhooks(mount,
+		routes.Route{Pattern: "GET /v1/phone/answer/{token}", Name: "PhoneAnswer", Handler: s.inTokenShard("", s.answerPhoneCall)},
+		routes.Route{Pattern: "POST /v1/phone/answer/{token}", Name: "PhoneAnswer", Handler: s.inTokenShard("", s.answerPhoneCall)},
+		routes.Route{Pattern: "POST /v1/phone/status/{token}", Name: "ReceiveCallStatus", Handler: s.inTokenShard("status", s.receiveCallStatus)},
+		routes.Route{Pattern: "POST /v1/phone/machine/{token}", Name: "ReceiveCallMachine", Handler: s.inTokenShard("machine report", s.receiveCallMachine)},
+		routes.Route{Pattern: "POST " + phone.CallHookPath, Name: "PhoneHook", Handler: s.receiveCallEvent},
+		routes.Route{Pattern: "POST " + phone.CallHookPath + "/{app}", Name: "PhoneHook", Handler: s.receiveCallEvent},
+		routes.Route{Pattern: "POST " + telnyxCallHookPath, Name: "ReceiveTelnyxCall", Handler: s.receiveTelnyxCall},
+		routes.Route{Pattern: "POST " + telnyxEventsHookPath, Name: "ReceiveTelnyxEvent", Handler: s.receiveTelnyxEvent},
+		routes.Route{Pattern: "POST " + twilioCallHookPath, Name: "ReceiveTwilioCall", Handler: s.receiveTwilioCall},
+		routes.Route{Pattern: "POST " + twilioEventsHookPath, Name: "ReceiveTwilioEvent", Handler: s.receiveTwilioEvent},
+		routes.Route{Pattern: "POST " + chat.MessageHookPath, Name: "ChatHook", Handler: s.receiveMessageEvent},
+		routes.Route{Pattern: "POST " + chat.MessageHookPath + "/{app}", Name: "ChatHook", Handler: s.receiveMessageEvent},
+		routes.Route{Pattern: "POST " + chatInboundPath, Name: "ReceiveChatDelivery", Handler: s.receiveChatInbound},
+		routes.Route{Pattern: "POST " + connectorEventsPath + "{connector_id}", Name: "ReceiveConnectorEvent", Handler: s.receiveConnectorEvent},
+		routes.Route{Pattern: "POST " + providerAppEventsPath + "{connector_id}/{provider_app_id}", Name: "ReceiveProviderAppEvent", Handler: s.receiveProviderAppEvent},
+		routes.Route{Pattern: "GET " + providerAppEventsPath + "{connector_id}/{provider_app_id}", Name: "AnswerProviderAppHandshake", Handler: s.answerProviderAppHandshake},
+		routes.Route{Pattern: "POST " + mcpevents.Path + "{token}", Name: "ReceiveConnectionEvent", Handler: s.receiveConnectionEvent},
+		routes.Route{Pattern: "GET " + channels.HookPath + "{token}", Name: "VerifyChannelHook", Handler: s.receiveChannelMessage},
+		routes.Route{Pattern: "POST " + channels.HookPath + "{token}", Name: "ReceiveChannelMessage", Handler: s.receiveChannelMessage},
+		routes.Route{Pattern: "POST " + dlc.HookPath, Name: "ReceiveDLCReport", Handler: s.receiveDLCReport},
+	)
+	routes.MountConsent(mount,
+		routes.Route{Pattern: "GET " + connectorLaunchPath + "{id}", Name: "GetConnectorLaunchPage", Handler: s.serveConnectorLaunch},
+		routes.Route{Pattern: "POST " + connectorLaunchPath + "{id}", Name: "HandOffConnectorLaunch", Handler: s.handOffConnectorLaunch},
+		routes.Route{Pattern: "GET " + ConnectorCallbackPath, Name: "FinishConnectorConsent", Handler: s.finishConnectorConsent},
+		routes.Route{Pattern: "GET " + ConnectorClientMetadataPath, Name: "GetConnectorClientMetadata", Handler: s.serveConnectorClientMetadata},
+	)
 	s.operations = map[string]operationSummary{}
 	for _, operation := range specifiedOperations(s.newAPI(mux).OpenAPI()) {
 		s.operations[operation.method+" "+operation.path] = operation

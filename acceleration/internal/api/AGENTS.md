@@ -12,9 +12,12 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 
 `sessions/` is the reference. Shared controller infrastructure has one home:
 
-- `endpoint/`: the transport-free `Controller`, `Spec` and `Access` types.
+- `endpoint/`: the transport-free `Controller`, `Spec` and `Access` types, and `Identity`
+  (organization, app, user, kind), which every controller's `Deps.Identity` returns.
 - `humabind/`: turns a controller into a Huma operation and runs global validators.
 - `schema/`: wire types used by more than one resource.
+- `routes/`: the hand-mounted routes (sockets, peers, webhooks, connector consent) grouped by
+  who reaches them; `Server.Handler` mounts each group.
 
 ## Controllers
 

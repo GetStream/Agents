@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/guests"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
@@ -369,7 +370,6 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerSessionUpdate(api)
 	s.registerSessionStop(api)
 	s.registerSessionVoice(api)
-	s.registerSessionDelete(api)
 	s.registerMemories(api)
 	s.registerUserPhones(api)
 	s.registerSessionTools(api)
@@ -391,7 +391,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerReviews(api)
 	sessions.Register(api, sessionDeps{server: s})
 	s.registerRuns(api)
-	s.registerGuests(api)
+	guests.Register(api, guestDeps{server: s})
 	s.registerSessions(api)
 	s.registerResponses(api)
 	s.registerBranches(api)

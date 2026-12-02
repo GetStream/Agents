@@ -100,7 +100,11 @@ func (s *Server) resumeSession(ctx context.Context, request *resumeSessionReques
 	}
 	// Answered as a read is, so one that could not be carried on is still the caller's to
 	// read, and one that is not theirs is not found either way.
-	return s.getSession(ctx, &getSessionRequest{Id: request.Id})
+	rendered, err := s.readSession(ctx, request.Id)
+	if err != nil {
+		return nil, err
+	}
+	return &getSessionResponse{Body: rendered}, nil
 }
 
 // forkSession continues a conversation as a new one.
@@ -250,15 +254,15 @@ func (s *Server) getSessionTokens(ctx context.Context, request *getSessionTokens
 	return &getSessionTokensResponse{Body: *spent}, nil
 }
 
-// getSession returns one session, running or ended. A backend is also told what was made of
+// readSession is one session, running or ended, as getSession answers it. A backend is also told what was made of
 // it, from the review on its latest call, and what all of it spent.
-func (s *Server) getSession(ctx context.Context, request *getSessionRequest) (*getSessionResponse, error) {
-	found, failure := s.storedOrLiveSession(ctx, request.Id)
+func (s *Server) readSession(ctx context.Context, id string) (Session, error) {
+	found, failure := s.storedOrLiveSession(ctx, id)
 	if failure == nil && found.Live != nil && !canReadSession(ctx, found.Live.Spec()) {
 		failure = errUnknownSession
 	}
 	if failure != nil {
-		return nil, failure
+		return Session{}, failure
 	}
 
 	var rendered Session
@@ -268,27 +272,27 @@ func (s *Server) getSession(ctx context.Context, request *getSessionRequest) (*g
 	} else {
 		call, err := s.latestCall(ctx, *found.Stored)
 		if err != nil {
-			return nil, err
+			return Session{}, err
 		}
 		rendered = storedSessionOf(*found.Stored, call)
 	}
 	if KindFrom(ctx) != auth.KindServer || s.store == nil || value(rendered.Incognito) {
-		return &getSessionResponse{Body: rendered}, nil
+		return rendered, nil
 	}
-	rendered.CallOutcome = s.callOutcome(ctx, request.Id)
+	rendered.CallOutcome = s.callOutcome(ctx, id)
 	row := found.Stored
 	if row == nil {
-		written, err := s.store.Sessions.Get(ctx, OwnerFrom(ctx).CustomerID, request.Id)
+		written, err := s.store.Sessions.Get(ctx, OwnerFrom(ctx).CustomerID, id)
 		if err != nil {
-			s.logger.Warn("could not read a session's row", "session", request.Id, "error", err)
-			return &getSessionResponse{Body: rendered}, nil
+			s.logger.Warn("could not read a session's row", "session", id, "error", err)
+			return rendered, nil
 		}
 		row = &written
 	}
 	call, err := s.latestCall(ctx, *row)
 	if err != nil {
-		s.logger.Warn("could not read a session's latest call", "session", request.Id, "error", err)
-		return &getSessionResponse{Body: rendered}, nil
+		s.logger.Warn("could not read a session's latest call", "session", id, "error", err)
+		return rendered, nil
 	}
 	if call.Summary != "" {
 		rendered.Summary = &call.Summary
@@ -300,7 +304,7 @@ func (s *Server) getSession(ctx context.Context, request *getSessionRequest) (*g
 	var record Call
 	s.attachUsage(ctx, OwnerFrom(ctx).CustomerID, sessionSpan(*row), &record)
 	rendered.Usage = record.Usage
-	return &getSessionResponse{Body: rendered}, nil
+	return rendered, nil
 }
 
 // callOutcome is how the call placed for a session ended, nil when none was placed.
@@ -1699,24 +1703,6 @@ func canReadSession(ctx context.Context, spec session.Spec) bool {
 // registerSessions declares the operations served in sessions.go.
 func (s *Server) registerSessions(api huma.API) {
 	register(api, huma.Operation{
-		OperationID: "getSession",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/sessions/{id}",
-		Summary:     "One session",
-		Description: "Reading a session is open to the device holding it, for the same reason listing and " +
-			"stopping are: it is the conversation the caller is having. A session belonging to " +
-			"somebody else is reported as not found rather than refused, so this is not a way to " +
-			"find out whose an id is.\n" +
-			"A session that ended is read too. A backend is also given its summary, review and usage, " +
-			"which a device asks the backend for, and the instructions of a running session, which a " +
-			"device is never given.",
-		Extensions: map[string]any{clientAccessibleExtension: true},
-		Responses: map[string]*huma.Response{
-			"200": {Description: "The session"},
-		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getSession)
-	register(api, huma.Operation{
 		OperationID: "getSessionTokens",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}/tokens",
@@ -1896,10 +1882,6 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.setSessionSettings)
-}
-
-type getSessionRequest struct {
-	Id string `path:"id" doc:"The session, as returned when it was created."`
 }
 
 type getSessionResponse struct {

@@ -20,7 +20,11 @@ func (d sessionDeps) Identity(ctx context.Context) (controller.Identity, error) 
 	if !ok {
 		return controller.Identity{}, errMissingCustomer
 	}
-	return controller.Identity{AppID: customerID, Caller: CallerFrom(ctx), Kind: KindFrom(ctx)}, nil
+	caller := CallerFrom(ctx)
+	return controller.Identity{
+		OrganizationID: OrganizationFrom(ctx), AppID: customerID, UserID: caller.UserID,
+		Kind: KindFrom(ctx), Caller: caller,
+	}, nil
 }
 
 func (d sessionDeps) Sessions() (*session.Manager, error) {
@@ -65,4 +69,12 @@ func (d sessionDeps) RememberTimezone(ctx context.Context, appID string, spec se
 
 func (d sessionDeps) SessionOf(ctx context.Context, found *session.Session) Session {
 	return sessionOf(ctx, found)
+}
+
+func (d sessionDeps) ReadSession(ctx context.Context, id string) (Session, error) {
+	return d.server.readSession(ctx, id)
+}
+
+func (d sessionDeps) DeleteSession(ctx context.Context, id string) error {
+	return d.server.deleteSession(ctx, id)
 }

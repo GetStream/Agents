@@ -4,19 +4,14 @@ package controller
 import (
 	"context"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // Identity is who made a request.
-type Identity struct {
-	AppID  string
-	Caller routing.Caller
-	Kind   auth.Kind
-}
+type Identity = endpoint.Identity
 
 // Deps is what the session controllers need from the router. When a method returns an error,
 // the controller answers the request with it.
@@ -36,4 +31,10 @@ type Deps interface {
 	CreateFailure(ctx context.Context, appID string, err error) error
 	RememberTimezone(ctx context.Context, appID string, spec session.Spec)
 	SessionOf(ctx context.Context, found *session.Session) payload.Session
+	// ReadSession is one of the caller's sessions, running or ended, as getSession answers it:
+	// another caller's reads as not found.
+	ReadSession(ctx context.Context, id string) (payload.Session, error)
+	// DeleteSession stops one of the caller's sessions if it runs and deletes it and what it
+	// taught the memory store.
+	DeleteSession(ctx context.Context, id string) error
 }

@@ -510,57 +510,6 @@ func conversationChannel(cid string) string {
 }
 
 // registerGuests declares the operations served in guests.go.
-func (s *Server) registerGuests(api huma.API) {
-	register(api, huma.Operation{
-		OperationID: "createGuestUser",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/guests",
-		Summary:     "Mint a guest so somebody can talk to an agent before signing up",
-		Description: "Returns a user id and a Stream token with role guest, which is what the chat and video " +
-			"SDKs connect with, and a refresh_secret to come back with once it has expired. From the " +
-			"router's point of view a guest is an ordinary end user whose name is worth less: their " +
-			"sessions are their own and nobody else's, but a guest id is not evidence of who anybody " +
-			"is, so a guest cannot be handed another guest's conversations by naming their id. A token " +
-			"for an existing guest goes only to the app's backend, to the guest's own still-valid " +
-			"token, or to the refresh_secret the guest was last handed; any other caller naming an id " +
-			"is minted a new guest.\n" +
-			"Open to a page on purpose. A guest that a backend had to mint is a guest every " +
-			"anonymous visitor costs a round trip through the customer's own servers, which is " +
-			"exactly the integration this is meant to remove. An app that has turned guests off " +
-			"refuses it, and so does a suspended organization. One address may mint 60 new guests " +
-			"of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.",
-		Extensions:    map[string]any{clientAccessibleExtension: true},
-		DefaultStatus: http.StatusCreated,
-		Responses: map[string]*huma.Response{
-			"201": {Description: "The guest and a token for them"},
-			"403": errorResponse("This app does not admit guests, or its organization is suspended"),
-			"429": errorResponse("This address, or its IPv6 /64, has minted as many guests of this app as it may this hour: retry after Retry-After"),
-		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized},
-	}, s.createGuestUser)
-	register(api, huma.Operation{
-		OperationID: "claimGuestUser",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/guests/claim",
-		Summary:     "Move a guest's conversations onto the account they turned out to be",
-		Description: "For somebody who talked to an agent and then signed up. Their sessions are rewritten to " +
-			"the real user and the guest is marked claimed, in one transaction: a guest marked " +
-			"claimed whose sessions still say the guest owns them is a person who signed up and lost " +
-			"their history, and sessions moved without the guest being marked is a guest that can be " +
-			"claimed again, by somebody else.\n" +
-			"Server-side only, and the one operation here that most needs to be. Only the customer's " +
-			"own backend knows that a given guest is a given account -- it is the thing that just " +
-			"authenticated them. A page allowed to ask this could claim anybody's conversations by " +
-			"guessing a guest id, which is the whole attack.\n" +
-			"A guest another account already claimed is refused. The same claim sent again finishes " +
-			"whatever the first left undone, and moves nothing twice.",
-		Responses: map[string]*huma.Response{
-			"200": {Description: "The conversations were moved"},
-			"409": errorResponse("That guest was already claimed"),
-		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.claimGuestUser)
-}
 
 type createGuestUserRequest struct {
 	Body *GuestUserRequest
@@ -576,41 +525,4 @@ type claimGuestUserRequest struct {
 
 type claimGuestUserResponse struct {
 	Body ClaimGuestResult
-}
-
-// ClaimGuestRequest is the ClaimGuestRequest schema.
-type ClaimGuestRequest struct {
-	GuestId string `json:"guest_id"`
-	UserId  string `json:"user_id" doc:"The account the guest turned out to be."`
-}
-
-// ClaimGuestResult is the ClaimGuestResult schema.
-type ClaimGuestResult struct {
-	GuestId       string `json:"guest_id"`
-	SessionsMoved int    `json:"sessions_moved" doc:"How many conversations moved onto the account."`
-	UserId        string `json:"user_id"`
-}
-
-func (*ClaimGuestResult) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Properties["sessions_moved"].Format = ""
-	return schema
-}
-
-// GuestUser is the GuestUser schema.
-type GuestUser struct {
-	Custom    *map[string]interface{} `json:"custom,omitempty"`
-	ExpiresAt *time.Time              `json:"expires_at,omitempty" doc:"When the token stops working. A guest coming back after it asks for another."`
-	Id        string                  `json:"id"`
-	Name      *string                 `json:"name,omitempty"`
-	// Sent only to whoever proved they are this guest; never readable afterwards.
-	RefreshSecret *string `json:"refresh_secret,omitempty" doc:"What this guest sends back, with their id, to be given a fresh token once this one has expired. Keep it where the token is kept. It works once: every answer to it carries the next one, so store it each time. It stops working 30 days after it was handed out, and once an already spent one is presented again, which clears the guest's secrets. Absent where the deployment records no guests, and from a refresh made with the guest's own token while they already hold one, which keeps working."`
-	Token         string  `json:"token" doc:"A Stream user token for this guest, which is what the chat and video SDKs connect with. It carries role guest, so an app that has turned guests off refuses it."`
-}
-
-// GuestUserRequest is the GuestUserRequest schema.
-type GuestUserRequest struct {
-	Custom        *map[string]interface{} `json:"custom,omitempty"`
-	Id            *string                 `json:"id,omitempty" doc:"A guest coming back, to be given a fresh token as the same guest. Only honoured for a caller that proves it is that guest: the app's backend, the guest's own still-valid token, or the refresh_secret they were last handed. Any other caller is minted a new guest, as if no id had been sent, because a guest id is no secret: it is the author of their messages. Omitted mints a new guest."`
-	Name          *string                 `json:"name,omitempty" doc:"What to call a new guest, for a transcript a person reads later. A guest coming back keeps their name unless the app's backend renames them."`
-	RefreshSecret *string                 `json:"refresh_secret,omitempty" doc:"The refresh_secret this guest was last handed, sent with their id once their token has expired. Spent by being used. One that is wrong, already spent or handed out more than 30 days ago mints a new guest instead."`
 }

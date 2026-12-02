@@ -7,6 +7,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	guestpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/guests/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 )
@@ -736,6 +737,13 @@ func (*SandboxOptions) TransformSchema(_ huma.Registry, schema *huma.Schema) *hu
 	schema.Properties["network_allow_list"].Items.MaxLength = itemLimit(43)
 	return schema
 }
+
+type (
+	GuestUser         = guestpayload.GuestUser
+	GuestUserRequest  = guestpayload.GuestUserRequest
+	ClaimGuestRequest = guestpayload.ClaimGuestRequest
+	ClaimGuestResult  = guestpayload.ClaimGuestResult
+)
 
 type (
 	Session            = sessionpayload.Session
