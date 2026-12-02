@@ -27,14 +27,15 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -203,6 +204,8 @@ public class AgentSession internal constructor(
     /** Whether this has stopped following the conversation, which one never started has not. */
     private val hasStopped = MutableStateFlow(false)
     private val held = MutableStateFlow<List<ToolApprovalRequest>>(emptyList())
+    /** Each collector of [events], with the events it has yet to take, until it stops or falls behind. */
+    private val readers = ConcurrentHashMap.newKeySet<Channel<AgentEvent>>()
     private val broadcast = MutableSharedFlow<AgentEvent>(
         extraBufferCapacity = EVENT_BUFFER,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -281,12 +284,22 @@ public class AgentSession internal constructor(
      * Every event as it arrives, for a caller building on more than [conversation] holds.
      *
      * Each collector gets its own copy from the moment it starts collecting; nothing is
-     * replayed. A collector more than 256 events behind loses the oldest rather than stalling
-     * the socket. Losing one never loses a tool call, since those are answered here whether
-     * or not anybody is collecting. Collecting carries on across the socket being
+     * replayed. A collector that falls 256 events behind reads the ones it holds, in order, and
+     * then throws [AgentsException.FellBehind], rather than going on with a hole in it or
+     * stalling the socket: the session goes on, and collecting again reads what comes next. Tool
+     * calls are answered here whether or not anybody is collecting. Collecting carries on across the socket being
      * opened again, whose [AgentEvent.Kind.Resumed] says what it missed.
      */
-    public fun events(): Flow<AgentEvent> = broadcast.asSharedFlow()
+    public fun events(): Flow<AgentEvent> = flow {
+        val held = Channel<AgentEvent>(EVENT_BUFFER)
+        readers += held
+        try {
+            for (event in held) emit(event)
+        } finally {
+            readers -= held
+            held.cancel()
+        }
+    }
 
     /**
      * Opens the socket and starts following the conversation. Doing this twice does nothing, and
@@ -977,6 +990,13 @@ public class AgentSession internal constructor(
             else -> Unit
         }
         broadcast.tryEmit(event)
+        for (reader in readers) {
+            if (reader.trySend(event).isSuccess) continue
+            // Fallen behind: it reads what it holds, then is told so, where going on would leave
+            // a silent hole and stalling would hold up the socket.
+            readers -= reader
+            reader.close(AgentsException.FellBehind(EVENT_BUFFER))
+        }
     }
 
     private fun stopped(error: AgentsException?) {

@@ -1366,6 +1366,42 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a collector that falls behind reads what it holds in order, then is told so, and the session goes on`() = runBlocking {
+        val chat = agents.chat()
+        val stalled = CompletableDeferred<Unit>()
+        val read = CopyOnWriteArrayList<Int>()
+        val reading = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching {
+                chat.events().collect {
+                    stalled.await()
+                    read += it.string("n").toInt()
+                }
+            }.exceptionOrNull()
+        }
+        val keepingUp = CopyOnWriteArrayList<Int>()
+        val alongside = launch(start = CoroutineStart.UNDISPATCHED) {
+            chat.events().collect { event -> event.string("n").toIntOrNull()?.let { keepingUp += it } }
+        }
+
+        repeat(300) { router.script.send(Script.Send("""{"type":"astonished","n":"$it"}""")) }
+        until { keepingUp.size == 300 }
+        stalled.complete(Unit)
+
+        val fellBehind = assertIs<AgentsException.FellBehind>(withTimeout(5.seconds) { reading.await() })
+        assertEquals(256, fellBehind.events)
+        // The first is taken as the collector stalls on it, and 256 more are held behind it.
+        assertEquals((0..256).toList(), read)
+        assertEquals((0 until 300).toList(), keepingUp, "one collector falling behind cost another")
+        val next = async(start = CoroutineStart.UNDISPATCHED) { chat.events().first { it.string("n") == "next" } }
+        router.script.send(Script.Send("""{"type":"astonished","n":"next"}"""))
+        withTimeout(5.seconds) { next.await() }
+        assertTrue(chat.isConnected.value)
+        assertNull(chat.failure.value)
+        alongside.cancel()
+        chat.close()
+    }
+
+    @Test
     fun `a frame that cannot be read is skipped and the conversation carries on`() = runBlocking {
         val chat = agents.chat()
         val seen = async(start = CoroutineStart.UNDISPATCHED) { chat.events().first { it.type == "astonished" } }

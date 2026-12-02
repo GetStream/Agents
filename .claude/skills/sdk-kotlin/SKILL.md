@@ -130,8 +130,10 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
 and a state that disagree. It is a value with `reduce(event)`, tested on verbatim router
 frames with no network; most new event handling belongs there.
 
-- `events()` is a `SharedFlow` with no replay and a bounded buffer that drops the oldest. A
-  collector that falls behind loses events; the socket never waits for it.
+- `events()` gives each collector its own `Channel` of `EVENT_BUFFER` (256), registered in
+  `readers` when it starts collecting, with no replay. One that falls behind reads what it holds,
+  in order, then throws `AgentsException.FellBehind` and is dropped; the socket never waits for
+  it, and other collectors lose nothing. `on()` handlers read a `SharedFlow` of their own.
 - The session owns a `CoroutineScope(SupervisorJob())` and `close()` cancels it. It is not tied
   to a screen; a `ViewModel` holding it is the usual home.
 - `CancellationException` is never caught and mapped. A screen going away is not a failure.

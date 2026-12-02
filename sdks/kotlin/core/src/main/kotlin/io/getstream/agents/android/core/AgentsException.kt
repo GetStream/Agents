@@ -65,6 +65,15 @@ public sealed class AgentsException(message: String, cause: Throwable? = null) :
     public class CallFailed(reason: String) : AgentsException(reason)
 
     /**
+     * A collector of [AgentSession.events] fell this many events behind. It read the ones it
+     * held, in order, and its flow ended here rather than go on with a hole in it. The session
+     * goes on, its tool calls answered: collecting [AgentSession.events] again reads what comes
+     * next.
+     */
+    public class FellBehind(public val events: Int) :
+        AgentsException("a collector of the session's events fell $events behind, so its flow ended; the session goes on")
+
+    /**
      * The agent reported something going wrong in the conversation, over its socket rather than
      * in answer to a request: [Conversation.failure]. [code] is what a program branches on, such
      * as `prompt_injection` for a question the screen refused, and empty when the router named
