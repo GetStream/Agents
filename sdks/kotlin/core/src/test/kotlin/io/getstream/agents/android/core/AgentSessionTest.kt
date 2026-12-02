@@ -428,6 +428,30 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a tool that times out tells the model so, and one the router cancels is not answered`() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val slow = AgentTool("slow", "Takes too long.") { withTimeout(10) { delay(5_000); "late" } }
+        val waiting = AgentTool("waiting", "Waits.") {
+            started.complete(Unit)
+            delay(5_000)
+            "late"
+        }
+        val chat = agents.chat(SessionOptions(tools = listOf(slow, waiting)))
+
+        router.script.send(Script.Send("""{"type":"tool_call","id":"c1","name":"slow","arguments":"{}","request_id":"","turn_id":""}"""))
+        val answer = Json.parseToJsonElement(router.nextSent()).jsonObject
+        assertEquals(JsonPrimitive("c1"), answer["tool_call_id"])
+        assertTrue(answer["error"]?.jsonPrimitive?.content.orEmpty().contains("Timed out"), "$answer")
+
+        router.script.send(Script.Send("""{"type":"tool_call","id":"c2","name":"waiting","arguments":"{}","request_id":"","turn_id":""}"""))
+        withTimeout(5.seconds) { started.await() }
+        router.script.send(Script.Send("""{"type":"tool_cancel","id":"c2"}"""))
+        delay(300)
+        assertNull(router.sent.tryReceive().getOrNull(), "a call the router cancelled was answered")
+        chat.close()
+    }
+
+    @Test
     fun `a tool's long failure is cut to 1 KiB before the model is told it`() = runBlocking {
         val broken = AgentTool("lookup_order", "Look up an order.") { error("x".repeat(5000)) }
         val chat = agents.chat(SessionOptions(tools = listOf(broken)))

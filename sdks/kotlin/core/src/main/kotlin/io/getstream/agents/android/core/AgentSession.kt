@@ -1117,12 +1117,13 @@ public class AgentSession internal constructor(
                     images = output.images,
                 )
             } catch (e: CancellationException) {
-                throw e
+                // The call's own job cancelled, by the session closing or letting go or by the
+                // router cancelling the call, which nobody waits on an answer to. A cancellation
+                // of the tool's own, such as `withTimeout`'s, is the tool failing.
+                currentCoroutineContext().ensureActive()
+                failed(call, e)
             } catch (e: Exception) {
-                // The model can only say something useful about a tool that did not work if
-                // it is told that it did not work. What it is told is the app's choice
-                // (`onToolError`), since it may repeat it.
-                Command.ToolResult(call.id, error = toolFailure(call, e, backend.onToolError), requestId = call.requestId, turnId = call.turnId)
+                failed(call, e)
             }
             deliver(result)
         }
@@ -1133,6 +1134,14 @@ public class AgentSession internal constructor(
         job.invokeOnCompletion { running.remove(call.id, job) }
         job.start()
     }
+
+    /**
+     * What the model is told of [call] failing with [error]. The model can only say something
+     * useful about a tool that did not work if it is told that it did not work. What it is told
+     * is the app's choice (`onToolError`), since it may repeat it.
+     */
+    private fun failed(call: AgentEvent.ToolCall, error: Throwable): Command.ToolResult =
+        Command.ToolResult(call.id, error = toolFailure(call, error, backend.onToolError), requestId = call.requestId, turnId = call.turnId)
 
     private enum class Phase { Idle, Connecting, Connected, Reconnecting, Closing, Closed }
 
