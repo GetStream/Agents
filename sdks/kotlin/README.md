@@ -181,8 +181,10 @@ val chat = agents.agent("docs").sessions.create(
 ```
 
 `filter` narrows what is recalled with your own labels and never widens it past the user;
-`appId` keeps two of your apps sharing one memory account apart. Left null, nothing is
-remembered.
+`appId` narrows it to one of your apps sharing a memory account. Both only narrow: a device may
+set them or leave them out, so neither keeps the user's other memories out of reach. Memories a
+user must not reach across groups, such as workspaces, need a user id per group, which your
+backend names. Left null, nothing is remembered.
 
 `timezone` names the user's zone, which the phone knows and the router does not, so the agent
 reads "at six" in it and remembers it for the scheduled tasks that follow. Left out, it is the

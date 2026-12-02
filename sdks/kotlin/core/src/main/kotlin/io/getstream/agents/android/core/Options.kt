@@ -87,9 +87,17 @@ public data class SessionOptions(
      * device recalls nobody else's.
      */
     public data class Memory(
-        /** Your own labels, which narrow what is recalled. They cannot widen it past the user. */
+        /**
+         * Your own labels, which narrow what is recalled. They cannot widen it past the user, and
+         * since a device may set them or leave them out, they keep none of the user's other
+         * memories out of reach: memories a user must not reach across groups, such as
+         * workspaces, need a user id per group, which your backend names.
+         */
         val filter: Map<String, String> = emptyMap(),
-        /** Separates two of your apps sharing one memory account. */
+        /**
+         * Narrows what is recalled to one of your apps sharing a memory account. As with [filter],
+         * a device may leave it out, so it keeps nothing of the user's out of reach.
+         */
         val appId: String? = null,
     ) {
         /** The router remembers only for a user id, and a device only ever means its own user. */
