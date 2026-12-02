@@ -77,16 +77,18 @@ internal class SessionSocket(
         private set
 
     /**
-     * Whether the socket open now has had nothing from the router for one of its healthcheck
-     * intervals: one that may be gone without anything here having heard yet, so that what is sent
-     * on it may never arrive. False with no healthcheck read on it yet, as nothing says how often
-     * they come.
+     * Whether the socket open now has had nothing from the router for one and a half of its
+     * healthcheck intervals: a healthcheck missed, so it may be gone without anything here having
+     * heard yet, and what is sent on it may never arrive. One interval would be when the next is
+     * due, which a healthy socket passes whenever one is a little late; two would be when the one
+     * after is due, the same edge again. False with no healthcheck read on it yet, as nothing says
+     * how often they come.
      */
     val isQuiet: Boolean
         get() {
             val opening = current ?: return false
             val every = opening.interval ?: return false
-            return opening.lastRead.elapsedNow() >= every
+            return opening.lastRead.elapsedNow() >= every * QUIET_AFTER
         }
 
     /**
@@ -349,6 +351,9 @@ internal class SessionSocket(
          * taken for gone: one late healthcheck, or a frame slow to arrive, is not a dead connection.
          */
         const val HEALTHCHECKS_MISSED = 3
+
+        /** How many healthcheck intervals with nothing read make a socket quiet. See [isQuiet]. */
+        const val QUIET_AFTER = 1.5
 
         /** The shortest healthcheck interval taken as the router said it. */
         val HEALTHCHECK_FLOOR: Duration = 1.seconds
