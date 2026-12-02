@@ -289,8 +289,8 @@ func (s *AuthorizationsSuite) assertRefusedAtTheProvider(stored core.StoredCrede
 	s.Equal(core.OutcomeInvalidGrant, refused.Outcome.Kind)
 }
 
-// definitionReads counts the reads of connector's definitions the suite's pool sends while
-// connector is set.
+// definitionReads counts the queries that read the definitions of one connector, from the
+// moment its connector field is set.
 type definitionReads struct {
 	connector atomic.Pointer[string]
 	reads     atomic.Int64
