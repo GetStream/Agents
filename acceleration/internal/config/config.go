@@ -97,10 +97,10 @@ type Config struct {
 	// MetricsAddr serves Prometheus metrics at /metrics on its own listener, never the
 	// public one. Empty means no metrics endpoint.
 	MetricsAddr string `koanf:"metrics_addr"`
-	// MetricsOwn says no other router ever serves MetricsAddr, as when a supervisor gives each
-	// router a port of its own. The router then keeps serving metrics through its drain and
-	// for a short while after its sessions have ended, those the drain left included, so the
-	// counts of the drain get scraped.
+	// MetricsOwn is true when no other router serves MetricsAddr, as when a supervisor gives each
+	// router a port of its own. The router then serves metrics through its drain, and for 30 s
+	// after it has ended its sessions and finished its last writes, so the counts of the drain get
+	// scraped.
 	MetricsOwn bool `koanf:"metrics_own"`
 	// Shard names the part of a deployment this router is in, when its calls are kept apart
 	// from what every part shares (see Postgres.ShardDSN and Redis.Shard). Empty is a
