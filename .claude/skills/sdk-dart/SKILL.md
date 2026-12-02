@@ -62,28 +62,48 @@ installs a process-wide instance and collides with a host that has its own.
 
 ## Stream is set up once
 
-The key, `userId` and token are the one identity for the router, Stream Chat and Stream Video.
-`Backend` fetches the token single-flighted once and reuses it across router requests, socket
-handshakes and Stream clients, refreshing only on an HTTP 401 (with a single retry) or
-`streamCredentials(refresh: true)`. `Backend.shared(kind, open:, disconnect:)` holds one client
-per `kind:apiKey:userId`: sessions asking at once share one opening, one that failed to open is
-opened again, and `withUser` keeps the registry so another user gets their own. `Backend.give`
-holds the app's own client, which `StreamAgents.disconnect()` never touches; it closes only what
-`shared` built. Beside a `customerId` the key is Stream's alone and the router is reached by
-customer id.
+The key, and the user and token `setUser` is given, are the one identity for the router, Stream
+Chat and Stream Video. The client is built without a user, as in Swift and Kotlin:
+`setUser(StreamUser(id:, name:, image:), token:)` names one, `setGuest(guest)` acts as a guest
+(Dart has no overloading, so not a `setUser` taking a guest), and `clearUser()` (or
+`forgetGuest`, which also clears the store) signs out. `StreamUser` is not `User`, which
+`stream_chat` and `stream_video` both export. An empty id fails an assert where the `StreamUser`
+(or `Guest`, which also needs a token) is made, and `setUser` refuses one with an `ArgumentError`
+in a release build, where asserts do not run.
+
+`Backend` follows Kotlin's shape: one `_identity` (user and token provider) replaced whole by
+`setUser` and cleared by `clearUser`, a token fetched single-flighted once and reused across router
+requests, socket handshakes and Stream clients, refreshing only on an HTTP 401 (with a single retry)
+or `streamCredentials(refresh: true)`. Setting or clearing the user drops the token held, and a
+fetch started for the previous user is never kept. `Backend.shared(kind, open:, disconnect:)` holds
+one built client per `kind:apiKey:user.id`: sessions asking at once share one opening, which starts
+at once so it opens as the user it is kept under, and one that failed to open is opened again. Built
+clients stay connected across `setUser` and `clearUser` until `StreamAgents.disconnect()`; Kotlin
+lets them go on `clearUser` and on a `setUser` naming somebody else (#2789 brings that here). As in
+Swift and unlike Kotlin, `clearUser` keeps `Backend.guests`, so a guest set again after it is still
+renewed through their store. `Backend.forgetGuest` clears the store and forgets its guests, so one
+set again after it keeps the token they came with, and a renewal for a guest set before it writes
+nothing back. `Backend.give` holds the app's own client by kind, kept whoever signs in, which
+`disconnect()` never touches. Beside a `customerId` the key is Stream's alone and the router is
+reached by customer id.
 
 - `chat`: `agents.useChat(client)` and `session.chat()`, which answers the
   conversation's `Channel`, unwatched. A session with no conversation is a `StateError`.
 - `rtc`: `agents.useVideo(client)` and `VoiceSession.join()`, which joins the
   session's `callType:callId`. Leaving disposes nothing.
 - Dart has no overloading, hence `useChat` and `useVideo` rather than Kotlin's `use`. A
-  client for another user, or a missing key, user or token, is an `ArgumentError`.
+  missing key is an `ArgumentError`. No user set is a `StateError`, and so is a client connected
+  as somebody other than the user set, refused by `session.chat()` and `VoiceSession.join()`
+  rather than at hand-over, since the user can change after it.
+- Chat connects `stream.User(id, name, image)` and video `User.regular(userId, name, image)`,
+  so both show the user's name and picture.
 
-`shared`, `give`, `headers`, `requestUri`, `disconnectStream` and `anonymous` are `@internal`, as
-are the constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`: an app
-reaches them through `StreamAgents`, `useChat` and `useVideo`. The token provider is private
-(`_tokenProvider`): it is passed in as `token:` and never read back. `socketUri` stays public
-beside the exported `SessionSocket`, for a caller following a session itself.
+`shared`, `give`, `headers`, `requestUri`, `disconnectStream`, `anonymous`, `operations`, `guest`
+and `guests` are `@internal`, as are the constructors of `AgentSession`, `Sessions`,
+`ScheduledTasks` and `SearchRouter`: an app reaches them through `StreamAgents`, `useChat` and
+`useVideo`. The token provider is private (in `_identity`): it is passed to `setUser` as `token:`
+and never read back. `socketUri` stays public beside the exported `SessionSocket`, for a caller
+following a session itself.
 
 ## State
 
@@ -146,9 +166,10 @@ it is wrapped and the SDK's semver is not the schema's.
 
 `sealed class AgentsException implements Exception`: `RouterException` (status, message, the
 operation; `isServerSideOnly` on a 403 `server_side_only`), `TransportException` (no answer at all),
-`UnreadableException` (an answer that is not what the spec says), `SocketClosedException`.
-Callers `switch` over it exhaustively. Never classify by parsing a message. Argument mistakes
-are `ArgumentError`, thrown before any I/O.
+`UnreadableException` (an answer that is not what the spec says), `SocketClosedException`, and
+`GuestRenewalException` (a guest's token not renewed for them, as Kotlin's `Configuration` and
+Swift's `configuration` are for the same case). Callers `switch` over it exhaustively. Never
+classify by parsing a message. Argument mistakes are `ArgumentError`, thrown before any I/O.
 
 `RouterException` also carries the envelope `{"error": {"message", "type", "code", "doc_url"}}`
 as `type` (a `RouterErrorType`, `unknown` for one newer than the SDK), `code` (an open string
@@ -164,21 +185,35 @@ headers or body.
 
 ```dart
 final agents = StreamAgents(url: url, customerId: 'acme');
+agents.setUser(const StreamUser(id: 'ada', name: 'Ada'), token: tokenProvider);
 final session = await agents.agent('support').sessions.create();
 ```
 
-The constructor does no I/O. Advanced forms take an options value (`SessionOptions`,
+The constructor does no I/O and takes no user: one client lives as long as the app, and the
+user changes on it, never by building a copy. Advanced forms take an options value (`SessionOptions`,
 `ForkOptions`, `ScheduledTaskQuery`), not thirty named parameters.
 
-Names chosen to not collide with what a Flutter app imports: `SearchRouter` (not `Router`),
+Names chosen to not collide with what a Flutter app imports: `StreamUser` (not `User`), `SearchRouter` (not `Router`),
 `AgentImage` (not `ImageSource`), commands suffixed `Command`. Stream Chat also exports a
 `Command`; a host importing both hides one.
 
-Guests: `guestUser` reuses what the `GuestStore` holds until a minute before it expires, then
-asks again with its id and the `refresh_secret` stored beside it (`readGuest` and `writeGuest`
-keep it off the public `GuestUser`). A secret works once, so whatever comes back replaces what was
-stored; one lost or spent gets a new guest. The store is the host's (shared preferences, secure storage);
-`MemoryGuestStore` is for tests and CLIs.
+Guests: `guestUser(options: GuestOptions(...), store:)` reuses what the `GuestStore` holds
+until a minute before it expires, then asks again with its id and the `refresh_secret` stored
+beside it (`readGuest` and `writeGuest` keep it off the public `Guest`). A secret works once, so
+whatever comes back replaces what was stored; one lost or spent gets a new guest, and two
+renewals at once share one request (`Backend.guests`, by secret). The store is the host's
+(shared preferences, secure storage); `MemoryGuestStore` is for tests and CLIs. There is no
+file store, since core does not import `dart:io`.
+
+A guest's token lasts a day (`guestTokenValidity`, `acceleration/internal/api/guests.go:31`), and
+the router refuses an expired one in auth, before the guest handler reads the refresh secret. So
+`setGuest` acts with a provider that hands out the guest's token and, asked again after the router
+refused it, renews it through the store the guest came from (`Backend.guests` remembers which),
+throwing a `GuestRenewalException` when the renewal answers with somebody new. While acting for a
+guest from a store, a guest mint goes anonymously (`Backend.anonymous`): the secret is the proof. A
+guest from no store keeps its token. `Backend` owns the HTTP client (`Backend(httpClient:)`, closed
+by `close()` when the SDK made it) and mints guests itself (`Backend.guest`), which
+`StreamAgents.guestUser` delegates to.
 
 ## Views
 
@@ -203,7 +238,7 @@ is kept working. What the router writes is what it renders:
 - An incognito session has no channel, and `chat()` throws. `Conversation` folds
   `reasoning_delta`, `tool_started`, `tool_updated` and `tool_ran` into `Turn.steps` and
   `Turn.isDone`, as Kotlin's does; `session.turnMessages` gives the channel's message shape, and
-  a waiting call asks `backend.userId`, not `Session.userId` (the agent's name on the call).
+  a waiting call asks `backend.user?.id`, not `Session.userId` (the agent's name on the call).
   `flutter_demo`'s `AgentChat.unkept` shows it.
 - `AIConversationView` lays the channel out in turns, `ChatComposer` asks and stops, and
   `AIVoiceGlowView` / `AIVoiceWaveView` show the agent on a call.

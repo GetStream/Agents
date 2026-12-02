@@ -141,7 +141,8 @@ void main() {
 
     setUp(() async {
       router = await _Router.start();
-      agents = StreamAgents(url: router.url, customerId: 'acme', userId: 'ada');
+      agents = StreamAgents(url: router.url, customerId: 'acme')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
       client = stream.StreamChatClient('stream-key');
       session = await agents.attach('s1');
     });
@@ -366,11 +367,8 @@ void main() {
         // Its own router, whose one socket is this session's: the one set up holds the other.
         final router = await _Router.start();
         addTearDown(router.close);
-        final agents = StreamAgents(
-          url: router.url,
-          customerId: 'acme',
-          userId: 'ada',
-        );
+        final agents = StreamAgents(url: router.url, customerId: 'acme')
+          ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
         addTearDown(agents.close);
         final session = await agents.attach(
           's1',
@@ -464,11 +462,8 @@ void main() {
       () async {
         final router = await _Router.start();
         addTearDown(router.close);
-        final agents = StreamAgents(
-          url: router.url,
-          customerId: 'acme',
-          userId: 'ada',
-        );
+        final agents = StreamAgents(url: router.url, customerId: 'acme')
+          ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
         addTearDown(agents.close);
         final session = await agents.attach('s1');
         final chat = closing(AgentChat.unkept(session));

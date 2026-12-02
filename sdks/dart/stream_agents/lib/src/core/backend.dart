@@ -1,4 +1,12 @@
+import 'package:http/http.dart' as http;
 import 'package:meta/meta.dart';
+
+import 'convert.dart';
+import 'errors.dart';
+import 'generated/api.dart' as api;
+import 'guests.dart';
+import 'models.dart';
+import 'wire.dart';
 
 /// The release this is: the `version` in pubspec.yaml, which a package cannot read when it runs.
 const sdkVersion = '0.7.0';
@@ -21,14 +29,56 @@ const String? userAgent = bool.fromEnvironment('dart.library.js_interop')
 /// one held has expired.
 typedef TokenProvider = Future<String> Function();
 
+/// Somebody a device is acting for, as Stream knows them.
+///
+/// Only the [id] reaches the router; the token is what proves it. The [name] and [image] are
+/// carried so Stream Chat and Stream Video have something to show without a second lookup.
+final class StreamUser {
+  const StreamUser({required this.id, this.name, this.image})
+    : assert(id != '', 'a user needs an id');
+
+  final String id;
+  final String? name;
+
+  /// A picture of them, as a URL.
+  final String? image;
+
+  /// Equal when the id, the name and the image are: the name and image count, since they are
+  /// what Stream Chat and Stream Video show.
+  @override
+  bool operator ==(Object other) =>
+      other is StreamUser && other.id == id && other.name == name && other.image == image;
+
+  @override
+  int get hashCode => Object.hash(id, name, image);
+
+  @override
+  String toString() => 'StreamUser(id: $id, name: $name, image: $image)';
+}
+
 /// What Stream's own Chat and Video clients connect with: the app's key, the user and their
 /// token.
 final class StreamCredentials {
-  const StreamCredentials({required this.apiKey, required this.userId, required this.token});
+  const StreamCredentials({required this.apiKey, required this.user, required this.token});
 
   final String apiKey;
-  final String userId;
+  final StreamUser user;
   final String token;
+
+  /// Equal when the key, the user and the token are: a renewed token is a new credential.
+  @override
+  bool operator ==(Object other) =>
+      other is StreamCredentials &&
+      other.apiKey == apiKey &&
+      other.user == user &&
+      other.token == token;
+
+  @override
+  int get hashCode => Object.hash(apiKey, user, token);
+
+  /// The key and the user, never the token: a logged credential is the commonest way one leaks.
+  @override
+  String toString() => 'StreamCredentials(apiKey: $apiKey, user: $user, token: [redacted])';
 }
 
 /// Where the router is and who is asking.
@@ -37,34 +87,26 @@ final class StreamCredentials {
 /// to be let in, and which one a deployment takes is its `ROUTER_AUTH_MODE`, not a choice
 /// made per request:
 ///
-/// * `customerId`, for a router in `noauth` mode, which believes the header. `userId` names
-///   the end user, since there is no token to name them.
-/// * `apiKey` with a `token` a backend minted for this user, or a guest's token, for a router
-///   verifying tokens. With no token yet, the one thing it may do is ask for a guest.
+/// * `customerId`, for a router in `noauth` mode, which believes the header. The user
+///   [setUser] names is the end user, since there is no token to name them.
+/// * `apiKey` with the token [setUser] is given, which a backend minted for this user, or a
+///   guest's token, for a router verifying tokens. With nobody set yet, the one thing it may
+///   do is ask for a guest.
 ///
 /// The key, the user and the token are also what Stream Chat and Stream Video connect with,
-/// so Stream is set up once. Beside a `customerId` the key is Stream's alone, and the router
-/// is still reached by customer id.
+/// so Stream is set up once. Nothing connects when the user is set: each Stream client is
+/// built the first time a session asks for it, once per key and user. Beside a `customerId`
+/// the key is Stream's alone, and the router is still reached by customer id.
 ///
 /// Every request and handshake is sent as a device's: `Stream-Auth-Type: jwt` on requests,
 /// and `stream-auth-type=jwt` in a socket's query.
 final class Backend {
-  Backend({
-    Uri? url,
-    String customerId = '',
-    String apiKey = '',
-    String userId = '',
-    TokenProvider? token,
-  }) : this._(url ?? defaultUrl, customerId, apiKey, userId, token, _StreamClients());
-
-  Backend._(
-    this.url,
-    this.customerId,
-    this.apiKey,
-    this.userId,
-    this._tokenProvider,
-    this._clients,
-  ) {
+  /// An injected [httpClient] is the caller's and is never closed here; pass one to share the
+  /// app's connection pool, proxy and certificate pinning.
+  Backend({Uri? url, this.customerId = '', this.apiKey = '', http.Client? httpClient})
+    : url = url ?? defaultUrl,
+      _http = httpClient ?? http.Client(),
+      _ownsHttp = httpClient == null {
     if (customerId.isEmpty && apiKey.isEmpty) {
       throw ArgumentError('a backend needs a customerId or an apiKey');
     }
@@ -99,13 +141,24 @@ final class Backend {
   /// The public half of a credential, for a router verifying tokens, and the Stream app's key.
   final String apiKey;
 
-  /// Who is asking. A router verifying tokens reads it from the token, but Stream Chat and
-  /// Stream Video need it named.
-  final String userId;
+  _Identity? _identity;
 
-  final TokenProvider? _tokenProvider;
+  /// Which store each guest came from, so a guest's token can be renewed through it.
+  @internal
+  final guests = Guests();
 
-  final _StreamClients _clients;
+  final http.Client _http;
+  final bool _ownsHttp;
+
+  /// The router's operations, over this backend's credentials and HTTP client.
+  @internal
+  late final operations = api.Operations(HttpWire(this, _http));
+
+  /// The app's own clients by kind, kept whoever signs in.
+  final _given = <String, Object>{};
+
+  /// The clients built here, by kind, key and user.
+  final _built = <String, _Built>{};
 
   Future<String>? _pendingToken;
 
@@ -115,21 +168,74 @@ final class Backend {
 
   bool get _byCustomer => customerId.isNotEmpty;
 
-  /// Whether this holds the app's key and no token yet, which is how a guest is asked for
-  /// before there is one: `Stream-Auth-Type: anonymous` and no token.
+  /// Whether a guest is asked for anonymously: `Stream-Auth-Type: anonymous` and no token.
+  ///
+  /// It is, while this holds the app's key and nobody to act for yet, or acts for a guest it
+  /// has a store for. A guest's own token is not sent, since renewing it is what the request is
+  /// for once it has expired, and the refresh secret is the proof.
   @internal
-  bool get anonymous => !_byCustomer && _tokenProvider == null;
-
-  /// The same router, asked by somebody else. Shares this one's Stream clients, which are
-  /// kept per user.
-  Backend withUser(String userId, {TokenProvider? token}) {
-    final next = Backend._(url, customerId, apiKey, userId, token ?? _tokenProvider, _clients);
-    if (token == null && userId == this.userId) {
-      next
-        .._pendingToken = _pendingToken
-        .._fetchedToken = _fetchedToken;
+  bool get anonymous {
+    if (_byCustomer) {
+      return false;
     }
-    return next;
+    final who = _identity;
+    return who == null || guests.storeOf(who.user.id) != null;
+  }
+
+  /// Who this is acting for, or null until [setUser].
+  StreamUser? get user => _identity?.user;
+
+  /// Says who this device is acting for, and how to prove it.
+  ///
+  /// Against a router reached by customer id the token is not read, and the user's id is what
+  /// names the end user; behind a verifying deployment the token is the whole of it. The token
+  /// held for whoever was set before is dropped, and one still being fetched for them is never
+  /// kept. Stream clients already built stay connected until they are disconnected.
+  ///
+  /// Throws an [ArgumentError] for a user with an empty id.
+  void setUser(StreamUser user, {required TokenProvider token}) => _set(_Identity(user, token));
+
+  /// Acts as [guest] from here on, under the guest's name, or none when it has none.
+  ///
+  /// A guest from `guestUser(store:)` is renewed through that store once the router refuses
+  /// their token, as it does a day after it was minted. A guest from no store keeps the token
+  /// they came with.
+  void setGuest(Guest guest) => setUser(
+    StreamUser(id: guest.id, name: guest.name.isEmpty ? null : guest.name),
+    token: _tokenFor(guest),
+  );
+
+  /// Forgets the user, which is what signing out is.
+  void clearUser() {
+    _identity = null;
+    _dropToken();
+  }
+
+  /// Forgets the guest [store] holds without minting another, and the user, which is what
+  /// signing a guest out is.
+  ///
+  /// A renewal of their token, still running or starting after this, is not written back, and
+  /// what it was for throws a [GuestRenewalException]. A guest from [store] set again afterwards
+  /// keeps the token they came with, and a user set while the store is cleared stays set. A
+  /// store that fails to clear leaves the user, and a renewal of their token, as they were.
+  Future<void> forgetGuest(GuestStore store) async {
+    final who = _identity;
+    final before = guests.generationOf(store);
+    // Counted before the store is cleared, so a renewal answered meanwhile is not written.
+    final counted = guests.replaced(store);
+    try {
+      await store.clear();
+    } catch (_) {
+      guests.restore(store, counted: counted, before: before);
+      rethrow;
+    }
+    // Counted again, so a renewal that began while the store was being cleared is not written.
+    guests.replaced(store);
+    guests.forget(store);
+    // Somebody the app set while the store was cleared is not signed out with the guest.
+    if (identical(_identity, who)) {
+      clearUser();
+    }
   }
 
   /// What every request carries.
@@ -149,7 +255,7 @@ final class Backend {
         'Stream-Auth-Type': 'jwt',
         'X-Stream-Client': streamClient,
         'User-Agent': ?userAgent,
-        if (userId.isNotEmpty) 'X-Stream-User-Id': userId,
+        if (user case final user?) 'X-Stream-User-Id': user.id,
       };
     }
     return {
@@ -193,7 +299,7 @@ final class Backend {
     if (_byCustomer) {
       credentials = {
         'customer_id': customerId,
-        if (userId.isNotEmpty) 'user_id': userId,
+        if (user case final user?) 'user_id': user.id,
         'stream-auth-type': 'jwt',
       };
     } else {
@@ -218,27 +324,45 @@ final class Backend {
   /// the provider asked again, unless a fresh one is already on its way, so two clients
   /// refreshing at once fetch one token.
   Future<StreamCredentials> streamCredentials({bool refresh = false}) async {
-    _requireStreamIdentity();
+    final who = _requireStreamIdentity();
     if (refresh && _fetchedToken != null) {
-      _pendingToken = null;
-      _fetchedToken = null;
+      _dropToken();
     }
-    return StreamCredentials(apiKey: apiKey, userId: userId, token: await _token());
+    return StreamCredentials(apiKey: apiKey, user: who.user, token: await _token());
+  }
+
+  /// What a Stream client built here asks for a fresh token with, handed [first] when it was
+  /// connected.
+  ///
+  /// Each call is for the token it handed out last, which Stream said expired: the one held is
+  /// dropped only if it is still that one. One renewed since, for another client sharing it, is
+  /// handed over instead of renewed again.
+  @internal
+  Future<String> Function() streamTokenRenewer(String first) {
+    var handed = first;
+    return () async {
+      if (_fetchedToken == handed) {
+        _dropToken();
+      }
+      return handed = (await streamCredentials()).token;
+    };
   }
 
   /// Uses [client], the app's own Stream client of this [kind], rather than building one.
-  /// It is never disconnected here.
+  ///
+  /// It is never disconnected here, and it stays across [setUser].
   ///
   /// For chat and rtc, whose `useChat` and `useVideo` are what an app calls.
   @internal
   void give(String kind, Object client) {
-    _requireStreamIdentity();
-    _clients.given[_key(kind)] = client;
+    _given[kind] = client;
   }
 
-  /// The one Stream client of this [kind] for this key and user: the one the app gave, the
-  /// one already built, or one [open] builds now. Sessions asking at once share one opening,
-  /// and one that fails to open is opened again by the next to ask.
+  /// The Stream client of this [kind]: the one the app gave, or the current user's.
+  ///
+  /// The current user's is the one for this key, already built or built now by [open].
+  /// Sessions asking at once share one opening, and one that fails to open is opened again by
+  /// the next to ask.
   ///
   /// For chat and rtc.
   @internal
@@ -247,15 +371,16 @@ final class Backend {
     required Future<T> Function(StreamCredentials credentials) open,
     required Future<void> Function(T client) disconnect,
   }) async {
-    _requireStreamIdentity();
-    final key = _key(kind);
-    if (_clients.given[key] case final T client) {
+    if (_given[kind] case final T client) {
       return client;
     }
-    final entry = _clients.built.putIfAbsent(
+    final who = _requireStreamIdentity();
+    final key = '$kind:$apiKey:${who.user.id}';
+    final entry = _built.putIfAbsent(
       key,
+      // Started now rather than on a later turn, so it opens as the user it is kept under.
       () => _Built(
-        Future(() async => open(await streamCredentials())),
+        (() async => open(await streamCredentials()))(),
         (client) => disconnect(client as T),
       ),
     );
@@ -263,8 +388,8 @@ final class Backend {
     try {
       client = await entry.opening as T;
     } catch (_) {
-      if (identical(_clients.built[key], entry)) {
-        _clients.built.remove(key);
+      if (identical(_built[key], entry)) {
+        _built.remove(key);
       }
       rethrow;
     }
@@ -277,8 +402,8 @@ final class Backend {
   /// Disconnects every Stream client built here, for every user, and none the app gave.
   @internal
   Future<void> disconnectStream() async {
-    final built = [..._clients.built.values];
-    _clients.built.clear();
+    final built = [..._built.values];
+    _built.clear();
     for (final entry in built) {
       entry.disconnected = true;
     }
@@ -294,19 +419,15 @@ final class Backend {
     }
   }
 
-  String _key(String kind) => '$kind:$apiKey:$userId';
-
   Future<String> _token() async {
     if (_pendingToken case final pending?) {
       return pending;
     }
-    final provider = _tokenProvider;
-    if (provider == null) {
-      throw ArgumentError(
-        'an apiKey needs a token to go with it: pass token, or use withUser or withGuest',
-      );
+    final who = _identity;
+    if (who == null) {
+      throw StateError('an apiKey needs a user token to go with it: call setUser first');
     }
-    final pending = Future<String>(provider);
+    final pending = Future<String>(who.token);
     _pendingToken = pending;
     _fetchedToken = null;
     try {
@@ -324,18 +445,124 @@ final class Backend {
     }
   }
 
-  bool _expireToken(Map<String, String> refused) {
+  bool _expireToken(Map<String, String> refused, {required String? sentFor}) {
     final authorization = refused['Authorization'];
-    if (_byCustomer || _tokenProvider == null || authorization == null) {
+    // A request written for somebody signed out or replaced since is not theirs to send again
+    // as whoever is set now. The same user set again is still them, with a new token.
+    if (_byCustomer || _identity?.user.id != sentFor || authorization == null) {
       return false;
     }
     // One fetched since, or still being fetched, is kept: it is what the refused request is
     // tried again with.
     if (_fetchedToken != null && authorization == 'Bearer $_fetchedToken') {
-      _pendingToken = null;
-      _fetchedToken = null;
+      _dropToken();
     }
     return true;
+  }
+
+  void _set(_Identity identity) {
+    if (identity.user.id.isEmpty) {
+      throw ArgumentError.value(identity.user.id, 'user.id', 'a user needs an id');
+    }
+    _identity = identity;
+    _dropToken();
+  }
+
+  /// The guest [store] holds, or a new one: what `StreamAgents.guestUser` answers.
+  ///
+  /// [refused] is a token the router refused: a remembered guest holding it is renewed whatever
+  /// its expiry says, and one holding another was renewed since, so it is handed back. [since]
+  /// is the count of [store] the guest was set at, so a sign-out after that is seen even when
+  /// the renewal starts after it.
+  @internal
+  Future<Guest> guest(
+    GuestOptions options, {
+    GuestStore? store,
+    String? refused,
+    int? since,
+  }) async {
+    // Taken before the store is read, so a sign-out at any point after it is seen.
+    final generation = since ?? (store == null ? 0 : guests.generationOf(store));
+    final held = store == null || options.fresh ? null : await readGuest(store);
+    final expires = held?.guest.expiresAt;
+    if (held != null &&
+        held.guest.token != refused &&
+        (expires == null || expires.isAfter(DateTime.now().add(_leeway)))) {
+      guests.remember(store!, held.guest.id);
+      return held.guest;
+    }
+    // An id with no secret proves nothing and is ignored, so it is only sent with one.
+    final secret = held?.refreshSecret;
+    Future<api.GuestUser> mint() => operations.createGuestUser(
+      body: api.GuestUserRequest(
+        id: secret == null ? null : held?.guest.id,
+        refreshSecret: secret,
+        name: options.name,
+        custom: options.custom,
+      ),
+    );
+    // A secret works once, and spending it again would be answered with somebody new, so the
+    // renewal it already went to is waited for, or handed back, instead.
+    final answer = secret == null ? await mint() : await guests.renewing(secret, mint);
+    final minted = guestOf(answer);
+    if (store != null) {
+      // A renewal for a refused token is for whoever the store held when it began, so it writes
+      // nothing once they were signed out, even when it found the store already empty.
+      if ((secret != null || refused != null) && !guests.holds(store, generation)) {
+        throw const GuestRenewalException('the guest was signed out while their token was renewed');
+      }
+      if (secret == null) {
+        // Somebody new: a renewal of whoever the store held, still running, writes nothing back.
+        guests.replaced(store);
+      }
+      await writeGuest(store, minted, refreshSecret: answer.refreshSecret);
+      guests.remember(store, minted.id);
+    }
+    return minted;
+  }
+
+  /// Closes the HTTP client, if this created it.
+  void close() {
+    if (_ownsHttp) {
+      _http.close();
+    }
+  }
+
+  /// What [setGuest] acts with: the token the guest came with, and once the router refused it,
+  /// the one the store they came from is renewed to.
+  TokenProvider _tokenFor(Guest guest) {
+    final store = guests.storeOf(guest.id);
+    // A renewal is for the guest the store held when they were set, however late it starts.
+    final generation = store == null ? 0 : guests.generationOf(store);
+    // The token handed out last, null until the first is: asked again, it is the one refused.
+    String? handed;
+    return () async {
+      final refused = handed;
+      if (store == null || refused == null) {
+        handed = guest.token;
+        return guest.token;
+      }
+      final renewed = await this.guest(
+        const GuestOptions(),
+        store: store,
+        refused: refused,
+        since: generation,
+      );
+      if (renewed.id != guest.id) {
+        throw GuestRenewalException(
+          'guest ${guest.id} could not be renewed, so the router made another, ${renewed.id}, '
+          'which the store now holds: pass it to setGuest',
+        );
+      }
+      handed = renewed.token;
+      return renewed.token;
+    };
+  }
+
+  /// Forgets the token held, and any being fetched, so the next request asks again.
+  void _dropToken() {
+    _pendingToken = null;
+    _fetchedToken = null;
   }
 
   /// Refuses a path with an empty, `.` or `..` segment, which is what an id like that makes.
@@ -350,22 +577,23 @@ final class Backend {
     }
   }
 
-  void _requireStreamIdentity() {
+  _Identity _requireStreamIdentity() {
     if (apiKey.isEmpty) {
       throw ArgumentError('Stream Chat and Video need the Stream app\'s key: pass apiKey');
     }
-    if (userId.isEmpty) {
-      throw ArgumentError('Stream Chat and Video need to know who is connecting: pass userId');
+    if (_identity case final who?) {
+      return who;
     }
-    if (_tokenProvider == null) {
-      throw ArgumentError('Stream Chat and Video need the user\'s token: pass token');
-    }
+    throw StateError('Stream Chat and Video need to know who is connecting: call setUser');
   }
 }
 
-final class _StreamClients {
-  final given = <String, Object>{};
-  final built = <String, _Built>{};
+/// Who [Backend] acts for and how to prove it, replaced whole by [Backend.setUser].
+final class _Identity {
+  _Identity(this.user, this.token);
+
+  final StreamUser user;
+  final TokenProvider token;
 }
 
 final class _Built {
@@ -380,11 +608,16 @@ final class _Built {
 }
 
 /// Drops the held token if it is the one a request sent with [refused] headers was refused
-/// for, so the next request asks the provider again. A token fetched since, or still being
-/// fetched, is kept. Returns false, so the 401 is final, when requests go by customer id, when
-/// there is no token provider, or when the refused request carried no `Authorization`.
-bool expireBackendToken(Backend backend, Map<String, String> refused) =>
-    backend._expireToken(refused);
+/// for, so the next request asks the provider again.
+///
+/// A token fetched since, or still being fetched, is kept. Returns false, so the 401 is final,
+/// when requests go by customer id, when the user is no longer the one the request was
+/// [sentFor], or when the refused request carried no `Authorization`.
+bool expireBackendToken(Backend backend, Map<String, String> refused, {required String? sentFor}) =>
+    backend._expireToken(refused, sentFor: sentFor);
+
+/// A token about to expire is as good as expired by the time it reaches the router.
+const _leeway = Duration(minutes: 1);
 
 String _join(String base, String path) =>
     base.endsWith('/') ? '${base.substring(0, base.length - 1)}$path' : '$base$path';

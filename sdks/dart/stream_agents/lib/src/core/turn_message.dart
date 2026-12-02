@@ -173,7 +173,7 @@ extension TurnMessages on AgentSession {
   List<TurnMessage> get turnMessages => TurnMessage.messages(
     conversation.value,
     approvals: approvals.value,
-    userId: backend.userId,
+    userId: backend.user?.id ?? '',
     isConnected: isConnected,
   );
 }

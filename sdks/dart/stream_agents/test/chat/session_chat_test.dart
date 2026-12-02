@@ -14,12 +14,8 @@ void main() {
       );
 
   setUp(() {
-    agents = StreamAgents(
-      url: Uri.parse('http://127.0.0.1:9'),
-      apiKey: 'stream-key',
-      userId: 'ada',
-      token: () async => 't',
-    );
+    agents = StreamAgents(url: Uri.parse('http://127.0.0.1:9'), apiKey: 'stream-key')
+      ..setUser(StreamUser(id: 'ada'), token: () async => 't');
   });
 
   tearDown(() => agents.close());
@@ -47,6 +43,43 @@ void main() {
       final second = await sessionOf(agents, conversationId: 'messaging:s2').chat();
 
       expect(second.client, same(first.client));
+      await client.dispose();
+    });
+
+    test('a client connected as somebody else opens no conversation of theirs', () async {
+      final client = stream.StreamChatClient('stream-key');
+      // What connecting as bob leaves, without reaching Stream.
+      // ignore: invalid_use_of_internal_member
+      client.state.currentUser = stream.OwnUser(id: 'bob');
+      agents.useChat(client);
+
+      await expectLater(sessionOf(agents).chat(), throwsStateError);
+      await client.dispose();
+    });
+
+    test('a client still connected once the user signed out opens no conversation', () async {
+      final client = stream.StreamChatClient('stream-key');
+      // What connecting as ada leaves, without reaching Stream.
+      // ignore: invalid_use_of_internal_member
+      client.state.currentUser = stream.OwnUser(id: 'ada');
+      agents.useChat(client);
+      agents.clearUser();
+
+      await expectLater(sessionOf(agents).chat(), throwsStateError);
+      await client.dispose();
+    });
+
+    test('a client handed over before setUser names its user opens their conversation', () async {
+      final client = stream.StreamChatClient('stream-key');
+      // What connecting as bob leaves, without reaching Stream.
+      // ignore: invalid_use_of_internal_member
+      client.state.currentUser = stream.OwnUser(id: 'bob');
+      agents.useChat(client);
+
+      agents.setUser(const StreamUser(id: 'bob'), token: () async => 't');
+      final channel = await sessionOf(agents).chat();
+
+      expect(channel.client, same(client));
       await client.dispose();
     });
 
