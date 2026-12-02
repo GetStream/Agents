@@ -4,9 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
 )
 
@@ -40,18 +38,15 @@ func (CreateSimulation) Spec() endpoint.Spec {
 }
 
 func (c CreateSimulation) Handle(ctx context.Context, in *payload.CreateSimulationInput) (*payload.CreateSimulationOutput, error) {
-	customerID, ok := reqctx.CustomerFrom(ctx)
-	if !ok {
-		return nil, apierr.ErrMissingCustomer
+	identity, err := c.Deps.Identity(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if c.Deps.Store == nil {
-		return nil, ErrNoSimulations
-	}
-	simulation := in.Body.Stored(customerID)
-	if failure := complaint(ctx, c.Deps.Store, customerID, simulation); failure != nil {
+	simulation := in.Body.Stored(identity.AppID)
+	if failure := complaint(ctx, c.Deps.Store(), identity.AppID, simulation); failure != nil {
 		return nil, failure
 	}
-	if err := c.Deps.Store.Simulations.Insert(ctx, &simulation); err != nil {
+	if err := c.Deps.Store().Simulations.Insert(ctx, &simulation); err != nil {
 		return nil, err
 	}
 	return &payload.CreateSimulationOutput{Body: payload.SimulationOf(simulation)}, nil

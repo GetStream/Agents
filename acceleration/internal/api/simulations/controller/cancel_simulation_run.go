@@ -6,7 +6,6 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -37,18 +36,12 @@ func (CancelSimulationRun) Spec() endpoint.Spec {
 }
 
 func (c CancelSimulationRun) Handle(ctx context.Context, in *payload.CancelSimulationRunInput) (*payload.CancelSimulationRunOutput, error) {
-	customerID, ok := reqctx.CustomerFrom(ctx)
-	if !ok {
-		return nil, apierr.ErrMissingCustomer
-	}
-	if c.Deps.Store == nil {
-		return nil, ErrNoSimulations
-	}
-	if c.Deps.Runner == nil {
-		return nil, ErrCannotRunSimulations
+	identity, err := c.Deps.Identity(ctx)
+	if err != nil {
+		return nil, err
 	}
 
-	run, err := c.Deps.Runner.Cancel(ctx, customerID, in.Id)
+	run, err := c.Deps.Runner().Cancel(ctx, identity.AppID, in.Id)
 	if err != nil {
 		return nil, apierr.UnknownOr(err, store.ErrNoSimulationRun, ErrUnknownSimulationRun)
 	}

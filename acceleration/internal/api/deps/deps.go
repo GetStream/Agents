@@ -9,6 +9,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
@@ -23,6 +24,7 @@ type Container struct {
 	Database       *store.Store
 	StreamClients  *streamapp.Clients
 	UserTeams      *userteams.Resolver
+	TaskManager    async.Manager
 	Log            *slog.Logger
 }
 
@@ -53,6 +55,11 @@ func (c Container) Store() *store.Store {
 // Stream is the Stream clients, or nil on a deployment that has none.
 func (c Container) Stream() *streamapp.Clients {
 	return c.StreamClients
+}
+
+// Tasks is the background task manager, or nil on a deployment that has no queue.
+func (c Container) Tasks() async.Manager {
+	return c.TaskManager
 }
 
 // Logger is the process's logger. It panics when there is none.

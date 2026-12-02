@@ -6,7 +6,6 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -39,24 +38,21 @@ func (UpdateSimulation) Spec() endpoint.Spec {
 }
 
 func (c UpdateSimulation) Handle(ctx context.Context, in *payload.UpdateSimulationInput) (*payload.UpdateSimulationOutput, error) {
-	customerID, ok := reqctx.CustomerFrom(ctx)
-	if !ok {
-		return nil, apierr.ErrMissingCustomer
+	identity, err := c.Deps.Identity(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if c.Deps.Store == nil {
-		return nil, ErrNoSimulations
-	}
-	existing, err := c.Deps.Store.Simulations.Get(ctx, customerID, in.Id)
+	existing, err := c.Deps.Store().Simulations.Get(ctx, identity.AppID, in.Id)
 	if err != nil {
 		return nil, apierr.UnknownOr(err, store.ErrNoSimulation, ErrUnknownSimulation)
 	}
 
-	simulation := in.Body.Stored(customerID)
+	simulation := in.Body.Stored(identity.AppID)
 	simulation.ID = existing.ID
-	if failure := complaint(ctx, c.Deps.Store, customerID, simulation); failure != nil {
+	if failure := complaint(ctx, c.Deps.Store(), identity.AppID, simulation); failure != nil {
 		return nil, failure
 	}
-	if err := c.Deps.Store.Simulations.Update(ctx, &simulation); err != nil {
+	if err := c.Deps.Store().Simulations.Update(ctx, &simulation); err != nil {
 		return nil, apierr.UnknownOr(err, store.ErrNoSimulation, ErrUnknownSimulation)
 	}
 

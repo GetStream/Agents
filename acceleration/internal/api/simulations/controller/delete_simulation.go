@@ -6,7 +6,6 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -38,15 +37,12 @@ func (DeleteSimulation) Spec() endpoint.Spec {
 }
 
 func (c DeleteSimulation) Handle(ctx context.Context, in *payload.DeleteSimulationInput) (*payload.DeleteSimulationOutput, error) {
-	customerID, ok := reqctx.CustomerFrom(ctx)
-	if !ok {
-		return nil, apierr.ErrMissingCustomer
-	}
-	if c.Deps.Store == nil {
-		return nil, ErrNoSimulations
+	identity, err := c.Deps.Identity(ctx)
+	if err != nil {
+		return nil, err
 	}
 
-	if err := c.Deps.Store.Simulations.Delete(ctx, customerID, in.Id); err != nil {
+	if err := c.Deps.Store().Simulations.Delete(ctx, identity.AppID, in.Id); err != nil {
 		return nil, apierr.UnknownOr(err, store.ErrNoSimulation, ErrUnknownSimulation)
 	}
 	return nil, nil

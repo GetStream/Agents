@@ -6,7 +6,6 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -33,15 +32,12 @@ func (GetSimulation) Spec() endpoint.Spec {
 }
 
 func (c GetSimulation) Handle(ctx context.Context, in *payload.GetSimulationInput) (*payload.GetSimulationOutput, error) {
-	customerID, ok := reqctx.CustomerFrom(ctx)
-	if !ok {
-		return nil, apierr.ErrMissingCustomer
-	}
-	if c.Deps.Store == nil {
-		return nil, ErrNoSimulations
+	identity, err := c.Deps.Identity(ctx)
+	if err != nil {
+		return nil, err
 	}
 
-	simulation, err := c.Deps.Store.Simulations.Get(ctx, customerID, in.Id)
+	simulation, err := c.Deps.Store().Simulations.Get(ctx, identity.AppID, in.Id)
 	if err != nil {
 		return nil, apierr.UnknownOr(err, store.ErrNoSimulation, ErrUnknownSimulation)
 	}

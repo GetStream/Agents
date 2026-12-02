@@ -14,6 +14,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -34,24 +36,27 @@ func (s *ContainerSuite) TestAMissingLoggerPanicsAndIsNamed() {
 	s.PanicsWithValue("deps: the logger is not wired: set Container.Log", func() { Container{}.Logger() })
 }
 
-// A deployment may run without sessions, a database or Stream. A panic here would break operations that handle nil
-// (such as querySessions on a models-only node).
+// A deployment may run without sessions, a database, Stream or a task queue. A panic here would break operations that
+// handle nil (such as querySessions on a models-only node).
 func (s *ContainerSuite) TestALayerADeploymentMayLackIsNil() {
 	s.Nil(Container{}.Sessions())
 	s.Nil(Container{}.Store())
 	s.Nil(Container{}.Stream())
+	s.Nil(Container{}.Tasks())
 }
 
 // A getter that answered nothing would turn a feature off on a deployment that has it.
 func (s *ContainerSuite) TestALayerIsTheOneThatWasWired() {
+	tasks := async.NewManager(asynctest.New(s.T()))
 	c := Container{
 		SessionManager: new(session.Manager), Database: new(store.Store), StreamClients: new(streamapp.Clients),
-		Log: slog.New(slog.DiscardHandler),
+		TaskManager: tasks, Log: slog.New(slog.DiscardHandler),
 	}
 
 	s.Same(c.SessionManager, c.Sessions())
 	s.Same(c.Database, c.Store())
 	s.Same(c.StreamClients, c.Stream())
+	s.Equal(tasks, c.Tasks())
 	s.Same(c.Log, c.Logger())
 }
 
@@ -64,6 +69,7 @@ func (s *ContainerSuite) TestContainerImportsOnlyCorePackages() {
 		repoPrefix + "acceleration/internal/api/apierr":      true,
 		repoPrefix + "acceleration/internal/api/reqctx":      true,
 		repoPrefix + "acceleration/internal/api/userteams":   true,
+		repoPrefix + "acceleration/internal/async":           true,
 		repoPrefix + "acceleration/internal/session":         true,
 		repoPrefix + "acceleration/internal/store":           true,
 		repoPrefix + "acceleration/internal/streamapp":       true,

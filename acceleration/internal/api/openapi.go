@@ -21,7 +21,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations"
-	simulationctl "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/apispec"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 )
@@ -365,7 +364,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerConversations(api)
 	s.registerCampaigns(api)
 	s.registerCampaignContacts(api)
-	simulations.Register(api, simulationctl.Deps{Store: s.store, Runner: s.simulations, Tasks: async.NewManager(s.async)})
+	simulations.Register(api, s.simulationDeps())
 	s.registerCalls(api)
 	s.registerReviews(api)
 	sessions.Register(api, s.sessionDeps())
@@ -409,6 +408,7 @@ func (s *Server) deps() deps.Container {
 		Database:       s.store,
 		StreamClients:  s.stream,
 		UserTeams:      s.userTeams,
+		TaskManager:    async.NewManager(s.async),
 		Log:            s.logger,
 	}
 }
@@ -417,6 +417,13 @@ func (s *Server) sessionDeps() sessions.Deps {
 	return sessions.Deps{
 		Container:        s.deps(),
 		AudioFloorClient: s.audioFloor,
+	}
+}
+
+func (s *Server) simulationDeps() simulations.Deps {
+	return simulations.Deps{
+		Container:        s.deps(),
+		SimulationRunner: s.simulations,
 	}
 }
 

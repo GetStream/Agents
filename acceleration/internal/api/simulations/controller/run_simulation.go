@@ -7,7 +7,6 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -44,21 +43,15 @@ func (RunSimulation) Spec() endpoint.Spec {
 }
 
 func (c RunSimulation) Handle(ctx context.Context, in *payload.RunSimulationInput) (*payload.RunSimulationOutput, error) {
-	customerID, ok := reqctx.CustomerFrom(ctx)
-	if !ok {
-		return nil, apierr.ErrMissingCustomer
-	}
-	if c.Deps.Store == nil {
-		return nil, ErrNoSimulations
-	}
-	if c.Deps.Runner == nil {
-		return nil, ErrCannotRunSimulations
+	identity, err := c.Deps.Identity(ctx)
+	if err != nil {
+		return nil, err
 	}
 
-	if _, err := c.Deps.Store.Simulations.Get(ctx, customerID, in.Id); err != nil {
+	if _, err := c.Deps.Store().Simulations.Get(ctx, identity.AppID, in.Id); err != nil {
 		return nil, apierr.UnknownOr(err, store.ErrNoSimulation, ErrUnknownSimulation)
 	}
-	run, err := c.Deps.Runner.Start(ctx, c.Deps.Tasks, customerID, in.Id)
+	run, err := c.Deps.Runner().Start(ctx, c.Deps.Tasks(), identity.AppID, in.Id)
 	switch {
 	case errors.Is(err, store.ErrNoAgentConfig):
 		return nil, apierr.ErrUnknownConfig
