@@ -83,9 +83,9 @@ func (s *SessionResumeSuite) TestTheReplayKeepsNoMoreThanTheStartOfALongIDAWatch
 
 	s.Equal(true, s.await(again, "resumed")["complete"])
 	replayed := s.await(again, "tool_approval_ignored")
-	s.Equal(long[:maxEchoedID], replayed["tool_call_id"])
-	s.Equal(long[:maxEchoedID], replayed["request_id"])
-	s.Equal(long[:maxEchoedID], replayed["turn_id"])
+	s.Equal(strings.Repeat("x", 128), replayed["tool_call_id"])
+	s.Equal(strings.Repeat("x", 128), replayed["request_id"])
+	s.Equal(strings.Repeat("x", 128), replayed["turn_id"])
 }
 
 func (s *SessionResumeSuite) TestACursorNoRouterHandedOutIsRefused() {

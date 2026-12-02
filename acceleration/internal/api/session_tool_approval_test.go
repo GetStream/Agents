@@ -237,7 +237,19 @@ func (s *SessionEventsSuite) TestAToolApprovalIgnoredRepeatsNoMoreThanTheStartOf
 	}))
 
 	ignored := s.await(watching, "tool_approval_ignored")
-	s.Equal(long[:maxEchoedID], ignored["tool_call_id"])
-	s.Equal(long[:maxEchoedID], ignored["request_id"])
-	s.Equal(long[:maxEchoedID], ignored["turn_id"])
+	s.Equal(strings.Repeat("x", 128), ignored["tool_call_id"])
+	s.Equal(strings.Repeat("x", 128), ignored["request_id"])
+	s.Equal(strings.Repeat("x", 128), ignored["turn_id"])
+}
+
+// An approval of a command's call without its turn is answered with no more of a long
+// request_id than of any other id.
+func (s *SessionEventsSuite) TestAnApprovalWithoutTheTurnRepeatsNoMoreThanTheStartOfALongRequestID() {
+	watching, ids := s.commandsCallAsked()
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_approval",
+		"tool_call_id": ids["tool_call_id"], "request_id": strings.Repeat("x", 1<<20), "allowed": true}))
+
+	s.Equal(frame{"type": "tool_approval_ignored", "tool_call_id": ids["tool_call_id"], "request_id": strings.Repeat("x", 128),
+		"reason": errApprovalNeedsTurn.Error()}, frame(s.await(watching, "tool_approval_ignored")))
 }
