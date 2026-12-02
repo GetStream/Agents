@@ -87,7 +87,8 @@ final class AgentTool {
   /// Whether the call this code runs for was cancelled.
   ///
   /// A call is cancelled when the router no longer waits for it, because its timeout passed
-  /// or the person interrupted it, and when its session closes, detaches or loses its socket.
+  /// or the person interrupted it, and when its session closes, detaches, is deleted or loses
+  /// its socket.
   /// Nothing [run] returns or throws after that is sent. False outside a call's [run].
   static bool get isCancelled => _cancellation?.isCompleted ?? false;
 
@@ -102,7 +103,7 @@ final class AgentTool {
   /// The call is the one whose [run] this code runs in, across its awaits. Code [run] did not
   /// start, such as a listener added before the call, runs outside it and gets a future that
   /// never completes, as code outside any call does.
-  static Future<void> get cancelled => _cancellation?.future ?? _never.future;
+  static Future<void> get cancelled => _cancellation?.future ?? Completer<void>().future;
 
   /// A tool whose arguments [fromJson] reads into a [T] before [run] gets them.
   ///
@@ -160,9 +161,6 @@ Completer<void>? get _cancellation => Zone.current[_callKey] as Completer<void>?
 /// The zone value [runCall] keeps a call's cancellation under.
 final _callKey = Object();
 
-/// What [AgentTool.cancelled] is outside a call: never completed.
-final _never = Completer<void>();
-
 /// Runs [body] as the call [cancellation] cancels, which [AgentTool.isCancelled] and
 /// [AgentTool.cancelled] read, across its awaits.
 @internal
@@ -177,19 +175,24 @@ const _mostFailureUnits = 1024;
 ///
 /// The message is what the error was made with, without the type that `toString()` puts in
 /// front of it ("Bad state: "), since the model reads it and may say it to the person. An
-/// error that keeps no message of its own, or one whose message leaves out what `toString()`
-/// adds, such as a [RangeError]'s index, is told as `toString()` says it.
+/// error with no message, or an empty one, or whose `toString()` adds more than its type, such
+/// as a [RangeError]'s index or an [ArgumentError]'s value, is told as `toString()` says it:
+/// an empty error would tell the model the tool worked.
 @internal
-String toolFailure(Object error) => _clipped(switch (error) {
-  StateError(:final message) => message,
-  UnsupportedError(message: final message?) => message,
-  FormatException(:final message) => message,
-  RangeError() => '$error',
-  ArgumentError(message: final String message) => message,
-  AssertionError(message: final String message) => message,
-  Exception() when '$error'.startsWith('Exception: ') => '$error'.substring('Exception: '.length),
-  _ => '$error',
-});
+String toolFailure(Object error) {
+  final message = switch (error) {
+    StateError(:final message) => message,
+    UnsupportedError(:final message) => message,
+    FormatException(source: null, offset: null, :final message) => message,
+    ArgumentError(name: null, invalidValue: null, message: final String message)
+        when error is! RangeError =>
+      message,
+    AssertionError(message: final String message) => message,
+    Exception() when '$error'.startsWith('Exception: ') => '$error'.substring('Exception: '.length),
+    _ => null,
+  };
+  return _clipped(message == null || message.isEmpty ? '$error' : message);
+}
 
 /// [text], cut to [_mostFailureUnits] with an ellipsis where it was cut, never between the two
 /// halves of a character such as an emoji.

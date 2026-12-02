@@ -583,6 +583,7 @@ final class AgentSession {
 
   Future<void> _close() async {
     _phase = _Phase.closing;
+    _cancelRunning();
     final socket = _socket;
     var told = false;
     if (isConnected && socket != null) {
@@ -856,6 +857,10 @@ final class AgentSession {
     // Answered by this session from here on, also once it has finished and left `_running`:
     // the same call sent again afterwards is not run again.
     _answered.add(call.id);
+    // Cancelled while the person's answer to it was on its way.
+    if (_cancelled.contains(call.id)) {
+      return;
+    }
     _reply(call, () async {
       try {
         final output = await tool.run(call.argumentValues);
@@ -877,8 +882,8 @@ final class AgentSession {
     });
   }
 
-  /// Sends back the result [answer] comes to for [call], unless the router cancelled the call
-  /// or the conversation ended meanwhile.
+  /// Sends back the result [answer] comes to for [call], unless the call was cancelled or the
+  /// conversation ended meanwhile.
   ///
   /// On its own, not awaited, so a slow answer holds up neither the transcript nor the
   /// `tool_cancel` that might be on its way for it. [answer] runs as the call, so
@@ -891,7 +896,7 @@ final class AgentSession {
       if (_running[call.id] == cancellation) {
         _running.remove(call.id);
       }
-      if (_cancelled.contains(call.id) || !isConnected) {
+      if (cancellation.isCompleted || _cancelled.contains(call.id) || !isConnected) {
         return;
       }
       try {
@@ -902,17 +907,21 @@ final class AgentSession {
     }());
   }
 
+  /// Cancels every call running here: nothing could send what they return.
+  void _cancelRunning() {
+    for (final cancellation in _running.values) {
+      cancellation.complete();
+    }
+    _running.clear();
+  }
+
   void _stopped(AgentsException? failure) {
     _phase = _Phase.closed;
     if (_connection.value is Disconnected) {
       return;
     }
     _connection.value = Disconnected(failure);
-    // Nothing could send what they return, so they are cancelled.
-    for (final cancellation in _running.values) {
-      cancellation.complete();
-    }
-    _running.clear();
+    _cancelRunning();
     _conversation.value = _conversation.value.withState(ConversationState.ended);
     for (final subscriber in _subscribers) {
       subscriber.controller.close();

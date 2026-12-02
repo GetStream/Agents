@@ -128,7 +128,7 @@
   for was cancelled, and a future that completes when it is, to pass to what the tool waits on
   (`http.AbortableRequest(abortTrigger: AgentTool.cancelled)`). A call is cancelled when the
   router stops waiting for it, its timeout passed or the person interrupted it, and when its
-  session closes, detaches or loses its socket. Before, the tool ran to the end and its result
+  session closes, detaches, is deleted or loses its socket. Before, the tool ran to the end and its result
   was thrown away.
 - `FellBehindException` - what a listener of `session.events()` that fell 256 events behind
   gets after the events it held.

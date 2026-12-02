@@ -1058,16 +1058,16 @@ void main() {
 
     group('a cancelled tool call', () {
       late Completer<void> running;
-      late Completer<void> told;
+      late Completer<bool> told;
 
-      // A tool that waits for its call to be cancelled, and says once it was.
+      // A tool that waits for its call to be cancelled, and says whether it reads as cancelled.
       AgentTool waiting() => AgentTool(
         name: 'slow',
         description: 'Slow.',
         run: (_) async {
           running.complete();
           await AgentTool.cancelled;
-          told.complete();
+          told.complete(AgentTool.isCancelled);
           return 'too late';
         },
       );
@@ -1085,7 +1085,41 @@ void main() {
         await running.future;
         socket.send('{"type":"tool_cancel","id":"c1","request_id":"","turn_id":""}');
 
-        await told.future.timeout(const Duration(seconds: 5));
+        expect(await told.future.timeout(const Duration(seconds: 5)), isTrue);
+        await chat.close();
+      });
+
+      test('is not run when its call arrives after its cancellation', () async {
+        final ran = <String>[];
+        final chat = await agents.chat(
+          SessionOptions(
+            tools: [
+              AgentTool(
+                name: 'lookup',
+                description: 'Lookup.',
+                run: (arguments) async {
+                  ran.add('${arguments['order_id']}');
+                  return 'found';
+                },
+              ),
+            ],
+          ),
+        );
+        final socket = await router.socket();
+
+        socket
+          ..send('{"type":"tool_cancel","id":"c1","request_id":"","turn_id":""}')
+          ..send(
+            '{"type":"tool_call","id":"c1","name":"lookup",'
+            r'"arguments":"{\"order_id\":\"A-1\"}"}',
+          )
+          ..send(
+            '{"type":"tool_call","id":"c2","name":"lookup",'
+            r'"arguments":"{\"order_id\":\"A-2\"}"}',
+          );
+
+        expect(await socket.next(), containsPair('tool_call_id', 'c2'));
+        expect(ran, ['A-2']);
         await chat.close();
       });
 
@@ -1128,7 +1162,23 @@ void main() {
         await running.future;
         await chat.close();
 
-        await told.future.timeout(const Duration(seconds: 5));
+        expect(await told.future.timeout(const Duration(seconds: 5)), isTrue);
+      });
+
+      test('tells the tool when the session closes, before the router hangs up', () async {
+        final chat = await agents.chat(SessionOptions(tools: [waiting()]));
+        final socket = await router.socket();
+        bool? toldAtClose;
+        socket.onClose = () {
+          toldAtClose = told.isCompleted;
+          return socket.close(1000, 'the session ended');
+        };
+
+        socket.send('{"type":"tool_call","id":"c1","name":"slow","arguments":"{}"}');
+        await running.future;
+        await chat.close();
+
+        expect(toldAtClose, isTrue);
       });
 
       test('tells the tool when the session detaches', () async {
@@ -1139,7 +1189,7 @@ void main() {
         await running.future;
         await chat.detach();
 
-        await told.future.timeout(const Duration(seconds: 5));
+        expect(await told.future.timeout(const Duration(seconds: 5)), isTrue);
       });
 
       test('tells the tool when the socket is lost', () async {
@@ -1150,7 +1200,7 @@ void main() {
         await running.future;
         await socket.close(4000, 'draining');
 
-        await told.future.timeout(const Duration(seconds: 5));
+        expect(await told.future.timeout(const Duration(seconds: 5)), isTrue);
         await chat.close();
       });
     });
@@ -1186,6 +1236,14 @@ void main() {
 
       test('keeps the index a RangeError names', () async {
         expect(await told(RangeError.index(5, [1, 2, 3])), contains('5'));
+      });
+
+      test('with an empty message reaches the model as the error describes itself', () async {
+        expect(await told(StateError('')), 'Bad state: ');
+      });
+
+      test('keeps the value an ArgumentError names', () async {
+        expect(await told(ArgumentError.value(-3, 'guests', 'must be positive')), contains('-3'));
       });
 
       test('reaches the model as an error describes itself when it keeps no message', () async {

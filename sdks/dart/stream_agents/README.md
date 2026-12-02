@@ -132,8 +132,8 @@ The agent only sees what the tool returns. A tool that throws tells the model it
 error's message (a `StateError`'s without "Bad state:"), cut to 1,024 characters.
 
 A call the router stops waiting for, because its timeout passed or the person interrupted it, is
-cancelled, as is every call still running when the session closes, detaches or loses its socket.
-What the tool returns after that is not sent. `AgentTool.isCancelled` says so, and
+cancelled, as is every call still running when the session closes, detaches, is deleted or loses
+its socket. What the tool returns after that is not sent. `AgentTool.isCancelled` says so, and
 `AgentTool.cancelled` completes then, for the tool to end what it waits on:
 
 ```dart
