@@ -975,15 +975,19 @@ func (t *TTS) handleMessage(sock *socket, message serverMessage) {
 		return
 	}
 
+	hasAudio := message.Audio != ""
 	var beforeAudioMs float64
-	if message.Audio != "" {
+	if hasAudio {
 		beforeAudioMs = t.handleAudio(sock, message)
 	}
 	if align := alignmentOf(message); align != nil {
 		if current, ok := t.lookup(sock, message.ContextID); ok {
 			if words := wordsFromAlignment(align); len(words) > 0 {
-				if current.alignedEndMs > 0 && words[0].StartMs < current.alignedEndMs {
-					offset := max(beforeAudioMs, current.alignedEndMs)
+				base := current.audioMs
+				if hasAudio {
+					base = beforeAudioMs
+				}
+				if offset := max(base, current.alignedEndMs); offset > 0 && words[0].StartMs < offset {
 					for i := range words {
 						words[i].StartMs += offset
 						words[i].EndMs += offset

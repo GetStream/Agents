@@ -961,6 +961,12 @@ func (s *ElevenLabsSuite) TestAlignmentEmitsWordTimings() {
 
 	// 400 ms of mono PCM at DefaultSampleRate.
 	chunk400ms := audio.PcmData{Samples: make([]int16, DefaultSampleRate*400/1000), SampleRate: DefaultSampleRate, Channels: 1}.Bytes()
+	// Audio-only preamble (200 ms) before any alignment frame: later alignment must shift past it.
+	chunk200ms := audio.PcmData{Samples: make([]int16, DefaultSampleRate*200/1000), SampleRate: DefaultSampleRate, Channels: 1}.Bytes()
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"audio":     base64.StdEncoding.EncodeToString(chunk200ms),
+	}))
 	s.Require().NoError(conn.WriteJSON(map[string]any{
 		"contextId": "u1",
 		"audio":     base64.StdEncoding.EncodeToString(chunk400ms),
@@ -970,10 +976,9 @@ func (s *ElevenLabsSuite) TestAlignmentEmitsWordTimings() {
 			"charsDurationsMs": []float64{50, 70, 60, 50, 60, 80},
 		},
 	}))
-	// Second chunk resets charStartTimesMs to 0 (chunk-relative): must be shifted by prior audio (400 ms).
+	// Alignment-only frame with chunk-relative timestamps after 600 ms total audio.
 	s.Require().NoError(conn.WriteJSON(map[string]any{
 		"contextId": "u1",
-		"audio":     base64.StdEncoding.EncodeToString(audio.PcmData{Samples: []int16{100, 200}, SampleRate: 16_000, Channels: 1}.Bytes()),
 		"alignment": map[string]any{
 			"chars":            []string{"t", "h", "e", "r", "e"},
 			"charStartTimesMs": []float64{0, 40, 80, 120, 160},
@@ -994,9 +999,9 @@ func (s *ElevenLabsSuite) TestAlignmentEmitsWordTimings() {
 		}
 	}
 	s.Require().Equal([]tts.WordTiming{
-		{Word: "Hi", StartMs: 0, EndMs: 120},
-		{Word: "all", StartMs: 180, EndMs: 370},
-		{Word: "there", StartMs: 400, EndMs: 620},
+		{Word: "Hi", StartMs: 200, EndMs: 320},
+		{Word: "all", StartMs: 380, EndMs: 570},
+		{Word: "there", StartMs: 600, EndMs: 820},
 	}, got)
 }
 
