@@ -1122,7 +1122,11 @@ public class AgentSession internal constructor(
                 // of the tool's own, such as `withTimeout`'s, is the tool failing.
                 currentCoroutineContext().ensureActive()
                 failed(call, e)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // An `Error` too, such as `TODO()`'s or a recursion's stack overflow, which would
+                // otherwise crash the app and leave the call unanswered; not one the JVM cannot
+                // carry on from.
+                if (e.isFatal) throw e
                 failed(call, e)
             }
             deliver(result)

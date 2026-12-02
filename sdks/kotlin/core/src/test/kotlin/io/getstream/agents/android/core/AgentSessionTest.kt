@@ -452,6 +452,40 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a tool left unwritten, or recursing without end, tells the model so without crashing the app`() = runBlocking {
+        val crashed = CopyOnWriteArrayList<Throwable>()
+        val before = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, e -> crashed += e }
+        try {
+            fun deeper(n: Int): Int = deeper(n + 1) + 1
+            val todo = AgentTool("todo", "Not written yet.") { TODO("not written") }
+            val recursing = AgentTool("recursing", "Never stops.") { deeper(0).toString() }
+            val chat = agents.chat(SessionOptions(tools = listOf(todo, recursing)))
+
+            router.script.send(Script.Send("""{"type":"tool_call","id":"c1","name":"todo","arguments":"{}","request_id":"","turn_id":""}"""))
+            router.script.send(Script.Send("""{"type":"tool_call","id":"c2","name":"recursing","arguments":"{}","request_id":"","turn_id":""}"""))
+
+            val answers = List(2) { Json.parseToJsonElement(router.nextSent()).jsonObject }
+                .associateBy { it["tool_call_id"]?.jsonPrimitive?.content }
+            assertEquals(JsonPrimitive("An operation is not implemented: not written"), answers["c1"]?.get("error"))
+            assertTrue(answers["c2"]?.get("error")?.jsonPrimitive?.content.orEmpty().isNotEmpty(), "$answers")
+            assertEquals(emptyList(), crashed.toList())
+            chat.close()
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(before)
+        }
+    }
+
+    @Test
+    fun `only a failure of the JVM itself is left to end the app`() {
+        assertTrue(OutOfMemoryError().isFatal)
+        assertTrue(InternalError().isFatal)
+        assertFalse(StackOverflowError().isFatal, "the stack is unwound by the time it is caught")
+        assertFalse(NotImplementedError().isFatal)
+        assertFalse(AssertionError().isFatal)
+    }
+
+    @Test
     fun `a tool's long failure is cut to 1 KiB before the model is told it`() = runBlocking {
         val broken = AgentTool("lookup_order", "Look up an order.") { error("x".repeat(5000)) }
         val chat = agents.chat(SessionOptions(tools = listOf(broken)))
