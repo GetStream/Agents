@@ -138,12 +138,13 @@ type waitedBody struct {
 }
 
 func (b *waitedBody) Read(p []byte) (int, error) {
+	began := time.Now()
 	b.mu.Lock()
-	b.reading = time.Now()
+	b.reading = began
 	b.mu.Unlock()
 	n, err := b.ReadCloser.Read(p)
 	b.mu.Lock()
-	b.waited += time.Since(b.reading)
+	b.waited += time.Since(began)
 	b.reading = time.Time{}
 	b.mu.Unlock()
 	return n, err

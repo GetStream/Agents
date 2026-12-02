@@ -326,3 +326,30 @@ func (s *UpstreamSecondsSuite) TestABodyHeldInMemoryReachesTheHostInOneWrite() {
 	})
 	s.Equal(int32(1), writes.Load())
 }
+
+// TestTwoReadsAtOnceAddUpTheirOwnWaits: two reads of one body that overlap, which Go's transport does not do, add up
+// the wait of each from its own start, twenty and ten milliseconds, not a wait counted from the zero time.
+func (s *UpstreamSecondsSuite) TestTwoReadsAtOnceAddUpTheirOwnWaits() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		gate := make(chan struct{})
+		body := &waitedBody{ReadCloser: io.NopCloser(readerFunc(func([]byte) (int, error) {
+			<-gate
+			return 0, io.EOF
+		}))}
+		first := feeding(func() { _, _ = body.Read(nil) })
+		time.Sleep(10 * time.Millisecond)
+		second := feeding(func() { _, _ = body.Read(nil) })
+		time.Sleep(10 * time.Millisecond)
+
+		close(gate)
+		first()
+		second()
+
+		s.Equal(30*time.Millisecond, body.waited)
+	})
+}
+
+// readerFunc is a reader made of a func.
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
