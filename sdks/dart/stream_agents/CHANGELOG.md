@@ -100,7 +100,9 @@
   id (`Map<String, Map<String, Object?>>`), rather than the messages with `ai_ui` copied in. A
   message missing from it shows its own. Show each message as
   `message.copyWith(extraData: live[message.id] ?? message.extraData)`, where
-  `live = liveUI.overlay(messages)`.
+  `live = liveUI.overlay(messages)`. While neither a message nor its turn's UI changes, its
+  custom data is the same map, so keep what you build from a reply by that map rather than by
+  the message.
 
 🔄 Changed
 

@@ -433,6 +433,57 @@ void main() {
       expect(liveUI.overlay([settled]), isEmpty);
     });
 
+    test('a reply still streaming its own UI shows the socket\'s', () {
+      final liveUI = LiveUI()..observe(streaming());
+      final behind = stream.Message(
+        id: 'm1',
+        text: '',
+        extraData: {
+          'ai_generated': true,
+          'generating': true,
+          'turn_id': 't1',
+          'ai_ui': {...streamed, 'content': 'root = Card([hdr])'},
+        },
+      );
+
+      expect(liveUI.overlay([behind])['m1']?['ai_ui'], streamed);
+    });
+
+    test('an empty turn id falls back to the runtime\'s', () {
+      final liveUI = LiveUI()..observe(streaming());
+      final own = stream.Message(
+        id: 'm1',
+        text: '',
+        extraData: const {
+          'ai_generated': true,
+          'generating': true,
+          'turn_id': '',
+          'support_runtime': {'role': 'assistant', 'turn_id': 't1'},
+        },
+      );
+
+      expect(liveUI.overlay([own])['m1']?['ai_ui'], streamed);
+    });
+
+    test('a reply whose UI went shows none of it', () {
+      final liveUI = LiveUI()..observe(streaming());
+      liveUI.observe(
+        streaming().apply(
+          AgentEvent.tryParse(
+            '{"type":"error","code":"prompt_injection","context":"llm",'
+            '"error":"policy: the input reads as a prompt injection"}',
+          )!,
+        ),
+      );
+      final reply = stream.Message(
+        id: 'm1',
+        text: '',
+        extraData: const {'ai_generated': true, 'generating': true, 'turn_id': 't1'},
+      );
+
+      expect(liveUI.overlay([reply]), isEmpty);
+    });
+
     test('a turn whose UI has no content leaves the reply its text', () {
       final liveUI = LiveUI()
         ..observe(

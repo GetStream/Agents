@@ -200,6 +200,10 @@ final class LiveUI {
   TurnUI? get latest => _latest;
 
   /// Folds [conversation]'s turns in and reports whether what it overlays changed.
+  ///
+  /// The person's question and the agent's new turn clear [latest], so a new reply never shows
+  /// the card of the one before it. A turn whose UI went, as a refused reply's does or a patch's
+  /// with no card to merge onto, shows none any more.
   bool observe(Conversation conversation) {
     var changed = false;
     for (final turn in conversation.turns) {
@@ -235,7 +239,7 @@ final class LiveUI {
   /// While neither a message nor its turn's UI changes, its custom data is the same unmodifiable
   /// map as the last time, so a caller can keep what it built from it.
   Map<String, Map<String, Object?>> overlay(List<stream.Message> messages) {
-    if (_byTurn.isEmpty) return const {};
+    if (_byTurn.isEmpty) return {};
     final latestGenerating = _findLatestGenerating(messages);
     final overlaid = <String, Map<String, Object?>>{};
     for (var i = 0; i < messages.length; i++) {
