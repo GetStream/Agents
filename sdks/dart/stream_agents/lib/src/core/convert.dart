@@ -30,7 +30,7 @@ Session sessionOf(api.Session wire) => Session(
   projectId: wire.projectId ?? '',
   team: wire.team ?? '',
   custom: wire.custom ?? const {},
-  incognito: wire.incognito ?? false,
+  isIncognito: wire.incognito ?? false,
   forkedFrom: wire.forkedFrom ?? '',
   createdAt: wire.createdAt,
   closedAt: wire.closedAt,

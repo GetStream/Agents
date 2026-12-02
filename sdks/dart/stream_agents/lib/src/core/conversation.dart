@@ -1,5 +1,7 @@
 import 'dart:math';
 
+import 'package:meta/meta.dart';
+
 import 'agent_event.dart';
 
 /// Who said a turn.
@@ -384,8 +386,7 @@ final class Ended extends ConversationState {
 /// socket around it. Folding in an event returns a new conversation, or this one untouched
 /// when the event changes nothing, so `identical` is a cheap test for "did anything happen".
 final class Conversation {
-  /// A conversation built here has no UI being written; derive from an existing one
-  /// ([withoutTurn], [withState]) to keep it.
+  /// A conversation built here has no UI being written.
   const Conversation({this.turns = const [], this.state = ConversationState.idle, this.failure})
     : _uiWritten = const {},
       _resumedAt = const {},
@@ -450,6 +451,7 @@ final class Conversation {
 
   /// The conversation without the turn [id], such as a question that started no turn. A card
   /// the agent is still writing keeps what it has written so far.
+  @internal
   Conversation withoutTurn(String id) => _with(
     turns: [
       for (final turn in turns)
@@ -459,6 +461,7 @@ final class Conversation {
   );
 
   /// The conversation with this state instead.
+  @internal
   Conversation withState(ConversationState state) =>
       state == this.state ? this : _with(state: state);
 

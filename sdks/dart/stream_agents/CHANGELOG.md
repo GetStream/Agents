@@ -103,6 +103,11 @@
   no longer waits for a change of tools under way. Follow the fork with
   `agents.sessions.attach(fork.id, tools:)`, passing this session's tools to answer their
   calls.
+- `Session.incognito` is now `Session.isIncognito`. `SessionOptions.incognito` and
+  `ForkOptions.incognito` keep their names.
+- `Backend.forgetGuest` is `@internal`: sign a guest out with `agents.forgetGuest(store)`.
+- `Conversation.withoutTurn` and `Conversation.withState` are `@internal`: the SDK keeps
+  `session.conversation` up to date, so read it rather than deriving one.
 - `Sessions.query` and `search` take a `SessionFilter` rather than a map:
   `filter: SessionFilter.or([SessionFilter.projectId('a'), SessionFilter.projectId('b')])`.
   `SessionFilter` has `projectId`, `projectIdIn`, `agent`, `and` and `or`. Search words with

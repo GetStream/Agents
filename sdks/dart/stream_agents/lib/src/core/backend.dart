@@ -237,6 +237,7 @@ final class Backend {
   /// throws a [GuestRenewalException]. A guest from [store] set again afterwards keeps the token
   /// they came with, and a user set while the store is cleared stays set. A store that fails to
   /// clear leaves the user, and a renewal of their token, as they were.
+  @internal
   Future<void> forgetGuest(GuestStore store) async {
     final who = _identity;
     final before = guests.generationOf(store);

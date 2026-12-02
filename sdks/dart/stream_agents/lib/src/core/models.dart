@@ -63,7 +63,7 @@ final class Session {
     this.projectId = '',
     this.team = '',
     this.custom = const {},
-    this.incognito = false,
+    this.isIncognito = false,
     this.forkedFrom = '',
     this.closedAt,
     this.lastResponseAt,
@@ -118,7 +118,7 @@ final class Session {
   final Map<String, Object?> custom;
 
   /// Nothing about the session was recorded, so it cannot be listed, rewound or forked.
-  final bool incognito;
+  final bool isIncognito;
 
   /// The session this one was forked from, empty for one opened fresh.
   final String forkedFrom;
@@ -155,7 +155,7 @@ final class Session {
       other.projectId == projectId &&
       other.team == team &&
       _sameJson(other.custom, custom) &&
-      other.incognito == incognito &&
+      other.isIncognito == isIncognito &&
       other.forkedFrom == forkedFrom &&
       other.createdAt == createdAt &&
       other.closedAt == closedAt &&
@@ -187,7 +187,7 @@ final class Session {
     projectId,
     team,
     Object.hashAllUnordered(custom.keys),
-    incognito,
+    isIncognito,
     forkedFrom,
     createdAt,
     closedAt,
