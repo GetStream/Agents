@@ -817,7 +817,8 @@ stt:
     # $0.26 an hour from 2027-01-01 08:00 UTC, billed per second of session time, the
     # connection open or the audio sent if longer. Until then Fish charge a launch price of
     # $0.12; vendor.json holds $0.26, since a deployment's price is seeded once and never
-    # moved, and a seeded $0.12 would bill below cost from January.
+    # moved, and a seeded $0.12 would bill below cost from January. A hosted environment
+    # passes the launch price on with two price changes: $0.12 now and $0.26 on that date.
     - provider: fish
       model: transcribe-stream-2
       description: "Fish Audio's newer live transcriber: finds the turn's end from the words and ignores sounds that are not the caller."
@@ -2403,8 +2404,8 @@ tts:
 sts:
   providers:
     # Gemini 3.8 Live, generally available since September 2026 and what Google now point
-    # a voice agent at, so it is what sts-fast prefers. Artificial Analysis time it at
-    # 1.18s to first audio against 0.96s for 3.1 Flash Live on minimal thinking, and put
+    # a voice agent at, and what sts-fast preferred until Gemini 4 Live. Artificial
+    # Analysis time it at 1.18s to first audio against 0.96s for 3.1 Flash Live on minimal thinking, and put
     # it twelve points higher on quality; timed from the caller's last word against the
     # live API from here, VAD wait included, it came in a tenth of a second quicker.
     # Tools are non-blocking by default: the model closes its turn when it calls one, so a
@@ -2863,14 +2864,14 @@ sts:
   # the one a conversation gets by default comes first.
   aliases:
     # The shorthand a conversation gets when nobody said which model they wanted: the one
-    # quickest to answer, pinned to Gemini 3.8 Live for as long as it is up, with the rest
+    # quickest to answer, pinned to Gemini 4 Live for as long as it is up, with the rest
     # of the tier behind it.
     sts-fast:
       title: Fast conversational
-      description: "The quickest realtime voice. Prefers Gemini 3.8 Live and fails over to the rest of the fast tier."
+      description: "The quickest realtime voice. Prefers Gemini 4 Live and fails over to the rest of the fast tier."
       require_realtime: true
       tier: low-latency
-      prefer: gemini/gemini-3.8-live
+      prefer: gemini/gemini-4-live
 
     sts-duplex:
       title: Full duplex
