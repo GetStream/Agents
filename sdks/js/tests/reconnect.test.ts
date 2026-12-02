@@ -728,11 +728,13 @@ describe("Session reconnecting", () => {
 
     await assert.rejects(session.close(), "says the router was not told");
     await until(() => session.state.getLatestValue().connection.kind === "disconnected", "stopped watching");
-    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
+    // The conversation may still be going for everyone else: only this client let go of it.
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "detached" });
     assert.equal(await router.socketWithin(500), undefined, "nothing dialled after it was closed");
 
     await session.close();
     assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 2, "closing again asks again");
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
   });
 
   it("never fires before the router named its interval", async () => {

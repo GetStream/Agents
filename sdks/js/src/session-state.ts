@@ -109,6 +109,8 @@ export class SessionFold {
    * `tool_ran` is timed from. The router's `started_at` is another machine's clock.
    */
   private readonly calledAt = new Map<string, number>();
+  /** The replies that ended with tools or work still to come, open until a turn carries each on. */
+  private readonly owed = new Set<string>();
   /** The skills thinking, by the task each was given. */
   private tasks: readonly Task[] = [];
   /** Somebody is talking and being transcribed. */
@@ -214,6 +216,11 @@ export class SessionFold {
       // Its `tool_started` may have been missed, as after a socket that came back: the turn it
       // is part of still shows it, when that turn is here.
       this.amend(call.turn_id, now, (turn) => called(turn, call.tool_call_id), false);
+      // Stopped rather than declined, which the model answers: the router asks for no reply to
+      // a call it cancelled, so once none of the reply's calls is out, no turn carries it on.
+      if (call.status === "cancelled" && !call.rejected_at && this.owed.has(call.turn_id) && !this.calling(call.turn_id)) {
+        this.close(call.turn_id, now);
+      }
       return;
     }
     switch (frame.type) {
@@ -263,7 +270,11 @@ export class SessionFold {
         // A turn an early delta already started, or a `responding` delivered again, is the one
         // there: a second copy would split the reply, the rest of it written to the newer one.
         if (this.agentTurnIndex(turnId) === -1) {
-          this.turns([...turns, agentTurn(turnId, "", now)]);
+          // The turn that carries on the replies still owed their work: they are done with.
+          for (const owed of [...this.owed]) {
+            this.close(owed, now);
+          }
+          this.turns([...this.current.turns, agentTurn(turnId, "", now)]);
         }
         return;
       }
@@ -398,6 +409,9 @@ export class SessionFold {
         // A reply whose tools or work are still to come is carried on by a turn of its own,
         // and stays open until that turn begins: the agent is still on it.
         const done = frame["pending_work"] !== true;
+        if (!done && this.agentTurnIndex(turnId) !== -1) {
+          this.owed.add(turnId);
+        }
         this.resumedAt.delete(turnId);
         this.amend(turnId, now, (turn) => (done ? ended(settled(turn, now)) : settled(turn, now)), false);
         return;
@@ -408,8 +422,7 @@ export class SessionFold {
         if (this.current.turns[this.agentTurnIndex(turnId)]?.ui) {
           this.cut.add(turnId);
         }
-        this.resumedAt.delete(turnId);
-        this.amend(turnId, now, (turn) => ended(settled(turn, now)), false);
+        this.close(turnId, now);
         return;
       }
       case "delegated": {
@@ -488,10 +501,26 @@ export class SessionFold {
     for (const turn of this.current.turns) {
       if (turn.speaker === "agent" && !turn.done) {
         this.settleUI(turn.id, now);
-        this.resumedAt.delete(turn.id);
-        this.amend(turn.id, now, (open) => ended(settled(open, now)), false);
+        this.close(turn.id, now);
       }
     }
+  }
+
+  /** Ends the agent turn `turnId`: nothing more of it is waited for. */
+  private close(turnId: string, now: number): void {
+    this.owed.delete(turnId);
+    this.resumedAt.delete(turnId);
+    this.amend(turnId, now, (turn) => ended(settled(turn, now)), false);
+  }
+
+  /** Whether a call of the agent turn `turnId` is still running or waiting for the person. */
+  private calling(turnId: string): boolean {
+    for (const call of this.current.toolCalls.values()) {
+      if (call.turn_id === turnId && (call.status === "in_progress" || call.status === "waiting")) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private call(call: ToolCall): void {

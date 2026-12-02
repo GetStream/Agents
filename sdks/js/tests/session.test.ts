@@ -689,7 +689,7 @@ describe("Session", () => {
       ],
     );
     assert.equal(toolCalls.get("call_1")?.started_at, "2026-11-18T09:00:00Z");
-    assert.equal(first?.done, undefined, "its tools' result is answered in a turn of its own");
+    assert.equal(first?.done, true, "done with once the turn that answers its tools' result began");
     assert.deepEqual(
       second?.steps?.map((step) => step.kind === "reasoning" && [step.id, step.status]),
       [["r1", "completed"]],
