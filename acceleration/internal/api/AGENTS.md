@@ -77,10 +77,14 @@ var _ endpoint.Controller[*payload.CreateSessionInput, *payload.CreateSessionOut
 // sessions/deps.go
 type Deps struct {
 	deps.Container
-	AudioFloorClient *audiofloor.Client
+	audioFloor *audiofloor.Client
 }
 
-func (d Deps) AudioFloor() *audiofloor.Client { return d.AudioFloorClient }
+func NewDeps(container deps.Container, audioFloor *audiofloor.Client) Deps {
+	return Deps{Container: container, audioFloor: audioFloor}
+}
+
+func (d Deps) AudioFloor() *audiofloor.Client { return d.audioFloor }
 
 var _ controller.Deps = Deps{}
 
@@ -138,8 +142,8 @@ An ID in the request body that refers to nothing is a 400 `validation_failed`.
   workers (`cmd/router/async_worker.go`), has `Close()`/background work, or takes external keys/config
   is built in `cmd/router/main.go` and passed into `<feature>.Deps`; a pure stateless facade over
   `deps.Container` with no other consumers may be built inside `<feature>/routes.go`.
-- `Logger()` panics when the logger was not wired. It panics when it is called, never when `Container`
-  is built, because `openapi.yaml` is rendered from an empty `Server`.
+- `Logger()` returns `slog.Default()` when no logger was wired, the same fallback `NewServer` uses.
+  `openapi.yaml` is rendered from an empty `Server`, so building a `Container` never requires one.
 - Deployment layers (`Sessions`, `Store`, `Stream`, `AudioFloor`) return nil on a deployment without
   them, since optionality is per-operation rather than per-layer. Operations that require a layer guard
   their route in `routes.go` with `humabind.Require` (and pin the refusal with a test on a deployment

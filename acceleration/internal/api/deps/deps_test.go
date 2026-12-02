@@ -31,9 +31,9 @@ func TestContainerSuite(t *testing.T) {
 	suite.Run(t, new(ContainerSuite))
 }
 
-// A nil logger that got through would panic only on the rare path that logs.
-func (s *ContainerSuite) TestAMissingLoggerPanicsAndIsNamed() {
-	s.PanicsWithValue("deps: the logger is not wired: set Options.Logger", func() { Container{}.Logger() })
+// A controller on a Container built without a logger must still log, not panic on the rare path that logs.
+func (s *ContainerSuite) TestAMissingLoggerFallsBackToTheDefault() {
+	s.Same(slog.Default(), Container{}.Logger())
 }
 
 // A deployment may run without sessions, a database, Stream or a task queue. A panic here would break operations that

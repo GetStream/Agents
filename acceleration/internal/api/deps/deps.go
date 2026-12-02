@@ -83,10 +83,10 @@ func (c Container) Tasks() tasks.Manager {
 	return c.tasks
 }
 
-// Logger is the process's logger. It panics when there is none.
+// Logger is the process's logger, or slog.Default() when none was wired, as NewServer does.
 func (c Container) Logger() *slog.Logger {
 	if c.logger == nil {
-		panic("deps: the logger is not wired: set Options.Logger")
+		return slog.Default()
 	}
 	return c.logger
 }

@@ -413,17 +413,11 @@ func (s *Server) deps() deps.Container {
 }
 
 func (s *Server) sessionDeps() sessions.Deps {
-	return sessions.Deps{
-		Container:        s.deps(),
-		AudioFloorClient: s.audioFloor,
-	}
+	return sessions.NewDeps(s.deps(), s.audioFloor)
 }
 
 func (s *Server) simulationDeps() simulations.Deps {
-	return simulations.Deps{
-		Container:        s.deps(),
-		SimulationRunner: s.simulations,
-	}
+	return simulations.NewDeps(s.deps(), s.simulations)
 }
 
 // requireCustomer answers a request nobody authenticated with a 401 before its input is
