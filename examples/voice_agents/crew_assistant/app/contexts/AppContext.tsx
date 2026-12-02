@@ -2,7 +2,7 @@ import type { PropsWithChildren } from 'react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
-import { type ConversationSnapshot, type Session } from '@stream-io/stream-agents';
+import { isLive, type Session, type SessionActivity, type SessionState } from '@stream-io/stream-agents';
 import {
   AgentChat,
   agentChatTransport,
@@ -34,7 +34,10 @@ import { currentConversation, phoneTimezone } from '../agent/crewTools';
 import { createDeviceTools } from '../agent/deviceTools';
 import { imagesOf } from '../agent/photos';
 
-const IDLE: ConversationSnapshot = { kind: 'idle', skills: [] };
+const IDLE: SessionActivity = { kind: 'idle', skills: [] };
+
+/** What the agent is doing in a session, for a selector. */
+const activityOf = ({ activity }: SessionState) => ({ activity });
 
 // This install, for the tool calls addressed to it.
 const clientId = AIClientIdentity.installId();
@@ -61,7 +64,7 @@ const approverFor = (chat: Chat): AIToolApprover => ({
 
 export type AppContextValue = {
   /** What the agent is doing in the open conversation, from the session's socket. */
-  agentState: ConversationSnapshot;
+  agentState: SessionActivity;
   /** The open conversation's messages and live reasoning. */
   chat: Chat | undefined;
   /** Whether the agent was asked to open the open conversation and hasn't written yet. */
@@ -227,7 +230,7 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
   const [opened, setOpened] = useState<Opened>();
   const [failure, setFailure] = useState<string>();
   const [isReady, setIsReady] = useState(false);
-  const [agentState, setAgentState] = useState<ConversationSnapshot>(IDLE);
+  const [agentState, setAgentState] = useState<SessionActivity>(IDLE);
   const [conversationsVersion, setConversationsVersion] = useState(0);
   // The conversation the agent was asked to open, about an event.
   const [awaitedChat, setAwaitedChat] = useState<Chat>();
@@ -355,7 +358,7 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
       const shown = current.current?.chat;
       if (state !== 'active' || !shown) return;
       const { session: held } = shown.state.getLatestValue();
-      if (held && !held.live) void shown.prepare().catch(() => {});
+      if (held && !isLive(held.state.getLatestValue())) void shown.prepare().catch(() => {});
     });
     return () => subscription.remove();
   }, []);
@@ -366,12 +369,12 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
       setAgentState(IDLE);
       return;
     }
-    setAgentState(session.state.get());
-    return session.state.subscribe(() => {
-      const state = session.state.get();
-      setAgentState(state);
-      // The router titles a conversation as it goes.
-      if (state.kind === 'idle') setConversationsVersion((version) => version + 1);
+    return session.state.subscribeWithSelector(activityOf, ({ activity }, before) => {
+      setAgentState(activity);
+      // The router titles a conversation as it answers: once a reply is over, not each time the
+      // person has been heard, which is idle too.
+      const answered = before?.activity.kind === 'responding' || before?.activity.kind === 'working';
+      if (answered && activity.kind === 'idle') setConversationsVersion((version) => version + 1);
     });
   }, [session]);
 

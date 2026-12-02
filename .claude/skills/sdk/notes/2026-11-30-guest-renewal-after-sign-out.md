@@ -11,7 +11,7 @@ What Dart does now (`Guests.generationOf` / `Guests.replaced` in `guests.dart`, 
 
 What the others need:
 
-- **Swift**: `Backend.guest(_:store:refused:)` in `core/Sources/StreamAgents/Guests.swift` writes unconditionally after `guests.renewing`, and `StreamAgents.forgetGuest(store:)` only clears. Same race; add the generation to `Guests` and check it before `store?.write`.
+- **Swift**: done. `Guests.generation`, `replaced`, `restore`, `forget` and `write(_:to:renewing:somebodyNew:)` in `Guests.swift`, with `Backend.forgetGuest(_:)` and the count `token(for:)` takes when the guest is set. One deviation: the count is one per backend rather than per store, because a Swift `GuestStore` may be a struct with no identity to key it by, so signing out of one store also stops a renewal through another on the same backend. And Dart's `_undone` is not carried over: a renewal that begins during a clear that then fails throws once, and its new secret is not written.
 - **Kotlin**: #2777 checks, for a renewal behind a refused request only, that the store still holds what was read (`Backend.guest` in `Guests.kt`). The app's own `guestUser(store)` renewal is not checked, and it shares its renewal with a refused request's, so a sign-out during it still writes the guest back. The re-read also leaves a window (a clear issued during it), and a refused request's renewal that shares one with the app's `guestUser` and resumes after the app's call has written sees the store changed and fails. A generation as above covers all three.
 - **JavaScript**: `guestUser` in `src/guests.ts` writes `store?.write(...)` after the mint whatever `forgetGuest(store)` did meanwhile. Same race for a renewal of an expired guest.
 

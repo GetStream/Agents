@@ -20,7 +20,9 @@ extension AgentSession {
     /// throws `AgentsError.configuration`.
     ///
     /// It opens on the client handed over with `use`, or else on one built here and connected
-    /// as the user `setUser` named, with the agents' key, which every session then shares.
+    /// as the user `setUser` named, with the agents' key, which every session then shares. A
+    /// client handed over and connected as somebody else is refused, and so is one still
+    /// connected once no user is set, as after signing out: it can only be the last user's.
     public func chat() async throws -> ChatChannelController {
         guard !session.conversationID.isEmpty else {
             throw AgentsError.configuration(
@@ -35,10 +37,8 @@ extension AgentSession {
             disconnect: { client in
                 await withCheckedContinuation { done in client.disconnect { done.resume() } }
             })
-        if let connected = client.currentUserId, let user = backend.user, connected != user.id {
-            throw AgentsError.configuration(
-                "the chat client is connected as \(connected) but setUser named \(user.id): "
-                    + "connect it as the same user, or the conversation is somebody else's")
+        if let connected = client.currentUserId {
+            try backend.check("chat", connectedAs: connected, opening: "conversation")
         }
         return client.channelController(for: cid)
     }

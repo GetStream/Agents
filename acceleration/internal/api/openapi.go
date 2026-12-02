@@ -221,14 +221,16 @@ func init() {
 }
 
 // withoutRefusedValues is errs as an answer or the request log may repeat them. A detail names
-// the value it refused. The value of a secret is the secret, and for a field missing or
-// unexpected the value is the whole object around it, whatever else it carries. Only a single
-// value at a field that is not a secret, and short enough to read, is repeated back.
+// the value it refused. The value of a secret is the secret, for a field missing or
+// unexpected the value is the whole object around it, and for the body as a whole (of a
+// content type not read, JSON of the wrong type, or text that does not parse) it is the body,
+// whatever else they carry. Only a single value at a field that is not a secret, and short
+// enough to read, is repeated back.
 func withoutRefusedValues(errs []error) []error {
 	kept := make([]error, 0, len(errs))
 	for _, err := range errs {
 		var detail *huma.ErrorDetail
-		if errors.As(err, &detail) && (detail.Value == nil || strings.Contains(strings.ToLower(detail.Location), "secret") || !scalar(detail.Value) || long(detail.Value)) {
+		if errors.As(err, &detail) && (detail.Value == nil || detail.Location == "body" || strings.Contains(strings.ToLower(detail.Location), "secret") || !scalar(detail.Value) || long(detail.Value)) {
 			kept = append(kept, errors.New(detail.Message+" ("+detail.Location+")"))
 			continue
 		}

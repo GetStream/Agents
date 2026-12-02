@@ -13,6 +13,13 @@ import 'tools.dart';
 /// How many items are read per request while unwinding.
 const _itemPage = 200;
 
+/// Why a turn with no id has no items to read.
+const _unnamedTurn =
+    'the turn has no id, so it has no items of its own to read: the router names no turn for '
+    'an incognito session, a speech-to-speech session or the retry of a request_id already '
+    'taken; follow the answer on AgentSession.events(), or read responses.items() for a '
+    'session that records its turns';
+
 /// Conversations: the ones being held and the ones that were.
 ///
 /// [create] opens one and follows it. What is read back are rows rather than live handles,
@@ -371,7 +378,13 @@ final class Responses {
   }
 
   /// One page of what happened, oldest first, across every turn or within [responseId].
+  ///
+  /// An empty [responseId], the id of a turn the router named none for, throws an
+  /// [ArgumentError] before anything is sent, rather than reading every turn as that one's.
   Future<ListPage<ResponseItem>> items({String? responseId, int? limit, String? cursor}) async {
+    if (responseId?.isEmpty == true) {
+      throw ArgumentError.value(responseId, 'responseId', _unnamedTurn);
+    }
     final page = await _operations.listResponseItems(
       id: sessionId,
       responseId: responseId,
@@ -388,7 +401,8 @@ final class Responses {
   /// Every item, oldest first, a page at a time.
   ///
   /// Paging is inside rather than outside because a conversation's length is not something
-  /// the caller chose.
+  /// the caller chose. An empty [responseId] fails the stream with an [ArgumentError], as
+  /// [items] does.
   Stream<ResponseItem> unwind({String? responseId, int pageSize = _itemPage}) async* {
     String? cursor;
     while (true) {

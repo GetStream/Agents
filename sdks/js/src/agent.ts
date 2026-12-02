@@ -4,6 +4,7 @@ import { Dispatch } from "./dispatch.js";
 import { DEFAULT_CALL_TYPE, Edge } from "./edge.js";
 import { ConfigurationError, EventsOverrunError, RouterError, SocketClosedError } from "./errors/index.js";
 import { Session, type ResumeOptions, type SessionOptions } from "./session.js";
+import { isLive } from "./session-state.js";
 import { Tools } from "./tools.js";
 import type { UIDeclaration } from "./ui-catalog.js";
 import type { InboundCall, InboundMessage } from "./inbound.js";
@@ -149,6 +150,13 @@ export interface Declaration {
    * which leaves the stored bindings; empty when it lists none, which removes them.
    */
   connectors?: ConnectorDeclaration[];
+  /**
+   * The groups of functions this process registers that the agent may offer, each with how its
+   * tools are offered (`loading`) and how long their arguments and results are kept
+   * (`output_retention`). A function no group names is never offered. Undefined when agent.yaml
+   * says nothing, which leaves the stored groups; empty when it lists none, which removes them.
+   */
+  tools?: Schemas["ToolGroup"][];
   /**
    * The lines the agent answers on besides its Stream Chat channel, each a number the app
    * connected on the router.
@@ -376,7 +384,7 @@ export class Agent {
    * two people in the call instead of taking the first one's place.
    */
   async monitorURL(session: Session): Promise<string> {
-    if (!session.voice.started) {
+    if (!session.state.getLatestValue().isOnCall) {
       throw new ConfigurationError("a conversation held in writing has no call to watch");
     }
     return this.edge.monitorURLFor(
@@ -528,8 +536,8 @@ export class Agent {
     const session = await this.answer(call, options);
     // A reader that fell behind may have missed the caller's first words, which the session's
     // own transcript keeps; while they have not spoken, it reads again from now.
-    const spoke = () => session.conversation.get().turns.some((turn) => turn.speaker === "participant");
-    while (session.live) {
+    const spoke = () => session.state.getLatestValue().turns.some((turn) => turn.speaker === "participant");
+    while (isLive(session.state.getLatestValue())) {
       try {
         for await (const event of session.events()) {
           if (event.kind === "heard") {
@@ -835,6 +843,8 @@ function declaredRequest(declared: Declaration): Partial<Schemas["SyncAgentReque
     ...(declared.search ? { search: declared.search } : {}),
     ...(declared.image === undefined ? {} : { image: declared.image }),
     ...(declared.greeting ? { greeting: declared.greeting } : {}),
+    // An empty list is sent, since that is how a file removes the stored groups.
+    ...(declared.tools ? { tools: declared.tools } : {}),
     ...(declared.channels ? { channels: declared.channels } : {}),
     ...(declared.scheduling ? { scheduling: declared.scheduling } : {}),
     ...(declared.floorControl ? { floor_control: declared.floorControl } : {}),

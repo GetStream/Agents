@@ -269,6 +269,92 @@ describe("loadFolder", () => {
     }
   });
 
+  it("reads tool groups written out or in flow style, with each group's tools as a list either way", async () => {
+    const folder = await loadFolder(
+      await agentDir({
+        "agent.yaml": [
+          "name: crew",
+          "# The functions this process registers, in the groups the agent may offer them in.",
+          "tools:",
+          "  - name: crew",
+          "    loading: full",
+          "    tools: [get_local_context, get_my_schedule]",
+          "  - name: orders",
+          "    tools:",
+          "      - lookup_order",
+          "      - issue_refund # asks first",
+          "    output_retention: 30d",
+          "  - {name: search, loading: deferred, tools: [find_place]}",
+          "  - name: shifts",
+          "    tools: [check_callout, find_coverage,",
+          "      notify_shift_leader] # a flow list carried on over a line",
+          "llm: openai/gpt-5.6",
+          "",
+        ].join("\n"),
+      }),
+    );
+
+    assert.deepEqual(folder.settings?.tools, [
+      { name: "crew", loading: "full", tools: ["get_local_context", "get_my_schedule"] },
+      { name: "orders", tools: ["lookup_order", "issue_refund"], output_retention: "30d" },
+      { name: "search", loading: "deferred", tools: ["find_place"] },
+      { name: "shifts", tools: ["check_callout", "find_coverage", "notify_shift_leader"] },
+    ]);
+    assert.equal(folder.settings?.llm, "openai/gpt-5.6", "the key after the groups is still read");
+  });
+
+  it("reads tool groups written as one flow list", async () => {
+    const folder = await loadFolder(
+      await agentDir({ "agent.yaml": "name: jean\ntools: [{name: booking, loading: summary, tools: [lookup_booking]}]\n" }),
+    );
+
+    assert.deepEqual(folder.settings?.tools, [{ name: "booking", loading: "summary", tools: ["lookup_booking"] }]);
+  });
+
+  it("tells an empty tools list from none, since one removes the stored groups and the other keeps them", async () => {
+    const without = await loadFolder(await agentDir({ "agent.yaml": "name: jean\n" }));
+    const bare = await loadFolder(await agentDir({ "agent.yaml": "name: jean\ntools:\n" }));
+    const empty = await loadFolder(await agentDir({ "agent.yaml": "name: jean\ntools: []\n" }));
+
+    assert.equal(without.settings?.tools, undefined);
+    assert.equal(bare.settings?.tools, undefined, "a bare tools: says nothing, as in Go");
+    assert.deepEqual(empty.settings?.tools, []);
+  });
+
+  it("refuses a tool group it would otherwise have to guess at", async () => {
+    for (const [declaration, reason] of [
+      ["tools:\n  progressive: true\n", /tools is a list of groups, each with a name and its tools/],
+      ["tools: {name: booking, tools: [lookup_booking]}\n", /tools is a list of groups, each with a name and its tools/],
+      ["tools:\n  - lookup_booking\n", /a tool group is a mapping with a name and its tools/],
+      ["tools: [lookup_booking]\n", /a tool group is a mapping with a name and its tools/],
+      ["tools:\n  - tools: [lookup_booking]\n", /a tool group needs a name/],
+      ["tools:\n  - name: booking\n", /tool group "booking" names no tools/],
+      ["tools:\n  - name: booking\n    tools: []\n", /tool group "booking" names no tools/],
+      ["tools:\n  - name: booking\n    loading: lazy\n    tools: [lookup_booking]\n", /tool group "booking": loading is full, summary, deferred, not "lazy"/],
+      ["tools:\n  - name: booking\n    progressive: true\n    tools: [lookup_booking]\n", /"progressive" is not something a tool group says/],
+      ["tools:\n  - name: booking\n    tools: lookup_booking\n", /tool group "booking": tools should be a list/],
+      ["tools:\n  - name: booking\n    loading:\n      - full\n    tools: [lookup_booking]\n", /a tool group's loading is one value, not a list/],
+    ] as const) {
+      await assert.rejects(
+        async () => loadFolder(await agentDir({ "agent.yaml": declaration })),
+        reason,
+        declaration,
+      );
+    }
+  });
+
+  it("reads every agent.yaml in this repository's examples", async () => {
+    const repo = join(import.meta.dirname, "..", "..", "..", "..");
+    for (const dir of [
+      "examples/voice_agents/crew_assistant",
+      "examples/voice_agents/swift_assistant",
+      "examples/voice_agents/swift_demo",
+    ]) {
+      const folder = await loadFolder(join(repo, dir));
+      assert.ok(folder.settings?.tools?.length, `${dir} declares tool groups`);
+    }
+  });
+
   it("reads channels", async () => {
     const folder = await loadFolder(
       await agentDir({

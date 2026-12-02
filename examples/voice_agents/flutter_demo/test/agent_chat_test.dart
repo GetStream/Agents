@@ -283,6 +283,8 @@ void main() {
         // As the router stores a connector's call it holds under require_approval.
         final reply = stream.Message(
           id: 'm1',
+          // The session's agent, `agent_id` in `_session`, writes its replies.
+          user: stream.User(id: 'a1'),
           attachments: [
             stream.Attachment.fromJson({
               'type': 'ai_tool_call',

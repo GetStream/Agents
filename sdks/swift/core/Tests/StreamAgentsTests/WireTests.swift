@@ -306,7 +306,7 @@ import Testing
         let sent = try await [first, second]
         #expect(sent.map { $0["Authorization"] } == ["Bearer t1", "Bearer t1"])
 
-        #expect(backend.expireToken(sent[0]))
+        #expect(backend.expireToken(sent[0], sentFor: "jlahey"))
         #expect(try await backend.headers()["Authorization"] == "Bearer t2")
     }
 
@@ -322,6 +322,35 @@ import Testing
         let sent = await router.requests
         #expect(sent.map { $0.headers["Authorization"] } == ["Bearer t1", "Bearer t2"])
         #expect(sent.allSatisfy { $0.queryParams.contains(URLQueryItem(name: "api_key", value: "key")) })
+    }
+
+    /// A 401 is final once another user is set while it is answered: the request was written
+    /// for the user it was sent for, and sent again it would go as somebody else.
+    @Test func aRejectedTokenIsNotSentAgainForAnotherUser() async throws {
+        let backend = Backend(apiKey: "key", url: URL(string: "https://router.example.com")!)
+        backend.identity.set(User(id: "jlahey")) { "jlahey" }
+        let router = ExpiringRouter { backend.identity.set(User(id: "bob")) { "bob" } }
+
+        do {
+            _ = try await backend.client(transport: router).querySessions(sessionQueryPayload: .init())
+            Issue.record("the refusal was not final")
+        } catch AgentsError.http(let failure) {
+            #expect(failure.status == 401)
+        }
+        #expect(await router.requests.map { $0.headers["Authorization"] } == ["Bearer jlahey"])
+    }
+
+    /// The same user set again with a new token while a 401 is answered is still them, so the
+    /// request is sent again with that token.
+    @Test func aRejectedTokenIsSentAgainForTheSameUserWithANewToken() async throws {
+        let backend = Backend(apiKey: "key", url: URL(string: "https://router.example.com")!)
+        backend.identity.set(User(id: "jlahey")) { "first" }
+        let router = ExpiringRouter { backend.identity.set(User(id: "jlahey")) { "second" } }
+
+        let page = try await backend.client(transport: router).querySessions(sessionQueryPayload: .init())
+
+        #expect(page.items.isEmpty)
+        #expect(await router.requests.map { $0.headers["Authorization"] } == ["Bearer first", "Bearer second"])
     }
 
     @Test func aSocketURLSwitchesSchemeAndCarriesTheCustomer() {
@@ -540,10 +569,17 @@ private actor Minted {
 /// A router that refuses the first token it sees, and answers with no sessions after that.
 private actor ExpiringRouter: DefaultAPITransport {
     private(set) var requests: [Request] = []
+    /// What happens while the first request is refused, such as another user signing in.
+    private let whileRefusing: @Sendable () -> Void
+
+    init(whileRefusing: @escaping @Sendable () -> Void = {}) {
+        self.whileRefusing = whileRefusing
+    }
 
     func execute(request: Request) async throws -> (Data, URLResponse) {
         requests.append(request)
         let refused = requests.count == 1
+        if refused { whileRefusing() }
         let body =
             refused
             ? #"{"error":{"message":"token expired","type":"authentication","code":"unauthenticated","doc_url":"https://getstream.io/agents/docs/api/errors/#unauthenticated"}}"#

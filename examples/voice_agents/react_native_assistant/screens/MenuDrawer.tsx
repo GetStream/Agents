@@ -30,10 +30,13 @@ const byLastUsed = (sessions: readonly SessionRow[]) =>
  * with no conversation id has no channel to read back.
  */
 export const MenuDrawer = ({ navigation }: DrawerContentComponentProps) => {
-  const { conversationsVersion, openConversation, sessionId, startConversation } = useAppContext();
+  const { conversationsVersion, isReady, openConversation, sessionId, startConversation } =
+    useAppContext();
   const [sessions, setSessions] = useState<readonly SessionRow[]>([]);
 
   useEffect(() => {
+    // Not before sign-in: a query with no user lists every user's conversations in proxy mode.
+    if (!isReady) return;
     let cancelled = false;
     agentSessions()
       .query({ limit: 50 })
@@ -44,7 +47,7 @@ export const MenuDrawer = ({ navigation }: DrawerContentComponentProps) => {
     return () => {
       cancelled = true;
     };
-  }, [conversationsVersion]);
+  }, [conversationsVersion, isReady]);
 
   const onSelect = useStableCallback((session: SessionRow) => {
     openConversation(session.id, session.conversation_id ?? undefined);

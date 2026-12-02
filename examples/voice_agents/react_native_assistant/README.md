@@ -48,6 +48,7 @@ git ignores:
 
 ```bash
 cd examples/voice_agents/react_native_assistant
+npm run sdk   # builds the SDK in sdks/js, which this app links
 npm install
 npx expo run:ios       # or: npx expo run:android
 ```

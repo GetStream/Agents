@@ -47,6 +47,7 @@ the HTTP response.
 - `Spec` is plain data and needs no runtime dependencies. It is the single declaration of
   the operation id, documentation, success status (`0` is 200), access and documented errors.
   `Spec.Events` is declared but nothing reads it yet.
+  Write its summary and description as "Descriptions" in `.claude/skills/go/api.md` tells.
 - `Spec.Name` is the operationId: camelCase verb and noun (`createSession`). The SDKs and the
   CLI key on it; the access log uses the PascalCased form (`CreateSession`). Never rename it.
 - Access is server-side by default; set `endpoint.AccessClientAccessible` explicitly when an
@@ -108,6 +109,12 @@ the constructors (`apierr.InvalidRequest`, `apierr.NotFound`) and the shared val
 (`apierr.ErrUnknownSession`). Some `errX` values are still unexported in `internal/api`, so a controller
 cannot import them. Move the one you need to `apierr`, or to the package that owns the refusal.
 Never return `errors.New` for a client error, and never import `internal/api`.
+
+Write the message and select the code as "Messages for a caller" in `.claude/skills/go/errors.md`
+tells. An existing error keeps its code and status unless the task says to change them. One code
+has one status. A resource in the path that does not exist is a 404 `not_found`,
+except a session: `apierr.ErrUnknownSession` keeps `session_not_found`, because the SDKs use it.
+An ID in the request body that refers to nothing is a 400 `validation_failed`.
 
 ## Dependencies and package direction
 

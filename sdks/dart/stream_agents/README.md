@@ -183,8 +183,15 @@ agents.useChat(yourChatClient);
 
 Otherwise the SDK connects a `StreamChatClient` with the agents' API key, user and token the
 first time a session asks, and reuses it for that user's sessions on the same `StreamAgents`.
-`agents.disconnect()` closes the client the SDK connected, which stays connected across `setUser`
-and `clearUser` until then, and leaves the app's own alone.
+Signing out (`clearUser` or `forgetGuest`), or `setUser` with another user, disconnects the
+client the SDK connected for the last user, and so does `agents.disconnect()`; the same user with
+a new token keeps it. The app's own is left alone.
+
+An approval card tapped in that channel is answered with
+`session.decideShown(shown, allowed: allowed)`, where `shown` is
+`session.shownToolCall(channel.state!.messages, toolCallId)`. `shownToolCall` reads the call
+only from a reply the agent wrote, still waiting and asking this user, since anybody in the
+channel can post a card, and an allowed call runs with the arguments it shows.
 
 Asking an incognito session for its channel throws a `StateError`, since it keeps none.
 
@@ -255,8 +262,9 @@ agents.useVideo(yourStreamVideo);
 
 Otherwise the SDK connects a `StreamVideo` with the agents' API key, user and token the first
 time a session joins, and reuses it for that user's calls on the same `StreamAgents`.
-`agents.disconnect()` closes the client the SDK connected, which stays connected across `setUser`
-and `clearUser` until then, and leaves the app's own alone.
+Signing out (`clearUser` or `forgetGuest`), or `setUser` with another user, disconnects the
+client the SDK connected for the last user, and so does `agents.disconnect()`; the same user with
+a new token keeps it. The app's own is left alone.
 
 ## Main types
 
@@ -272,7 +280,7 @@ and `clearUser` until then, and leaves the app's own alone.
 - `LiveReasoning` - an agent's reasoning, put back together from the channel's live updates
 - `VoiceSession`, `VoiceState` - the call and its state
 - `AgentsException` - what a failed call throws: `RouterException`, `TransportException` and
-  the others
+  the others, and the `FellBehindException` a listener of `events()` gets when it falls behind
 
 ## License
 

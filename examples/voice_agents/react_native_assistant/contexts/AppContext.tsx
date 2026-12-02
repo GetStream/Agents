@@ -1,7 +1,7 @@
 import type { PropsWithChildren } from 'react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 
-import { type ConversationSnapshot } from '@stream-io/stream-agents';
+import { type SessionActivity, type SessionState } from '@stream-io/stream-agents';
 import {
   AgentChat,
   agentChatTransport,
@@ -32,7 +32,7 @@ import { imagesOf } from '../agent/photos';
 import { formatSaved } from '../agent/replyFormat';
 import { THINK_HARDER } from '../chatOptions';
 
-const IDLE: ConversationSnapshot = { kind: 'idle', skills: [] };
+const IDLE: SessionActivity = { kind: 'idle', skills: [] };
 
 // This install, for the tool calls addressed to it.
 const clientId = AIClientIdentity.installId();
@@ -59,7 +59,7 @@ const approverFor = (chat: Chat): AIToolApprover => ({
 
 export type AppContextValue = {
   /** What the agent is doing in the open conversation, from the session's socket. */
-  agentState: ConversationSnapshot;
+  agentState: SessionActivity;
   /** The open conversation's messages and live reasoning. */
   chat: Chat | undefined;
   /** The open conversation's state, and what the person does in it. */
@@ -68,6 +68,11 @@ export type AppContextValue = {
   conversationsVersion: number;
   /** Why the last conversation couldn't be opened. */
   failure: string | undefined;
+  /**
+   * Whether the router knows who this is. Until then a request has no user, and in proxy mode the
+   * router takes it for the backend's, which sees everybody's conversations.
+   */
+  isReady: boolean;
   /** The open conversation's session id, or `undefined` for a new one that wasn't asked anything. */
   sessionId: string | undefined;
   /**
@@ -85,6 +90,7 @@ export const AppContext = React.createContext<AppContextValue>({
   conversation: undefined,
   conversationsVersion: 0,
   failure: undefined,
+  isReady: false,
   openConversation: () => {},
   sessionId: undefined,
   startConversation: () => {},
@@ -135,11 +141,15 @@ type Opened = {
   stopWaiting: () => void;
 };
 
+/** What the agent is doing in a session, for a selector. */
+const activityOf = ({ activity }: SessionState) => ({ activity });
+
 export const AppProvider = ({ client, children }: PropsWithChildren<{ client: StreamChat }>) => {
   const [opened, setOpened] = useState<Opened>();
   const [failure, setFailure] = useState<string>();
-  const [agentState, setAgentState] = useState<ConversationSnapshot>(IDLE);
+  const [agentState, setAgentState] = useState<SessionActivity>(IDLE);
   const [conversationsVersion, setConversationsVersion] = useState(0);
+  const [isReady, setIsReady] = useState(false);
   const current = useRef<Opened | undefined>(undefined);
   const chat = opened?.chat;
 
@@ -198,12 +208,12 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
       setAgentState(IDLE);
       return;
     }
-    setAgentState(session.state.get());
-    return session.state.subscribe(() => {
-      const state = session.state.get();
-      setAgentState(state);
-      // The router titles a conversation as it goes.
-      if (state.kind === 'idle') setConversationsVersion((version) => version + 1);
+    return session.state.subscribeWithSelector(activityOf, ({ activity }, before) => {
+      setAgentState(activity);
+      // The router titles a conversation as it answers: once a reply is over, not each time the
+      // person has been heard, which is idle too.
+      const answered = before?.activity.kind === 'responding' || before?.activity.kind === 'working';
+      if (answered && activity.kind === 'idle') setConversationsVersion((version) => version + 1);
     });
   }, [session]);
 
@@ -216,6 +226,7 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
         agents.use({ chat: client });
         if (!cancelled) {
           startConversation();
+          setIsReady(true);
         }
       } catch (error) {
         setFailure(messageOf(error));
@@ -235,6 +246,7 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
       conversation,
       conversationsVersion,
       failure,
+      isReady,
       openConversation,
       sessionId,
       startConversation,
@@ -245,6 +257,7 @@ export const AppProvider = ({ client, children }: PropsWithChildren<{ client: St
       conversation,
       conversationsVersion,
       failure,
+      isReady,
       openConversation,
       sessionId,
       startConversation,

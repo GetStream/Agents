@@ -10,12 +10,8 @@ export type Chat = AgentChat<LocalMessage>;
 
 export type ChatState = AgentChatState<LocalMessage>;
 
-/**
- * The chat's state for `useStateStore`. The SDK's store has the shape of `@stream-io/state-store`'s
- * `StateStore` (`getLatestValue` and `subscribeWithSelector`, which is all `useStateStore` calls)
- * without depending on it, so the type is only told so here.
- */
-export const chatStore = (chat: Chat) => chat.state as unknown as StateStore<ChatState>;
+/** The chat's state for `useStateStore`: a `StateStore` from `@stream-io/state-store`, as the AI components' is. */
+export const chatStore = (chat: Chat): StateStore<ChatState> => chat.state;
 
 let keys = 0;
 const chatKeys = new WeakMap<Chat, string>();
@@ -43,10 +39,11 @@ export const whenUsed = (chat: Chat, used: () => void) => {
   if (chat.id !== undefined) return () => {};
   let listed: string | undefined;
   return chat.state.subscribeWithSelector(
-    ({ usedSessionId }) => ({ usedSessionId }),
-    ({ usedSessionId }) => {
-      if (usedSessionId === undefined || usedSessionId === listed) return;
-      listed = usedSessionId;
+    ({ isUsed, session }) => ({ isUsed, session }),
+    ({ isUsed, session }) => {
+      // By id: a session reopened after a drop is a new object for the same conversation.
+      if (!isUsed || !session || session.id === listed) return;
+      listed = session.id;
       used();
     },
   );

@@ -638,3 +638,43 @@ func TestWhatTheCallerHasHeardOfTheReply(t *testing.T) {
 	heard, _ = a.replyHeardLocked(reply, now)
 	require.Equal(t, reply, heard, "every utterance of it finished")
 }
+
+func TestWordTimingsOverrideSpeakingRateEstimateInReplyHeard(t *testing.T) {
+	prefix := "Good morning. "
+	sentence := "Tomorrow in Lisbon it rains."
+	reply := prefix + sentence
+	a := &Agent{heard: map[string]*utterance{}, speakingTurn: "turn-1", voiced: "turn-1"}
+	u := &utterance{
+		agent:       a,
+		turnID:      "turn-1",
+		synthesisID: "turn-1-2",
+		text:        sentence,
+		message:     MessageSpan{Start: utf8.RuneCountInString(prefix), End: utf8.RuneCountInString(reply)},
+		timings: []tts.WordTiming{
+			{Word: "Tomorrow", StartMs: 0, EndMs: 400},
+			{Word: "in", StartMs: 400, EndMs: 550},
+			{Word: "Lisbon", StartMs: 550, EndMs: 900},
+			{Word: "it", StartMs: 900, EndMs: 1100},
+			{Word: "rains.", StartMs: 1100, EndMs: 1600},
+		},
+	}
+	u.published.Store(true)
+	u.publishedUs.Store(2_000_000)
+	pulled := time.Now()
+	u.pulledAt.Store(pulled.UnixNano())
+	a.heard[u.synthesisID] = u
+	now := pulled.Add(950 * time.Millisecond)
+
+	// Even before any synthesis has completed (no speaking rate measured), word timings tell
+	// exactly what has been played.
+	heard, measured := a.replyHeardLocked(reply, now)
+	require.True(t, measured)
+	require.Equal(t, "Good morning. Tomorrow in Lisbon", heard)
+
+	// With a fast speaking rate that would overestimate the whole sentence, exact word timings
+	// still win.
+	a.voicedChars, a.voicedMs = 100, 1000
+	heard, measured = a.replyHeardLocked(reply, now)
+	require.True(t, measured)
+	require.Equal(t, "Good morning. Tomorrow in Lisbon", heard)
+}

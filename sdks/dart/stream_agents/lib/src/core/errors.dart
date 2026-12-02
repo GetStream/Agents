@@ -1,11 +1,11 @@
 import 'package:meta/meta.dart';
 
-/// What went wrong talking to the router.
+/// What went wrong talking to the router, or reading what it sent.
 ///
-/// Sealed so a caller can switch over every case. Five kinds, kept apart on purpose: a request
+/// Sealed so a caller can switch over every case. Six kinds, kept apart on purpose: a request
 /// that never got an answer, an answer that said no, an answer this SDK cannot read, a socket
-/// that ended, and a guest whose token could not be renewed for them. Never classify one by
-/// parsing its message.
+/// that ended, a guest whose token could not be renewed for them, and a reader of a session's
+/// events that fell behind. Never classify one by parsing its message.
 sealed class AgentsException implements Exception {
   const AgentsException();
 }
@@ -194,4 +194,20 @@ final class GuestRenewalException extends AgentsException {
 
   @override
   String toString() => 'GuestRenewalException: $message';
+}
+
+/// A listener of `AgentSession.events()` fell [events] events behind.
+///
+/// It read the ones it held, in order, and its stream ended here rather than go on with a hole
+/// in it. The session goes on, its tool calls answered: `events()` again reads what comes next.
+final class FellBehindException extends AgentsException {
+  const FellBehindException(this.events);
+
+  /// How many events it held, unread, when its stream ended.
+  final int events;
+
+  @override
+  String toString() =>
+      'FellBehindException: a reader of the session\'s events fell $events behind, so its '
+      'stream ended; the session goes on';
 }

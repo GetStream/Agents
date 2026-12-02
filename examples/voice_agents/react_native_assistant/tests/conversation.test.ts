@@ -1,10 +1,15 @@
-import { AgentChatStore } from '@stream-io/stream-agents/chat';
+import { StateStore } from '@stream-io/state-store';
 import type { LocalMessage } from 'stream-chat';
 
 import { type Chat, isAgentReply, keyOf, whenUsed } from '../agent/conversation';
 
 const chatWith = (id?: string) =>
-  ({ id, state: new AgentChatStore({ usedSessionId: undefined as string | undefined }) }) as unknown as Chat;
+  ({ id, state: new StateStore<{ isUsed: boolean; session: object | undefined }>({ isUsed: false, session: undefined }) }) as unknown as Chat;
+
+/** A session, as far as telling one conversation from another goes. */
+const s1 = { id: 's1' } as never;
+const s2 = { id: 's2' } as never;
+const s3 = { id: 's3' } as never;
 
 const message = (fields: Partial<LocalMessage>) => ({ id: 'm1', ...fields }) as LocalMessage;
 
@@ -32,16 +37,21 @@ describe('whenUsed', () => {
     const stop = whenUsed(chat, used);
     expect(used).not.toHaveBeenCalled();
 
-    chat.state.partialNext({ usedSessionId: 's1' });
-    chat.state.partialNext({ usedSessionId: 's1' });
+    chat.state.partialNext({ isUsed: true, session: s1 });
+    chat.state.partialNext({ isUsed: true, session: s1 });
     expect(used).toHaveBeenCalledTimes(1);
 
     // A first question that never reached the router is asked again in a new session.
-    chat.state.partialNext({ usedSessionId: 's2' });
+    chat.state.partialNext({ isUsed: false, session: undefined });
+    chat.state.partialNext({ isUsed: true, session: s2 });
+    expect(used).toHaveBeenCalledTimes(2);
+
+    // The same conversation reopened after a drop: a new object, the same id, already listed.
+    chat.state.partialNext({ isUsed: true, session: { id: 's2' } as never });
     expect(used).toHaveBeenCalledTimes(2);
 
     stop();
-    chat.state.partialNext({ usedSessionId: 's3' });
+    chat.state.partialNext({ isUsed: true, session: s3 });
     expect(used).toHaveBeenCalledTimes(2);
   });
 
@@ -49,7 +59,7 @@ describe('whenUsed', () => {
     const chat = chatWith('s1');
     const used = jest.fn();
     whenUsed(chat, used);
-    chat.state.partialNext({ usedSessionId: 's1' });
+    chat.state.partialNext({ isUsed: true, session: s1 });
     expect(used).not.toHaveBeenCalled();
   });
 });
