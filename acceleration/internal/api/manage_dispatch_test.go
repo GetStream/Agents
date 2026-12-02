@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -104,6 +105,9 @@ func TestInternalEnqueueWithoutTaskPeerAnswersUnavailable(t *testing.T) {
 	resp, err := node.NewForwarder(nil, credential).Ask(t.Context(), peerSrv.Listener.Addr().String(), req, body)
 	require.NoError(t, err)
 	require.Equal(t, int32(http.StatusServiceUnavailable), resp.Status)
+	var env apierr.ErrorResponse
+	require.NoError(t, json.Unmarshal(resp.Body, &env))
+	require.Equal(t, "unavailable", env.Error.Code)
 }
 
 func TestDispatchToShardForwardsToTheTargetNodeAndCountsAFallback(t *testing.T) {
