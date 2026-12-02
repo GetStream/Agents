@@ -67,6 +67,8 @@ const (
 	// with no skills to hand over: a small model offered skills hands over the tool calls
 	// it should be making itself.
 	noSubagent = "none"
+	// noSearch is the search an agent names to go without the search tool.
+	noSearch = "none"
 	// The model the flow controller runs on. A non-thinking fast model, since deciding who
 	// holds the floor is a small classification the caller waits through on every turn.
 	defaultControllerTarget = "llm-flow"
