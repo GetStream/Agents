@@ -358,8 +358,25 @@ final class AgentSession {
   ///
   /// Read [call] from the channel with `session.shownToolCall(messages, toolCallId)`, which
   /// takes it only from a reply the agent wrote, still waiting and asking this user: anybody in
-  /// the channel can post a card, and an allowed call runs with the arguments it shows.
+  /// the channel can post a card, and an allowed call runs with the arguments it shows. A call
+  /// written by anybody but the agent, [Session.agentId], or waiting for another user than
+  /// [Backend.userId] is refused with an [ArgumentError], and nothing is sent or run.
   void decideShown(ShownToolCall call, {required bool allowed, String summary = ''}) {
+    if (call.writtenBy != session.agentId) {
+      throw ArgumentError.value(
+        call.writtenBy,
+        'call.writtenBy',
+        'tool call ${call.id} is shown on a message the agent did not write: only the agent '
+            'asks for a tool',
+      );
+    }
+    if (call.targetUserId.isNotEmpty && call.targetUserId != _backend.userId) {
+      throw ArgumentError.value(
+        call.targetUserId,
+        'call.targetUserId',
+        'tool call ${call.id} waits for another user, whose it is to answer',
+      );
+    }
     final socket = _held();
     if (_cancelled.contains(call.id) || _answered.contains(call.id)) {
       return;
@@ -902,6 +919,8 @@ final class ShownToolCall {
     required this.id,
     required this.name,
     required this.arguments,
+    required this.writtenBy,
+    this.targetUserId = '',
     this.requestId = '',
     this.turnId = '',
   });
@@ -912,8 +931,17 @@ final class ShownToolCall {
   /// The tool's name, the step's `name`.
   final String name;
 
-  /// The arguments as JSON, or null when they were too long for the step to keep.
+  /// The arguments as JSON, or null when the step keeps none, such as when they were too long.
   final String? arguments;
+
+  /// Who wrote the message that shows the call, its author's user id. Anybody in the channel can
+  /// post a step, and one they posted would run a tool here with arguments they chose, so
+  /// [AgentSession.decideShown] answers only a call the agent wrote, [Session.agentId].
+  final String writtenBy;
+
+  /// Whom the call waits for, the step's `target_user_id`. Empty when the step names nobody,
+  /// which is the user the conversation is with.
+  final String targetUserId;
 
   /// The request the call is part of, `support_runtime.command_id`. Empty when the reply has
   /// none.

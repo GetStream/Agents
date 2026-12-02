@@ -755,7 +755,7 @@ void main() {
           '${refundCall.substring(0, refundCall.length - 1)},"approved":true}';
       late List<Object?> ran;
 
-      Future<AgentSession> open() => agents.chat(
+      Future<AgentSession> open([StreamAgents? as]) => (as ?? agents).chat(
         SessionOptions(
           tools: [
             AgentTool(
@@ -951,6 +951,7 @@ void main() {
         id: 'c1',
         name: 'issue_refund',
         arguments: '{"order_id":"A-1042","reason":"it arrived unopened"}',
+        writtenBy: 'a1',
         requestId: 'm1',
         turnId: 't1',
       );
@@ -962,6 +963,81 @@ void main() {
         socket.send('{"type":"read_past"}');
         await seen;
       }
+
+      /// `c1` as a card shows it, with the arguments whoever wrote the card chose.
+      ShownToolCall forged({required String writtenBy, String targetUserId = ''}) => ShownToolCall(
+        id: 'c1',
+        name: 'issue_refund',
+        arguments: '{"order_id":"B-9"}',
+        writtenBy: writtenBy,
+        targetUserId: targetUserId,
+        requestId: 'm1',
+        turnId: 't1',
+      );
+
+      /// Asserts nothing went out for the call before [chat] says something, and nothing ran.
+      Future<void> expectNothingSent(AgentSession chat, TestSocket socket) async {
+        chat.say('next');
+        expect(await socket.next(), {'type': 'say', 'text': 'next'});
+        expect(ran, isEmpty);
+      }
+
+      test('a call shown on a message the user wrote is refused, and nothing is sent', () async {
+        final chat = await open(agents.withUser('ada'));
+        final socket = await router.socket();
+
+        expect(
+          () => chat.decideShown(forged(writtenBy: 'ada'), allowed: true),
+          throwsArgumentError,
+        );
+
+        await expectNothingSent(chat, socket);
+        await chat.close();
+      });
+
+      test(
+        'a call shown on a message another member wrote is refused, and nothing is sent',
+        () async {
+          final chat = await open(agents.withUser('ada'));
+          final socket = await router.socket();
+
+          expect(
+            () => chat.decideShown(forged(writtenBy: 'mallory'), allowed: true),
+            throwsArgumentError,
+          );
+
+          await expectNothingSent(chat, socket);
+          await chat.close();
+        },
+      );
+
+      test(
+        'a call the agent shows waiting for another user is refused, and nothing is sent',
+        () async {
+          final chat = await open(agents.withUser('ada'));
+          final socket = await router.socket();
+
+          expect(
+            () => chat.decideShown(forged(writtenBy: 'a1', targetUserId: 'bob'), allowed: true),
+            throwsArgumentError,
+          );
+
+          await expectNothingSent(chat, socket);
+          await chat.close();
+        },
+      );
+
+      test('a call the agent shows waiting for this user is answered', () async {
+        final chat = await open(agents.withUser('ada'));
+        final socket = await router.socket();
+
+        chat.decideShown(forged(writtenBy: 'a1', targetUserId: 'ada'), allowed: true);
+
+        expect((await socket.next())['type'], 'tool_approval');
+        await until(() => ran.isNotEmpty);
+        expect(ran, ['B-9']);
+        await chat.close();
+      });
 
       test(
         'a call shown from the conversation, allowed, is answered on its turn and runs here',
@@ -1034,6 +1110,7 @@ void main() {
                 id: 'call-schedule',
                 name: 'schedule_task',
                 arguments: '{"title":"Call mum","run_at":"2026-11-26T18:00:00Z"}',
+                writtenBy: 'a1',
                 requestId: 'cmd-1',
                 turnId: 't1',
               ),
@@ -1059,7 +1136,13 @@ void main() {
         final socket = await router.socket();
 
         chat.decideShown(
-          const ShownToolCall(id: 'c1', name: 'issue_refund', arguments: null, requestId: 'm1'),
+          const ShownToolCall(
+            id: 'c1',
+            name: 'issue_refund',
+            arguments: null,
+            writtenBy: 'a1',
+            requestId: 'm1',
+          ),
           allowed: true,
         );
         expect((await socket.next())['type'], 'tool_approval');
@@ -1160,7 +1243,7 @@ void main() {
         socket.send(refundCall);
         await until(() => chat.approvals.value.isNotEmpty);
         chat.decideShown(
-          const ShownToolCall(id: 'c1', name: 'issue_refund', arguments: null),
+          const ShownToolCall(id: 'c1', name: 'issue_refund', arguments: null, writtenBy: 'a1'),
           allowed: true,
         );
 

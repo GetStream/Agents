@@ -104,6 +104,12 @@ void main() {
       expect(shown.turnId, 't1');
     });
 
+    test('says the agent wrote the call and whom it waits for', () {
+      final shown = session.shownToolCall([reply('a1')], 'c1')!;
+
+      expect((shown.writtenBy, shown.targetUserId), ('a1', 'ada'));
+    });
+
     test('never takes the arguments from a newer card another member posted', () {
       final messages = [
         reply('a1'),

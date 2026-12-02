@@ -79,6 +79,10 @@
 - `session.shownToolCall(messages, toolCallId)` - the tool call the agent's own reply in the
   channel shows waiting for this user, for `decideShown`. A card another member posted, or one
   asking somebody else, is never read, so its arguments never reach a tool on this device.
+- `ShownToolCall.writtenBy` and `targetUserId` - who wrote the message showing the call, and
+  whom its step waits for. `writtenBy` is required. `decideShown` throws an `ArgumentError`, and
+  sends and runs nothing, for a call written by anybody but `Session.agentId` or waiting for
+  another user than `backend.userId`.
 - `ConnectorScopeRequired.authorizationUrl` - what an app opens to finish a connector step-up, in
   a session opened with a `returnUrl` in the app's own scheme.
 

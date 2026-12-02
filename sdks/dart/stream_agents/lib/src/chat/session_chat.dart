@@ -94,6 +94,11 @@ extension SessionChat on AgentSession {
         return ShownToolCall(
           id: toolCallId,
           name: name,
+          writtenBy: agentId,
+          targetUserId: switch (step['target_user_id']) {
+            final String target => target,
+            _ => '',
+          },
           // Kept as JSON on the step, and left off one too long to show.
           arguments: switch (step['arguments']) {
             final Map<String, Object?> value => jsonEncode(value),
