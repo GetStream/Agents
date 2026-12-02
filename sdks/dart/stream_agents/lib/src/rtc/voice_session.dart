@@ -1,25 +1,22 @@
+import 'dart:async';
+
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 import 'package:stream_agents/src/core/core.dart';
 
+import 'call_phase.dart';
 import 'camera_jpeg.dart';
 import 'camera_shots.dart';
+import 'connect_options.dart';
 
 const _kind = 'video';
 
 /// The app's own Stream Video client.
 extension VideoClients on StreamAgents {
-  /// Hands over the app's own Stream Video client, so every call is joined on it rather than
-  /// on a second one. It must be connected as the agents' `userId`, and [disconnect] leaves it
-  /// alone.
-  void useVideo(video.StreamVideo client) {
-    if (client.currentUser.id != backend.userId) {
-      throw ArgumentError(
-        'the video client is for ${client.currentUser.id} but these agents are for '
-        '${backend.userId}: hand over a client for the same user',
-      );
-    }
-    backend.give(_kind, client);
-  }
+  /// Hands over the app's own Stream Video client, so every call is joined on it.
+  ///
+  /// It is kept whoever [setUser] names next. It must be connected as the user [setUser]
+  /// names, and [disconnect] leaves it alone.
+  void useVideo(video.StreamVideo client) => backend.give(_kind, client);
 }
 
 /// This device's side of a spoken conversation.
@@ -34,9 +31,14 @@ final class VoiceState {
   final bool isMuted;
   final bool isCameraEnabled;
 
-  /// Why the last join or change failed, or null once one has worked.
+  /// Why the last join or change failed, or why the session stopped under the joined call, or
+  /// null once a join or change has worked. A join or change that worked keeps a dropped
+  /// socket's failure, which is still true.
   ///
-  /// Kept rather than thrown, so a join that nobody awaits still reports why it failed.
+  /// Kept rather than thrown, so a join that nobody awaits still reports why it failed. A
+  /// session that ended normally while the call was joined leaves the call, and this is a
+  /// [StateError] saying so. One whose socket dropped keeps the call, since the agent may still
+  /// be on it, and this is the session's [AgentSession.failure].
   final Object? failure;
 
   bool get isJoined => call != null;
@@ -111,12 +113,15 @@ final class VoiceSession {
   final bool _createdLocally;
   final _state = LiveValueController(const VoiceState());
 
-  /// Counts leaving, so a join that finishes after it leaves the call it joined. Once it is
-  /// more than zero, this device has left or hung up, and the voice session joins nothing.
-  int _left = 0;
+  /// Whether the call is being joined, is joined or was left, which says what a join, a leave
+  /// and a change arriving at each other's awaits may do.
+  CallPhase _phase = const CallPhase();
 
-  /// True while [join] is under way, so a second join returns at once.
-  bool _joining = false;
+  /// Follows [session] while the call is joined, to hang up when it ends.
+  StreamSubscription<Connection>? _following;
+
+  /// Why the call was left when [session] ended under it, which a later join says again.
+  StateError? _hungUp;
   late final _shots = CameraShots(_shot, cameraJpeg);
 
   LiveValue<VoiceState> get state => _state;
@@ -125,101 +130,136 @@ final class VoiceSession {
   /// Joins the call from this device.
   ///
   /// The agent is already there: it joined when the session was created. The microphone is
-  /// on and the speaker is the loudspeaker; the camera is off unless [camera] is true, and
-  /// starts on the back lens, since what an agent is shown is whatever the caller points at.
-  /// Both are join settings rather than changed afterwards, so no front-facing frame is ever
-  /// published. While the camera is on, the agent can look through it, as [setCameraEnabled]
-  /// says.
+  /// on unless [setMuted] turned it off before, and the speaker is the loudspeaker; the camera
+  /// is off unless [camera] is true, and starts on the back lens, since what an agent is shown
+  /// is whatever the caller points at. Both are join settings rather than changed afterwards,
+  /// so no front-facing frame is ever published. While the camera is on, the agent can look
+  /// through it, as [setCameraEnabled] says.
   ///
   /// It joins on the client handed over with `useVideo`, or else on one built from the
-  /// agents' key, user and token, which every voice session then shares. Without a key, user
-  /// and token there is nothing to join with, which is an [ArgumentError].
+  /// agents' key, user and token, which every voice session then shares. Without a key there is
+  /// nothing to join with, which is an [ArgumentError]. No user set is a [StateError], as is a
+  /// client connected as somebody other than the user `setUser` named: the call is not theirs.
+  /// So is a built client disconnected while it opens, by signing out, another user or
+  /// [StreamAgents.disconnect].
   ///
   /// A join while one is under way, or once joined, does nothing. After [leave] or [end] it
   /// joins nothing and sets [VoiceState.failure] to a [StateError]; start or attach a new
   /// voice session instead. Leaving while a join is under way wins: the call it joined is left
-  /// again. A join that failed can be tried again.
+  /// again. A join that failed can be tried again. Once [session] has ended it joins nothing,
+  /// and sets [VoiceState.failure] to a [StateError] saying so.
   Future<void> join({bool camera = false}) async {
-    final state = _state.value;
-    if (_left > 0) {
-      _state.value = state._with(
-        failure: StateError(
-          'this voice session has left its call; start or attach a voice session again',
-        ),
-      );
+    final next = _phase.join();
+    if (next == null) {
+      if (_phase.step == CallStep.leaving || _phase.step == CallStep.ended) {
+        _state.value = _state.value._with(
+          failure:
+              _hungUp ??
+              StateError(
+                'this voice session has left its call; start or attach a voice session again',
+              ),
+        );
+      }
       return;
     }
-    if (_joining || state.isJoined) {
+    if (_sessionEnded) {
+      _state.value = _state.value._with(failure: _ended());
       return;
     }
-    final left = _left;
-    _joining = true;
+    _phase = next;
+    final generation = next.generation;
+    Object? error;
+    video.Call? dialed;
+    video.Call? published;
+    var joinedMuted = false;
     try {
       final joined = (await _client()).makeCall(
         callType: video.StreamCallType.fromString(session.session.callType),
         id: session.session.callId,
       );
-      if (left != _left) {
+      if (!_phase.isCurrent(generation)) {
         return;
       }
+      if (_sessionEnded) {
+        error = _ended();
+        return;
+      }
+      dialed = joined;
+      joinedMuted = _state.value.isMuted;
       // `join` creates the call too: which of the agent and this device arrives first is a
       // race.
       final result = await joined.join(
-        connectOptions: video.CallConnectOptions(
-          microphone: video.TrackOption.enabled(),
-          camera: video.TrackOption.fromSetting(enabled: camera),
-          cameraFacingMode: video.FacingMode.environment,
-          // Remote audio otherwise plays out of the earpiece, and an agent you talk to
-          // hands-free wants the speaker.
-          speakerDefaultOn: true,
-        ),
+        connectOptions: connectOptions(muted: joinedMuted, camera: camera),
       );
-      if (left != _left) {
-        if (result is! video.Failure) {
-          await joined.leave();
-        }
+      if (result case video.Failure(error: final failure)) {
+        error = CallFailure(failure.message);
         return;
       }
-      if (result case video.Failure(:final error)) {
-        _state.value = _state.value._with(failure: CallFailure(error.message));
+      final on = _phase.joined(generation);
+      if (on == null) {
         return;
       }
+      _phase = on;
       _state.value = _state.value._with(
         call: joined,
-        isMuted: false,
         isCameraEnabled: camera,
-        failure: null,
+        failure: session.failure,
       );
+      _following = session.connection.stream.listen(_hangUpWhenEnded);
+      published = joined;
       if (camera) {
         _look(joined);
       }
-    } on Exception catch (error) {
-      if (left == _left) {
-        _state.value = _state.value._with(failure: error);
-      }
+    } on Exception catch (exception) {
+      error = exception;
     } finally {
-      _joining = false;
+      // Joined but not published, because it threw, failed or lost to a leave: left again
+      // rather than kept open with its microphone on and nobody to hang it up.
+      // Before the phase lets a join be tried again, so a retry is not dialled while this
+      // call is still being left. One whose leave threw is reported, unless the join already
+      // failed for a reason of its own.
+      if (dialed != null && !identical(dialed, published)) {
+        try {
+          await dialed.leave();
+        } on Exception catch (exception) {
+          error ??= exception;
+        }
+      }
+      // A join a leave overtook reports nothing: leaving is what was asked for.
+      if (_phase.failed(generation) case final idle?) {
+        _phase = idle;
+        if (error != null) {
+          _state.value = _state.value._with(failure: error);
+        }
+      }
+    }
+    // Muted or unmuted while the call was being joined, which [setMuted] could only remember:
+    // the call ends as the last word on it said, or shows what it joined with when that fails.
+    if (published != null && _state.value.isMuted != joinedMuted) {
+      try {
+        await _setMicrophone(published, muted: _state.value.isMuted, failedShows: joinedMuted);
+      } on Exception catch (exception) {
+        if (identical(call, published)) {
+          _state.value = _state.value._with(isMuted: joinedMuted, failure: exception);
+        }
+      }
     }
   }
 
+  /// Whether [session] ended normally, so there is no conversation left to join.
+  bool get _sessionEnded => session.connection.value is Disconnected && session.failure == null;
+
   /// Turns this device's microphone on or off. The agent stays on the call either way.
+  ///
+  /// Before the call is joined it says how to join: muted, the microphone is never turned on.
+  /// While the call is being joined, the join ends as the last word on it said.
   Future<void> setMuted(bool muted) async {
     final call = this.call;
     if (call == null) {
+      _state.value = _state.value._with(isMuted: muted);
       return;
     }
-    final result = await call.setMicrophoneEnabled(enabled: !muted);
-    if (!identical(this.call, call)) {
-      // Left while unmuting: turn the microphone back off on the call it left.
-      if (!muted && result is! video.Failure) {
-        await call.setMicrophoneEnabled(enabled: false);
-      }
-      return;
-    }
-    if (_failed(result)) {
-      return;
-    }
-    _state.value = _state.value._with(isMuted: muted, failure: null);
+    await _setMicrophone(call, muted: muted);
   }
 
   /// Turns this device's camera on or off. Turning it back on keeps the back lens.
@@ -251,51 +291,125 @@ final class VoiceSession {
       }
       return;
     }
-    _state.value = _state.value._with(isCameraEnabled: enabled, failure: null);
+    _state.value = _state.value._with(isCameraEnabled: enabled, failure: session.failure);
     if (enabled) {
       _look(call);
     }
   }
 
-  /// Leaves this device's call. Closes the router session only if this device started it;
-  /// an attached device navigating away leaves it running and closes only its own socket.
-  /// The Video client stays connected for the next call, until [StreamAgents.disconnect].
+  /// Leaves this device's call.
+  ///
+  /// Closes the router session only if this device started it; an attached device navigating
+  /// away leaves it running and closes only its own socket. The Video client stays connected
+  /// for the next call, until the user signs out or changes, or [StreamAgents.disconnect].
   Future<void> leave() => _leave(closeSession: _createdLocally);
 
   /// Hangs up: leaves the call and ends the agent session, whoever started it.
   Future<void> end() => _leave(closeSession: true);
 
-  Future<void> _leave({required bool closeSession}) async {
-    _left++;
-    _stopLooking();
-    final call = this.call;
-    _state.value = VoiceState(failure: _state.value.failure);
-    if (call != null) {
-      await call.leave();
-    }
-    if (closeSession) {
-      await session.close();
-    } else {
-      await session.detach();
+  /// Hangs up when [session] stops following the conversation under the joined call.
+  ///
+  /// Ended normally, such as closed from another screen or ended by the router, the
+  /// conversation is over and so is the call: it is left, and [VoiceState.failure] says why. A
+  /// socket that dropped is not proof of that, since the router may still hold the call with
+  /// the agent on it, so the call is kept and only the failure is shown. The agent moving
+  /// between the call and writing sends a `left` that ends the conversation's state but not
+  /// the socket, and is not this.
+  void _hangUpWhenEnded(Connection connection) {
+    if (connection case Disconnected(:final failure)) {
+      if (failure != null) {
+        _state.value = _state.value._with(failure: failure);
+        return;
+      }
+      final ended = _hungUp = _ended();
+      // Nobody awaits this leave, so a call whose leave threw says so here.
+      unawaited(
+        _leave(closeSession: false, because: ended).catchError((Object error) {
+          _state.value = _state.value._with(failure: error);
+        }),
+      );
     }
   }
 
-  Future<video.StreamVideo> _client() {
+  StateError _ended() =>
+      StateError('this session has ended; start or attach a voice session again');
+
+  Future<void> _leave({required bool closeSession, Object? because}) async {
+    // A leave of its own is not the session ending under the call.
+    unawaited(_following?.cancel());
+    _following = null;
+    _phase = _phase.leave();
+    _stopLooking();
+    final call = this.call;
+    _state.value = VoiceState(failure: because ?? _state.value.failure);
+    try {
+      if (call != null) {
+        await call.leave();
+      }
+    } finally {
+      // Even when the call's leave threw: the session is let go of either way.
+      _phase = _phase.left();
+      if (closeSession) {
+        await session.close();
+      } else {
+        await session.detach();
+      }
+    }
+  }
+
+  /// Turns [call]'s microphone off when [muted], or on.
+  ///
+  /// Failing, it shows [failedShows] as [VoiceState.isMuted] when given, which is what the call
+  /// still has.
+  Future<void> _setMicrophone(video.Call call, {required bool muted, bool? failedShows}) async {
+    final result = await call.setMicrophoneEnabled(enabled: !muted);
+    if (!identical(this.call, call)) {
+      // Left while unmuting: turn the microphone back off on the call it left.
+      if (!muted && result is! video.Failure) {
+        await call.setMicrophoneEnabled(enabled: false);
+      }
+      return;
+    }
+    if (_failed(result)) {
+      _state.value = _state.value._with(isMuted: failedShows);
+      return;
+    }
+    _state.value = _state.value._with(isMuted: muted, failure: session.failure);
+  }
+
+  Future<video.StreamVideo> _client() async {
     final backend = session.backend;
-    return backend.shared<video.StreamVideo>(
+    final client = await backend.shared<video.StreamVideo>(
       _kind,
       // `create` rather than the singleton constructor: a library installing Stream Video's
       // singleton would collide with a host that has its own.
-      open: (credentials) async => video.StreamVideo.create(
-        credentials.apiKey,
-        user: video.User.regular(userId: credentials.userId),
-        userToken: credentials.token,
-        // Asked when the token expires, which it does an hour in. Asking the agents' token
-        // provider again is what keeps a long call from dropping.
-        tokenLoader: (_) async => (await backend.streamCredentials(refresh: true)).token,
-      ),
+      open: (credentials) async {
+        final renew = backend.streamTokenRenewer(credentials.token);
+        return video.StreamVideo.create(
+          credentials.apiKey,
+          user: video.User.regular(
+            userId: credentials.user.id,
+            name: credentials.user.name,
+            image: credentials.user.image,
+          ),
+          userToken: credentials.token,
+          // Asked when the token expires, which it does an hour in. Asking the agents' token
+          // provider again is what keeps a long call from dropping.
+          tokenLoader: (_) => renew(),
+        );
+      },
       disconnect: (client) => client.dispose(),
     );
+    final user = backend.user;
+    // With nobody set, the client is still the last user's, who signed out.
+    if (client.currentUser.id != user?.id) {
+      throw StateError(
+        'the video client is connected as ${client.currentUser.id} but '
+        '${user == null ? 'no user is set' : 'setUser named ${user.id}'}: connect it as the '
+        'user setUser names, or the call is somebody else\'s',
+      );
+    }
+    return client;
   }
 
   /// Lets [session] answer the agent with pictures from the call's camera.

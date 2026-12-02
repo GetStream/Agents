@@ -48,10 +48,15 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   and a `/` in it must not become a path.
 - One read loop per socket. Answering a tool call happens in that loop, never in a collector of
   `events()`, so nobody collecting cannot stall a tool.
-- **A text session's socket is resumed** (`AgentSession.reconnect`), as the [sdk](../sdk/SKILL.md)
-  skill's paragraph on resuming `watchSession` describes; a call's is not, since the call ends
-  with the router, and drops as before with `SocketClosed` in `failure`. `start()` opens a text
-  session's socket with `resumable=true` and `healthcheck=true`; `read` keeps the last `cursor` a frame carried (not
+- **Every session's socket is resumed** (`AgentSession.reconnect`), as the [sdk](../sdk/SKILL.md)
+  skill's paragraph on resuming `watchSession` describes, a call's too. Whether a session is on
+  a call is decided as its socket first opens (`start()`'s `call`). A call's socket closed with
+  1012 (`ROUTER_RESTARTING`) is not reopened: the router going down took the agent off the call,
+  and a watch on the next router would carry the conversation on in writing, so it stops with
+  `SocketClosed` in `failure`. Before each attempt a call looks itself up
+  (`GET /v1/agents/sessions/{id}`): ended stops with no failure, a 4xx but 429 or a
+  `Configuration` (signed out) stops with it, anything else waits for the next attempt. A text
+  session never looks itself up. `start()` opens every socket with `resumable=true` and `healthcheck=true`; `read` keeps the last `cursor` a frame carried (not
   every frame has one, and a reconnected socket's `resumed` names the newest frame before the
   missed ones follow, so its cursor is taken only when `complete` is false) and skips the
   `resumed` a first socket starts with. On any close but 1000 or 1005, a connection lost
@@ -59,8 +64,10 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   closes it with 1001 and ends its flow with `SocketClosed` 0, so it reads as a drop), it reopens with the cursor and the `request_id` of the last
   question asked through `responses`, until it opens, a 4xx refuses it (`SessionSocket.open`
   tries a 401 once more with a fresh token; a 429 is not a refusal), or the session is closed or
-  detached. No time limit. The waits are the SDK's own: at once, then 1 s doubling to 25 s, from
-  zero on every reconnect, each wait cut to a random point in its second half (jitter). With a `Context` (`StreamAgents(..., context)`, kept
+  detached. No time limit. The waits are the SDK's own: at once, then 1 s doubling to 25 s, kept
+  from one drop to the next (`retryWait`) and started over only after a socket stayed open
+  `STEADY_AFTER`, 10 s (one healthcheck interval), so a router that takes the socket and closes
+  it at once is asked less and less often; each wait cut to a random point in its second half (jitter). With a `Context` (`StreamAgents(..., context)`, kept
   as `Backend.appContext`), `start()` makes a `DeviceWatch` before the socket opens, which
   registers `ConnectivityManager.registerDefaultNetworkCallback`, observes
   `ProcessLifecycleOwner` (added and removed on the main thread), and hands what they say to
@@ -107,7 +114,7 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   as above. Nothing is timed before a socket's first `healthcheck` (a router without them sends
   none), and the timeout is kept per opening, so a socket reopened onto such a router is not
   timed by the last one's. Healthchecks are consumed there: they never reach `events()` or
-  `Conversation`, and carry no cursor. A call's socket asks for none.
+  `Conversation`, and carry no cursor.
 - Credentials go in handshake headers, never the query string, where they end up in logs.
 - A tool that throws is answered with `error`, never dropped. What it says is `toolFailure`:
   `StreamAgents.onToolError` (held on `Backend`, so every session of the client reads it when
@@ -123,8 +130,12 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
 and a state that disagree. It is a value with `reduce(event)`, tested on verbatim router
 frames with no network; most new event handling belongs there.
 
-- `events()` is a `SharedFlow` with no replay and a bounded buffer that drops the oldest. A
-  collector that falls behind loses events; the socket never waits for it.
+- `events()` gives each collector its own `Channel` of `EVENT_BUFFER` (256), registered in
+  `readers` when it starts collecting, with no replay. One that falls behind reads what it holds,
+  in order, then throws `AgentsException.FellBehind` and is dropped; the socket never waits for
+  it, and other collectors lose nothing. `finishReaders()` completes them all, and any started
+  after, once the session stops being followed here (`stopped`, `release`). `on()` handlers read
+  a `SharedFlow` of their own.
 - The session owns a `CoroutineScope(SupervisorJob())` and `close()` cancels it. It is not tied
   to a screen; a `ViewModel` holding it is the usual home.
 - `CancellationException` is never caught and mapped. A screen going away is not a failure.

@@ -53,10 +53,11 @@ public class Responses internal constructor(
      *
      * It returns as soon as the agent has started answering rather than when it has finished,
      * so the result is a handle on an answer in progress: [items] with its id reads what has
-     * been written down so far. The question carries a request id of its own, so the request
-     * sent again after a refused token starts no second turn; calling this again asks again. In a
-     * conversation kept in Stream Chat, [images] are data URIs, which the router shows on the
-     * person's message.
+     * been written down so far. Its id is empty where the router names no turn, as for an
+     * incognito session, and then the answer is followed on [AgentSession.events] instead. The
+     * question carries a request id of its own, so the request sent again after a refused token
+     * starts no second turn; calling this again asks again. In a conversation kept in Stream
+     * Chat, [images] are data URIs, which the router shows on the person's message.
      *
      * From [AgentSession.responses] the question shows in [AgentSession.conversation] at once. If
      * this throws because the router refused it (a 4xx), or before it left the device (the app's
@@ -140,8 +141,13 @@ public class Responses internal constructor(
      *
      * Every turn in the session, or only [responseId]'s. Nothing comes back for an incognito
      * session, which has none to return.
+     *
+     * @throws AgentsException.Configuration for an empty [responseId], the id of a turn the router
+     *   named none for, rather than reading every turn as that one's.
      */
     public suspend fun items(responseId: String? = null, limit: Int? = null, cursor: String? = null): Page<ResponseItem> {
+        // The router reads an empty id as none, which is every turn in the session.
+        if (responseId?.isEmpty() == true) throw AgentsException.Configuration(UNNAMED_TURN)
         val page = backend.get(
             path("items"),
             AgentResponseItemPage.serializer().kept,
@@ -154,7 +160,8 @@ public class Responses internal constructor(
      * Every item, oldest first, a page at a time.
      *
      * Paging is inside rather than outside because a conversation's length is not something the
-     * caller chose: a turn or a thousand are read the same way.
+     * caller chose: a turn or a thousand are read the same way. An empty [responseId] fails as
+     * [items] does.
      */
     public fun unwind(responseId: String? = null): Flow<ResponseItem> = flow {
         var cursor: String? = null
@@ -194,6 +201,12 @@ public class Responses internal constructor(
 
     private fun path(vararg rest: String) = listOf("v1", "agents", "sessions", sessionId, "responses") + rest
 }
+
+/** Why a turn with no id has no items to read, in the words every SDK uses. */
+private const val UNNAMED_TURN =
+    "the turn has no id, so it has no items of its own to read: the router names no turn for an incognito " +
+        "session, a speech-to-speech session or the retry of a request_id already taken; follow the answer on " +
+        "AgentSession.events(), or read responses.items() for a session that records its turns"
 
 /**
  * Whether a question that failed certainly started no turn: the router refused it, or it never

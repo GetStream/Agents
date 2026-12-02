@@ -292,10 +292,20 @@ internal fun toolFailure(
     if (onError == null) return clipped(error.message ?: error.toString())
     return try {
         clipped(onError(call, error))
-    } catch (_: Exception) {
+    } catch (e: Throwable) {
+        if (e.isFatal) throw e
         "${call.name} failed"
     }
 }
+
+/**
+ * Whether this is a failure of the JVM rather than of the code that threw it, which nothing should
+ * carry on from: running out of memory, or the virtual machine broken. A stack overflow is not
+ * one: the stack it ran out of is unwound by the time it is caught, so it is the code's own
+ * failure, as a runaway recursion in a tool is.
+ */
+internal val Throwable.isFatal: Boolean
+    get() = this is VirtualMachineError && this !is StackOverflowError
 
 /** [text], cut to [MAX_FAILURE_CHARS] with an ellipsis where it was cut, never inside an emoji's pair. */
 internal fun clipped(text: String): String {

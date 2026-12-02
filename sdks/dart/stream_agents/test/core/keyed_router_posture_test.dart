@@ -38,7 +38,8 @@ void main() {
     final id = 'dart-device-${DateTime.now().microsecondsSinceEpoch}';
     final exp = DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000;
     final token = _sign({'user_id': id, 'exp': exp});
-    agents = StreamAgents(url: _url, apiKey: _key, userId: id, token: () async => token);
+    agents = StreamAgents(url: _url, apiKey: _key)
+      ..setUser(StreamUser(id: id), token: () async => token);
   });
 
   tearDown(() => agents.close());

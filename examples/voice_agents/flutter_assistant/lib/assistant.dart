@@ -60,13 +60,11 @@ abstract final class Assistant {
   static const userId = 'juno-owner';
   static const userName = 'Alex';
 
-  static final agents = StreamAgents(
-    url: routerUrl,
-    customerId: customerId,
-    apiKey: streamApiKey,
-    userId: userId,
-    token: _streamToken,
-  );
+  static final agents = StreamAgents(url: routerUrl, customerId: customerId, apiKey: streamApiKey)
+    ..setUser(
+      const StreamUser(id: userId, name: userName),
+      token: _streamToken,
+    );
 
   /// The agent's conversations: opening one, and listing and searching the ones there were.
   static Sessions get sessions => agents.agent(agentName).sessions;

@@ -799,6 +799,19 @@ class VisionAgentsTest {
     }
 
     @Test
+    fun `a turn with no id has no items of its own to read`() = runTest {
+        router.answer = { Reply(200, pageJson(listOf(itemJson("r1", 0), itemJson("r2", 0)))) }
+        val responses = agents.sessions.responses("s1")
+
+        val refused = assertFailsWith<AgentsException.Configuration> { responses.items(responseId = "") }
+        assertTrue(refused.message.orEmpty().startsWith("the turn has no id"), refused.message)
+        assertFailsWith<AgentsException.Configuration> { responses.unwind(responseId = "").toList() }
+        assertTrue(router.requests.isEmpty(), "nothing is asked")
+
+        assertEquals(listOf("r1", "r2"), responses.items().items.map { it.responseId })
+    }
+
+    @Test
     fun `search is one round trip under the config named`() = runTest {
         router.answer = {
             Reply(200, """{"provider":"exa","model":"exa-fast","answer":"Yes.","results":[{"url":"https://a","title":"A","score":0.5}]}""")
