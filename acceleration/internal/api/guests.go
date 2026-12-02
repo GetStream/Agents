@@ -459,7 +459,7 @@ func (s *Server) addToGuestChannels(ctx context.Context, customerID, guestID, us
 		// Each conversation is joined in the app it was held in, which for a guest who
 		// talked before their app had an identity of its own is the deployment's.
 		bound, err := s.streamForApp(ctx, customerID, one.StreamAppPK, false)
-		if _, refused := refusal(err, "", ""); refused {
+		if _, refused := callRefusal(err, "", ""); refused {
 			continue
 		}
 		if err != nil {

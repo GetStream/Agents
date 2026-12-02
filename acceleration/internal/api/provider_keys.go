@@ -10,6 +10,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/providerkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -22,11 +23,7 @@ var errNoProviderKeys = notConfigured("provider keys are not available: no datab
 // clear.
 var errNoProviderKeySealer = notConfigured("a provider key cannot be stored: no key encryption key configured")
 
-// errProviderKeyUnavailable is the answer when a request would run on the app's own provider key,
-// but the key could not be opened under the app's data key (routing.ErrCustomerKeyUnavailable).
-// appkeys logs a KMS error that caused it, and providerkeys.Open logs any other cause.
-var errProviderKeyUnavailable = unavailable("Your provider key for this model could not be read because the key " +
-	"that protects it is unavailable. Nothing was sent to the provider. Try again in a few minutes.")
+var errProviderKeyUnavailable = apierr.ErrProviderKeyUnavailable
 
 // errUnknownProviderKey is a delete of a key the customer does not keep.
 var errUnknownProviderKey = APIError{
@@ -41,7 +38,7 @@ func (s *Server) listProviderKeys(ctx context.Context, request *listProviderKeys
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoProviderKeys
 	}
 	after, err := decodeCursor[store.ProviderKeyPosition](request.Cursor.ptr())
@@ -72,7 +69,7 @@ func (s *Server) putProviderKey(ctx context.Context, request *putProviderKeyRequ
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoProviderKeys
 	}
 	sent := request.Body
@@ -96,7 +93,7 @@ func (s *Server) putProviderKey(ctx context.Context, request *putProviderKeyRequ
 	if err != nil {
 		return nil, err
 	}
-	was, replaced, err := s.configs.ProviderKeys.Upsert(ctx, &sealed)
+	was, replaced, err := s.store.ProviderKeys.Upsert(ctx, &sealed)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +117,7 @@ func (s *Server) deleteProviderKey(ctx context.Context, request *deleteProviderK
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoProviderKeys
 	}
 	region := value(request.Region.ptr())
@@ -130,7 +127,7 @@ func (s *Server) deleteProviderKey(ctx context.Context, request *deleteProviderK
 	if !pricing.ValidRegion(region) {
 		return nil, invalidRequest("region is a letter and up to 31 of a-z, 0-9 and hyphens, such as us or eu")
 	}
-	deleted, err := s.configs.ProviderKeys.Delete(ctx, customerID, request.Provider, region)
+	deleted, err := s.store.ProviderKeys.Delete(ctx, customerID, request.Provider, region)
 	if errors.Is(err, store.ErrNoProviderKey) {
 		return nil, errUnknownProviderKey
 	}

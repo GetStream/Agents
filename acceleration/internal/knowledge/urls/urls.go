@@ -27,6 +27,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
 	urlstasks "github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls/tasks"
@@ -74,6 +75,9 @@ type Options struct {
 	// Redis is the broker used only when Dispatcher is nil (legacy standalone test setup).
 	Redis  asynq.RedisConnOpt
 	Reader search.Reader
+	// PublicURL checks a page's url when it is added and before each read. Nil is
+	// egress.ValidatePublicPageURL.
+	PublicURL func(ctx context.Context, raw string) error
 	// Knowledge is where what was read is written, each call recorded for the customer: under
 	// the key that asked for a read, or as the crawler's own work for a refresh.
 	Knowledge *metered.Knowledge
@@ -97,6 +101,7 @@ type Service struct {
 	dispatcher async.Dispatcher
 	owned      *async.AsynqBackend
 	reader     search.Reader
+	publicURL  func(ctx context.Context, raw string) error
 	knowledge  *metered.Knowledge
 	chunkSize  int
 	limits     ingest.Limits
@@ -127,6 +132,9 @@ func New(options Options) (*Service, error) {
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
+	if options.PublicURL == nil {
+		options.PublicURL = egress.ValidatePublicPageURL
+	}
 
 	every := sweep
 	if options.RefreshInterval > 0 {
@@ -137,6 +145,7 @@ func New(options Options) (*Service, error) {
 		store:      options.Store,
 		dispatcher: options.Dispatcher,
 		reader:     options.Reader,
+		publicURL:  options.PublicURL,
 		knowledge:  options.Knowledge,
 		chunkSize:  options.ChunkSize,
 		limits:     options.Limits,
@@ -237,6 +246,10 @@ func (s *Service) Add(ctx context.Context, customerID string, wanted Subscriptio
 	address, err := clean(wanted.URL)
 	if err != nil {
 		return store.KnowledgeURL{}, refused{err}
+	}
+	// Why the check failed is not told: it would say what a name resolves to inside the router.
+	if s.publicURL(ctx, address) != nil {
+		return store.KnowledgeURL{}, stack.Wrap(refused{fmt.Errorf("urls: %s is not a public page that can be fetched", address)})
 	}
 	if wanted.RefreshHours < 0 {
 		return store.KnowledgeURL{}, stack.Wrap(refused{fmt.Errorf("urls: refresh_hours cannot be negative, got %d", wanted.RefreshHours)})
@@ -414,7 +427,12 @@ func (s *Service) ProcessIndex(ctx context.Context, payload urlstasks.IndexURL) 
 	owned := s.knowledge.For(ownerOf(payload))
 	// A read is paid for, so a customer whose write would be refused is not read for.
 	var read search.Page
-	err = owned.Admit(ctx)
+	// Checked again at each read: a name public when the page was added can resolve to a
+	// private address since, and a row stored before the check existed never passed it.
+	err = s.publicURL(ctx, page.URL)
+	if err == nil {
+		err = owned.Admit(ctx)
+	}
 	if err == nil {
 		read, err = s.reader.Read(ctx, page.URL)
 	}

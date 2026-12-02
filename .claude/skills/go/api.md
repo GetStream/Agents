@@ -94,7 +94,7 @@ func (r *CreateWidgetRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) [
 
 // New operations are controllers registered through humabind.
 // See acceleration/internal/api/AGENTS.md for the full contract.
-func Register(api *humabind.API, deps controller.Deps) {
-	humabind.Post(api, "/v1/projects/{project_id}/widgets", controller.CreateWidget{Deps: deps})
+func Register(api *humabind.API, d deps.Container) {
+	humabind.Post(api, "/v1/projects/{project_id}/widgets", controller.CreateWidget{Deps: d})
 }
 ```

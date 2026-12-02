@@ -3,11 +3,15 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
 
@@ -263,6 +267,43 @@ func (s *SessionOwnershipSuite) TestASessionCarriedOnOrForkedWritesAsTheConfigsU
 	for kind, forked := range map[string]Session{"a live parent's fork": live, "a stored parent's fork": stored} {
 		s.Regexp(routerMadeAgentID, forked.AgentId, kind)
 	}
+}
+
+// Opening a conversation as another agent is refused, so a session that took its config's new agent id could not be
+// carried on.
+func (s *SessionOwnershipSuite) TestASessionCarriedOnInAnotherProcessKeepsTheAgentIdItWasOpenedUnder() {
+	identity := AgentIdentity{AgentId: "support-" + s.utils.uuid(), UserId: "support-bot-" + s.utils.uuid(), UserName: "Support"}
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support-" + s.utils.uuid(), "identity": identity}, &config))
+	guest := s.data.createGuest()
+	opened := guest.createSession(CreateSessionRequest{ConfigId: &config.Id})
+	renamed := identity
+	renamed.AgentId = "sales-" + s.utils.uuid()
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+config.Id,
+		map[string]any{"identity": renamed}, nil))
+	respondIn(&s.RouterSuite, guest, opened.Id, "hello")
+	s.Require().Eventually(func() bool {
+		row, err := s.store.Sessions.Get(context.Background(), s.customerID(), opened.Id)
+		return err == nil && row.ConversationID != ""
+	}, settleFor, 20*time.Millisecond, "the chat was never kept")
+	guest.stopSession(opened.Id)
+
+	_, other := s.otherRouter(nil)
+	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
+		AppID:  s.customerID(),
+		Caller: routing.Caller{UserID: guest.userID, Verified: true},
+		Kind:   auth.KindGuest,
+	})
+	spec, err := other.reopenedFromRow(ctx, opened.Id)
+	s.Require().NoError(err)
+	spec.Caller, spec.CallerKind = CallerFrom(ctx), KindFrom(ctx)
+	carried, err := other.sessions.Create(ctx, spec)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _, _ = other.sessions.Close(carried.ID(), session.OwnerOf(carried.Spec())) })
+
+	s.Equal(identity.AgentId, carried.Spec().AgentID)
+	s.Equal(identity.UserId, carried.Spec().UserID)
 }
 
 // Defect (R1.5): a text session writes its messages as the agent id's Chat user, which the router

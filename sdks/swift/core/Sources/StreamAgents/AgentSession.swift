@@ -638,7 +638,10 @@ public final class AgentSession: ObservableObject {
     /// call that is not waiting is left alone, so answering twice does nothing; one the
     /// conversation shows waiting that this session was never asked is answered with a
     /// `ShownToolCall`. If the answer cannot be sent, the call waits again, unless the router
-    /// cancelled it meanwhile.
+    /// cancelled it meanwhile or the session closed or ended. Closing or detaching the session
+    /// while the answer is being sent can cut it off. Then this throws `AgentsError.transport`,
+    /// or `AgentsError.socketClosed` if the close reached the socket first, and the call does
+    /// not run.
     public func decide(_ toolCallID: String, allowed: Bool, summary: String = "") async throws {
         _ = try await decideHeld(toolCallID, allowed: allowed, summary: summary, on: try held())
     }
@@ -657,7 +660,11 @@ public final class AgentSession: ObservableObject {
     /// the router cancelled; one answered here is neither asked about nor run again when the
     /// router sends it. Answer only a call whose step is `awaiting_approval`: the router ignores
     /// an answer to one that is not, but an allowed one would still run here. If the answer
-    /// cannot be sent, it can be answered again.
+    /// cannot be sent, it can be answered again. Closing or detaching the session while the
+    /// answer is being sent can cut it off. Then this throws `AgentsError.transport`, or
+    /// `AgentsError.socketClosed` if the close reached the socket first. A tool of this session
+    /// does not run. A call the router runs, such as a connector's, may run if the answer reached
+    /// the router.
     ///
     /// Only the agent's own reply asks for a tool, as the router reads a turn of the agent's: a
     /// call shown on a message somebody else wrote, whose arguments they chose, is refused with
@@ -708,7 +715,8 @@ public final class AgentSession: ObservableObject {
 
     /// Answers the call if it is waiting in `approvals`, and says whether it was. It is claimed
     /// in `answered` before the answer is sent; if the answer cannot be sent, the claim is let go
-    /// and the call waits again, unless the router cancelled it meanwhile.
+    /// and the call waits again, unless the router cancelled it meanwhile or the session closed or
+    /// ended.
     private func decideHeld(
         _ toolCallID: String, allowed: Bool, summary: String, on socket: SessionSocket
     ) async throws -> Bool {
@@ -723,7 +731,9 @@ public final class AgentSession: ObservableObject {
                     turnID: call.turnID))
         } catch {
             answered.remove(call.id)
-            if !cancelled.contains(call.id) {
+            // Do not put the call back once the session closed or ended: that emptied `approvals`,
+            // and a call put back there could never be answered.
+            if !cancelled.contains(call.id), isFollowing {
                 approvals.insert(request, at: min(index, approvals.count))
             }
             throw error

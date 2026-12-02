@@ -63,7 +63,7 @@ type Spec struct {
 	ConversationID      string
 	// Thread holds ConversationID on a thread channel (internal/channelbridge), which only
 	// the Router sets once it found the channel's channel_threads row (api.threadSession,
-	// api.threadConversation). No request sets it.
+	// controller.ThreadConversation). No request sets it.
 	Thread bool
 	// MembersShared holds ConversationID on a conversation that is open to every member of its
 	// channel (persistent.Shared). Manager.Create finds this out while it reads the
@@ -771,6 +771,15 @@ func (s *Spec) NameProject(project *string, kind auth.Kind) {
 // KeepProject sets the project as a session's row keeps it.
 func (s *Spec) KeepProject(row store.AgentSession) {
 	s.Project, s.ProjectTag = row.Project, row.TaggedProject()
+}
+
+// SetCustom sets one custom field the router itself puts on a session (the scheduled and channel
+// markers), creating the map when it is nil.
+func (s *Spec) SetCustom(key string, value any) {
+	if s.Custom == nil {
+		s.Custom = map[string]any{}
+	}
+	s.Custom[key] = value
 }
 
 // Written is the spec once voice is stopped: on no call, and on one model, as Normalize

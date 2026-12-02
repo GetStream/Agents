@@ -83,6 +83,24 @@ func (s *ChannelsSuite) TestAMessageInAOneToOneChatIsAnsweredAndMovesThePersonsC
 	s.NotEmpty(held.ConversationID)
 }
 
+// Catches a channel conversation whose session no longer says which line and which person it is
+// with: a dashboard or an inbox could not tell it from one typed in an app.
+func (s *ChannelsSuite) TestAChannelConversationSaysWhichLineAndPersonItIsWith() {
+	number, writer, now := s.number(), "+"+s.writer(), s.utils.uuid()
+	line, config := s.iMessageLine(number, "")
+
+	s.Require().Equal(http.StatusAccepted, s.deliverLinq(line, s.linqSays(now, writer, "what is on my calendar?", false)))
+
+	s.Require().Eventually(func() bool { return len(s.meta.postedIn(now)) > 0 }, settleFor, 50*time.Millisecond)
+	held := s.contact(config, writer)
+	found, live := s.router.sessions.ByConversationWhere(held.ConversationID, func(string, int64) bool { return true })
+	s.Require().True(live)
+	custom := found.Spec().Custom
+	s.Equal(string(channels.IMessage), custom["channel"])
+	s.Equal(number, custom["channel_number"])
+	s.Equal(writer, custom["channel_from"])
+}
+
 // The control under phone identity, the default: a 1:1 chat is answered in its chat, which is recorded,
 // and a person already known has their thread moved to it.
 func (s *ChannelsSuite) TestAMessageInAOneToOneChatUnderPhoneIdentityIsAnswered() {

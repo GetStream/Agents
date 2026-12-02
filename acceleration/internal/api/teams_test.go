@@ -7,19 +7,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"runtime/pprof"
-	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
-	"github.com/stretchr/testify/require"
-
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/relay"
@@ -89,7 +87,7 @@ func (s *AgentTeamsSuite) inDeploymentApp(app int64, key, secret, url string) st
 	}
 }
 
-// A user's teams are asked of Stream once for teamsFor: two messages to a running chat within it
+// A user's teams are asked of Stream once for userteams.TTL: two messages to a running chat within it
 // ask nothing more, and one after it asks again.
 func (s *AgentTeamsSuite) TestAUsersTeamsAreAskedOfStreamOnceForAsLongAsTheyAreHeld() {
 	anya := s.inTeams("red")
@@ -99,22 +97,41 @@ func (s *AgentTeamsSuite) TestAUsersTeamsAreAskedOfStreamOnceForAsLongAsTheyAreH
 
 	s.Equal(http.StatusAccepted, s.status(anya.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", s.asking())))
 	s.Equal(http.StatusAccepted, s.status(anya.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", s.asking())))
-	s.Equal(asked+1, s.teamReads(), "two messages within teamsFor asked nothing more")
+	s.Equal(asked+1, s.teamReads(), "two messages within userteams.TTL asked nothing more")
 
 	s.teamsLapse(s.router)
 	s.Equal(http.StatusAccepted, s.status(anya.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", s.asking())))
-	s.Equal(asked+2, s.teamReads(), "a message after teamsFor asked again")
+	s.Equal(asked+2, s.teamReads(), "a message after userteams.TTL asked again")
 }
 
-// However many users ask, a router holds the teams of at most maxHeldTeams of them.
-func (s *AgentTeamsSuite) TestARouterHoldsTheTeamsOfAtMostMaxHeldTeamsUsers() {
-	held := newHeldTeams()
+// A production router is given no resolver, so the one it makes must read teams from its own store
+// and Stream: one without them would refuse every end user.
+func (s *AgentTeamsSuite) TestARouterGivenNoResolverReadsTeamsFromItsOwnStoreAndStream() {
+	router, err := NewServer(Options{Routers: s.modalities, Store: s.store, Stream: s.stream})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(router.Close(context.WithoutCancel(s.T().Context()))) })
+	anya := routing.Caller{UserID: s.inTeams("red").userID, Verified: true}
 
-	for user := range maxHeldTeams + 1 {
-		held.keep(strconv.Itoa(user), []string{"red"})
-	}
+	teams, err := router.userTeamsGate(s.T().Context(), s.customerID(), anya)
+	s.Require().NoError(err)
+	s.False(teams.Refuses(s.T().Context(), store.AgentConfig{Tags: map[string]string{session.TeamTag: "red"}}))
+	s.True(teams.Refuses(s.T().Context(), store.AgentConfig{Tags: map[string]string{session.TeamTag: "blue"}}))
 
-	s.LessOrEqual(len(held.read), maxHeldTeams)
+	s.teamsChat.Fail(http.MethodGet, "/users")
+	s.T().Cleanup(func() { s.teamsChat.Heal(http.MethodGet, "/users") })
+	_, err = router.userTeamsGate(s.T().Context(), s.customerID(), routing.Caller{UserID: s.utils.uuid(), Verified: true})
+	s.Equal(errTeamsUnreadable, err, "a read that failed is answered and logged")
+}
+
+// A suite node made with a resolver of its own must keep it: replacing it with the suite's would
+// hide what a test set that resolver up to do.
+func (s *AgentTeamsSuite) TestANodeMadeWithItsOwnResolverKeepsIt() {
+	own := userteams.NewResolver(s.store, s.stream, slog.Default())
+
+	node := s.newNode(s.shard, slog.Default(), Options{Routers: s.modalities, Store: s.store, Stream: s.stream, UserTeams: own})
+
+	s.Same(own, node.userTeams)
+	s.NotContains(s.teamClocks, node)
 }
 
 // The teams a router holds are one user's in one app: the same user id in another app is asked
@@ -131,7 +148,7 @@ func (s *AgentTeamsSuite) TestTheTeamsHeldForAUserAreNotLentToTheSameIdInAnother
 }
 
 // Teams held that refuse are asked of Stream again before the refusal stands, so a user added to
-// a team right after being refused its agent is let in on the next ask, not once teamsFor passed.
+// a team right after being refused its agent is let in on the next ask, not once userteams.TTL passed.
 func (s *AgentTeamsSuite) TestAUserAddedToATeamRightAfterARefusalIsLetInOnTheNextAsk() {
 	anya := s.inTeams("blue")
 	config := s.configOf("red")
@@ -142,7 +159,7 @@ func (s *AgentTeamsSuite) TestAUserAddedToATeamRightAfterARefusalIsLetInOnTheNex
 }
 
 // A user taken out of a team who goes on writing to its agent is refused each time, and costs
-// Stream one more read of their teams each teamsRecheck, not one a message.
+// Stream one more read of their teams each userteams.Recheck, not one a message.
 func (s *AgentTeamsSuite) TestAUserRefusedOverAndOverAsksStreamOnceEachTeamsRecheck() {
 	anya, opened := s.runningChatAnyaLeft()
 	s.teamsStill(s.router)
@@ -155,9 +172,9 @@ func (s *AgentTeamsSuite) TestAUserRefusedOverAndOverAsksStreamOnceEachTeamsRech
 
 	writes()
 	s.Equal(asked+2, s.teamReads(), "read once the held teams lapsed, then asked again once")
-	s.teamsAge(s.router, teamsRecheck)
+	s.teamsAge(s.router, userteams.Recheck)
 	writes()
-	s.Equal(asked+3, s.teamReads(), "asked again once more after teamsRecheck")
+	s.Equal(asked+3, s.teamReads(), "asked again once more after userteams.Recheck")
 }
 
 // While Stream cannot be asked again, the held teams' refusal stands rather than turning into
@@ -177,48 +194,7 @@ func (s *AgentTeamsSuite) TestARefusalOfHeldTeamsStandsWhileStreamCannotBeAskedA
 		s.Equal(http.StatusNotFound, status, message)
 		s.Equal(errUnknownConfig.Message, message)
 	}
-	s.Equal(asked+1, s.teamReads(), "a failed read counts as the one ask of teamsRecheck")
-}
-
-// A gate whose held teams are gone by the time Stream would be asked again keeps its refusal: no
-// teams to go by is not a user in no team, whom a config of no team would let in.
-func (s *AgentTeamsSuite) TestARefusalWhoseHeldTeamsAreGoneStands() {
-	gate := teamsGate{checked: true, teams: []string{"blue"}, again: func(context.Context) ([]string, bool) {
-		return nil, false
-	}}
-
-	s.True(gate.refuses(s.T().Context(), store.AgentConfig{}))
-}
-
-// Refusals of one user's held teams made while Stream is asked again wait for that one read and
-// take what it told, rather than asking it each or standing on the teams held before.
-func (s *AgentTeamsSuite) TestRefusalsWhileStreamIsAskedAgainWaitForItsOneAnswer() {
-	synctest.Test(s.T(), func(t *testing.T) {
-		held := newHeldTeams()
-		held.keep("anya", nil)
-		var reads atomic.Int32
-		told := make(chan struct{})
-		read := func(context.Context) ([]string, error) {
-			reads.Add(1)
-			<-told
-			return []string{"red"}, nil
-		}
-		answers := make(chan []string, 3)
-		for range 3 {
-			go func() {
-				teams, _, _ := held.again(t.Context(), "anya", read)
-				answers <- teams
-			}()
-		}
-
-		synctest.Wait()
-		asked := reads.Load()
-		close(told)
-		require.Equal(t, int32(1), asked, "each refusal asked Stream")
-		for range 3 {
-			require.Equal(t, []string{"red"}, <-answers, "a refusal took the teams held before the read")
-		}
-	})
+	s.Equal(asked+1, s.teamReads(), "a failed read counts as the one ask of userteams.Recheck")
 }
 
 func (s *AgentTeamsSuite) TestAConfigOfAnotherTeamIsAnsweredAsAnUnknownOne() {
@@ -545,9 +521,11 @@ func (s *AgentTeamsSuite) TestAChatCarriedOnFromItsRowIsCheckedAgainstTheUsersTe
 	opened := anya.createSession(s.recorded(s.configOf("red")))
 	anya.stopSession(opened.Id)
 	_, other := s.otherRouter(nil)
-	ctx := context.WithValue(context.Background(), customerContextKey{}, s.customerID())
-	ctx = context.WithValue(ctx, kindContextKey{}, auth.KindAuthenticated)
-	ctx = routing.WithCaller(ctx, routing.Caller{UserID: anya.userID, Verified: true})
+	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
+		AppID:  s.customerID(),
+		Caller: routing.Caller{UserID: anya.userID, Verified: true},
+		Kind:   auth.KindAuthenticated,
+	})
 
 	_, failure := other.reopenedFromRow(ctx, opened.Id)
 	s.Require().NoError(failure)
@@ -1069,35 +1047,35 @@ func (s *AgentTeamsSuite) running(id string) {
 	s.Require().True(ok && held.State() != session.Ended, "session %s is running here", id)
 }
 
-// teamsLapse has node take every user's teams it holds as read teamsFor ago, as they are once that
+// teamsLapse has node take every user's teams it holds as read userteams.TTL ago, as they are once that
 // long has passed: what a test changed of a user's teams in Stream is read from then on.
 func (s *RouterSuite) teamsLapse(node *Server) {
-	s.teamsAge(node, teamsFor)
+	s.teamsAge(node, userteams.TTL)
 }
 
 // teamsStill stops the clock node tells its held teams' age by, until the test ends, so that
-// what a test asks runs within one teamsRecheck however slowly it runs. teamsAge still moves it.
+// what a test asks runs within one userteams.Recheck however slowly it runs. teamsAge still moves it.
 func (s *RouterSuite) teamsStill(node *Server) {
-	held := node.teams
-	held.mu.Lock()
-	defer held.mu.Unlock()
-	clock, still := held.now, held.now()
-	held.now = func() time.Time { return still }
+	clock := s.teamClocks[node]
+	clock.mu.Lock()
+	defer clock.mu.Unlock()
+	if clock.frozen == nil {
+		clock.frozen = new(time.Now())
+	}
 	s.T().Cleanup(func() {
-		held.mu.Lock()
-		defer held.mu.Unlock()
-		held.now = clock
+		clock.mu.Lock()
+		defer clock.mu.Unlock()
+		clock.frozen = nil
 	})
 }
 
 // teamsAge has node take every user's teams it holds, and every time it asked Stream again, as
 // by older than they are.
 func (s *RouterSuite) teamsAge(node *Server, by time.Duration) {
-	held := node.teams
-	held.mu.Lock()
-	defer held.mu.Unlock()
-	clock := held.now
-	held.now = func() time.Time { return clock().Add(by) }
+	clock := s.teamClocks[node]
+	clock.mu.Lock()
+	defer clock.mu.Unlock()
+	clock.offset += by
 }
 
 // detachOf is closed once a node has said on the relay that a watcher of the session id is no
