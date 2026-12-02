@@ -518,6 +518,24 @@ func (s *RouterStartSuite) TestARouterWhoseMetricsAddressIsItsOwnLingersAfterIts
 	s.Require().NoError(<-stopped)
 }
 
+// Defect: a router with no drain whose metrics address is its own lingers at every stop,
+// past what its supervisor waits for it.
+func (s *RouterStartSuite) TestARouterWhoseMetricsAddressIsItsOwnDoesNotLingerWithoutADrain() {
+	settings := s.settings
+	settings.MetricsAddr = freeAddress(s.T())
+	settings.MetricsOwn = true
+	settings.Shutdown.Drain = 0
+
+	stop, logs := s.startLogged(settings)
+	stopping := time.Now()
+	s.Require().NoError(stop())
+	// A router with no drain holding no session stops in under a second, so 10 s leaves room for
+	// a loaded machine and still fails a router that lingers for metricsLinger (30 s).
+	s.Less(time.Since(stopping), 10*time.Second, "the router lingered without a drain")
+	s.NotContains(logs.said(), "sessions ended, serving metrics a while longer before exiting")
+	s.False(servesMetrics(settings.MetricsAddr), "metrics outlived the router")
+}
+
 // The control: a router whose metrics address is not its own ends the session its drain left
 // and exits without a linger, its metrics stopped, as on base.
 func (s *RouterStartSuite) TestARouterWhoseMetricsAddressIsNotItsOwnExitsOnceItsDrainRunsOut() {
