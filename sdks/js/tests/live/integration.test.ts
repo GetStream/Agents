@@ -26,9 +26,15 @@ import { signToken } from "../../src/backend.js";
  * does not, so it runs against a router in `api_key` mode and a key minted for it with
  * `router keys create`. The second needs Stream itself.
  */
-const keyedURL = process.env["INTEGRATION_ROUTER_URL"] ?? "http://localhost:8099";
-const routerKey = process.env["INTEGRATION_ROUTER_KEY"] ?? "";
-const routerSecret = process.env["INTEGRATION_ROUTER_SECRET"] ?? "";
+//
+// The router is named by the auth matrix's contract (sdks/testdata/auth, AUTH_IT_*) when the
+// run is in `api_key` mode, which is what `localdev agents exec -mode api_key` sets. The
+// INTEGRATION_ROUTER_* variables are still read when no such run is configured.
+const keyed = process.env["AUTH_IT_MODE"] === "api_key";
+const keyedURL =
+  (keyed ? process.env["AUTH_IT_URL"] : undefined) ?? process.env["INTEGRATION_ROUTER_URL"] ?? "http://localhost:8099";
+const routerKey = (keyed ? process.env["AUTH_IT_API_KEY"] : undefined) ?? process.env["INTEGRATION_ROUTER_KEY"] ?? "";
+const routerSecret = (keyed ? process.env["AUTH_IT_SECRET"] : undefined) ?? process.env["INTEGRATION_ROUTER_SECRET"] ?? "";
 
 const localURL = process.env["STREAM_ACCELERATION_URL"] ?? "http://localhost:8080";
 const customerId = process.env["STREAM_ACCELERATION_CUSTOMER_ID"] ?? "";
@@ -72,7 +78,7 @@ describe(
     skip:
       routerKey && routerSecret
         ? await unreachable(keyedURL)
-        : "INTEGRATION_ROUTER_KEY and INTEGRATION_ROUTER_SECRET are not set",
+        : "AUTH_IT_* (AUTH_IT_MODE=api_key) or INTEGRATION_ROUTER_KEY and INTEGRATION_ROUTER_SECRET are not set",
   },
   () => {
     const backend = new Client({ url: keyedURL, apiKey: routerKey, apiSecret: routerSecret });

@@ -66,6 +66,7 @@
     "test:local": "tsc -p tsconfig.json && node --env-file-if-exists=../../.env --test --test-timeout 180000 \"build/tests/live/local.test.js\"",
     "test:qa": "tsc -p tsconfig.json && node --env-file-if-exists=../../.env --test --test-timeout 180000 \"build/tests/live/hosted.test.js\"",
     "test:integration": "tsc -p tsconfig.json && node --env-file-if-exists=../../.env --test --test-timeout 180000 \"build/tests/live/integration.test.js\"",
+    "test:auth": "tsc -p tsconfig.json && node --test --test-timeout 300000 \"build/tests/live/auth-matrix.test.js\"",
     "example": "npm run build && tsc -p tsconfig.json && node",
     "prepublishOnly": "npm run build"
   },
@@ -83,6 +84,7 @@
     "typescript": "^5.7.0",
     "vite": "^8.3.6",
     "ws": "^8.18.0",
+    "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
   "peerDependencies": {
