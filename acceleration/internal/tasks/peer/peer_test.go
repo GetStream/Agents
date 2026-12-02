@@ -439,6 +439,77 @@ type failingEnqueuer struct {
 func (f failingEnqueuer) EnqueueRaw(_ context.Context, _ tasks.TaskType, _ []byte, _ tasks.Scope, _ tasks.EnqueueOptions) (tasks.TaskInfo, error) {
 	return tasks.TaskInfo{}, f.err
 }
+func (s *PeerSuite) TestDispatchedTaskArrivesWithTheOptionsAndScopeItWasSentWith() {
+	local := taskstest.New(s.T(), taskstest.Manual())
+	tasks.RegisterFunc(local.Registry(), func(_ context.Context, _ sampleMaintenanceTask) error { return nil })
+
+	d := Dispatcher{
+		Tasks:     tasks.NewManager(local),
+		Forwarder: s.forwarder,
+		Logger:    slog.New(slog.DiscardHandler),
+	}
+
+	err := d.Dispatch(
+		s.T().Context(),
+		Placement{Shards: []string{"eu"}, Strict: true},
+		s.peerSrv.Listener.Addr().String(),
+		"chat inbound",
+		sampleMaintenanceTask{ID: "opts-1"},
+		tasks.WithMaxRetry(5),
+		tasks.WithTimeout(30*time.Second),
+		tasks.WithProcessIn(1*time.Minute),
+		tasks.WithUnique(1*time.Hour),
+	)
+	s.Require().NoError(err)
+	s.Equal(0, local.PendingCount()) // queued on remote, not local
+
+	s.runner.Advance(1 * time.Minute)
+	s.Require().NoError(s.runner.Drain(s.T().Context()))
+
+	recs := taskstest.Recorded[sampleMaintenanceTask](s.runner)
+	s.Require().Len(recs, 1)
+	s.Equal(tasks.ScopeGlobal, recs[0].Scope)
+	s.Equal(5, recs[0].Options.MaxRetry)
+	s.True(recs[0].Options.HasRetry)
+	s.Equal(30*time.Second, recs[0].Options.Timeout)
+	s.Equal(1*time.Minute, recs[0].Options.ProcessIn)
+	s.Equal(1*time.Hour, recs[0].Options.UniqueTTL)
+}
+
+func (s *PeerSuite) TestARequestNamingNoQueueScopeOrOptionsGetsTheDefaults() {
+	resp := s.ask(TaskEnqueuePath, []byte(`{"task_type":"test:peer_event","payload":{"id":"d"}}`))
+	s.Require().Equal(int32(http.StatusOK), resp.Status)
+
+	s.Require().NoError(s.runner.Drain(s.T().Context()))
+	recs := taskstest.Recorded[sampleEventTask](s.runner)
+	s.Require().Len(recs, 1)
+	s.Equal(tasks.QueueEvents, recs[0].Options.Queue)
+	s.Equal(tasks.ScopeShard, recs[0].Scope)
+	s.Equal(3, recs[0].Options.MaxRetry)
+	s.False(recs[0].Options.HasRetry)
+	s.Equal(2*time.Minute, recs[0].Options.Timeout)
+}
+
+func (s *PeerSuite) TestNegativeOptionsAreRefused() {
+	for _, tc := range []struct {
+		name string
+		body []byte
+	}{
+		{"max_retry", []byte(`{"task_type":"test:peer_event","queue":"events","scope":"shard","max_retry":-1,"payload":{"id":"1"}}`)},
+		{"timeout_ms", []byte(`{"task_type":"test:peer_event","queue":"events","scope":"shard","timeout_ms":-1,"payload":{"id":"1"}}`)},
+		{"process_in_ms", []byte(`{"task_type":"test:peer_event","queue":"events","scope":"shard","process_in_ms":-1,"payload":{"id":"1"}}`)},
+		{"unique_ms", []byte(`{"task_type":"test:peer_event","queue":"events","scope":"shard","unique_ms":-1,"payload":{"id":"1"}}`)},
+	} {
+		s.Run(tc.name, func() {
+			resp := s.ask(TaskEnqueuePath, tc.body)
+			s.Equal(int32(http.StatusBadRequest), resp.Status)
+			s.Equal("invalid_request", s.decodeError(resp.Body).Error.Code)
+			s.Equal(0, s.runner.PendingCount())
+		})
+	}
+}
+
+
 func (s *PeerSuite) TestSuccessResponseHasCacheControlNoStore() {
 	resp := s.ask(EventDispatchPath, []byte(`{"task_type":"test:peer_event","payload":{"id":"cc-1"}}`))
 	s.Require().Equal(int32(http.StatusOK), resp.Status)

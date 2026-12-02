@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
@@ -104,6 +105,66 @@ func TestInternalEnqueueWithoutTaskPeerAnswersUnavailable(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int32(http.StatusServiceUnavailable), resp.Status)
 }
+
+func TestDispatchToShardForwardsToTheTargetNodeAndCountsAFallback(t *testing.T) {
+	credential := []byte("peer-secret")
+
+	remote := taskstest.New(t, taskstest.Manual())
+	var remoteMsg []chatinboundtasks.DispatchMessage
+	tasks.RegisterFunc(remote.Registry(), func(_ context.Context, task chatinboundtasks.DispatchMessage) error {
+		remoteMsg = append(remoteMsg, task)
+		return nil
+	})
+
+	tr := taskstest.New(t, taskstest.Manual())
+	var localMsg []chatinboundtasks.DispatchMessage
+	tasks.RegisterFunc(tr.Registry(), func(_ context.Context, task chatinboundtasks.DispatchMessage) error {
+		localMsg = append(localMsg, task)
+		return nil
+	})
+
+	upSrv := httptest.NewServer(node.Serve(taskpeer.NewHandler(remote, nil), [][]byte{credential}))
+	t.Cleanup(upSrv.Close)
+	downSrv := httptest.NewServer(node.Serve(taskpeer.NewHandler(nil, nil), [][]byte{credential}))
+	t.Cleanup(downSrv.Close)
+
+	srv, err := NewServer(Options{
+		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Tasks:   tasks.NewManager(tr),
+	})
+	require.NoError(t, err)
+	srv.forwarder = node.NewForwarder(nil, credential)
+
+	// Strict dispatch to an up peer: task queued on remote, not local.
+	err = srv.DispatchToShard(
+		t.Context(),
+		placement{shards: []string{"eu"}, strict: true},
+		upSrv.Listener.Addr().String(),
+		"chat inbound",
+		chatinboundtasks.DispatchMessage{StreamAppPK: 1, MessageID: "m1"},
+	)
+	require.NoError(t, err)
+	require.Equal(t, 0, tr.PendingCount())
+	require.NoError(t, remote.Drain(t.Context()))
+	require.Len(t, remoteMsg, 1)
+	require.Equal(t, "m1", remoteMsg[0].MessageID)
+
+	// Non-strict dispatch to a down peer: falls back locally, increments shardFallbacks.
+	before := testutil.ToFloat64(shardFallbacks.WithLabelValues("eu", "chat inbound"))
+	err = srv.DispatchToShard(
+		t.Context(),
+		placement{shards: []string{"eu"}, strict: false},
+		downSrv.Listener.Addr().String(),
+		"chat inbound",
+		chatinboundtasks.DispatchMessage{StreamAppPK: 2, MessageID: "m2"},
+	)
+	require.NoError(t, err)
+	require.Equal(t, before+1, testutil.ToFloat64(shardFallbacks.WithLabelValues("eu", "chat inbound")))
+	require.NoError(t, tr.Drain(t.Context()))
+	require.Len(t, localMsg, 1)
+	require.Equal(t, "m2", localMsg[0].MessageID)
+}
+
 
 func TestDispatchToShardTranslatesResidencyDownToAPIError(t *testing.T) {
 	tr := taskstest.New(t, taskstest.Manual())
