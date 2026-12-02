@@ -10,7 +10,7 @@ import (
 
 const (
 	// TypeDispatchMessage is the stable wire name for answering a Stream Chat message.new event.
-	TypeDispatchMessage = "chatinbound:dispatch_message"
+	TypeDispatchMessage tasks.TaskType = "chatinbound:dispatch_message"
 
 	dispatchTimeout = 5 * time.Minute
 	dispatchRetries = 5
@@ -27,9 +27,9 @@ type DispatchMessage struct {
 	Body        []byte `json:"body"`
 }
 
-func (DispatchMessage) TaskType() string   { return TypeDispatchMessage }
-func (DispatchMessage) Queue() tasks.Queue { return tasks.QueueEvents }
-func (DispatchMessage) Scope() tasks.Scope { return tasks.ScopeShard }
+func (DispatchMessage) TaskType() tasks.TaskType { return TypeDispatchMessage }
+func (DispatchMessage) Queue() tasks.Queue       { return tasks.QueueEvents }
+func (DispatchMessage) Scope() tasks.Scope       { return tasks.ScopeShard }
 func (DispatchMessage) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(dispatchTimeout),

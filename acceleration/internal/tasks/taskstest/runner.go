@@ -46,7 +46,7 @@ func AllowUnregistered() Option {
 func RecordOnly(list ...tasks.Task) Option {
 	return func(r *Runner) {
 		for _, task := range list {
-			r.recordOnly[task.TaskType()] = true
+			r.recordOnly[task.TaskType()] = tasks.ResolveOptions(task).Queue
 		}
 	}
 }
@@ -59,7 +59,7 @@ func WithNow(t time.Time) Option {
 // RawRecord stores one captured task enqueue / execution.
 type RawRecord struct {
 	ID           string
-	TaskType     string
+	TaskType     tasks.TaskType
 	Payload      []byte
 	Queue        tasks.Queue
 	Scope        tasks.Scope
@@ -89,7 +89,7 @@ type Record[T tasks.Task] struct {
 
 type queuedItem struct {
 	id        string
-	taskType  string
+	taskType  tasks.TaskType
 	payload   []byte
 	scope     tasks.Scope
 	opts      tasks.EnqueueOptions
@@ -135,7 +135,7 @@ type Runner struct {
 	registry          *tasks.Registry
 	manual            bool
 	allowUnregistered bool
-	recordOnly        map[string]bool
+	recordOnly        map[tasks.TaskType]tasks.Queue
 
 	mu         sync.Mutex
 	now        time.Time
@@ -149,7 +149,7 @@ type Runner struct {
 
 const maxEagerDepth = 32
 
-func uniqueDigest(q tasks.Queue, taskType string, payload []byte) string {
+func uniqueDigest(q tasks.Queue, taskType tasks.TaskType, payload []byte) string {
 	h := sha256.New()
 	h.Write([]byte(q))
 	h.Write([]byte{0})
@@ -165,7 +165,7 @@ func New(t testing.TB, opts ...Option) *Runner {
 	r := &Runner{
 		t:          t,
 		registry:   tasks.NewRegistry(),
-		recordOnly: make(map[string]bool),
+		recordOnly: make(map[tasks.TaskType]tasks.Queue),
 		now:        time.Now().UTC(),
 		liveIDs:    make(map[string]tasks.TaskState),
 		uniqueKeys: make(map[string]time.Time),
@@ -182,9 +182,10 @@ func New(t testing.TB, opts ...Option) *Runner {
 func (r *Runner) Registry() *tasks.Registry { return r.registry }
 
 // EnqueueRaw implements async.Dispatcher.
-func (r *Runner) EnqueueRaw(ctx context.Context, taskType string, payload []byte, scope tasks.Scope, opts tasks.EnqueueOptions) (tasks.TaskInfo, error) {
+func (r *Runner) EnqueueRaw(ctx context.Context, taskType tasks.TaskType, payload []byte, scope tasks.Scope, opts tasks.EnqueueOptions) (tasks.TaskInfo, error) {
 	r.mu.Lock()
-	if !r.recordOnly[taskType] && !r.registry.Has(taskType) {
+	_, isRecordOnly := r.recordOnly[taskType]
+	if !isRecordOnly && !r.registry.Has(taskType) {
 		r.mu.Unlock()
 		return tasks.TaskInfo{}, fmt.Errorf("%w: %q", tasks.ErrUnknownTaskType, taskType)
 	}
@@ -250,7 +251,7 @@ func (r *Runner) EnqueueRaw(ctx context.Context, taskType string, payload []byte
 		NextProcessAt: runAt,
 	}
 
-	if r.recordOnly[taskType] {
+	if isRecordOnly {
 		r.records = append(r.records, RawRecord{
 			ID:       id,
 			TaskType: taskType,
@@ -350,8 +351,20 @@ func (r *Runner) executeItem(ctx context.Context, item *queuedItem) RawRecord {
 	return rec
 }
 
+func (r *Runner) lookupQueue(taskType tasks.TaskType) (tasks.Queue, bool) {
+	if _, _, queue, ok := r.registry.Lookup(taskType); ok {
+		return queue, true
+	}
+	queue, ok := r.recordOnly[taskType]
+	return queue, ok
+}
+
 // TaskState implements async.Dispatcher.
-func (r *Runner) TaskState(_ context.Context, _ tasks.Scope, queue tasks.Queue, taskID string) (tasks.TaskState, error) {
+func (r *Runner) TaskState(_ context.Context, taskType tasks.TaskType, taskID string) (tasks.TaskState, error) {
+	queue, ok := r.lookupQueue(taskType)
+	if !ok {
+		return tasks.StateUnknown, fmt.Errorf("%w: %q", tasks.ErrUnknownTaskType, taskType)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	state, ok := r.liveIDs[string(queue)+":"+taskID]
@@ -362,7 +375,11 @@ func (r *Runner) TaskState(_ context.Context, _ tasks.Scope, queue tasks.Queue, 
 }
 
 // Cancel implements async.Dispatcher.
-func (r *Runner) Cancel(_ context.Context, _ tasks.Scope, queue tasks.Queue, taskID string) error {
+func (r *Runner) Cancel(_ context.Context, taskType tasks.TaskType, taskID string) error {
+	queue, ok := r.lookupQueue(taskType)
+	if !ok {
+		return fmt.Errorf("%w: %q", tasks.ErrUnknownTaskType, taskType)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.liveIDs, string(queue)+":"+taskID)

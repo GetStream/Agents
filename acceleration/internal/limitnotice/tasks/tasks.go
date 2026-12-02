@@ -12,11 +12,11 @@ import (
 
 const (
 	// TypePostNotice posts a single recorded notice (money limit, balance, or cost anomaly).
-	TypePostNotice = "limitnotice:post_notice"
+	TypePostNotice tasks.TaskType = "limitnotice:post_notice"
 	// TypeSweepNotices retries any unposted notices in the notices table.
-	TypeSweepNotices = "limitnotice:sweep_notices"
+	TypeSweepNotices tasks.TaskType = "limitnotice:sweep_notices"
 	// TypeCheckAnomalies scans for daily cost anomalies and records notices.
-	TypeCheckAnomalies = "limitnotice:check_anomalies"
+	TypeCheckAnomalies tasks.TaskType = "limitnotice:check_anomalies"
 
 	postNoticeTimeout = 30 * time.Second
 	postNoticeRetries = 5
@@ -33,9 +33,9 @@ type PostNotice struct {
 	Payload        json.RawMessage `json:"payload"`
 }
 
-func (PostNotice) TaskType() string   { return TypePostNotice }
-func (PostNotice) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (PostNotice) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (PostNotice) TaskType() tasks.TaskType { return TypePostNotice }
+func (PostNotice) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (PostNotice) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 func (PostNotice) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(postNoticeTimeout),
@@ -56,9 +56,9 @@ func (p PostNotice) Notice() store.Notice {
 // SweepNotices claims and posts any unposted notices.
 type SweepNotices struct{}
 
-func (SweepNotices) TaskType() string   { return TypeSweepNotices }
-func (SweepNotices) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (SweepNotices) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (SweepNotices) TaskType() tasks.TaskType { return TypeSweepNotices }
+func (SweepNotices) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (SweepNotices) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 func (SweepNotices) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(sweepTimeout),
@@ -69,9 +69,9 @@ func (SweepNotices) TaskOptions() []tasks.Option {
 // CheckAnomalies runs a daily cost-anomaly check pass.
 type CheckAnomalies struct{}
 
-func (CheckAnomalies) TaskType() string   { return TypeCheckAnomalies }
-func (CheckAnomalies) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (CheckAnomalies) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (CheckAnomalies) TaskType() tasks.TaskType { return TypeCheckAnomalies }
+func (CheckAnomalies) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (CheckAnomalies) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 func (CheckAnomalies) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(sweepTimeout),

@@ -156,9 +156,9 @@ type SummarizeEpisode struct {
     Attribution routing.Attribution `json:"attribution,omitempty"`
 }
 
-func (SummarizeEpisode) TaskType() string   { return "omnichannel:summarize_episode" }
-func (SummarizeEpisode) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (SummarizeEpisode) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (SummarizeEpisode) TaskType() tasks.TaskType { return "omnichannel:summarize_episode" }
+func (SummarizeEpisode) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (SummarizeEpisode) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 func (SummarizeEpisode) TaskOptions() []tasks.Option {
     return []tasks.Option{
         tasks.WithTimeout(2 * time.Minute),

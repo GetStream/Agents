@@ -10,9 +10,9 @@ import (
 
 const (
 	// TypeHandleEvent handles a verified incoming MCP webhook delivery by running its agent conversation.
-	TypeHandleEvent = "mcpevents:handle_event"
+	TypeHandleEvent tasks.TaskType = "mcpevents:handle_event"
 	// TypeReconcileSubscriptions runs a periodic pass over due MCP event subscriptions.
-	TypeReconcileSubscriptions = "mcpevents:reconcile_subscriptions"
+	TypeReconcileSubscriptions tasks.TaskType = "mcpevents:reconcile_subscriptions"
 
 	// Exceeds mcpevents.runTimeout (15m) so a long conversation finishes cleanly instead of
 	// timing out the task and re-running.
@@ -33,9 +33,9 @@ type HandleEvent struct {
 	Payload        []byte `json:"payload"`
 }
 
-func (HandleEvent) TaskType() string   { return TypeHandleEvent }
-func (HandleEvent) Queue() tasks.Queue { return tasks.QueueEvents }
-func (HandleEvent) Scope() tasks.Scope { return tasks.ScopeShard }
+func (HandleEvent) TaskType() tasks.TaskType { return TypeHandleEvent }
+func (HandleEvent) Queue() tasks.Queue       { return tasks.QueueEvents }
+func (HandleEvent) Scope() tasks.Scope       { return tasks.ScopeShard }
 func (HandleEvent) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(handleEventTimeout),
@@ -46,9 +46,9 @@ func (HandleEvent) TaskOptions() []tasks.Option {
 // ReconcileSubscriptions processes due MCP event subscriptions (subscribe / refresh / unsubscribe).
 type ReconcileSubscriptions struct{}
 
-func (ReconcileSubscriptions) TaskType() string   { return TypeReconcileSubscriptions }
-func (ReconcileSubscriptions) Queue() tasks.Queue { return tasks.QueueWebhooks }
-func (ReconcileSubscriptions) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (ReconcileSubscriptions) TaskType() tasks.TaskType { return TypeReconcileSubscriptions }
+func (ReconcileSubscriptions) Queue() tasks.Queue       { return tasks.QueueWebhooks }
+func (ReconcileSubscriptions) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 func (ReconcileSubscriptions) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(reconcileTimeout),

@@ -18,7 +18,7 @@ import (
 )
 
 // TypeLogCallSites is the async task type that reads Stream SFU stats for an ended phone call.
-const TypeLogCallSites = "api:log_call_sites"
+const TypeLogCallSites tasks.TaskType = "api:log_call_sites"
 
 // LogCallSitesTask reads where Stream ran an ended phone call and records a call_sites log row.
 type LogCallSitesTask struct {
@@ -30,9 +30,9 @@ type LogCallSitesTask struct {
 	SipHost       string `json:"sip_host,omitempty"`
 }
 
-func (LogCallSitesTask) TaskType() string   { return TypeLogCallSites }
-func (LogCallSitesTask) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (LogCallSitesTask) Scope() tasks.Scope { return tasks.ScopeShard }
+func (LogCallSitesTask) TaskType() tasks.TaskType { return TypeLogCallSites }
+func (LogCallSitesTask) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (LogCallSitesTask) Scope() tasks.Scope       { return tasks.ScopeShard }
 func (LogCallSitesTask) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(2 * time.Minute),

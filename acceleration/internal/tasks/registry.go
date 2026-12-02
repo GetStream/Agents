@@ -16,7 +16,7 @@ type RawHandler func(ctx context.Context, payload []byte, meta Meta) error
 type PeriodicEntry struct {
 	Name     string
 	Spec     string
-	TaskType string
+	TaskType TaskType
 	Scope    Scope
 	Options  EnqueueOptions
 	Payload  []byte
@@ -25,7 +25,7 @@ type PeriodicEntry struct {
 // Registry maps task type names to typed handlers and holds periodic cron registrations.
 type Registry struct {
 	mu        sync.RWMutex
-	handlers  map[string]registeredHandler
+	handlers  map[TaskType]registeredHandler
 	periodics []PeriodicEntry
 }
 
@@ -38,7 +38,7 @@ type registeredHandler struct {
 // NewRegistry constructs an empty task registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		handlers: make(map[string]registeredHandler),
+		handlers: make(map[TaskType]registeredHandler),
 	}
 }
 
@@ -60,8 +60,9 @@ func Register[T Task](r *Registry, h Handler[T]) {
 	if scope != ScopeShard && scope != ScopeGlobal {
 		panic(fmt.Sprintf("tasks: task %s has invalid scope %q", taskType, scope))
 	}
-	if !ValidQueue(string(zero.Queue())) {
-		panic(fmt.Sprintf("tasks: task %s has unknown queue %q", taskType, zero.Queue()))
+	queue := ResolveOptions(zero).Queue
+	if !ValidQueue(string(queue)) {
+		panic(fmt.Sprintf("tasks: task %s has unknown queue %q", taskType, queue))
 	}
 
 	raw := func(ctx context.Context, payload []byte, meta Meta) error {
@@ -81,7 +82,7 @@ func Register[T Task](r *Registry, h Handler[T]) {
 	}
 	r.handlers[taskType] = registeredHandler{
 		scope:   scope,
-		queue:   zero.Queue(),
+		queue:   queue,
 		handler: raw,
 	}
 }
@@ -121,7 +122,7 @@ func RegisterPeriodic[T Task](r *Registry, spec string, task T, opts ...Option) 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.periodics = append(r.periodics, PeriodicEntry{
-		Name:     taskType,
+		Name:     taskType.String(),
 		Spec:     spec,
 		TaskType: taskType,
 		Scope:    scope,
@@ -132,7 +133,7 @@ func RegisterPeriodic[T Task](r *Registry, spec string, task T, opts ...Option) 
 }
 
 // Has reports whether taskType has a registered handler in r.
-func (r *Registry) Has(taskType string) bool {
+func (r *Registry) Has(taskType TaskType) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	_, ok := r.handlers[taskType]
@@ -140,7 +141,7 @@ func (r *Registry) Has(taskType string) bool {
 }
 
 // Lookup returns the handler registered for taskType.
-func (r *Registry) Lookup(taskType string) (RawHandler, Scope, Queue, bool) {
+func (r *Registry) Lookup(taskType TaskType) (RawHandler, Scope, Queue, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	entry, ok := r.handlers[taskType]
@@ -151,7 +152,7 @@ func (r *Registry) Lookup(taskType string) (RawHandler, Scope, Queue, bool) {
 }
 
 // TaskTypes returns all registered task type names in sorted order.
-func (r *Registry) TaskTypes() []string {
+func (r *Registry) TaskTypes() []TaskType {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return slices.Sorted(maps.Keys(r.handlers))

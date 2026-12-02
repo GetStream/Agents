@@ -385,7 +385,7 @@ func (s *Service) readAgain(ctx context.Context, page store.KnowledgeURL) error 
 	if !errors.Is(err, tasks.ErrTaskIDConflict) {
 		return err
 	}
-	state, inspectErr := s.tasks.State(ctx, urlstasks.IndexURL{}, page.ID)
+	state, inspectErr := s.tasks.State(ctx, urlstasks.TypeIndexURL, page.ID)
 	if inspectErr != nil || state != tasks.StateActive {
 		return nil
 	}

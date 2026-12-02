@@ -81,11 +81,11 @@ func isAlreadyRegistered(err error, target *prometheus.AlreadyRegisteredError) b
 }
 
 // ObserveEnqueue increments the enqueued counter.
-func (m *Metrics) ObserveEnqueue(queue Queue, taskType string, scope Scope) {
+func (m *Metrics) ObserveEnqueue(queue Queue, taskType TaskType, scope Scope) {
 	if m == nil {
 		return
 	}
-	m.enqueued.WithLabelValues(string(queue), taskType, string(scope)).Inc()
+	m.enqueued.WithLabelValues(string(queue), taskType.String(), string(scope)).Inc()
 }
 
 // Execute runs handler with logging, tracing, Prometheus metrics, panic recovery, and
@@ -101,10 +101,11 @@ func Execute(
 	if logger == nil {
 		logger = slog.Default()
 	}
+	taskType := meta.TaskType.String()
 	ctx = WithMeta(ctx, meta)
-	ctx, span := tracing.Tracer("async").Start(ctx, "async.task "+meta.TaskType,
+	ctx, span := tracing.Tracer("async").Start(ctx, "async.task "+taskType,
 		trace.WithAttributes(
-			attribute.String("async.task_type", meta.TaskType),
+			attribute.String("async.task_type", taskType),
 			attribute.String("async.queue", string(meta.Queue)),
 			attribute.String("async.scope", string(meta.Scope)),
 			attribute.String("async.task_id", meta.TaskID),
@@ -134,7 +135,7 @@ func Execute(
 		}
 		elapsed := time.Since(start)
 		if metrics != nil {
-			metrics.duration.WithLabelValues(string(meta.Queue), meta.TaskType, string(meta.Scope)).Observe(elapsed.Seconds())
+			metrics.duration.WithLabelValues(string(meta.Queue), taskType, string(meta.Scope)).Observe(elapsed.Seconds())
 		}
 		outcome := "ok"
 		if err != nil {
@@ -160,7 +161,7 @@ func Execute(
 					"error", err,
 				)
 				sentry.WithScope(func(s *sentry.Scope) {
-					s.SetTag("async.task_type", meta.TaskType)
+					s.SetTag("async.task_type", taskType)
 					s.SetTag("async.queue", string(meta.Queue))
 					s.SetTag("async.scope", string(meta.Scope))
 					s.SetContext("async", sentry.Context{
@@ -192,7 +193,7 @@ func Execute(
 			)
 		}
 		if metrics != nil {
-			metrics.handled.WithLabelValues(string(meta.Queue), meta.TaskType, string(meta.Scope), outcome).Inc()
+			metrics.handled.WithLabelValues(string(meta.Queue), taskType, string(meta.Scope), outcome).Inc()
 		}
 	}()
 

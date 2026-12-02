@@ -11,9 +11,9 @@ import (
 // an IndexURL task for each one.
 type RefreshDue struct{}
 
-func (RefreshDue) TaskType() string   { return TypeRefreshDue }
-func (RefreshDue) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (RefreshDue) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (RefreshDue) TaskType() tasks.TaskType { return TypeRefreshDue }
+func (RefreshDue) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (RefreshDue) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 func (RefreshDue) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(time.Minute),

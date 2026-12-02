@@ -23,9 +23,9 @@ type LogAgentEvent struct {
 	Message    string `json:"message"`
 }
 
-func (LogAgentEvent) TaskType() string   { return "example:log_agent_event" }
-func (LogAgentEvent) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (LogAgentEvent) Scope() tasks.Scope { return tasks.ScopeShard }
+func (LogAgentEvent) TaskType() tasks.TaskType { return "example:log_agent_event" }
+func (LogAgentEvent) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (LogAgentEvent) Scope() tasks.Scope       { return tasks.ScopeShard }
 
 // AgentLogs is what the handler calls, narrowed to that one call. In a domain it is the
 // service that owns the work; here the store's agent logs are that service.

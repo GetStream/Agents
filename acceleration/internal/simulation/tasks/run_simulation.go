@@ -10,7 +10,7 @@ import (
 
 const (
 	// TypeRunSimulation executes a simulation run across its scenarios on the simulations queue.
-	TypeRunSimulation = "simulation:run_simulation"
+	TypeRunSimulation tasks.TaskType = "simulation:run_simulation"
 
 	runSimulationTimeout = 30 * time.Minute
 	runSimulationRetries = 0
@@ -22,9 +22,9 @@ type RunSimulation struct {
 	RunID      string `json:"run_id"`
 }
 
-func (RunSimulation) TaskType() string   { return TypeRunSimulation }
-func (RunSimulation) Queue() tasks.Queue { return tasks.QueueSimulations }
-func (RunSimulation) Scope() tasks.Scope { return tasks.ScopeShard }
+func (RunSimulation) TaskType() tasks.TaskType { return TypeRunSimulation }
+func (RunSimulation) Queue() tasks.Queue       { return tasks.QueueSimulations }
+func (RunSimulation) Scope() tasks.Scope       { return tasks.ScopeShard }
 func (RunSimulation) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(runSimulationTimeout),

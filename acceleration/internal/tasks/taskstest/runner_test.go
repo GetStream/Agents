@@ -13,13 +13,15 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
+const typeGreet tasks.TaskType = "test:greet"
+
 type greetTask struct {
 	Name string `json:"name"`
 }
 
-func (greetTask) TaskType() string   { return "test:greet" }
-func (greetTask) Queue() tasks.Queue { return tasks.QueueEvents }
-func (greetTask) Scope() tasks.Scope { return tasks.ScopeShard }
+func (greetTask) TaskType() tasks.TaskType { return typeGreet }
+func (greetTask) Queue() tasks.Queue       { return tasks.QueueEvents }
+func (greetTask) Scope() tasks.Scope       { return tasks.ScopeShard }
 
 func TestEagerModeAwaitsAndInspectsArgsAndResults(t *testing.T) {
 	tr := taskstest.New(t)
@@ -143,4 +145,34 @@ func TestEagerModeRespectsDelayUniqueAndDetachesCallerCancel(t *testing.T) {
 	require.NoError(t, tr.Drain(context.Background()))
 	assert.Equal(t, 2, calls)
 	assert.Equal(t, 0, tr.PendingCount())
+}
+
+func TestManagerStateAndCancelByTaskType(t *testing.T) {
+	tr := taskstest.New(t, taskstest.Manual())
+	tasks.RegisterFunc(tr.Registry(), func(context.Context, greetTask) error { return nil })
+	mgr := tasks.NewManager(tr)
+
+	id, err := mgr.Publish(t.Context(), greetTask{Name: "a"}, tasks.WithTaskID("g-1"))
+	require.NoError(t, err)
+
+	state, err := mgr.State(t.Context(), typeGreet, id)
+	require.NoError(t, err)
+	require.Equal(t, tasks.StatePending, state)
+
+	_, err = mgr.State(t.Context(), "test:unknown", id)
+	require.ErrorIs(t, err, tasks.ErrUnknownTaskType)
+	require.ErrorIs(t, mgr.Cancel(t.Context(), "test:unknown", id), tasks.ErrUnknownTaskType)
+
+	require.NoError(t, mgr.Cancel(t.Context(), typeGreet, id))
+	_, err = mgr.State(t.Context(), typeGreet, id)
+	require.ErrorIs(t, err, tasks.ErrTaskNotFound)
+}
+
+func TestRecordOnlyAllowsStateAndCancelWithoutHandler(t *testing.T) {
+	tr := taskstest.New(t, taskstest.RecordOnly(greetTask{}))
+	mgr := tasks.NewManager(tr)
+
+	_, err := mgr.State(t.Context(), typeGreet, "missing")
+	require.ErrorIs(t, err, tasks.ErrTaskNotFound)
+	require.NoError(t, mgr.Cancel(t.Context(), typeGreet, "missing"))
 }

@@ -246,7 +246,7 @@ func (b *Backend) forScope(scope tasks.Scope) *asynqScope {
 }
 
 // EnqueueRaw implements Dispatcher.
-func (b *Backend) EnqueueRaw(ctx context.Context, taskType string, payload []byte, scope tasks.Scope, opts tasks.EnqueueOptions) (tasks.TaskInfo, error) {
+func (b *Backend) EnqueueRaw(ctx context.Context, taskType tasks.TaskType, payload []byte, scope tasks.Scope, opts tasks.EnqueueOptions) (tasks.TaskInfo, error) {
 	if !b.registry.Has(taskType) {
 		return tasks.TaskInfo{}, fmt.Errorf("%w: %q", tasks.ErrUnknownTaskType, taskType)
 	}
@@ -277,14 +277,14 @@ func (b *Backend) EnqueueRaw(ctx context.Context, taskType string, payload []byt
 		aopts = append(aopts, asynq.Retention(opts.Retention))
 	}
 
-	info, err := sc.client.EnqueueContext(ctx, asynq.NewTask(taskType, payload), aopts...)
+	info, err := sc.client.EnqueueContext(ctx, asynq.NewTask(taskType.String(), payload), aopts...)
 	if errors.Is(err, asynq.ErrTaskIDConflict) && opts.TaskID != "" && sc.inspector != nil {
 		// If a prior build left this TaskID archived or completed in Redis, remove that
 		// terminal record and re-enqueue so deterministic IDs never stay blocked for 90 days.
 		if existing, getErr := sc.inspector.GetTaskInfo(wireQ, opts.TaskID); getErr == nil &&
 			(existing.State == asynq.TaskStateArchived || existing.State == asynq.TaskStateCompleted) {
 			if delErr := sc.inspector.DeleteTask(wireQ, opts.TaskID); delErr == nil || errors.Is(delErr, asynq.ErrTaskNotFound) {
-				info, err = sc.client.EnqueueContext(ctx, asynq.NewTask(taskType, payload), aopts...)
+				info, err = sc.client.EnqueueContext(ctx, asynq.NewTask(taskType.String(), payload), aopts...)
 			}
 		}
 	}
@@ -303,7 +303,11 @@ func (b *Backend) EnqueueRaw(ctx context.Context, taskType string, payload []byt
 }
 
 // TaskState implements Dispatcher.
-func (b *Backend) TaskState(_ context.Context, scope tasks.Scope, queue tasks.Queue, taskID string) (tasks.TaskState, error) {
+func (b *Backend) TaskState(_ context.Context, taskType tasks.TaskType, taskID string) (tasks.TaskState, error) {
+	_, scope, queue, ok := b.registry.Lookup(taskType)
+	if !ok {
+		return tasks.StateUnknown, fmt.Errorf("%w: %q", tasks.ErrUnknownTaskType, taskType)
+	}
 	sc := b.forScope(scope)
 	if sc == nil || sc.inspector == nil {
 		return tasks.StateUnknown, tasks.ErrTaskNotFound
@@ -319,7 +323,11 @@ func (b *Backend) TaskState(_ context.Context, scope tasks.Scope, queue tasks.Qu
 }
 
 // Cancel implements Dispatcher.
-func (b *Backend) Cancel(_ context.Context, scope tasks.Scope, queue tasks.Queue, taskID string) error {
+func (b *Backend) Cancel(_ context.Context, taskType tasks.TaskType, taskID string) error {
+	_, scope, queue, ok := b.registry.Lookup(taskType)
+	if !ok {
+		return fmt.Errorf("%w: %q", tasks.ErrUnknownTaskType, taskType)
+	}
 	sc := b.forScope(scope)
 	if sc == nil || sc.inspector == nil {
 		return nil
@@ -379,7 +387,7 @@ func (b *Backend) buildMux(scope tasks.Scope) *asynq.ServeMux {
 		tt := taskType
 		h := handler
 		dq := defaultQueue
-		mux.HandleFunc(tt, func(ctx context.Context, t *asynq.Task) error {
+		mux.HandleFunc(tt.String(), func(ctx context.Context, t *asynq.Task) error {
 			b.inFlight.Add(1)
 			defer b.inFlight.Add(-1)
 			retried, _ := asynq.GetRetryCount(ctx)
@@ -429,7 +437,7 @@ func (b *Backend) startScheduler(sc *asynqScope) error {
 			uniqueTTL = 55 * time.Second
 		}
 		aopts = append(aopts, asynq.Unique(uniqueTTL))
-		if _, err := scheduler.Register(entry.Spec, asynq.NewTask(entry.TaskType, entry.Payload), aopts...); err != nil {
+		if _, err := scheduler.Register(entry.Spec, asynq.NewTask(entry.TaskType.String(), entry.Payload), aopts...); err != nil {
 			return fmt.Errorf("tasks: register periodic %s (%s): %w", entry.TaskType, entry.Spec, err)
 		}
 	}
@@ -598,7 +606,7 @@ func fromAsynqInfo(info *asynq.TaskInfo, queue tasks.Queue) tasks.TaskInfo {
 	return tasks.TaskInfo{
 		ID:            info.ID,
 		Queue:         queue,
-		Type:          info.Type,
+		Type:          tasks.TaskType(info.Type),
 		State:         mapAsynqState(info.State),
 		MaxRetry:      info.MaxRetry,
 		Retried:       info.Retried,

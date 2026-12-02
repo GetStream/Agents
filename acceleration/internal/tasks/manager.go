@@ -9,12 +9,10 @@ type Manager interface {
 	// (WithTaskID) fails with ErrTaskIDConflict, and a unique one (WithUnique) with
 	// ErrDuplicateTask.
 	Publish(ctx context.Context, t Task, opts ...Option) (string, error)
-	// State reports the lifecycle state of a previously queued task. t only names the kind
-	// of task, whose scope and queue say where to look; its fields are not read.
-	State(ctx context.Context, t Task, id string) (TaskState, error)
-	// Cancel removes a queued task, or stops a running one. t only names the kind of task,
-	// whose scope and queue say where to look; its fields are not read.
-	Cancel(ctx context.Context, t Task, id string) error
+	// State reports the lifecycle state of a previously queued task.
+	State(ctx context.Context, taskType TaskType, id string) (TaskState, error)
+	// Cancel removes a queued task, or stops a running one.
+	Cancel(ctx context.Context, taskType TaskType, id string) error
 }
 
 // NewManager returns the Manager over d. It is nil when d is, so a caller's nil check still
@@ -38,10 +36,10 @@ func (m manager) Publish(ctx context.Context, t Task, opts ...Option) (string, e
 	return info.ID, nil
 }
 
-func (m manager) State(ctx context.Context, t Task, id string) (TaskState, error) {
-	return m.dispatcher.TaskState(ctx, t.Scope(), ResolveOptions(t).Queue, id)
+func (m manager) State(ctx context.Context, taskType TaskType, id string) (TaskState, error) {
+	return m.dispatcher.TaskState(ctx, taskType, id)
 }
 
-func (m manager) Cancel(ctx context.Context, t Task, id string) error {
-	return m.dispatcher.Cancel(ctx, t.Scope(), ResolveOptions(t).Queue, id)
+func (m manager) Cancel(ctx context.Context, taskType TaskType, id string) error {
+	return m.dispatcher.Cancel(ctx, taskType, id)
 }

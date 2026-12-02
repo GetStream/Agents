@@ -16,14 +16,16 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/asynqbackend"
 )
 
+const typeSample tasks.TaskType = "test:sample"
+
 type sampleTask struct {
 	ID    string `json:"id"`
 	Value int    `json:"value"`
 }
 
-func (sampleTask) TaskType() string   { return "test:sample" }
-func (sampleTask) Queue() tasks.Queue { return tasks.QueueEvents }
-func (sampleTask) Scope() tasks.Scope { return tasks.ScopeShard }
+func (sampleTask) TaskType() tasks.TaskType { return typeSample }
+func (sampleTask) Queue() tasks.Queue       { return tasks.QueueEvents }
+func (sampleTask) Scope() tasks.Scope       { return tasks.ScopeShard }
 func (sampleTask) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithMaxRetry(2),
@@ -131,9 +133,9 @@ type simTask struct {
 	ID string `json:"id"`
 }
 
-func (simTask) TaskType() string   { return "test:sim" }
-func (simTask) Queue() tasks.Queue { return tasks.QueueSimulations }
-func (simTask) Scope() tasks.Scope { return tasks.ScopeShard }
+func (simTask) TaskType() tasks.TaskType { return "test:sim" }
+func (simTask) Queue() tasks.Queue       { return tasks.QueueSimulations }
+func (simTask) Scope() tasks.Scope       { return tasks.ScopeShard }
 
 func TestInProcStartContextCancellationDoesNotCancelRunningTask(t *testing.T) {
 	reg := tasks.NewRegistry()
@@ -338,7 +340,7 @@ func TestInProcCancelPreventsRetry(t *testing.T) {
 	require.NoError(t, err)
 
 	<-started
-	require.NoError(t, rt.Dispatcher().Cancel(context.Background(), tasks.ScopeShard, tasks.QueueEvents, "cancel-1"))
+	require.NoError(t, rt.Dispatcher().Cancel(context.Background(), typeSample, "cancel-1"))
 	close(proceed)
 
 	time.Sleep(80 * time.Millisecond)
@@ -374,10 +376,14 @@ func TestRuntimeManagerPublishesInspectsAndCancels(t *testing.T) {
 	require.Equal(t, "mgr-1", id)
 
 	<-started
-	state, err := mgr.State(t.Context(), sampleTask{}, "mgr-1")
+	state, err := mgr.State(t.Context(), typeSample, "mgr-1")
 	require.NoError(t, err)
 	require.Equal(t, tasks.StateActive, state)
 
-	require.NoError(t, mgr.Cancel(t.Context(), sampleTask{}, "mgr-1"))
+	_, err = mgr.State(t.Context(), "test:unregistered", "mgr-1")
+	require.ErrorIs(t, err, tasks.ErrUnknownTaskType)
+	require.ErrorIs(t, mgr.Cancel(t.Context(), "test:unregistered", "mgr-1"), tasks.ErrUnknownTaskType)
+
+	require.NoError(t, mgr.Cancel(t.Context(), typeSample, "mgr-1"))
 	close(release)
 }

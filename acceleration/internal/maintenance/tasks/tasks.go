@@ -10,16 +10,16 @@ import (
 )
 
 const (
-	TypePruneDataChanges       = "maintenance:prune_data_changes"
-	TypePruneScheduledTasks    = "maintenance:prune_scheduled_tasks"
-	TypeRedactToolOutput       = "maintenance:redact_tool_output"
-	TypeSweepPhone             = "maintenance:sweep_phone"
-	TypeSweepPhoneOrders       = "maintenance:sweep_phone_orders"
-	TypeSweepCallLegs          = "maintenance:sweep_call_legs"
-	TypeHealOpenLegs           = "maintenance:heal_open_legs"
-	TypePollDLC                = "maintenance:poll_dlc"
-	TypeSweepDaytonaSecrets    = "maintenance:sweep_daytona_secrets"
-	TypeDrainLegacyChatInbound = "maintenance:drain_legacy_chat_inbound"
+	TypePruneDataChanges       tasks.TaskType = "maintenance:prune_data_changes"
+	TypePruneScheduledTasks    tasks.TaskType = "maintenance:prune_scheduled_tasks"
+	TypeRedactToolOutput       tasks.TaskType = "maintenance:redact_tool_output"
+	TypeSweepPhone             tasks.TaskType = "maintenance:sweep_phone"
+	TypeSweepPhoneOrders       tasks.TaskType = "maintenance:sweep_phone_orders"
+	TypeSweepCallLegs          tasks.TaskType = "maintenance:sweep_call_legs"
+	TypeHealOpenLegs           tasks.TaskType = "maintenance:heal_open_legs"
+	TypePollDLC                tasks.TaskType = "maintenance:poll_dlc"
+	TypeSweepDaytonaSecrets    tasks.TaskType = "maintenance:sweep_daytona_secrets"
+	TypeDrainLegacyChatInbound tasks.TaskType = "maintenance:drain_legacy_chat_inbound"
 
 	maintenanceTimeout = 5 * time.Minute
 	maintenanceRetries = 1
@@ -28,9 +28,9 @@ const (
 // PruneDataChanges removes expired rows from the data-change log.
 type PruneDataChanges struct{}
 
-func (PruneDataChanges) TaskType() string   { return TypePruneDataChanges }
-func (PruneDataChanges) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (PruneDataChanges) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (PruneDataChanges) TaskType() tasks.TaskType { return TypePruneDataChanges }
+func (PruneDataChanges) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (PruneDataChanges) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 func (PruneDataChanges) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(maintenanceTimeout),
@@ -41,9 +41,9 @@ func (PruneDataChanges) TaskOptions() []tasks.Option {
 // PruneScheduledTasks removes completed/expired scheduled tasks past retention.
 type PruneScheduledTasks struct{}
 
-func (PruneScheduledTasks) TaskType() string   { return TypePruneScheduledTasks }
-func (PruneScheduledTasks) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (PruneScheduledTasks) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (PruneScheduledTasks) TaskType() tasks.TaskType { return TypePruneScheduledTasks }
+func (PruneScheduledTasks) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (PruneScheduledTasks) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 func (PruneScheduledTasks) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(maintenanceTimeout),
@@ -55,9 +55,9 @@ func (PruneScheduledTasks) TaskOptions() []tasks.Option {
 // response_items is a shard table, so this task runs once per shard every 10 minutes.
 type RedactToolOutput struct{}
 
-func (RedactToolOutput) TaskType() string   { return TypeRedactToolOutput }
-func (RedactToolOutput) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (RedactToolOutput) Scope() tasks.Scope { return tasks.ScopeShard }
+func (RedactToolOutput) TaskType() tasks.TaskType { return TypeRedactToolOutput }
+func (RedactToolOutput) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (RedactToolOutput) Scope() tasks.Scope       { return tasks.ScopeShard }
 func (RedactToolOutput) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(maintenanceTimeout),
@@ -69,9 +69,9 @@ func (RedactToolOutput) TaskOptions() []tasks.Option {
 // on this shard (all shard-scoped tables).
 type SweepPhone struct{}
 
-func (SweepPhone) TaskType() string   { return TypeSweepPhone }
-func (SweepPhone) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (SweepPhone) Scope() tasks.Scope { return tasks.ScopeShard }
+func (SweepPhone) TaskType() tasks.TaskType { return TypeSweepPhone }
+func (SweepPhone) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (SweepPhone) Scope() tasks.Scope       { return tasks.ScopeShard }
 func (SweepPhone) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(maintenanceTimeout),
@@ -82,9 +82,9 @@ func (SweepPhone) TaskOptions() []tasks.Option {
 // SweepPhoneOrders settles unrecorded phone number purchase/release orders in the global DB.
 type SweepPhoneOrders struct{}
 
-func (SweepPhoneOrders) TaskType() string   { return TypeSweepPhoneOrders }
-func (SweepPhoneOrders) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (SweepPhoneOrders) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (SweepPhoneOrders) TaskType() tasks.TaskType { return TypeSweepPhoneOrders }
+func (SweepPhoneOrders) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (SweepPhoneOrders) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 func (SweepPhoneOrders) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(maintenanceTimeout),
@@ -95,9 +95,9 @@ func (SweepPhoneOrders) TaskOptions() []tasks.Option {
 // SweepCallLegs sweeps call legs that never reported their end on this shard.
 type SweepCallLegs struct{}
 
-func (SweepCallLegs) TaskType() string   { return TypeSweepCallLegs }
-func (SweepCallLegs) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (SweepCallLegs) Scope() tasks.Scope { return tasks.ScopeShard }
+func (SweepCallLegs) TaskType() tasks.TaskType { return TypeSweepCallLegs }
+func (SweepCallLegs) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (SweepCallLegs) Scope() tasks.Scope       { return tasks.ScopeShard }
 func (SweepCallLegs) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(maintenanceTimeout),
@@ -108,9 +108,9 @@ func (SweepCallLegs) TaskOptions() []tasks.Option {
 // HealOpenLegs reconciles this shard's open call leg counts against active legs.
 type HealOpenLegs struct{}
 
-func (HealOpenLegs) TaskType() string   { return TypeHealOpenLegs }
-func (HealOpenLegs) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (HealOpenLegs) Scope() tasks.Scope { return tasks.ScopeShard }
+func (HealOpenLegs) TaskType() tasks.TaskType { return TypeHealOpenLegs }
+func (HealOpenLegs) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (HealOpenLegs) Scope() tasks.Scope       { return tasks.ScopeShard }
 func (HealOpenLegs) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(2 * time.Minute),
@@ -121,9 +121,9 @@ func (HealOpenLegs) TaskOptions() []tasks.Option {
 // PollDLC polls 10DLC vendors for campaign status updates whose webhook was missed.
 type PollDLC struct{}
 
-func (PollDLC) TaskType() string   { return TypePollDLC }
-func (PollDLC) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (PollDLC) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (PollDLC) TaskType() tasks.TaskType { return TypePollDLC }
+func (PollDLC) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (PollDLC) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 func (PollDLC) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(maintenanceTimeout),
@@ -134,9 +134,9 @@ func (PollDLC) TaskOptions() []tasks.Option {
 // SweepDaytonaSecrets deletes orphaned Daytona sandbox secrets whose session has ended.
 type SweepDaytonaSecrets struct{}
 
-func (SweepDaytonaSecrets) TaskType() string   { return TypeSweepDaytonaSecrets }
-func (SweepDaytonaSecrets) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (SweepDaytonaSecrets) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (SweepDaytonaSecrets) TaskType() tasks.TaskType { return TypeSweepDaytonaSecrets }
+func (SweepDaytonaSecrets) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (SweepDaytonaSecrets) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 func (SweepDaytonaSecrets) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(10 * time.Minute),
@@ -148,9 +148,9 @@ func (SweepDaytonaSecrets) TaskOptions() []tasks.Option {
 // (written by older pods before a rolling deploy) into the shared async events queue.
 type DrainLegacyChatInbound struct{}
 
-func (DrainLegacyChatInbound) TaskType() string   { return TypeDrainLegacyChatInbound }
-func (DrainLegacyChatInbound) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (DrainLegacyChatInbound) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (DrainLegacyChatInbound) TaskType() tasks.TaskType { return TypeDrainLegacyChatInbound }
+func (DrainLegacyChatInbound) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (DrainLegacyChatInbound) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 func (DrainLegacyChatInbound) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(2 * time.Minute),

@@ -29,7 +29,7 @@ type InProcOptions struct {
 
 type inProcTask struct {
 	id         string
-	taskType   string
+	taskType   TaskType
 	payload    []byte
 	scope      Scope
 	queue      Queue
@@ -155,7 +155,7 @@ func NewInProcBackend(opts InProcOptions) (*InProcBackend, error) {
 
 func taskKey(q Queue, id string) string { return string(q) + ":" + id }
 
-func uniqueDigest(q Queue, taskType string, payload []byte) string {
+func uniqueDigest(q Queue, taskType TaskType, payload []byte) string {
 	h := sha256.New()
 	h.Write([]byte(q))
 	h.Write([]byte{0})
@@ -166,7 +166,7 @@ func uniqueDigest(q Queue, taskType string, payload []byte) string {
 }
 
 // EnqueueRaw implements Dispatcher.
-func (b *InProcBackend) EnqueueRaw(_ context.Context, taskType string, payload []byte, scope Scope, opts EnqueueOptions) (TaskInfo, error) {
+func (b *InProcBackend) EnqueueRaw(_ context.Context, taskType TaskType, payload []byte, scope Scope, opts EnqueueOptions) (TaskInfo, error) {
 	if !b.registry.Has(taskType) {
 		return TaskInfo{}, fmt.Errorf("%w: %q", ErrUnknownTaskType, taskType)
 	}
@@ -248,7 +248,11 @@ func (b *InProcBackend) EnqueueRaw(_ context.Context, taskType string, payload [
 }
 
 // TaskState implements Dispatcher.
-func (b *InProcBackend) TaskState(_ context.Context, _ Scope, queue Queue, taskID string) (TaskState, error) {
+func (b *InProcBackend) TaskState(_ context.Context, taskType TaskType, taskID string) (TaskState, error) {
+	_, _, queue, ok := b.registry.Lookup(taskType)
+	if !ok {
+		return StateUnknown, fmt.Errorf("%w: %q", ErrUnknownTaskType, taskType)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	item, ok := b.tasks[taskKey(queue, taskID)]
@@ -259,7 +263,11 @@ func (b *InProcBackend) TaskState(_ context.Context, _ Scope, queue Queue, taskI
 }
 
 // Cancel implements Dispatcher.
-func (b *InProcBackend) Cancel(_ context.Context, _ Scope, queue Queue, taskID string) error {
+func (b *InProcBackend) Cancel(_ context.Context, taskType TaskType, taskID string) error {
+	_, _, queue, ok := b.registry.Lookup(taskType)
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrUnknownTaskType, taskType)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	key := taskKey(queue, taskID)

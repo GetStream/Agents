@@ -11,7 +11,7 @@ import (
 
 const (
 	// TypeReadFile is the stable wire name for extracting and indexing one uploaded file.
-	TypeReadFile = "knowledge:file:read"
+	TypeReadFile tasks.TaskType = "knowledge:file:read"
 
 	readTimeout = 30 * time.Minute
 	maxRetry    = 3
@@ -25,9 +25,9 @@ type ReadFile struct {
 	Attribution *routing.Attribution `json:"attribution,omitempty"`
 }
 
-func (ReadFile) TaskType() string   { return TypeReadFile }
-func (ReadFile) Queue() tasks.Queue { return tasks.QueueKnowledgeFiles }
-func (ReadFile) Scope() tasks.Scope { return tasks.ScopeShard }
+func (ReadFile) TaskType() tasks.TaskType { return TypeReadFile }
+func (ReadFile) Queue() tasks.Queue       { return tasks.QueueKnowledgeFiles }
+func (ReadFile) Scope() tasks.Scope       { return tasks.ScopeShard }
 func (ReadFile) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(readTimeout),

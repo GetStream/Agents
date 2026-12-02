@@ -36,7 +36,7 @@ const (
 )
 
 type internalEnqueueRequest struct {
-	TaskType    string          `json:"task_type"`
+	TaskType    tasks.TaskType  `json:"task_type"`
 	Queue       tasks.Queue     `json:"queue"`
 	Scope       tasks.Scope     `json:"scope"`
 	TaskID      string          `json:"task_id,omitempty"`

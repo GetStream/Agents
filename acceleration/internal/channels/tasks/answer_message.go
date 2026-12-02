@@ -11,7 +11,7 @@ import (
 const (
 	// TypeAnswerMessage processes one inbound channel message (WhatsApp/SMS/iMessage)
 	// after the webhook request has acknowledged receipt with 202 Accepted.
-	TypeAnswerMessage = "channels:answer_message"
+	TypeAnswerMessage tasks.TaskType = "channels:answer_message"
 
 	// Exceeds channels.runTimeout (10m) so a long turn finishes cleanly instead of
 	// timing out the task and re-running.
@@ -35,9 +35,9 @@ type AnswerMessage struct {
 	Media     int    `json:"media,omitempty"`
 }
 
-func (AnswerMessage) TaskType() string   { return TypeAnswerMessage }
-func (AnswerMessage) Queue() tasks.Queue { return tasks.QueueEvents }
-func (AnswerMessage) Scope() tasks.Scope { return tasks.ScopeShard }
+func (AnswerMessage) TaskType() tasks.TaskType { return TypeAnswerMessage }
+func (AnswerMessage) Queue() tasks.Queue       { return tasks.QueueEvents }
+func (AnswerMessage) Scope() tasks.Scope       { return tasks.ScopeShard }
 func (AnswerMessage) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(answerMessageTimeout),

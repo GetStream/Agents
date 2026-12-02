@@ -495,7 +495,7 @@ type countingAsyncDispatcher struct {
 	count *atomic.Int64
 }
 
-func (c *countingAsyncDispatcher) EnqueueRaw(ctx context.Context, taskType string, payload []byte, scope tasks.Scope, opts tasks.EnqueueOptions) (tasks.TaskInfo, error) {
+func (c *countingAsyncDispatcher) EnqueueRaw(ctx context.Context, taskType tasks.TaskType, payload []byte, scope tasks.Scope, opts tasks.EnqueueOptions) (tasks.TaskInfo, error) {
 	info, err := c.Dispatcher.EnqueueRaw(ctx, taskType, payload, scope, opts)
 	if err == nil && taskType == chatinboundtasks.TypeDispatchMessage {
 		c.count.Add(1)

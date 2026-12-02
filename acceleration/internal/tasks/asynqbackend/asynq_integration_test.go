@@ -118,13 +118,15 @@ func (r *redisBackend) waitIdle(ctx context.Context, queue tasks.Queue) error {
 	}
 }
 
+const typeAsynqFailing tasks.TaskType = "test:asynq_failing"
+
 type asynqFailingTask struct {
 	ID string `json:"id"`
 }
 
-func (asynqFailingTask) TaskType() string   { return "test:asynq_failing" }
-func (asynqFailingTask) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (asynqFailingTask) Scope() tasks.Scope { return tasks.ScopeShard }
+func (asynqFailingTask) TaskType() tasks.TaskType { return typeAsynqFailing }
+func (asynqFailingTask) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (asynqFailingTask) Scope() tasks.Scope       { return tasks.ScopeShard }
 
 type asynqFailingHandler struct {
 	fail atomic.Bool
@@ -210,7 +212,15 @@ func TestAsynqACancelledTaskFreesItsID(t *testing.T) {
 
 	id, err := mgr.Publish(ctx, asynqFailingTask{ID: "1"}, tasks.WithTaskID("cancelled-id"), later)
 	require.NoError(t, err)
-	require.NoError(t, mgr.Cancel(ctx, asynqFailingTask{}, id))
+	state, err := mgr.State(ctx, typeAsynqFailing, id)
+	require.NoError(t, err)
+	require.Equal(t, tasks.StateScheduled, state)
+
+	_, err = mgr.State(ctx, "test:does_not_exist", id)
+	require.ErrorIs(t, err, tasks.ErrUnknownTaskType)
+	require.ErrorIs(t, mgr.Cancel(ctx, "test:does_not_exist", id), tasks.ErrUnknownTaskType)
+
+	require.NoError(t, mgr.Cancel(ctx, typeAsynqFailing, id))
 
 	_, err = mgr.Publish(ctx, asynqFailingTask{ID: "1"}, tasks.WithTaskID("cancelled-id"), later)
 	require.NoError(t, err)
@@ -218,9 +228,9 @@ func TestAsynqACancelledTaskFreesItsID(t *testing.T) {
 
 type asynqPeriodicTask struct{}
 
-func (asynqPeriodicTask) TaskType() string   { return "test:asynq_periodic" }
-func (asynqPeriodicTask) Queue() tasks.Queue { return tasks.QueueMaintenance }
-func (asynqPeriodicTask) Scope() tasks.Scope { return tasks.ScopeShard }
+func (asynqPeriodicTask) TaskType() tasks.TaskType { return "test:asynq_periodic" }
+func (asynqPeriodicTask) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (asynqPeriodicTask) Scope() tasks.Scope       { return tasks.ScopeShard }
 
 type asynqPeriodicHandler struct {
 	ran atomic.Int32
@@ -276,15 +286,15 @@ func TestAsynqSchedulerRunsStartupPassImmediately(t *testing.T) {
 
 type asynqHeldShardTask struct{}
 
-func (asynqHeldShardTask) TaskType() string   { return "test:asynq_held_shard" }
-func (asynqHeldShardTask) Queue() tasks.Queue { return tasks.QueueImageDraw }
-func (asynqHeldShardTask) Scope() tasks.Scope { return tasks.ScopeShard }
+func (asynqHeldShardTask) TaskType() tasks.TaskType { return "test:asynq_held_shard" }
+func (asynqHeldShardTask) Queue() tasks.Queue       { return tasks.QueueImageDraw }
+func (asynqHeldShardTask) Scope() tasks.Scope       { return tasks.ScopeShard }
 
 type asynqHeldGlobalTask struct{}
 
-func (asynqHeldGlobalTask) TaskType() string   { return "test:asynq_held_global" }
-func (asynqHeldGlobalTask) Queue() tasks.Queue { return tasks.QueueKnowledge }
-func (asynqHeldGlobalTask) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (asynqHeldGlobalTask) TaskType() tasks.TaskType { return "test:asynq_held_global" }
+func (asynqHeldGlobalTask) Queue() tasks.Queue       { return tasks.QueueKnowledge }
+func (asynqHeldGlobalTask) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 
 // AsynqStopSuite stops a backend where every queue has its own worker pool. A pool sleeps for up
 // to idleSleep after it polls an empty queue, and it can only stop when that sleep ends.

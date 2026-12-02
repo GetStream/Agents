@@ -18,6 +18,12 @@ import (
 // Queue identifies a logical async work queue.
 type Queue string
 
+// TaskType identifies a registered background task on the wire, e.g. "chatinbound:dispatch_message".
+type TaskType string
+
+// String returns the wire name of t.
+func (t TaskType) String() string { return string(t) }
+
 // Scope identifies whether a task runs on the owning shard's Redis or the global Redis.
 type Scope string
 
@@ -33,7 +39,7 @@ const (
 // Task is implemented by every typed background task struct.
 type Task interface {
 	// TaskType returns the stable wire identifier, e.g. "chatinbound:dispatch_message".
-	TaskType() string
+	TaskType() TaskType
 	// Queue returns the default queue for this task, e.g. QueueEvents.
 	Queue() Queue
 	// Scope returns ScopeShard or ScopeGlobal.
@@ -74,7 +80,7 @@ const (
 type TaskInfo struct {
 	ID            string
 	Queue         Queue
-	Type          string
+	Type          TaskType
 	State         TaskState
 	MaxRetry      int
 	Retried       int
@@ -173,15 +179,15 @@ func ResolveOptions(task Task, opts ...Option) EnqueueOptions {
 // RawEnqueuer submits pre-serialized tasks by wire name and raw JSON payload.
 // Only peer-forwarded shard dispatch uses it; application code uses Manager.
 type RawEnqueuer interface {
-	EnqueueRaw(ctx context.Context, taskType string, payload []byte, scope Scope, opts EnqueueOptions) (TaskInfo, error)
+	EnqueueRaw(ctx context.Context, taskType TaskType, payload []byte, scope Scope, opts EnqueueOptions) (TaskInfo, error)
 }
 
 // Dispatcher enqueues and inspects async tasks. Both production backends (asynq,
 // in_process) and taskstest.Runner implement this interface.
 type Dispatcher interface {
 	RawEnqueuer
-	TaskState(ctx context.Context, scope Scope, queue Queue, taskID string) (TaskState, error)
-	Cancel(ctx context.Context, scope Scope, queue Queue, taskID string) error
+	TaskState(ctx context.Context, taskType TaskType, taskID string) (TaskState, error)
+	Cancel(ctx context.Context, taskType TaskType, taskID string) error
 	Close() error
 }
 
@@ -213,7 +219,7 @@ var (
 	ErrDuplicateTask = errors.New("tasks: task already exists")
 	// ErrTaskIDConflict is returned when a task with the same TaskID is already queued/active.
 	ErrTaskIDConflict = errors.New("tasks: task ID conflicts with another task")
-	// ErrUnknownTaskType is returned when EnqueueRaw receives a taskType with no registered handler.
+	// ErrUnknownTaskType is returned when an operation names a taskType with no registered handler.
 	ErrUnknownTaskType = errors.New("tasks: unknown task type")
 	// ErrTaskNotFound is returned when inspecting or cancelling an unknown task ID.
 	ErrTaskNotFound = errors.New("tasks: task not found")
@@ -264,7 +270,7 @@ func RetryDelayOf(err error) (time.Duration, bool) {
 // backends (asynq, in_process, and taskstest).
 type Meta struct {
 	TaskID   string
-	TaskType string
+	TaskType TaskType
 	Queue    Queue
 	Scope    Scope
 	Retried  int

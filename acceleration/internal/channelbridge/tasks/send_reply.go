@@ -12,7 +12,7 @@ import (
 
 const (
 	// TypeSendReply is the stable wire name for delivering a finished agent reply to an external thread.
-	TypeSendReply = "channelbridge:send_reply"
+	TypeSendReply tasks.TaskType = "channelbridge:send_reply"
 
 	// Exceeds Bridge.reply's worst-case inner backoff (4 sends x 20s + 42s waits).
 	// Bridge.reply performs its own retry schedule so the asynq task does not multiply retries.
@@ -30,9 +30,9 @@ type SendReply struct {
 	Files     []sandbox.Attachment `json:"files,omitempty"`
 }
 
-func (SendReply) TaskType() string   { return TypeSendReply }
-func (SendReply) Queue() tasks.Queue { return tasks.QueueWebhooks }
-func (SendReply) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (SendReply) TaskType() tasks.TaskType { return TypeSendReply }
+func (SendReply) Queue() tasks.Queue       { return tasks.QueueWebhooks }
+func (SendReply) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 func (SendReply) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(sendReplyTimeout),

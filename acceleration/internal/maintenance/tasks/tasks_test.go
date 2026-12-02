@@ -36,7 +36,7 @@ func TestMaintenanceTasksScopesAndSchedules(t *testing.T) {
 	})
 
 	// Pin scopes and default schedules so shard tables are never swept globally.
-	want := map[string]struct {
+	want := map[tasks.TaskType]struct {
 		scope tasks.Scope
 		spec  string
 	}{

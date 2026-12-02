@@ -11,9 +11,9 @@ import (
 
 const (
 	// TypeIndexURL is the stable wire name for reading one subscribed page.
-	TypeIndexURL = "knowledge:url:index"
+	TypeIndexURL tasks.TaskType = "knowledge:url:index"
 	// TypeRefreshDue is the periodic task that enqueues due URL subscriptions.
-	TypeRefreshDue = "knowledge:url:refresh_due"
+	TypeRefreshDue tasks.TaskType = "knowledge:url:refresh_due"
 
 	indexTimeout = 2 * time.Minute
 	maxRetry     = 3
@@ -26,9 +26,9 @@ type IndexURL struct {
 	Attribution *routing.Attribution `json:"attribution,omitempty"`
 }
 
-func (IndexURL) TaskType() string   { return TypeIndexURL }
-func (IndexURL) Queue() tasks.Queue { return tasks.QueueKnowledge }
-func (IndexURL) Scope() tasks.Scope { return tasks.ScopeGlobal }
+func (IndexURL) TaskType() tasks.TaskType { return TypeIndexURL }
+func (IndexURL) Queue() tasks.Queue       { return tasks.QueueKnowledge }
+func (IndexURL) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 func (IndexURL) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(indexTimeout),
