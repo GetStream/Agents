@@ -573,7 +573,8 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 				"session", found.ID(), "call", command.ToolCallID)
 			return true
 		}
-		// A call it does not find is cancelled to every watcher under the start of the id sent.
+		// A call it does not find is cancelled to every watcher under the start of the id sent;
+		// one it finds, under its whole id.
 		found.HoldTool(command.ToolCallID, echoedID(command.ToolCallID))
 
 	case "tool_update":
@@ -607,9 +608,11 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		if command.CommandID == "" && found.WaitsForResult(command.ToolCallID) {
 			return true
 		}
-		// The sender cannot tell otherwise that the person's answer reached nothing.
+		// The sender cannot tell otherwise that the person's answer reached nothing. The call
+		// is the session's, so it is named by its whole id, which a provider's may make longer
+		// than an id repeated back; the request_id is only what the sender sent.
 		if command.TurnID == "" && found.WaitsOnCommand(command.ToolCallID) {
-			found.IgnoreApproval(echoedID(command.ToolCallID), echoedID(command.CommandID), echoedID(command.TurnID),
+			found.IgnoreApproval(command.ToolCallID, echoedID(command.CommandID), echoedID(command.TurnID),
 				errApprovalNeedsTurn)
 			return true
 		}

@@ -4,6 +4,7 @@ package api
 
 import (
 	"maps"
+	"net/http"
 	"strings"
 	"time"
 
@@ -192,8 +193,13 @@ func (s *SessionEventsSuite) TestAnApprovalOfACommandsCallWithoutTheTurnIsAnswer
 // commandsCallAsked opens a session asked by a durable command, and is the socket with the ids
 // of the client call the command's turn made.
 func (s *SessionEventsSuite) commandsCallAsked() (*websocket.Conn, map[string]any) {
+	return s.commandsCallAskedOn(s.askingForATool())
+}
+
+// commandsCallAskedOn is commandsCallAsked in a session opened with request.
+func (s *SessionEventsSuite) commandsCallAskedOn(request CreateSessionRequest) (*websocket.Conn, map[string]any) {
 	user := s.data.createUser()
-	opened := user.createSession(s.askingForATool())
+	opened := user.createSession(request)
 	watching := user.opens("/v1/agents/sessions/" + opened.Id + "/events")
 	s.Require().NoError(watching.WriteJSON(map[string]any{
 		"type": "respond", "text": "where is my order", "request_id": s.utils.uuid(),
@@ -251,5 +257,25 @@ func (s *SessionEventsSuite) TestAnApprovalWithoutTheTurnRepeatsNoMoreThanTheSta
 		"tool_call_id": ids["tool_call_id"], "request_id": strings.Repeat("x", 1<<20), "allowed": true}))
 
 	s.Equal(frame{"type": "tool_approval_ignored", "tool_call_id": ids["tool_call_id"], "request_id": strings.Repeat("x", 128),
+		"reason": errApprovalNeedsTurn.Error()}, frame(s.await(watching, "tool_approval_ignored")))
+}
+
+// A call the session knows is named by its whole id, which a provider's may make longer than an
+// id repeated back, so the sender matches the answer to the call it approved.
+func (s *SessionEventsSuite) TestAnApprovalWithoutTheTurnNamesACallWithALongIDByItsWholeID() {
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
+		Name: "orders-" + s.utils.uuid(), Llm: pointerTo("long-tooling/long-tool-model"),
+		Tools: &[]ToolGroup{{Name: "orders", Loading: pointerTo(ToolLoadingFull), Tools: []string{lookupOrder}}},
+	}, &config))
+	request := s.askingForATool()
+	request.ConfigId = &config.Id
+	watching, ids := s.commandsCallAskedOn(request)
+	s.Require().Greater(len(ids["tool_call_id"].(string)), 128)
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_approval",
+		"tool_call_id": ids["tool_call_id"], "request_id": ids["request_id"], "allowed": true}))
+
+	s.Equal(frame{"type": "tool_approval_ignored", "tool_call_id": ids["tool_call_id"], "request_id": ids["request_id"],
 		"reason": errApprovalNeedsTurn.Error()}, frame(s.await(watching, "tool_approval_ignored")))
 }
