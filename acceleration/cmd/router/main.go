@@ -650,6 +650,15 @@ func run(settings config.Config, logger *slog.Logger) error {
 func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// With metrics_own, this deferred call closes /metrics at exit. It is deferred first so it
+	// runs last: after sessions.Shutdown, the usage writer's drain, the alert loops' last check
+	// and the other flushes, so a scrape still reads what they counted.
+	var stopOwnMetrics func()
+	defer func() {
+		if stopOwnMetrics != nil {
+			stopOwnMetrics()
+		}
+	}()
 
 	// The WebRTC SDK signals every call's SFU and coordinator through the default transport.
 	// Its two idle connections a host are shared by every agent on the router, so past two
@@ -1912,14 +1921,21 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	if settings.PprofAddr != "" {
 		go servePprof(settings.PprofAddr, idleTimeout, logger)
 	}
-	stopMetrics, handOverMetrics := serveMetrics(settings.MetricsAddr, settings.ListenFD != 0, logger)
-	defer stopMetrics()
+	stopMetrics, handOverMetrics := serveMetrics(settings.MetricsAddr, settings.ListenFD != 0 && !settings.MetricsOwn, logger)
+	if settings.MetricsOwn {
+		stopOwnMetrics = stopMetrics
+	} else {
+		defer stopMetrics()
+	}
 
 	select {
 	case err := <-listening:
 		return err
 	case <-ctx.Done():
 		logger.Info("shutting down", "drain", settings.Shutdown.Drain)
+		if settings.MetricsOwn && settings.Shutdown.Drain > 0 {
+			stopOwnMetrics = lingerMetrics(stopMetrics, metricsLinger, logger)
+		}
 		return stopServing(stopping{
 			public:            httpServer,
 			peers:             peerServer,
@@ -1966,7 +1982,8 @@ type stopping struct {
 	telephony *phone.Service
 	// handOverMetrics stops the metrics listener when a drain starts, so the router taking
 	// over on the same address is the one scraped. Without a drain the caller stops it at
-	// exit. It does nothing without an overlap deploy: the drain is then scraped until exit.
+	// exit. It does nothing without an overlap deploy, or with metrics_own: the drain is then
+	// scraped until exit.
 	handOverMetrics func()
 	// stopTaking stops this node taking calls through customers' own SIP trunks over from
 	// other nodes when a drain starts, while it keeps relaying its own.
@@ -1987,6 +2004,14 @@ type stopping struct {
 
 // drainPoll is how often a draining router looks at how many sessions it still holds.
 const drainPoll = 250 * time.Millisecond
+
+// metricsLinger is how long a draining router whose metrics address is its own keeps serving
+// them after it has ended its sessions and finished its last writes. Prometheus scrapes a
+// hosted router every 15 s (the chart's ServiceMonitor interval), and the Datadog Agent runs its
+// checks every 15 s by default
+// (https://docs.datadoghq.com/developers/custom_checks/write_agent_check/#collection-interval),
+// so two scrapes of each read what the router counted last.
+const metricsLinger = 30 * time.Second
 
 // stopServing stops taking work, then lets what is running finish.
 //
@@ -2052,6 +2077,26 @@ func stopServing(s stopping) error {
 	peerCtx, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
 	return shutdown(peerCtx, s.peers, "peers", grace, s.logger)
+}
+
+// lingerMetrics wraps stop for a draining router whose metrics address is its own, which calls it
+// at exit: it serves metrics for linger more before it calls stop, so a scrape reads what the
+// router counted last. A second signal ends the wait, also one that came during the drain.
+func lingerMetrics(stop func(), linger time.Duration, logger *slog.Logger) func() {
+	again := make(chan os.Signal, 1)
+	signal.Notify(again, os.Interrupt, syscall.SIGTERM)
+	return func() {
+		defer stop()
+		defer signal.Stop(again)
+		logger.Info("sessions ended, serving metrics a while longer before exiting", "linger", linger, "setting", "metrics_own")
+		lingered := time.NewTimer(linger)
+		defer lingered.Stop()
+		select {
+		case <-lingered.C:
+		case <-again:
+			logger.Info("told again to stop, exiting without waiting for a last scrape")
+		}
+	}
 }
 
 // running is how many sessions, scheduled deliveries, inbound writes and the turns they handed
