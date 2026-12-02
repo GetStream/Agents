@@ -7,8 +7,8 @@
   image:), token:)` names the user, `setGuest(guest)` acts as a guest and `clearUser()` signs
   out. `withUser` and `withGuest` are removed. `StreamCredentials.userId` is now `user.id`, and
   `Backend.userId` is `backend.user?.id`. A request, a chat or a call with no user set is a
-  `StateError` rather than an `ArgumentError`, and one on a Stream client connected as somebody
-  else a `ConfigurationException`.
+  `StateError` rather than an `ArgumentError`. A chat on a Stream client connected as somebody
+  else throws a `ConfigurationException`, and a call sets `VoiceState.failure` to one.
 - The HTTP client is the `Backend`'s: `Backend(httpClient:)` takes it, `StreamAgents(httpClient:)`
   hands it on, and `StreamAgents.withBackend(backend)` no longer takes one. `close()` closes it
   when the SDK made it.
@@ -145,6 +145,8 @@
 
 ✅ Added
 
+- `AgentsException.message` - what went wrong, for a person to read, on every case: show it
+  rather than `toString()`, which names the type.
 - `ReportedException` - what the agent reported going wrong in the conversation, with the `code`
   a program branches on, the `context` that failed and a `message` that is never empty.
 - `CallFailedException` - a call Stream Video would not join or change.

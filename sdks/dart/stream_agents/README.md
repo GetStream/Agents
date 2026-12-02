@@ -193,7 +193,8 @@ An approval card tapped in that channel is answered with
 only from a reply the agent wrote, still waiting and asking this user, since anybody in the
 channel can post a card, and an allowed call runs with the arguments it shows.
 
-Asking an incognito session for its channel throws a `StateError`, since it keeps none.
+Asking an incognito session for its channel throws a `ConfigurationException`, since it keeps
+none.
 
 Show an incognito session from its socket instead: `session.turnMessages` is the conversation in
 the channel's shape. Read it again whenever `conversation`, `approvals` or `connection` changes:

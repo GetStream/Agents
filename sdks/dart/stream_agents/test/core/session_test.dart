@@ -309,6 +309,21 @@ void main() {
       expect(chat.turns, isEmpty);
     });
 
+    test('a question on a session whose id names another path is taken back', () async {
+      final chat = AgentSession(
+        Session(id: '..', createdAt: DateTime.utc(2026)),
+        backend: agents.backend,
+        sessions: agents.sessions,
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<ConfigurationException>()),
+      );
+
+      expect(chat.turns, isEmpty);
+    });
+
     test('a question whose token the guest service refused is taken back', () async {
       router.answer(
         'POST /v1/agents/guests',

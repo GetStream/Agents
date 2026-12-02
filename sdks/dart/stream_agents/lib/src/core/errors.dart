@@ -15,6 +15,10 @@ import 'package:meta/meta.dart';
 sealed class AgentsException implements Exception {
   const AgentsException();
 
+  /// What went wrong, for a person to read. Its wording may change: branch on the case, and on
+  /// a field such as [RouterException.code] or [ReportedException.code].
+  String get message;
+
   /// What to publish [error] as: itself when it is one of these, and otherwise a failure to get
   /// through, which keeps it.
   @internal
@@ -86,6 +90,7 @@ final class RouterException extends AgentsException {
   /// What went wrong, for a person to read: the router's own words, the text of a body
   /// something in front of it answered with, or the status phrase when there was neither.
   /// Its wording may change; branch on [code].
+  @override
   final String message;
 
   /// The operation id the request was for, empty when it was not one.
@@ -127,8 +132,8 @@ final class RouterException extends AgentsException {
 
 /// The request never got an answer.
 ///
-/// On a voice session it is also whatever Stream Video, the microphone or the camera failed
-/// with, such as a microphone the person did not allow, which [cause] says.
+/// On a voice session it is also whatever Stream Video, the microphone or the camera threw,
+/// which [cause] says.
 final class TransportException extends AgentsException {
   const TransportException(this.cause) : sent = true;
 
@@ -148,7 +153,10 @@ final class TransportException extends AgentsException {
   final bool sent;
 
   @override
-  String toString() => 'TransportException: could not get through: ${withoutCredentials('$cause')}';
+  String get message => 'could not get through: ${withoutCredentials('$cause')}';
+
+  @override
+  String toString() => 'TransportException: $message';
 }
 
 /// [text] with the credentials a socket URL carries in its query blanked out, so a message
@@ -177,7 +185,10 @@ final class UnreadableException extends AgentsException {
   final bool sent;
 
   @override
-  String toString() => "UnreadableException: could not read the router's answer: $what";
+  String get message => "could not read the router's answer: $what";
+
+  @override
+  String toString() => 'UnreadableException: $message';
 }
 
 /// The session socket ended before the session did.
@@ -192,9 +203,11 @@ final class SocketClosedException extends AgentsException {
   final String reason;
 
   @override
-  String toString() =>
-      'SocketClosedException: the session socket closed (${code ?? 'no code'})'
-      '${reason.isEmpty ? '' : ': $reason'}';
+  String get message =>
+      'the session socket closed (${code ?? 'no code'})${reason.isEmpty ? '' : ': $reason'}';
+
+  @override
+  String toString() => 'SocketClosedException: $message';
 }
 
 /// A guest's token was not renewed for them: they were signed out, or replaced by a fresh guest,
@@ -205,6 +218,7 @@ final class SocketClosedException extends AgentsException {
 final class GuestRenewalException extends AgentsException {
   const GuestRenewalException(this.message);
 
+  @override
   final String message;
 
   @override
@@ -222,9 +236,12 @@ final class FellBehindException extends AgentsException {
   final int events;
 
   @override
-  String toString() =>
-      'FellBehindException: a reader of the session\'s events fell $events behind, so its '
-      'stream ended; the session goes on';
+  String get message =>
+      'a reader of the session\'s events fell $events behind, so its stream ended; the session '
+      'goes on';
+
+  @override
+  String toString() => 'FellBehindException: $message';
 }
 
 /// The agent reported something going wrong in the conversation, over its socket rather than
@@ -248,6 +265,7 @@ final class ReportedException extends AgentsException {
   ///
   /// Never empty: when the agent gave no sentence it says what the report does name, such as
   /// "the agent reported a failure in llm (rate_limited)", so a banner showing it is never blank.
+  @override
   final String message;
 
   /// Equal when [code], [context] and [message] are, so a conversation reporting the same thing
@@ -263,16 +281,17 @@ final class ReportedException extends AgentsException {
   int get hashCode => Object.hash(code, context, message);
 
   @override
-  String toString() => 'ReportedException: $message';
+  String toString() => 'ReportedException(code: $code, context: $context): $message';
 }
 
-/// Stream Video would not join or change the call; [message] is what it said.
+/// Stream Video answered a join, a mute or a camera change with a failure; [message] is what it
+/// said.
 ///
-/// It answered with a failure rather than throwing one. What it threw is a
-/// [TransportException].
+/// What it threw instead of answering is a [TransportException].
 final class CallFailedException extends AgentsException {
   const CallFailedException(this.message);
 
+  @override
   final String message;
 
   @override
@@ -289,6 +308,7 @@ final class CallFailedException extends AgentsException {
 final class ConfigurationException extends AgentsException {
   const ConfigurationException(this.message);
 
+  @override
   final String message;
 
   @override

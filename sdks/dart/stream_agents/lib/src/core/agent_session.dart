@@ -183,8 +183,9 @@ final class AgentSession {
   /// Opens the socket and starts following the conversation. Calling it again, even while it
   /// is opening, opens nothing more, and after [close] it opens nothing at all.
   ///
-  /// Throws a [TransportException] when the socket cannot be opened, and a [StateError] for a
-  /// session opened with `watch: false`. A socket that never opened, such as one the router
+  /// Throws a [TransportException] when the socket cannot be opened, a [StateError] for a
+  /// session opened with `watch: false`, and a [ConfigurationException] for a session whose id
+  /// is empty, `.` or `..`. A socket that never opened, such as one the router
   /// refused, leaves the conversation as it was, so calling this again tries again. A refused
   /// socket is dialled once more with a fresh token before this throws, since an expired token
   /// is the likeliest reason for it. One that stopped once open is not opened again: nothing

@@ -392,7 +392,7 @@ class _CallControls extends StatelessWidget {
       children: [
         if (state.failure case final failure?)
           Text(
-            '$failure',
+            failure.message,
             textAlign: TextAlign.center,
             style: context.streamTextTheme.captionDefault.copyWith(
               color: context.streamColorScheme.accentError,
