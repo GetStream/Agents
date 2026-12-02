@@ -86,7 +86,7 @@ var _ controller.Deps = Deps{}
 
 // sessions/routes.go
 func Register(api *humabind.API, d Deps) {
-	sessionsAPI := api.With(humabind.Require(d.SessionManager != nil, apierr.ErrNoSessions))
+	sessionsAPI := api.With(humabind.Require(d.Sessions() != nil, apierr.ErrNoSessions))
 	humabind.Post(sessionsAPI, "/v1/agents/sessions", controller.CreateSession{Deps: d})
 }
 ```
@@ -119,8 +119,10 @@ An ID in the request body that refers to nothing is a 400 `validation_failed`.
 ## Dependencies and package direction
 
 - Construct dependencies at registration and pass them into the controller. `Server.deps`
-  (`openapi.go`) builds `deps.Container` from the core process-wide layers (the session manager, the store, the Stream
-  clients, the user-teams resolver, the logger), and `Server.newAPI` passes it to each resource's `Register`.
+  (`openapi.go`) builds `deps.Container` via `deps.New(deps.Options{...})` from the core process-wide layers (the
+  session manager, the store, the Stream clients, the user-teams resolver, the logger), and `Server.newAPI` passes it
+  to each resource's `Register`. `Container`'s fields are unexported so callers always go through its getters and
+  facades.
 - Keep `deps.Container` limited to core process-wide components (`TestContainerImportsOnlyCorePackages`
   enforces its import allowlist). A resource that needs only core layers takes `deps.Container` directly.
   A resource that also needs feature- or resource-specific services (such as audio floor, DLC, voices,

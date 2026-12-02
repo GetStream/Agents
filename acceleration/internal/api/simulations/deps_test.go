@@ -63,7 +63,7 @@ func (s *DepsSuite) TestRoutesRefuseRequestsWhenDatabaseIsMissing() {
 
 // A deployment with a database but no runner must refuse run and cancel routes before reaching Runner.
 func (s *DepsSuite) TestRunRoutesRefuseRequestsWhenRunnerIsMissing() {
-	router := s.mount(Deps{Container: deps.Container{Database: new(store.Store)}})
+	router := s.mount(Deps{Container: deps.New(deps.Options{Store: new(store.Store)})})
 
 	for _, path := range []string{
 		"/v1/agents/simulations/sim-1/run",

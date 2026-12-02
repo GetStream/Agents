@@ -1,6 +1,6 @@
 # internal/api/deps
 
-This package holds `Container`, the struct with the core layers one process runs on. `Server.deps` (`internal/api/openapi.go`) builds it. A resource that needs only core layers passes `deps.Container` directly; a resource with feature-specific layers embeds `deps.Container` in its own `<feature>.Deps` struct (see `internal/api/sessions/deps.go`).
+This package holds `Container`, the struct with the core layers one process runs on. `Server.deps` (`internal/api/openapi.go`) builds it with `deps.New(deps.Options{...})`. Its fields are unexported so callers always go through the getters and facades (`Store()`, `Logger()`, `ConfigFor()`). A resource that needs only core layers passes `deps.Container` directly; a resource with feature-specific layers embeds `deps.Container` in its own `<feature>.Deps` struct (see `internal/api/sessions/deps.go`).
 
 Every command below runs from `acceleration/`.
 

@@ -402,14 +402,14 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 
 // deps is what this server's controllers run on.
 func (s *Server) deps() deps.Container {
-	return deps.Container{
-		SessionManager: s.sessions,
-		Database:       s.store,
-		StreamClients:  s.stream,
-		UserTeams:      s.userTeams,
-		TaskManager:    s.tasks,
-		Log:            s.logger,
-	}
+	return deps.New(deps.Options{
+		Sessions:  s.sessions,
+		Store:     s.store,
+		Stream:    s.stream,
+		UserTeams: s.userTeams,
+		Tasks:     s.tasks,
+		Logger:    s.logger,
+	})
 }
 
 func (s *Server) sessionDeps() sessions.Deps {

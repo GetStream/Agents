@@ -8,8 +8,8 @@ import (
 
 // Register mounts the simulation operations on api.
 func Register(api *humabind.API, d Deps) {
-	storeAPI := api.With(humabind.Require(d.Database != nil, controller.ErrNoSimulations))
-	runAPI := storeAPI.With(humabind.Require(d.SimulationRunner != nil, controller.ErrCannotRunSimulations))
+	storeAPI := api.With(humabind.Require(d.Store() != nil, controller.ErrNoSimulations))
+	runAPI := storeAPI.With(humabind.Require(d.Runner() != nil, controller.ErrCannotRunSimulations))
 
 	humabind.Get(storeAPI, "/v1/agents/simulations", controller.ListSimulations{Deps: d})
 	humabind.Post(storeAPI, "/v1/agents/simulations", controller.CreateSimulation{Deps: d})

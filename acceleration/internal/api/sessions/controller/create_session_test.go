@@ -60,7 +60,7 @@ func (d controllerDeps) AudioFloor() *audiofloor.Client {
 
 // controller runs on a deployment that has only a logger.
 func (s *CreateSessionControllerSuite) controller() CreateSession {
-	return CreateSession{Deps: controllerDeps{Container: deps.Container{Log: s.logger}}}
+	return CreateSession{Deps: controllerDeps{Container: deps.New(deps.Options{Logger: s.logger})}}
 }
 
 // A request without a customer would open a session that nobody pays for and nobody owns.
@@ -92,7 +92,7 @@ func (s *CreateSessionControllerSuite) TestASessionThatNamesNoCallIsNotRefusedFo
 func (s *CreateSessionControllerSuite) TestACallWhoseAppCannotBeReadIsAFailure() {
 	call := payload.CreateSessionRequest{Call: &payload.SessionCall{Type: "default", Id: "call-1"}, StartVoice: new(true)}
 
-	err := CreateSession{Deps: controllerDeps{Container: deps.Container{Database: s.closedStore()}}}.refuseCall(s.server, "app-1", call)
+	err := CreateSession{Deps: controllerDeps{Container: deps.New(deps.Options{Store: s.closedStore()})}}.refuseCall(s.server, "app-1", call)
 
 	s.Error(err)
 	_, answered := apierr.Of(err)
