@@ -27,6 +27,15 @@ IMAGE_URL = "https://picsum.photos/id/237/640/480.jpg"
 LOCAL_ROUTER = "http://localhost:8080"
 
 
+def _from_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run on the auth matrix's contract (AUTH_IT_*, sdks/testdata/auth) against a router in
+    noauth mode names it there: AUTH_IT_URL and the customer id in AUTH_IT_API_KEY. The
+    STREAM_ACCELERATION_* variables are still read when no such run is configured."""
+    if os.getenv("AUTH_IT_MODE") == "noauth" and os.getenv("AUTH_IT_URL"):
+        monkeypatch.setenv(URL_ENV, os.environ["AUTH_IT_URL"])
+        monkeypatch.setenv(CUSTOMER_ENV, os.getenv("AUTH_IT_API_KEY", ""))
+
+
 def _require_router() -> None:
     if not os.getenv(URL_ENV) or not os.getenv(CUSTOMER_ENV):
         pytest.fail(
@@ -38,9 +47,11 @@ def _require_router() -> None:
 
 
 @pytest.mark.integration
+@pytest.mark.live
 class TestModalityStreams:
     @pytest.fixture(autouse=True)
-    def router(self) -> None:
+    def router(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _from_contract(monkeypatch)
         _require_router()
 
     async def test_speech_comes_back_as_audio_that_can_be_played(self):
