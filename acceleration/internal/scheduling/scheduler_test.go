@@ -402,6 +402,30 @@ func (s *SchedulerSuite) TestAScheduleThatDoesNotReadFailsUnderItsReason() {
 	s.Equal(ReasonUnreadable, *runs[0].Error)
 }
 
+func (s *SchedulerSuite) TestARunThatPanicsFailsAndPausesItsTaskAndTheWorkerDeliversTheOthers() {
+	deliver := &deliverer{}
+	due := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	panicking := s.task(due, nil)
+	other := s.task(due, nil)
+	s.started(func(ctx context.Context, claimed store.ClaimedScheduledTask) (string, string, error) {
+		if claimed.Task.ID == panicking.ID {
+			panic("a delivery that could not go on")
+		}
+		return deliver.deliver(ctx, claimed)
+	}, func(scheduler *Scheduler) { scheduler.SetFinishRetries(nil) })
+
+	s.Require().Eventually(func() bool {
+		return s.read(panicking).State == store.ScheduledTaskPaused
+	}, 10*time.Second, 10*time.Millisecond)
+	runs := s.runs(panicking)
+	s.Require().Len(runs, 1)
+	s.Equal(store.ScheduledTaskRunFailed, runs[0].State)
+	s.Equal(ReasonFailed, *runs[0].Error)
+	s.Require().Eventually(func() bool {
+		return s.read(other).State == store.ScheduledTaskCompleted
+	}, 10*time.Second, 10*time.Millisecond)
+}
+
 func (s *SchedulerSuite) TestAFifthFailureInARowFailsTheTask() {
 	deliver := &deliverer{err: errors.New("the conversation would not take it")}
 	due := time.Now().UTC().Add(-30 * time.Minute).Truncate(time.Second)

@@ -107,6 +107,9 @@ const MaxActivePerUser = store.DefaultMaxActiveTasks
 
 const (
 	maxCount = 1000
+	// maxInterval is far past any useful gap (1000 months is 83 years) and far
+	// below where rrule-go's month arithmetic overflows and panics.
+	maxInterval = 1000
 	// maxInHours is a leap year: the most a year ahead can be.
 	maxInHours = 366 * 24
 	maxSteps   = 20000
@@ -580,8 +583,8 @@ func parseRepeat(repeat string) (*repeatRule, error) {
 			}
 		case "INTERVAL":
 			interval, err := strconv.Atoi(value)
-			if err != nil || interval < 1 {
-				return nil, fail(CodeInvalidRepeat, "INTERVAL=%s is not a whole number from 1", value)
+			if err != nil || interval < 1 || interval > maxInterval {
+				return nil, fail(CodeInvalidRepeat, "INTERVAL=%s is not a whole number from 1 to %d", value, maxInterval)
 			}
 			rule.interval = interval
 		case "COUNT":

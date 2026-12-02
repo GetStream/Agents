@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -371,6 +372,22 @@ func (s *Scheduler) runDue(ctx context.Context) (time.Duration, bool) {
 // it under the claim, so an update or pause that landed meanwhile wins.
 func (s *Scheduler) run(draining context.Context, claim store.ClaimedScheduledTask) {
 	task := claim.Task
+	defer func() {
+		// Unrecovered, a panic ends the process, and each router that claims
+		// the occurrence after it: fail the occurrence and pause the task.
+		recovered := recover()
+		if recovered == nil {
+			return
+		}
+		s.logger.Error("a scheduled task's run panicked",
+			"task", task.ID, "run", claim.Run.ID, "app_id", task.CustomerID,
+			"panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
+		s.finish(claim, store.ScheduledTaskOutcome{
+			RunState: store.ScheduledTaskRunFailed,
+			Error:    ReasonFailed,
+			State:    store.ScheduledTaskPaused,
+		})
+	}()
 	schedule, err := FromStored(task)
 	if err != nil {
 		// A stored schedule that no longer reads can never run; say so on this

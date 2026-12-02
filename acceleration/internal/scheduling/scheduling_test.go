@@ -129,6 +129,28 @@ func TestUntilInsideTheRepeatIsRefused(t *testing.T) {
 	}))
 }
 
+func TestAnIntervalOfAThousandIsTheMost(t *testing.T) {
+	parse(t, Input{At: "2026-10-20T09:00", Repeat: "FREQ=DAILY;INTERVAL=1000", Timezone: "UTC"})
+	require.Equal(t, CodeInvalidRepeat, codeOf(t, Input{
+		At: "2026-10-20T09:00", Repeat: "FREQ=DAILY;INTERVAL=1001", Timezone: "UTC",
+	}))
+}
+
+// rrule-go's month arithmetic overflows on an interval this large, and its
+// next occurrence panics.
+func TestAMonthlyIntervalNearTheIntegerLimitIsRefused(t *testing.T) {
+	require.Equal(t, CodeInvalidRepeat, codeOf(t, Input{
+		At: "2026-10-20T09:00", Repeat: "FREQ=MONTHLY;INTERVAL=9223372036854775807", Timezone: "UTC",
+	}))
+}
+
+func TestAStoredRepeatWithAnIntervalPastTheMostDoesNotRead(t *testing.T) {
+	start := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+	_, err := FromStored(store.ScheduledTask{StartLocal: start, Timezone: "UTC", RRule: "FREQ=MONTHLY;INTERVAL=9223372036854775807"})
+	require.Error(t, err)
+	require.Equal(t, CodeInvalidRepeat, err.(*Error).Code)
+}
+
 func TestAnUnsupportedRepeatPartIsRefused(t *testing.T) {
 	require.Equal(t, CodeInvalidRepeat, codeOf(t, Input{
 		At: "2026-10-20T09:00", Repeat: "FREQ=DAILY;BYMONTH=10", Timezone: "UTC",
