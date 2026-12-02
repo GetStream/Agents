@@ -98,15 +98,16 @@
   follow `session.events()`.
 - `AgentEventKind`, `ToolCallStatus`, `SessionState`, `SessionMode`, `SessionModality`,
   `ResponseStatus`, `ItemKind`, `ScheduledTaskState`, `ScheduledTaskCreatedBy`,
-  `ScheduledTaskRunTrigger` and `ScheduledTaskRunState` are extension types over the router's
-  name for the value, `wire`, rather than enums. A value the router added after this SDK shipped
-  keeps its name, where it used to read as `unknown` (an event kind as null). `unknown`,
-  `values` (and so `values.byName`), `name` and `index` are gone, and a value prints as its
-  `wire` name: compare with the constants (`status == ResponseStatus.completed`), read `wire` for
-  the name, and give a `switch` over one a `default` case.
+  `ScheduledTaskRunTrigger` and `ScheduledTaskRunState` are extension types that implement
+  `String` rather than enums: each value is the router's name for it. A value the router added
+  after this SDK shipped keeps its name, where it used to read as `unknown` (an event kind as
+  null). `unknown`, `values` (and so `values.byName`), `name` and `index` are gone, as is `wire`
+  on `AgentEventKind` and `ToolCallStatus`: compare with the constants
+  (`status == ResponseStatus.completed`), use the value itself where its name is wanted, and give
+  a `switch` over one a `default` case.
 - `AgentEvent.kind` is never null: an event with no constant has `AgentEventKind(type)`. Where
   `kind == null` picked out events the SDK had no name for, compare `kind` with the kinds handled.
-- `ResponseItem.type` is removed: read `item.kind.wire`.
+- `ResponseItem.type` is removed: `item.kind` is the same string.
 - `AgentResponse.status`, `ResponseItem.kind`, `Session.modality`, `ScheduledTask.state` and
   `createdBy`, and `ScheduledTaskRun.trigger` and `state` are required by their constructors,
   which defaulted them to `unknown`. `Session.mode` defaults to `SessionMode('')`, none reported.
@@ -147,7 +148,7 @@
   which `kind` used to read as null.
 - `ResponseStatus.refused` - a turn the prompt injection screen refused, which used to read as
   `unknown`.
-- `AgentEventKind(wire)` and the other open types' constructors - name a value with no constant,
+- `AgentEventKind(name)` and the other open types' constructors - name a value with no constant,
   such as `chat.on(const AgentEventKind('added_later'), handler)`.
 - `FellBehindException` - what a listener of `session.events()` that fell 256 events behind
   gets after the events it held.

@@ -27,13 +27,13 @@ final class Participant {
   int get hashCode => Object.hash(id, userId, name);
 }
 
-/// The router's name for an event, kept in [wire].
+/// The router's name for an event, kept as the string it sent.
 ///
 /// The events the router documents are named here. One it added after this SDK shipped is kept
 /// as it came, equal to none of the names here, so a `switch` with a `default` covers both, and
-/// an event named here later breaks no app. Two kinds are equal when their [wire] names are, and
-/// a kind prints as its [wire] name. `AgentSession.on` takes any of them.
-extension type const AgentEventKind(String wire) implements Object {
+/// an event named here later breaks no app. Two kinds are equal when their names are, and a
+/// kind is that name wherever a `String` is taken. `AgentSession.on` takes any of them.
+extension type const AgentEventKind(String _) implements String {
   static const joined = AgentEventKind('joined');
   static const participantJoined = AgentEventKind('participant_joined');
   static const participantLeft = AgentEventKind('participant_left');
@@ -323,11 +323,11 @@ final class ToolCall {
   }
 }
 
-/// Where a tool call stands, as the router names it in [wire].
+/// Where a tool call stands, as the router names it.
 ///
 /// A status the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const ToolCallStatus(String wire) implements Object {
+extension type const ToolCallStatus(String _) implements String {
   static const inProgress = ToolCallStatus('in_progress');
 
   /// Held for a person's approval.

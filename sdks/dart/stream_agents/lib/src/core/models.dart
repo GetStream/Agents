@@ -1,20 +1,20 @@
 import 'tools.dart';
 
-/// Whether the agent is still in the conversation, as the router names it in [wire].
+/// Whether the agent is still in the conversation, as the router names it.
 ///
 /// A state the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const SessionState(String wire) implements Object {
+extension type const SessionState(String _) implements String {
   static const live = SessionState('live');
   static const ended = SessionState('ended');
 }
 
-/// How a session hears and speaks, as the router names it in [wire].
+/// How a session hears and speaks, as the router names it.
 ///
 /// A mode the router added after this SDK shipped is kept as it came, equal to none of the
-/// names here, so a `switch` over it needs a `default`. Its [wire] is empty when the router
-/// reported none.
-extension type const SessionMode(String wire) implements Object {
+/// names here, so a `switch` over it needs a `default`. It is empty when the router reported
+/// none.
+extension type const SessionMode(String _) implements String {
   /// A transcriber, a conversation model and a voice.
   static const cascade = SessionMode('cascade');
 
@@ -25,11 +25,11 @@ extension type const SessionMode(String wire) implements Object {
   static const text = SessionMode('text');
 }
 
-/// How the user took part, as the router names it in [wire].
+/// How the user took part, as the router names it.
 ///
 /// A modality the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const SessionModality(String wire) implements Object {
+extension type const SessionModality(String _) implements String {
   static const text = SessionModality('text');
   static const voice = SessionModality('voice');
   static const video = SessionModality('video');
@@ -195,14 +195,14 @@ final class Session {
   ]);
 
   @override
-  String toString() => 'Session($id, ${state.wire})';
+  String toString() => 'Session($id, $state)';
 }
 
-/// How answering one turn ended, as the router names it in [wire].
+/// How answering one turn ended, as the router names it.
 ///
 /// A status the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const ResponseStatus(String wire) implements Object {
+extension type const ResponseStatus(String _) implements String {
   static const running = ResponseStatus('running');
   static const completed = ResponseStatus('completed');
   static const failed = ResponseStatus('failed');
@@ -257,14 +257,14 @@ final class AgentResponse {
   int get hashCode => Object.hash(id, sessionId, said, status, error, createdAt, finishedAt);
 
   @override
-  String toString() => 'AgentResponse($id, ${status.wire})';
+  String toString() => 'AgentResponse($id, $status)';
 }
 
-/// What one step of a turn was, as the router names it in [wire].
+/// What one step of a turn was, as the router names it.
 ///
 /// A kind the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const ItemKind(String wire) implements Object {
+extension type const ItemKind(String _) implements String {
   static const said = ItemKind('said');
   static const thought = ItemKind('thought');
   static const toolCall = ItemKind('tool_call');
@@ -302,7 +302,7 @@ final class ResponseItem {
   final DateTime at;
 
   @override
-  String toString() => 'ResponseItem($responseId#$ordinal, ${kind.wire})';
+  String toString() => 'ResponseItem($responseId#$ordinal, $kind)';
 }
 
 /// Somebody talking to an agent before signing up.
@@ -692,14 +692,14 @@ final class ScheduledTask {
   ]);
 
   @override
-  String toString() => 'ScheduledTask($id, ${state.wire})';
+  String toString() => 'ScheduledTask($id, $state)';
 }
 
-/// Whether a task will come due, as the router names it in [wire].
+/// Whether a task will come due, as the router names it.
 ///
 /// A state the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const ScheduledTaskState(String wire) implements Object {
+extension type const ScheduledTaskState(String _) implements String {
   static const active = ScheduledTaskState('active');
   static const paused = ScheduledTaskState('paused');
 
@@ -712,11 +712,11 @@ extension type const ScheduledTaskState(String wire) implements Object {
   static const failed = ScheduledTaskState('failed');
 }
 
-/// Who made a task, as the router names it in [wire].
+/// Who made a task, as the router names it.
 ///
 /// A maker the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const ScheduledTaskCreatedBy(String wire) implements Object {
+extension type const ScheduledTaskCreatedBy(String _) implements String {
   /// The model, in a conversation.
   static const agent = ScheduledTaskCreatedBy('agent');
 
@@ -889,14 +889,14 @@ final class ScheduledTaskRun {
   );
 
   @override
-  String toString() => 'ScheduledTaskRun($id, ${state.wire})';
+  String toString() => 'ScheduledTaskRun($id, $state)';
 }
 
-/// What set a run going, as the router names it in [wire].
+/// What set a run going, as the router names it.
 ///
 /// A trigger the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const ScheduledTaskRunTrigger(String wire) implements Object {
+extension type const ScheduledTaskRunTrigger(String _) implements String {
   /// It came due.
   static const schedule = ScheduledTaskRunTrigger('schedule');
 
@@ -904,11 +904,11 @@ extension type const ScheduledTaskRunTrigger(String wire) implements Object {
   static const manual = ScheduledTaskRunTrigger('manual');
 }
 
-/// How a run went, as the router names it in [wire].
+/// How a run went, as the router names it.
 ///
 /// A state the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const ScheduledTaskRunState(String wire) implements Object {
+extension type const ScheduledTaskRunState(String _) implements String {
   /// Retries included.
   static const running = ScheduledTaskRunState('running');
   static const delivered = ScheduledTaskRunState('delivered');

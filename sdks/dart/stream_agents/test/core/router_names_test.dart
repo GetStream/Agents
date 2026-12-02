@@ -94,7 +94,7 @@ void main() {
       expect(written.length, greaterThan(40), reason: 'frameOf was not read: $written');
       expect(phases, hasLength(3), reason: "tool_call_state.go's phases were not read");
       expect(
-        {...written, ...phases}.difference({for (final kind in named) kind.wire}),
+        {...written, ...phases}.difference({for (final kind in named) kind}),
         isEmpty,
         reason: 'the router writes frames AgentEventKind does not name',
       );
@@ -104,7 +104,7 @@ void main() {
   group('SessionState', () {
     test('every state the spec documents is a constant spelled as it is', () {
       expect(_documented('Session', 'state'), {
-        for (final state in const [SessionState.live, SessionState.ended]) state.wire,
+        for (final state in const [SessionState.live, SessionState.ended]) state,
       });
     });
   });
@@ -112,8 +112,7 @@ void main() {
   group('SessionMode', () {
     test('every mode the spec documents is a constant spelled as it is', () {
       expect(_documented('Session', 'mode'), {
-        for (final mode in const [SessionMode.cascade, SessionMode.native, SessionMode.text])
-          mode.wire,
+        for (final mode in const [SessionMode.cascade, SessionMode.native, SessionMode.text]) mode,
       });
     });
   });
@@ -126,7 +125,7 @@ void main() {
           SessionModality.voice,
           SessionModality.video,
         ])
-          modality.wire,
+          modality,
       });
     });
   });
@@ -141,7 +140,7 @@ void main() {
           ResponseStatus.cancelled,
           ResponseStatus.refused,
         ])
-          status.wire,
+          status,
       });
     });
   });
@@ -158,7 +157,7 @@ void main() {
           ItemKind.blocked,
           ItemKind.error,
         ])
-          kind.wire,
+          kind,
       });
     });
   });
@@ -172,7 +171,7 @@ void main() {
           ScheduledTaskState.completed,
           ScheduledTaskState.failed,
         ])
-          state.wire,
+          state,
       });
     });
   });
@@ -180,8 +179,7 @@ void main() {
   group('ScheduledTaskCreatedBy', () {
     test('every maker the spec documents is a constant spelled as it is', () {
       expect(_documented('ScheduledTask', 'created_by'), {
-        for (final maker in const [ScheduledTaskCreatedBy.agent, ScheduledTaskCreatedBy.api])
-          maker.wire,
+        for (final maker in const [ScheduledTaskCreatedBy.agent, ScheduledTaskCreatedBy.api]) maker,
       });
     });
   });
@@ -193,7 +191,7 @@ void main() {
           ScheduledTaskRunTrigger.schedule,
           ScheduledTaskRunTrigger.manual,
         ])
-          trigger.wire,
+          trigger,
       });
     });
   });
@@ -207,7 +205,7 @@ void main() {
           ScheduledTaskRunState.failed,
           ScheduledTaskRunState.missed,
         ])
-          state.wire,
+          state,
       });
     });
   });

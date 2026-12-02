@@ -170,9 +170,9 @@ it is wrapped and the SDK's semver is not the schema's.
   `x-client-accessible`. Adding an endpoint means adding its id and rerunning.
 - `--check` regenerates in memory and fails if the committed file differs. Run it in CI.
 - Enums are strings in generated code. A value the router sends from a set (a state, a status,
-  an event kind) is an `extension type const X(String wire)` with a `static const` per value the
-  spec documents: one the router adds later keeps its name in `wire` and equals none of them, so
-  a `switch` over it needs a `default`. What the app sends (`ToolExecutor`, `ImageDetail`) or the
+  an event kind) is an `extension type const X(String _) implements String`, as in Stream Chat's
+  Flutter SDKs, with a `static const` per value the spec documents: one the router adds later
+  keeps its name and equals none of them, so a `switch` over it needs a `default`. What the app sends (`ToolExecutor`, `ImageDetail`) or the
   SDK works out itself (`ToolCallStepStatus`) stays a Dart enum.
 - Dates go through `parseRouterDate`: Go writes up to nine fractional digits, Dart reads six.
 - Generated `toJson` omits nulls. **Null means omit** and let the config or the router decide,
