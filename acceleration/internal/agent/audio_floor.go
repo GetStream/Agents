@@ -597,11 +597,8 @@ func (a *Agent) pausePlayout() {
 		playout.ResumeSpeech()
 		return
 	}
-	if a.playoutPausedTurn != turnID {
-		a.playoutPausedTurn = turnID
-		a.playoutPausedDur = 0
-	}
 	a.playoutPaused = true
+	a.playoutPausedTurn = turnID
 	a.playoutPausedFrom = now
 	if ctx := a.ctx; ctx != nil {
 		pausedAt := now
@@ -662,23 +659,20 @@ func (a *Agent) clearPlayoutPauseLocked(now time.Time) (paused bool, pausedFrom 
 		return false, time.Time{}
 	}
 	paused, pausedFrom = true, a.playoutPausedFrom
-	if a.playoutPausedTurn != "" && a.playoutPausedTurn == a.speakingTurn && now.After(pausedFrom) {
-		a.playoutPausedDur += now.Sub(pausedFrom)
+	if now.After(pausedFrom) {
+		a.pausedTotal.Add(int64(now.Sub(pausedFrom)))
 	}
 	a.playoutPaused = false
 	a.playoutPausedFrom = time.Time{}
 	return paused, pausedFrom
 }
 
-func (a *Agent) pausedDurationLocked(turnID string, now time.Time) time.Duration {
-	if turnID != "" && a.playoutPausedTurn != turnID {
-		return 0
-	}
-	d := a.playoutPausedDur
+func (a *Agent) pausedSinceLocked(pausedAtStart time.Duration, now time.Time) time.Duration {
+	paused := time.Duration(a.pausedTotal.Load())
 	if a.playoutPaused && !a.playoutPausedFrom.IsZero() && now.After(a.playoutPausedFrom) {
-		d += now.Sub(a.playoutPausedFrom)
+		paused += now.Sub(a.playoutPausedFrom)
 	}
-	return d
+	return max(0, paused-pausedAtStart)
 }
 
 // GivenWay says the agent has given the floor up to the caller over the turn it is on: it

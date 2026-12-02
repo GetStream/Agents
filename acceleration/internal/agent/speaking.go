@@ -47,8 +47,11 @@ type utterance struct {
 	// publishedUs is how much of its audio went to the edge, in microseconds.
 	publishedUs atomic.Int64
 	// pulledAt is when the track took its first audible frame, in Unix nanoseconds, zero
-	// until it has. The edge may report that more than once.
-	pulledAt atomic.Int64
+	// until it has. The edge may report that more than once. pausedAtStart snapshots the
+	// agent's cumulative soft-pause duration when pulledAt is set so earlier pauses are not
+	// subtracted from later sentences.
+	pulledAt      atomic.Int64
+	pausedAtStart atomic.Int64
 	// mu is held while Speaking is sent, so the Spoke after it cannot overtake it.
 	mu        sync.Mutex
 	announced bool
@@ -60,6 +63,9 @@ func (u *utterance) FirstFrameQueued(time.Time) {}
 // say, and neither may wait on a consumer, so Speaking is sent from a goroutine of its own.
 func (u *utterance) FirstAudiblePulled(at time.Time) {
 	if u.pulledAt.CompareAndSwap(0, at.UnixNano()) {
+		if u.agent != nil {
+			u.pausedAtStart.Store(u.agent.pausedTotal.Load())
+		}
 		goroutine.Go(u.agent.ctx, func() { u.agent.announce(u, at, 0) })
 	}
 }
@@ -96,7 +102,7 @@ func (u *utterance) heardBy(now time.Time) (float64, bool) {
 	}
 	elapsed := now.Sub(time.Unix(0, pulled))
 	if u.agent != nil {
-		elapsed -= u.agent.pausedDurationLocked(u.turnID, now)
+		elapsed -= u.agent.pausedSinceLocked(time.Duration(u.pausedAtStart.Load()), now)
 	}
 	heard := float64(elapsed) / 1e6
 	return max(0, min(heard, float64(u.publishedUs.Load())/1000)), true

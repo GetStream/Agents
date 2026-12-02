@@ -645,7 +645,8 @@ type Agent struct {
 	playoutPaused     bool
 	playoutPausedTurn string
 	playoutPausedFrom time.Time
-	playoutPausedDur  time.Duration
+	pausedTotal       atomic.Int64
+	voicedPausedAt    time.Duration
 	playoutPauseTimer *time.Timer
 	// The native agent's own state. A speech-to-speech model takes one stream, so bound
 	// is the participant whose audio it hears and arrivals is everyone whose audio has
@@ -4996,7 +4997,7 @@ func (a *Agent) abandonReply(participant stt.Participant, still func(turnID stri
 		return false
 	}
 	now := time.Now()
-	voiced, played := a.voiced, now.Sub(a.voicedAt)-a.pausedDurationLocked(a.voiced, now)
+	voiced, played := a.voiced, max(0, now.Sub(a.voicedAt)-a.pausedSinceLocked(a.voicedPausedAt, now))
 	cut := a.cutShortLocked(turnID, now)
 	// A reply held for the voice replacing a lost one has none of its speech in flight, and
 	// none of it was heard.
@@ -5265,11 +5266,7 @@ func (a *Agent) publishing(turnID, synthesisID string, lookup bool) (publish, fi
 	if a.voiced == turnID {
 		return true, false, heard
 	}
-	a.voiced, a.voicedAt = turnID, time.Now()
-	if !a.playoutPaused && a.playoutPausedTurn != turnID {
-		a.playoutPausedTurn = ""
-		a.playoutPausedDur = 0
-	}
+	a.voiced, a.voicedAt, a.voicedPausedAt = turnID, time.Now(), time.Duration(a.pausedTotal.Load())
 	return true, true, heard
 }
 

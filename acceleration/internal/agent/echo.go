@@ -400,20 +400,16 @@ func (v *voiceOut) dropped(at time.Time) {
 	}
 }
 
-// resumed shifts any pending speech window by how long playout was muted between from and to.
+// resumed shifts any pending speech windows by how long playout was muted between from and to.
 func (v *voiceOut) resumed(from, to time.Time) {
 	d := to.Sub(from)
 	if d <= 0 {
 		return
 	}
-	if v.until.After(from) {
-		v.until = v.until.Add(d)
-	}
-	if v.from.After(from) {
-		v.from = v.from.Add(d)
-	}
-	if v.to.After(from) {
-		v.to = v.to.Add(d)
+	for _, t := range [...]*time.Time{&v.until, &v.from, &v.to, &v.before[0], &v.before[1]} {
+		if t.After(from) {
+			*t = t.Add(d)
+		}
 	}
 }
 
