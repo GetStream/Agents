@@ -8,17 +8,17 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	taskpeer "github.com/GetStream/Vision-Agents/acceleration/internal/tasks/peer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
-func TestInternalEnqueueAcceptsOnlyPeerForwardedRequests(t *testing.T) {
+func TestInternalEnqueueMountsPeerHandlerBehindPeerAuth(t *testing.T) {
 	tr := taskstest.New(t, taskstest.Manual())
 	var received []chatinboundtasks.DispatchMessage
 	tasks.RegisterFunc(tr.Registry(), func(ctx context.Context, task chatinboundtasks.DispatchMessage) error {
@@ -31,7 +31,7 @@ func TestInternalEnqueueAcceptsOnlyPeerForwardedRequests(t *testing.T) {
 		Routers:   map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		ManageKey: "secret-manage-key",
 		Tasks:     tasks.NewManager(tr),
-		RawTasks:  tr,
+		TaskPeer:  taskpeer.NewHandler(tr, nil),
 	})
 	require.NoError(t, err)
 	h := srv.Handler()
@@ -42,97 +42,88 @@ func TestInternalEnqueueAcceptsOnlyPeerForwardedRequests(t *testing.T) {
 		Body:        []byte(`{"type":"message.new"}`),
 	})
 	require.NoError(t, err)
-	body, err := json.Marshal(internalEnqueueRequest{
-		TaskType: chatinboundtasks.TypeDispatchMessage,
-		Queue:    tasks.QueueEvents,
-		Scope:    tasks.ScopeShard,
-		TaskID:   "chatinbound:101:msg-1",
-		Payload:  payload,
+	body, err := json.Marshal(map[string]any{
+		"task_type": chatinboundtasks.TypeDispatchMessage,
+		"queue":     tasks.QueueEvents,
+		"scope":     tasks.ScopeShard,
+		"task_id":   "chatinbound:101:msg-1",
+		"payload":   json.RawMessage(payload),
 	})
 	require.NoError(t, err)
 
 	// Unauthenticated request -> 404
-	req := httptest.NewRequest(http.MethodPost, internalEventDispatchPath, bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, taskpeer.EventDispatchPath, bytes.NewReader(body))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	assert.Equal(t, http.StatusNotFound, rec.Code)
+	require.Equal(t, http.StatusNotFound, rec.Code)
 
 	// Staff X-Manage-Key (even valid) -> 404 (peer-only route)
-	req = httptest.NewRequest(http.MethodPost, internalTaskEnqueuePath, bytes.NewReader(body))
+	req = httptest.NewRequest(http.MethodPost, taskpeer.TaskEnqueuePath, bytes.NewReader(body))
 	req.Header.Set(manageKeyHeader, "secret-manage-key")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	assert.Equal(t, http.StatusNotFound, rec.Code)
+	require.Equal(t, http.StatusNotFound, rec.Code)
 
 	// Spoofed X-Acceleration-Forwarded header -> 404
-	req = httptest.NewRequest(http.MethodPost, internalEventDispatchPath, bytes.NewReader(body))
+	req = httptest.NewRequest(http.MethodPost, taskpeer.EventDispatchPath, bytes.NewReader(body))
 	req.Header.Set(node.ForwardedHeader, "1")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	assert.Equal(t, http.StatusNotFound, rec.Code)
+	require.Equal(t, http.StatusNotFound, rec.Code)
 
 	// Authenticated peer forward via gRPC -> 200 and queued
 	peerSrv := httptest.NewServer(node.Serve(h, [][]byte{credential}))
 	t.Cleanup(peerSrv.Close)
 
 	forwarder := node.NewForwarder(nil, credential)
-	askReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, internalEventDispatchPath, bytes.NewReader(body))
+	askReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, taskpeer.EventDispatchPath, bytes.NewReader(body))
 	require.NoError(t, err)
 	askReq.Header.Set("Content-Type", "application/json")
-	resp, err := forwarder.Ask(context.Background(), peerSrv.Listener.Addr().String(), askReq, body)
+	resp, err := forwarder.Ask(t.Context(), peerSrv.Listener.Addr().String(), askReq, body)
 	require.NoError(t, err)
 	require.Equal(t, int32(http.StatusOK), resp.Status)
 
-	var enqueueResp internalEnqueueResponse
-	require.NoError(t, json.Unmarshal(resp.Body, &enqueueResp))
-	assert.Equal(t, tasks.QueueEvents, enqueueResp.Queue)
-	assert.False(t, enqueueResp.Duplicate)
-	assert.Equal(t, 1, tr.PendingCount())
-
-	// Duplicate TaskID via peer forward -> 200 idempotent
-	askReq2, err := http.NewRequestWithContext(context.Background(), http.MethodPost, internalTaskEnqueuePath, bytes.NewReader(body))
-	require.NoError(t, err)
-	resp2, err := forwarder.Ask(context.Background(), peerSrv.Listener.Addr().String(), askReq2, body)
-	require.NoError(t, err)
-	require.Equal(t, int32(http.StatusOK), resp2.Status)
-	var dupResp internalEnqueueResponse
-	require.NoError(t, json.Unmarshal(resp2.Body, &dupResp))
-	assert.True(t, dupResp.Duplicate)
-
-	// Unknown task type -> 400
-	unknownBody, err := json.Marshal(internalEnqueueRequest{
-		TaskType: "no:such_task",
-		Queue:    tasks.QueueEvents,
-		Scope:    tasks.ScopeShard,
-		Payload:  []byte(`{}`),
-	})
-	require.NoError(t, err)
-	askReq3, err := http.NewRequestWithContext(context.Background(), http.MethodPost, internalTaskEnqueuePath, bytes.NewReader(unknownBody))
-	require.NoError(t, err)
-	resp3, err := forwarder.Ask(context.Background(), peerSrv.Listener.Addr().String(), askReq3, unknownBody)
-	require.NoError(t, err)
-	assert.Equal(t, int32(http.StatusBadRequest), resp3.Status)
-
-	// Out-of-range options -> 400
-	tooMany := 99
-	badOptsBody, err := json.Marshal(internalEnqueueRequest{
-		TaskType: chatinboundtasks.TypeDispatchMessage,
-		Queue:    tasks.QueueEvents,
-		Scope:    tasks.ScopeShard,
-		MaxRetry: &tooMany,
-		Payload:  payload,
-	})
-	require.NoError(t, err)
-	askReq4, err := http.NewRequestWithContext(context.Background(), http.MethodPost, internalTaskEnqueuePath, bytes.NewReader(badOptsBody))
-	require.NoError(t, err)
-	resp4, err := forwarder.Ask(context.Background(), peerSrv.Listener.Addr().String(), askReq4, badOptsBody)
-	require.NoError(t, err)
-	assert.Equal(t, int32(http.StatusBadRequest), resp4.Status)
-
-	// Drain executes handler once
-	require.NoError(t, tr.Drain(context.Background()))
+	require.NoError(t, tr.Drain(t.Context()))
 	require.Len(t, received, 1)
-	assert.Equal(t, "msg-1", received[0].MessageID)
+	require.Equal(t, "msg-1", received[0].MessageID)
+}
+
+func TestInternalEnqueueWithoutTaskPeerAnswersUnavailable(t *testing.T) {
+	credential := []byte("peer-shared-secret")
+	srv, err := NewServer(Options{
+		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+	})
+	require.NoError(t, err)
+	peerSrv := httptest.NewServer(node.Serve(srv.Handler(), [][]byte{credential}))
+	t.Cleanup(peerSrv.Close)
+
+	body := []byte(`{"task_type":"chatinbound:dispatch_message","payload":{}}`)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, taskpeer.TaskEnqueuePath, bytes.NewReader(body))
+	require.NoError(t, err)
+	resp, err := node.NewForwarder(nil, credential).Ask(t.Context(), peerSrv.Listener.Addr().String(), req, body)
+	require.NoError(t, err)
+	require.Equal(t, int32(http.StatusServiceUnavailable), resp.Status)
+}
+
+func TestDispatchToShardTranslatesResidencyDownToAPIError(t *testing.T) {
+	tr := taskstest.New(t, taskstest.Manual())
+	srv, err := NewServer(Options{
+		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Tasks:   tasks.NewManager(tr),
+	})
+	require.NoError(t, err)
+
+	err = srv.DispatchToShard(
+		t.Context(),
+		placement{shards: []string{"eu"}, strict: true},
+		"",
+		"chat inbound",
+		chatinboundtasks.DispatchMessage{StreamAppPK: 1, MessageID: "m1"},
+	)
+	require.Error(t, err)
+	var apiErr APIError
+	require.ErrorAs(t, err, &apiErr)
+	require.Equal(t, errResidencyDown.Code, apiErr.Code)
 }
 
 func TestChatInboundInMemoryFenceAndHeardCache(t *testing.T) {
@@ -145,25 +136,25 @@ func TestChatInboundInMemoryFenceAndHeardCache(t *testing.T) {
 
 	// Verify settlement fence (in-memory fallback when Redis is absent)
 	origin := hookOrigin{app: 77, queuedMessage: "msg-fence-1"}
-	answer, settled := srv.answerOnce(context.Background(), origin, messageEvent{ChannelID: "c1"})
-	assert.True(t, answer)
-	assert.True(t, settled)
+	answer, settled := srv.answerOnce(t.Context(), origin, messageEvent{ChannelID: "c1"})
+	require.True(t, answer)
+	require.True(t, settled)
 
 	// Second call is fenced out
-	answer, settled = srv.answerOnce(context.Background(), origin, messageEvent{ChannelID: "c1"})
-	assert.False(t, answer)
-	assert.True(t, settled)
+	answer, settled = srv.answerOnce(t.Context(), origin, messageEvent{ChannelID: "c1"})
+	require.False(t, answer)
+	require.True(t, settled)
 
 	// Release allows retry
-	srv.unanswered(context.Background(), origin)
-	answer, settled = srv.answerOnce(context.Background(), origin, messageEvent{ChannelID: "c1"})
-	assert.True(t, answer)
-	assert.True(t, settled)
+	srv.unanswered(t.Context(), origin)
+	answer, settled = srv.answerOnce(t.Context(), origin, messageEvent{ChannelID: "c1"})
+	require.True(t, answer)
+	require.True(t, settled)
 
 	// Heard cache round-trip
-	assert.Nil(t, srv.loadAsyncHeard(context.Background(), 77, "msg-fence-1"))
-	srv.saveAsyncHeard(context.Background(), 77, "msg-fence-1", "transcribed hello")
-	heard := srv.loadAsyncHeard(context.Background(), 77, "msg-fence-1")
+	require.Nil(t, srv.loadAsyncHeard(t.Context(), 77, "msg-fence-1"))
+	srv.saveAsyncHeard(t.Context(), 77, "msg-fence-1", "transcribed hello")
+	heard := srv.loadAsyncHeard(t.Context(), 77, "msg-fence-1")
 	require.NotNil(t, heard)
-	assert.Equal(t, "transcribed hello", *heard)
+	require.Equal(t, "transcribed hello", *heard)
 }

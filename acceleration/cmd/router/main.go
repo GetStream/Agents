@@ -97,6 +97,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	taskpeer "github.com/GetStream/Vision-Agents/acceleration/internal/tasks/peer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/telnyxsig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tracing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/cartesia"
@@ -1583,7 +1584,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		Auth:                  authenticator,
 		Release:               release,
 		Tasks:                 taskManager,
-		RawTasks:              asyncRuntime.Dispatcher(),
+		TaskPeer:              taskpeer.NewHandler(asyncRuntime.Dispatcher(), logger),
 		Logger:                logger,
 	}
 	// A provider app's events go on to the customer's event destinations, whose secrets are
