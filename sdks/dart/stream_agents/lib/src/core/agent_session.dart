@@ -253,6 +253,8 @@ final class AgentSession {
           !expireBackendToken(_backend, sent)) {
         rethrow;
       }
+      // Commands sent while the fresh token is asked for are refused as before a start.
+      _socket = null;
       return _open(redialled: true);
     }
   }

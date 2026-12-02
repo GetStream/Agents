@@ -2462,6 +2462,46 @@ void main() {
           expect(router.upgrades.map((upgrade) => upgrade.query['token']), ['token-1', 'token-2']);
         });
       });
+
+      group('refused while a fresh token is asked for', () {
+        late AgentSession held;
+        late Completer<String> fresh;
+        late Completer<void> asked;
+
+        setUp(() {
+          fresh = Completer<String>();
+          asked = Completer<void>();
+          var minted = 0;
+          final keyed = StreamAgents(
+            url: router.url,
+            apiKey: 'key',
+            token: () {
+              if (++minted == 1) {
+                return Future.value('token-1');
+              }
+              asked.complete();
+              return fresh.future;
+            },
+          );
+          addTearDown(keyed.close);
+          held = AgentSession(
+            Session(id: 's1', createdAt: DateTime.utc(2026)),
+            backend: keyed.backend,
+            sessions: keyed.sessions,
+          );
+          router.refuseSocketsWith = (upgrade) => upgrade.query['token'] == 'token-1';
+        });
+
+        test('talking to it meanwhile is a StateError', () async {
+          final started = held.start();
+          await asked.future;
+
+          expect(() => held.say('Hello'), throwsStateError);
+          fresh.complete('token-2');
+          await started;
+          await held.close();
+        });
+      });
     });
 
     test(
