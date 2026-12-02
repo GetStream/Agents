@@ -144,10 +144,14 @@ class TestRouter : AutoCloseable {
         routing {
             webSocket("/v1/agents/sessions/{id}/events") {
                 val reading = launch {
-                    for (frame in incoming) {
-                        if (frame is Frame.Text) sent.send(frame.readText())
+                    try {
+                        for (frame in incoming) {
+                            if (frame is Frame.Text) sent.send(frame.readText())
+                        }
+                    } catch (_: Exception) {
+                        // The connection ended without a close handshake: still closed, with no reason.
                     }
-                    socketsClosed += closeReason.await()
+                    socketsClosed += runCatching { closeReason.await() }.getOrNull()
                 }
                 for (step in script) {
                     when (step) {
