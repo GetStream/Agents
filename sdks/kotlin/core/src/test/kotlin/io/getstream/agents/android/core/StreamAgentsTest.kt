@@ -71,6 +71,22 @@ class VisionAgentsTest {
     }
 
     @Test
+    fun `constructing a client builds no HTTP client until a request needs one`() = runBlocking {
+        StreamAgents(url = router.url, customerId = "acme").use { fresh ->
+            // Read off the backend's own fields: building Ktor's client loads kotlin-reflect, which
+            // must not happen on whatever thread constructs the SDK, such as the main one.
+            fun built(field: String): Boolean =
+                (Backend::class.java.getDeclaredField(field).apply { isAccessible = true }.get(fresh.backend) as Lazy<*>)
+                    .isInitialized()
+            assertFalse(built("client"), "Ktor's client was built by the constructor")
+            assertFalse(built("okHttp\$delegate"), "OkHttp's client was built by the constructor")
+
+            fresh.backend.http()
+            assertTrue(built("client"))
+        }
+    }
+
+    @Test
     fun `a region is the hosted router there`() {
         assertEquals("https://accelerate-us-east4.gcp.stream-io-api.com", Backend.regionUrl("us-east4"))
         assertEquals("https://accelerate-europe-west4.gcp.stream-io-api.com", Backend.regionUrl("europe-west4"))

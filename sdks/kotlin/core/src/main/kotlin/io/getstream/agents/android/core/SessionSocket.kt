@@ -208,7 +208,7 @@ internal class SessionSocket(
         val headers = backend.headers()
         val url = backend.socketUrl("v1", "agents", "sessions", sessionId, "events", query = query + resuming)
         return try {
-            backend.http.webSocketSession(url) {
+            backend.http().webSocketSession(url) {
                 headers.forEach { (name, value) -> header(name, value) }
             }
         } catch (e: HandshakeRefused) {
