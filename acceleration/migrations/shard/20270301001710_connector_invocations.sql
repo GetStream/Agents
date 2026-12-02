@@ -27,6 +27,18 @@ CREATE TABLE IF NOT EXISTS connector_invocations (
 -- That table has no arguments column, and the CREATE above leaves it as it is.
 ALTER TABLE connector_invocations ADD COLUMN IF NOT EXISTS arguments jsonb;
 CREATE INDEX IF NOT EXISTS connector_invocations_connection_idx ON connector_invocations (customer_id, connection_id, started_at DESC, id DESC);
+-- That table also has a foreign key to a connector_connections copy in the shard, which the shard
+-- no longer fills: connections live in the shared database, so every call of a connection made
+-- after the split would be refused. A new shard's table has no such key. With one database the
+-- key is the shared set's, and stays.
+-- +goose StatementBegin
+DO $$
+BEGIN
+    IF to_regclass('goose_global_version') IS NULL THEN
+        ALTER TABLE connector_invocations DROP CONSTRAINT IF EXISTS connector_invocations_connection_id_fkey;
+    END IF;
+END $$;
+-- +goose StatementEnd
 
 -- +goose Down
 -- +goose StatementBegin

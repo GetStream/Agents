@@ -265,17 +265,34 @@ func (s *ShardedStoreSuite) TestAPeerWithoutTheInvocationTableYetHoldsNoneOfTheI
 	s.Require().NoError(err)
 }
 
+// describeInvocationTable lists the columns and constraints of connector_invocations in db.
+func (s *StoreSuite) describeInvocationTable(db *bun.DB) string {
+	var description string
+	s.Require().NoError(db.QueryRowContext(s.ctx, `SELECT string_agg(line, E'\n' ORDER BY line) FROM (
+SELECT 'column ' || attname || ' ' || format_type(atttypid, atttypmod) || ' ' || attnotnull AS line
+FROM pg_attribute WHERE attrelid = 'connector_invocations'::regclass AND attnum > 0 AND NOT attisdropped
+UNION ALL
+SELECT 'constraint ' || conname || ' ' || pg_get_constraintdef(oid)
+FROM pg_constraint WHERE conrelid = 'connector_invocations'::regclass) d`).Scan(&description))
+	return description
+}
+
 // A shard that ran the migrations from before the split keeps the shared connector_invocations
-// of that time, which has no arguments column. Defect: the shard migration that creates the
-// table if it is missing leaves that one as it is, and every write and list of calls fails.
+// of that time: no arguments column, and a foreign key to a connector_connections copy in the
+// shard. Defect: the shard migration that creates the table if it is missing leaves that one
+// as it is, so every write and list of calls fails, and so does every call of a connection made
+// after the split (23503).
 func (s *StoreSuite) TestAShardFromBeforeTheSplitRecordsAndListsCallsWithTheirArguments() {
 	opened, err := OpenShards(Options{DSN: s.emptyDatabase("presplit_global"), ShardDSN: s.emptyDatabase("presplit_shard")})
 	s.Require().NoError(err)
 	defer opened.Close()
 	s.upToOn(opened.global, globalSet, math.MaxInt64)
 	s.upToOn(opened.shard, shardSet, 20270301001710-1)
-	// The table as the shared set made it before the split.
-	_, err = opened.shard.ExecContext(s.ctx, `CREATE TABLE connector_invocations (
+	// The table as the shared set made it before the split, with its foreign key to the
+	// connections the shard held then.
+	_, err = opened.shard.ExecContext(s.ctx, `CREATE TABLE IF NOT EXISTS connector_connections (id text PRIMARY KEY);
+INSERT INTO connector_connections (id) VALUES ('connection');
+CREATE TABLE connector_invocations (
     id text PRIMARY KEY,
     customer_id text NOT NULL,
     connection_id text NOT NULL,
@@ -288,25 +305,45 @@ func (s *StoreSuite) TestAShardFromBeforeTheSplitRecordsAndListsCallsWithTheirAr
     latency_ms integer NOT NULL,
     error_type text DEFAULT ''::text NOT NULL,
     provider_status integer,
-    error_message text DEFAULT ''::text NOT NULL
+    error_message text DEFAULT ''::text NOT NULL,
+    CONSTRAINT connector_invocations_error_type_check CHECK ((error_type = ANY (ARRAY[''::text, 'customer_auth'::text, 'external_server'::text, 'client_timeout'::text, 'outcome_unknown'::text, 'denied'::text]))),
+    CONSTRAINT connector_invocations_latency_ms_check CHECK ((latency_ms >= 0))
 );
+ALTER TABLE ONLY connector_invocations
+    ADD CONSTRAINT connector_invocations_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES connector_connections(id) ON DELETE CASCADE;
 INSERT INTO connector_invocations (id, customer_id, connection_id, connector_id, config_id, binding, tool, started_at, latency_ms)
 VALUES ('before-the-split', 'acme-app', 'connection', 'acme', 'config', 'acme', 'search', '2026-01-01T00:00:00Z', 12)`)
 	s.Require().NoError(err)
 
 	s.Require().NoError(opened.Migrate(s.ctx))
 
+	fresh, err := OpenShards(Options{DSN: s.emptyDatabase("presplit_fresh_global"), ShardDSN: s.emptyDatabase("presplit_fresh_shard")})
+	s.Require().NoError(err)
+	defer fresh.Close()
+	s.Require().NoError(fresh.Migrate(s.ctx))
+	s.Equal(s.describeInvocationTable(fresh.shard), s.describeInvocationTable(opened.shard), "the shard's table ends as a new shard's")
+
 	length := 5
 	recorded := ConnectorInvocation{
-		CustomerID: "acme-app", ConnectionID: "connection", ConnectorID: "acme", Tool: "search", StartedAt: s.base,
+		CustomerID: "acme-app", ConnectionID: "connection-made-after-the-split", ConnectorID: "acme", Tool: "search", StartedAt: s.base,
 		Arguments: []ArgumentShape{{Name: "query", Type: "string", Length: &length}},
 	}
 	s.Require().NoError(opened.ConnectorInvocations.Insert(s.ctx, &recorded))
-	listed, err := opened.ConnectorInvocations.Select(s.ctx, "acme-app", InvocationFilter{ConnectionID: "connection"})
+	listed, err := opened.ConnectorInvocations.Select(s.ctx, "acme-app", InvocationFilter{ConnectionID: "connection-made-after-the-split"})
 	s.Require().NoError(err)
-	s.Require().Len(listed, 2)
+	s.Require().Len(listed, 1)
 	s.Equal(recorded.ID, listed[0].ID)
 	s.Equal(recorded.Arguments, listed[0].Arguments)
-	s.Equal("before-the-split", listed[1].ID)
-	s.Nil(listed[1].Arguments, "a call recorded before the column was added has no arguments")
+
+	old, err := opened.ConnectorInvocations.Select(s.ctx, "acme-app", InvocationFilter{ConnectionID: "connection"})
+	s.Require().NoError(err)
+	s.Require().Len(old, 1)
+	s.Equal("before-the-split", old[0].ID)
+	s.Nil(old[0].Arguments, "a call recorded before the column was added has no arguments")
+}
+
+// With one database the table is the shared set's, and its foreign key to the connections stays.
+// Defect: the shard migration drops that key without asking which database it runs in.
+func (s *StoreSuite) TestADatabaseOfOneKeepsTheInvocationsForeignKeyToItsConnections() {
+	s.Contains(s.describeInvocationTable(s.store.global), "constraint connector_invocations_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES connector_connections(id) ON DELETE CASCADE")
 }
