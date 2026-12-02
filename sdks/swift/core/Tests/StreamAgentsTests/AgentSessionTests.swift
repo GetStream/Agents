@@ -1146,7 +1146,9 @@ import os
   /// A call allowed as the session closes is not run: nothing could answer it or stop it, and
   /// the router answers it itself once the session ends. Closing cancels the socket while the
   /// answer is being written, so `decide` either returns or throws `AgentsError.transport`, and
-  /// the call is not put back in `approvals` of a session that is closed.
+  /// the call is not put back in `approvals` of a session that is closed. `decide` runs at the
+  /// priority `close()` does, so its answer reaches the socket first and never finds it closed
+  /// (`AgentsError.socketClosed`).
   @available(iOS 26, *)
   @Test func aCallAllowedAsTheSessionClosesIsNotRun() async throws {
     let server = try HeldServer(greeting: [
