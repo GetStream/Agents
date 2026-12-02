@@ -206,3 +206,14 @@ func (s *SessionEventsSuite) TestAResultFromAWatcherThatDoesNotRunTheCallIsIgnor
 
 	s.Equal(asked["id"], s.await(backend, "tool_result_ignored")["tool_call_id"], "every watcher is sent it")
 }
+
+// An unknown command is reported to every watcher naming its type, so it names no more of a
+// long one than of a long id.
+func (s *SessionEventsSuite) TestAnUnknownCommandIsReportedWithNoMoreThanTheStartOfALongType() {
+	watching := s.watch(s.inWriting(CreateSessionRequest{}).Id)
+	long := strings.Repeat("x", 1<<20)
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": long}))
+
+	s.Equal(`unknown command "`+long[:maxEchoedID]+`"`, s.await(watching, "error")["error"])
+}

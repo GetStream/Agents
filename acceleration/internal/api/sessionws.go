@@ -490,11 +490,11 @@ var errNoResultWaits = errors.New("tool_result reached no call waiting for it: t
 	"answered, cancelled or timed out, or its tool_call_id names none, or a call of a durable command " +
 	"was answered without the request_id and turn_id of its tool_call")
 
-// maxEchoedID is the most of an id tool_result_ignored repeats, the length a request_id may
-// have on the HTTP API.
+// maxEchoedID is the most of an id a frame repeats back, the length a request_id may have on
+// the HTTP API.
 const maxEchoedID = 128
 
-// echoedID is id as tool_result_ignored repeats it. Every watcher is sent that frame and it is
+// echoedID is id as a frame repeats it back. Every watcher is sent that frame and it is
 // kept for replay, so a watcher sending ids of a megabyte must not be able to fill the buffer
 // with them; no id the router hands out is longer than this.
 func echoedID(id string) string {
@@ -572,7 +572,8 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 				"session", found.ID(), "call", command.ToolCallID)
 			return true
 		}
-		found.HoldTool(command.ToolCallID)
+		// A call it does not find is cancelled to every watcher under the id sent.
+		found.HoldTool(echoedID(command.ToolCallID))
 
 	case "tool_update":
 		if !found.Answers(seat, command.ToolCallID) {
@@ -607,10 +608,12 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		}
 		// The sender cannot tell otherwise that the person's answer reached nothing.
 		if command.TurnID == "" && found.WaitsOnCommand(command.ToolCallID) {
-			found.IgnoreApproval(command.ToolCallID, command.CommandID, command.TurnID, errApprovalNeedsTurn)
+			found.IgnoreApproval(echoedID(command.ToolCallID), echoedID(command.CommandID), echoedID(command.TurnID),
+				errApprovalNeedsTurn)
 			return true
 		}
-		found.IgnoreApproval(command.ToolCallID, command.CommandID, command.TurnID, errNoApprovalWaits)
+		found.IgnoreApproval(echoedID(command.ToolCallID), echoedID(command.CommandID), echoedID(command.TurnID),
+			errNoApprovalWaits)
 
 	case "say":
 		// say is server-side only: a device cannot have the agent say words the model did not choose.
@@ -675,7 +678,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		return false
 
 	default:
-		found.Report(invalidRequest(fmt.Sprintf("unknown command %q", command.Type)), "command")
+		found.Report(invalidRequest(fmt.Sprintf("unknown command %q", echoedID(command.Type))), "command")
 	}
 	return true
 }

@@ -2,7 +2,10 @@
 
 package api
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 func (s *SessionEventsSuite) TestHoldingARunningCallIsAnsweredHeld() {
 	opened := s.withATool()
@@ -26,6 +29,18 @@ func (s *SessionEventsSuite) TestHoldingACallThatIsNotRunningIsAnsweredCancelled
 	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_hold", "tool_call_id": "call-nobody-made"}))
 
 	s.Equal("call-nobody-made", s.await(watching, "tool_cancel")["id"])
+}
+
+// The cancel of a call it does not find goes to every watcher and into the replay, so it
+// repeats no more of the id than a request_id may be.
+func (s *SessionEventsSuite) TestHoldingALongIDThatIsNotRunningIsCancelledUnderItsStart() {
+	opened := s.withATool()
+	watching := s.watch(opened.Id)
+	long := strings.Repeat("x", 1<<20)
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_hold", "tool_call_id": long}))
+
+	s.Equal(long[:maxEchoedID], s.await(watching, "tool_cancel")["id"])
 }
 
 func (s *SessionEventsSuite) TestAWatcherThatDoesNotRunTheCallCannotHoldIt() {

@@ -4,6 +4,7 @@ package api
 
 import (
 	"maps"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -223,4 +224,20 @@ func merged(frames ...map[string]any) map[string]any {
 		maps.Copy(all, one)
 	}
 	return all
+}
+
+// An id is repeated no longer than a request_id may be, so a watcher cannot fill every other
+// watcher's socket and the replay with what it sends.
+func (s *SessionEventsSuite) TestAToolApprovalIgnoredRepeatsNoMoreThanTheStartOfALongID() {
+	watching := s.watch(s.inWriting(CreateSessionRequest{}).Id)
+	long := strings.Repeat("x", 1<<20)
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{
+		"type": "tool_approval", "allowed": true, "tool_call_id": long, "request_id": long, "turn_id": long,
+	}))
+
+	ignored := s.await(watching, "tool_approval_ignored")
+	s.Equal(long[:maxEchoedID], ignored["tool_call_id"])
+	s.Equal(long[:maxEchoedID], ignored["request_id"])
+	s.Equal(long[:maxEchoedID], ignored["turn_id"])
 }
