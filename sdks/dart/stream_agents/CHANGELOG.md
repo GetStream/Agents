@@ -86,6 +86,16 @@
 - A tool call's `duration` is zero when `duration_ms` is no number a `Duration` holds, rather
   than throwing; `LiveReasoning` ignores a window at an offset no thinking could reach.
 - The session socket's URL carries `X-Stream-Client`, so the router counts it under the SDK.
+- `AgentsException` has a sixth case, `FellBehindException`, so a `switch` over it with no
+  `default` needs it. A listener of `session.events()` that falls 256 events behind reads the
+  ones it holds, in order, and then gets a `FellBehindException` (`events` says how many) where
+  its stream used to end as though the conversation had. The session goes on, and `events()`
+  again reads what comes next.
+- `responses.items(responseId: '')` and `unwind(responseId: '')` throw an `ArgumentError`
+  before anything is sent. An empty id is a turn the router named none for (an incognito or
+  speech-to-speech session, or the retry of a request id already taken), and it used to read
+  every turn in the session as that one's. Read `items()` with no id for the whole session, or
+  follow `session.events()`.
 
 🔄 Changed
 
@@ -96,6 +106,8 @@
   Before, it ended the conversation and every later `start()` threw the same error. A refused
   socket is dialled once more with a fresh token before `start()` throws, since an expired token
   is the likeliest reason for it.
+- `session.on(kind, handler)` calls its handler for every event of its kind, however far a
+  paused subscription fell behind, where it used to stop once 256 events of any kind waited.
 - `forgetGuest` also clears the user, so signing a guest out is one call, and `Backend.forgetGuest`
   does the same. It also disconnects the Stream Chat and Video clients the SDK connected for them.
   A guest from the store set again afterwards keeps the token they came with.
@@ -112,6 +124,8 @@
 
 ✅ Added
 
+- `FellBehindException` - what a listener of `session.events()` that fell 256 events behind
+  gets after the events it held.
 - `StreamUser` - the user's id, name and image. Stream Chat and Stream Video show the name and
   picture.
 - `setUser`, `setGuest` and `clearUser` - change who one `StreamAgents` (or `Backend`) acts for

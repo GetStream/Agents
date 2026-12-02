@@ -17,9 +17,9 @@ import 'tools.dart';
 
 /// How many events are held for one caller of [AgentSession.events] who is not reading them.
 ///
-/// Past this that caller's stream is finished rather than the socket stalled or events
-/// dropped without a word. Nothing is lost by it: the transcript and tool calls are handled
-/// by the session, not by whoever is reading events.
+/// Past this that caller's stream ends with a [FellBehindException] rather than the socket
+/// stalled or events dropped without a word. Nothing is lost by it: the transcript and tool
+/// calls are handled by the session, not by whoever is reading events.
 const _bufferedEvents = 256;
 
 /// A picture for the agent: a JPEG, and when the camera took it.
@@ -265,11 +265,17 @@ final class AgentSession {
 
   /// Everything the conversation did from now on, until it ends.
   ///
-  /// Each call is a stream of its own, so two listeners each see every event. A listener
-  /// more than 256 events behind is finished rather than buffered without bound.
-  Stream<AgentEvent> events() {
+  /// Each call is a stream of its own, so two listeners each see every event. A listener that
+  /// falls 256 events behind reads the ones it holds, in order, and then gets a
+  /// [FellBehindException] and is done, rather than being buffered without bound or ended as
+  /// though the conversation had. The session goes on, and [events] again reads what comes
+  /// next.
+  Stream<AgentEvent> events() => _events();
+
+  /// A stream of its own for one caller, held to [_bufferedEvents] unless it is for [kind].
+  Stream<AgentEvent> _events({AgentEventKind? kind}) {
     _watched();
-    final subscriber = _Subscriber();
+    final subscriber = _Subscriber(kind: kind);
     if (_connection.value is Disconnected) {
       subscriber.controller.close();
       return subscriber.controller.stream;
@@ -284,8 +290,11 @@ final class AgentSession {
 
   /// Calls [handler] with every event of [kind], such as [AgentEventKind.toolCallFinished],
   /// until the subscription is cancelled or the conversation ends.
+  ///
+  /// The handler is called as each event arrives, so it never falls behind as a listener of
+  /// [events] can; a paused subscription holds what arrives until it resumes.
   StreamSubscription<AgentEvent> on(AgentEventKind kind, void Function(AgentEvent event) handler) =>
-      events().where((event) => event.kind == kind).listen(handler);
+      _events(kind: kind).listen(handler);
 
   /// Speaks this without going through the model.
   ///
@@ -727,9 +736,14 @@ final class AgentSession {
         break;
     }
     for (final subscriber in [..._subscribers]) {
-      if (subscriber.pending >= _bufferedEvents) {
+      if (subscriber.kind case final kind? when kind != event.kind) {
+        continue;
+      }
+      if (subscriber.kind == null && subscriber.pending >= _bufferedEvents) {
         _subscribers.remove(subscriber);
-        subscriber.controller.close();
+        subscriber.controller
+          ..addError(const FellBehindException(_bufferedEvents))
+          ..close();
         continue;
       }
       subscriber.pending++;
@@ -989,6 +1003,11 @@ final class ToolApprovalRequest {
 }
 
 final class _Subscriber {
+  _Subscriber({this.kind});
+
+  /// The only kind of event a handler given to `on` is sent, or null for a listener of
+  /// `events`, which falling [_bufferedEvents] behind ends.
+  final AgentEventKind? kind;
   final controller = StreamController<AgentEvent>();
   int pending = 0;
 }

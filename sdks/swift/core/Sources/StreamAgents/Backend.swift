@@ -76,8 +76,9 @@ public struct Backend: Sendable {
         return url
     }
 
-    /// The router's base URL, with no path. One given with a trailing slash, such as
-    /// `http://localhost:8080/`, is kept without it.
+    /// The router's base URL. One given with a trailing slash, such as `http://localhost:8080/`,
+    /// is kept without it. A path in it, such as a gateway's `https://gateway.example.com/agents`,
+    /// comes before every request's and socket's own.
     public let url: URL
 
     /// The app's public API key. Beside a customer id it is Stream's alone: the router is still
@@ -133,7 +134,9 @@ public struct Backend: Sendable {
     ///
     /// On a local router the token is not read, and the user id is what names the end user.
     /// Another user than the one set disconnects the Stream Chat and Video clients built for the
-    /// last one; the same user with a new token keeps them.
+    /// last one and detaches the sessions opened as them, as `clearUser` does; the same user with
+    /// a new token keeps both. A session opened before any user was set, as a local router
+    /// allows, is nobody's, and the first `setUser` detaches it.
     public func setUser(_ user: User, token: @escaping TokenProvider) {
         identity.set(user, token: { try await Self.ask(token) })
     }
@@ -164,6 +167,10 @@ public struct Backend: Sendable {
 
     /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
     /// clients built for them. The ones the app gave with `use` stay connected.
+    ///
+    /// Every session opened as them is detached, as `AgentSession.detach()` detaches it: its socket
+    /// would go on carrying their conversation and running their tools here. The router keeps each
+    /// running, for them to attach to again once they are back.
     public func clearUser() {
         identity.clear()
     }
@@ -214,6 +221,18 @@ public struct Backend: Sendable {
             disconnect: disconnect)
     }
 
+    /// Refuses the app's own `client`, connected as `connected`, unless that is the user set:
+    /// what it opens, `what`, would be somebody else's. With nobody set, as after signing out,
+    /// a client still connected can only be the last user's.
+    func check(_ client: String, connectedAs connected: String, opening what: String) throws {
+        let user = identity.user
+        guard connected != user?.id else { return }
+        throw AgentsError.configuration(
+            "the \(client) client is connected as \(connected) but "
+                + (user.map { "setUser named \($0.id)" } ?? "no user is set")
+                + ": connect it as the same user, or the \(what) is somebody else's")
+    }
+
     /// Disconnects every Stream client built here. The ones the app gave are left alone.
     func disconnectStream() async {
         await identity.disconnectBuilt()
@@ -257,11 +276,13 @@ public struct Backend: Sendable {
 
     /// Drops the token a request carrying `refused` was refused for, so the next request asks
     /// the provider again, unless a fresher one was fetched since or one is being fetched.
-    /// Reports whether there is a provider to ask, which is whether a retry could go any
-    /// differently.
-    func expireToken(_ refused: [String: String]) -> Bool {
+    /// Reports whether a retry could go any differently and should be sent: there is a provider
+    /// to ask, and it is still for `sentFor`, the id of the user the request was sent for. A
+    /// request is written for whoever sent it, so once another user is set, or none, its 401 is
+    /// final; the same user with a new token is still them.
+    func expireToken(_ refused: [String: String], sentFor: String?) -> Bool {
         guard customerID.isEmpty, let authorization = refused["Authorization"] else { return false }
-        return identity.expire(String(authorization.dropFirst("Bearer ".count)))
+        return identity.expire(String(authorization.dropFirst("Bearer ".count)), sentFor: sentFor)
     }
 
     /// The query every request and socket carries: the API key, which is the public half of
@@ -271,11 +292,12 @@ public struct Backend: Sendable {
         return [URLQueryItem(name: "customer_id", value: customerID)]
     }
 
-    /// The socket URL for a path under the router.
+    /// The socket URL for a path under the router: after the path of its address, as the generated
+    /// client puts every request's.
     func socketURL(path: String, query: [String: String] = [:]) -> URL {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
         components.scheme = components.scheme == "https" ? "wss" : "ws"
-        components.path = path
+        components.path += path
         components.queryItems =
             credentialQuery
             + query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
@@ -283,8 +305,8 @@ public struct Backend: Sendable {
     }
 }
 
-/// The user a backend acts for, their token and the Stream clients connected as them, shared
-/// by every copy of that backend.
+/// The user a backend acts for, their token, the Stream clients connected as them and the
+/// sessions opened as them, shared by every copy of that backend.
 ///
 /// A token is fetched once however many requests are waiting for it, and kept until a 401
 /// says it expired. A 401 for a token fetched before it says nothing about it.
@@ -303,6 +325,15 @@ final class Identity: Sendable {
         /// Disconnecting the clients built for whoever signed out or was replaced, which a client
         /// built next waits for, so two of a kind are never connected at once.
         var leaving: Task<Void, Never>?
+        /// The sessions opened here, which whoever they were opened as signing out or being
+        /// replaced detaches.
+        var sessions: [ObjectIdentifier: Opened] = [:]
+    }
+
+    /// A session, held weakly, and the user it was opened as: empty for nobody.
+    private struct Opened {
+        let user: String
+        weak var session: AgentSession?
     }
 
     private struct Built {
@@ -316,27 +347,53 @@ final class Identity: Sendable {
 
     var user: User? { state.withLock { $0.user } }
 
-    /// Acts for `user` from here on. The clients built for anybody else are disconnected: they
-    /// would go on receiving what was theirs.
+    /// Acts for `user` from here on. The clients built for anybody else are disconnected and the
+    /// sessions opened as anybody else detached: they would go on receiving what was theirs.
     func set(_ user: User, token: @escaping FetchToken) {
-        state.withLock {
+        let detached = state.withLock {
             let left = $0.built.values.filter { $0.user != user.id }
+            let detached = $0.sessions.values.filter { $0.user != user.id }.compactMap(\.session)
             $0 = State(
                 user: user, provider: token, given: $0.given, built: $0.built.filter { $0.value.user == user.id },
-                leaving: Self.disconnecting(left, after: $0.leaving))
+                leaving: Self.disconnecting(left, after: $0.leaving),
+                sessions: $0.sessions.filter { $0.value.user == user.id })
+            return detached
         }
+        Self.detach(detached)
     }
 
     func clear() {
-        state.withLock {
+        let detached = state.withLock {
+            let detached = $0.sessions.values.compactMap(\.session)
             $0 = State(given: $0.given, leaving: Self.disconnecting(Array($0.built.values), after: $0.leaving))
+            return detached
+        }
+        Self.detach(detached)
+    }
+
+    /// Remembers `session`, opened as whoever this acts for now, so that their signing out or
+    /// being replaced detaches it.
+    func opened(_ session: AgentSession) {
+        state.withLock {
+            $0.sessions = $0.sessions.filter { $0.value.session != nil }
+            $0.sessions[ObjectIdentifier(session)] = Opened(user: $0.user?.id ?? "", session: session)
+        }
+    }
+
+    /// Detaches each of `sessions`, at once and each on its own, as `detach()` does: what is still
+    /// running is stopped and the socket closed, and the session left running on the router.
+    private static func detach(_ sessions: [AgentSession]) {
+        for session in sessions {
+            Task { @MainActor in await session.detach() }
         }
     }
 
     /// Drops the token held if it is `refused`. One fetched since, or still being fetched, is
-    /// kept: it is what the refused request is tried again with.
-    func expire(_ refused: String) -> Bool {
+    /// kept: it is what the refused request is tried again with. Nothing is dropped or retried
+    /// once the user is no longer `sentFor`, whom the request was sent for.
+    func expire(_ refused: String, sentFor: String?) -> Bool {
         state.withLock {
+            guard $0.user?.id == sentFor else { return false }
             if $0.fetched == refused {
                 $0.token = nil
                 $0.fetched = nil
@@ -463,9 +520,12 @@ struct CredentialMiddleware: DefaultAPIClientMiddleware {
             }
             return answer
         }
+        // Read before the token is: a body written for this user is never sent again as another.
+        let sentFor = backend.identity.user?.id
         let headers = try await backend.headers()
         let answer = try await next(credentialed(request, headers))
-        guard (answer.1 as? HTTPURLResponse)?.statusCode == 401, backend.expireToken(headers) else { return answer }
+        guard (answer.1 as? HTTPURLResponse)?.statusCode == 401, backend.expireToken(headers, sentFor: sentFor)
+        else { return answer }
         return try await next(credentialed(request, try await backend.headers()))
     }
 

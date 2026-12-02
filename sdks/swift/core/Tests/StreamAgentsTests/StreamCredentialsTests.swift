@@ -36,7 +36,7 @@ import os
         let issued = Token.development(userId: "jlahey-1").rawValue
         #expect(sent.map { $0["Authorization"] } == ["Bearer \(issued)", "Bearer \(issued)"])
 
-        #expect(backend.expireToken(sent[0]))
+        #expect(backend.expireToken(sent[0], sentFor: "jlahey"))
         let renewed = Token.development(userId: "jlahey-2").rawValue
         #expect(try await backend.headers()["Authorization"] == "Bearer \(renewed)")
     }
@@ -120,9 +120,9 @@ import os
         backend.identity.set(User(id: "john")) { "token-\(await asked.add())" }
 
         let first = try await backend.headers()
-        #expect(backend.expireToken(first))
+        #expect(backend.expireToken(first, sentFor: "john"))
         let second = try await backend.headers()
-        #expect(backend.expireToken(first))
+        #expect(backend.expireToken(first, sentFor: "john"))
         let third = try await backend.headers()
 
         #expect(second["Authorization"] == "Bearer token-2")
@@ -143,10 +143,10 @@ import os
         }
         let first = try await backend.headers()
 
-        #expect(backend.expireToken(first))
+        #expect(backend.expireToken(first, sentFor: "john"))
         async let retried = backend.headers()
         try await waitUntil { await gate.waiting > 0 }
-        #expect(backend.expireToken(first))
+        #expect(backend.expireToken(first, sentFor: "john"))
         await gate.open()
         let retry = try await retried
         let again = try await backend.headers()
@@ -232,6 +232,24 @@ import os
         #expect(second === mine)
         #expect(await opened.count == 0)
         #expect(await disconnected.count == 0)
+    }
+
+    /// The app's own client, as `chat()` and `join()` check it, must be connected as the user
+    /// set. Once nobody is set, as after signing out, one still connected can only be the last
+    /// user's, and opening a conversation or joining a call on it would act as them.
+    @Test func theAppsOwnClientMustBeConnectedAsTheUserSet() throws {
+        let backend = signedIn("john")
+        #expect(throws: Never.self) { try backend.check("chat", connectedAs: "john", opening: "conversation") }
+        #expect(throws: AgentsError.self) { try backend.check("chat", connectedAs: "jane", opening: "conversation") }
+
+        backend.clearUser()
+
+        let refused = #expect(throws: AgentsError.self) { try backend.check("video", connectedAs: "john", opening: "call") }
+        guard case .configuration(let message)? = refused else {
+            Issue.record("\(String(describing: refused)) does not say why")
+            return
+        }
+        #expect(message.contains("john") && message.contains("no user is set"))
     }
 
     @Test func disconnectingClosesWhatWasBuiltAndTheNextSessionOpensAnew() async throws {

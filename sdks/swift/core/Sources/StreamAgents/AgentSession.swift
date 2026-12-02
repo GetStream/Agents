@@ -151,6 +151,8 @@ public final class AgentSession: ObservableObject {
                 query: ["decisions": "false"]),
             headers: [:],
             urlSession: backend.urlSession)
+        // Opened as whoever the backend acts for now, so that their signing out detaches it.
+        backend.identity.opened(self)
     }
 
     /// Nobody holds the session any more, so nothing else would close its socket, stop its tools
@@ -378,6 +380,8 @@ public final class AgentSession: ObservableObject {
                 return true
             }
         }
+        // Read before the token is, so a refusal is renewed only for whoever it was refused for.
+        let sentFor = backend.identity.user?.id
         let headers: [String: String]
         do {
             headers = try await backend.headers()
@@ -427,7 +431,7 @@ public final class AgentSession: ObservableObject {
         guard case AgentsError.http(let failure)? = refusal, (400..<500).contains(failure.status),
             failure.status != 429
         else { return false }
-        if failure.status == 401, !renewed, backend.expireToken(headers) {
+        if failure.status == 401, !renewed, backend.expireToken(headers, sentFor: sentFor) {
             renewed = true
             return false
         }

@@ -216,6 +216,8 @@ func (o *inOrder) order(event Event) []Event {
 	switch typed := event.(type) {
 	case AudioChunk:
 		id = typed.SynthesisID
+	case WordTimings:
+		id = typed.SynthesisID
 	case SynthesisComplete:
 		id = typed.SynthesisID
 	default:

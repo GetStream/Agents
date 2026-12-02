@@ -407,7 +407,9 @@ Async/await only. No completion handlers, no `.shared` singleton, no configurati
 `TokenProvider` in `setUser`, asks it through `Backend.ask` (on the main queue, as Stream Chat
 does; the first answer heard, a second ignored rather than resuming a continuation twice, and a
 completion released uncalled failing the fetch rather than hanging it) and threads the result
-through requests, the socket handshake and a single 401 retry, single-flighted. Inside, a token
+through requests, the socket handshake and a single 401 retry, single-flighted. The retry goes
+only to the user the refused request was sent for (`expireToken(_:sentFor:)`, the user id read
+before the token): a body written for one user is never sent again as the next. Inside, a token
 is the async `FetchToken`, which the string form of `setUser` and guest renewal hand over
 directly. There is no public `TokenProvider` of our own: one beside Stream Chat's is ambiguous
 wherever an app importing both names it.
@@ -419,12 +421,16 @@ no credentials: `Backend.shared` builds one client per kind, key and user, singl
 shared by every session, and hands Stream a provider that asks `streamCredentials(refresh:
 true)`, so an hour-long call outlives its token and two clients refreshing at once fetch one.
 `agents.use(_:)` hands over the app's own `ChatClient` or `StreamVideo`, which is used first,
-kept across `setUser` and never disconnected here; one connected as another user is a
-`.configuration` error. `agents.disconnect()` closes only what was built, and closing a session
+kept across `setUser` and never disconnected here; one connected as another user, or still
+connected once no user is set (after signing out it can only be the last user's), is a
+`.configuration` error (`Backend.check(_:connectedAs:opening:)`). `agents.disconnect()` closes only what was built, and closing a session
 closes nothing. Signing out (`clearUser`, `forgetGuest`) and `setUser` with another user
 disconnect what was built for the last user, since it would go on receiving what was theirs, and
 a client built next waits for that, so two of a kind are never connected at once; the same user
-with a new token keeps them. A client is built only when a session first asks for one.
+with a new token keeps them. They also detach every `AgentSession` opened as the last user
+(`Identity.opened`, held weakly), leaving it running on the router: its socket was opened with
+their token and would go on carrying their conversation and running their tools here. A client
+is built only when a session first asks for one.
 
 **Guests.** `agents.guestUser(_:store:)` mints a guest (`createGuestUser`), or hands back the
 one a `GuestStore` remembers; one whose token has expired is asked for again with its id and
@@ -435,7 +441,13 @@ stored; one lost or spent gets a new guest. The secret stays in the store, never
 A guest from a store is renewed through it once the router refuses their token (a day after it
 was minted): `Backend.guests` remembers each guest's store, a renewal goes anonymously, since the
 expired token proves nothing and the secret does, and one secret is spent on one renewal, which
-two at once share. A renewal answered with another guest is an error, never acted on. `GuestStore` is three methods so an app
+two at once share. A renewal answered with another guest is an error, never acted on. A
+renewal that `forgetGuest` or a fresh guest overtook writes nothing back and throws: `Guests`
+counts a generation, up before and after `forgetGuest` clears the store (taken back if the clear
+fails) and when somebody new is minted, and a renewal checks it against the count it began at
+(or the guest was set at, for one behind a refused request) in the same lock as its write.
+`forgetGuest` also forgets the guests handed out, so one set again keeps their token. The count
+is one per backend, not per store: a store need not be an object. `GuestStore` is three methods so an app
 keeps the guest wherever it keeps things, the keychain included; `FileGuestStore(url:)` is the
 one provided, and a store holding something unreadable means a new guest, not an error.
 `GuestOptions(fresh: true)` is a "not me" button. Claiming a guest's history for an account is

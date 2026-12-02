@@ -2343,18 +2343,64 @@ void main() {
       await chat.close();
     });
 
-    test('a reader that falls far behind is finished rather than buffered forever', () async {
+    test('a reader that falls 256 events behind is told so after the 256 it holds', () async {
       final chat = await agents.chat();
       final socket = await router.socket();
-      final slow = chat.events();
+      final read = <Object>[];
+      final done = Completer<void>();
+      final slow = chat.events().listen(
+        (event) => read.add(event.text),
+        onError: (Object error) => read.add(error),
+        onDone: done.complete,
+      )..pause();
+
+      for (var i = 0; i < 300; i++) {
+        socket.send('{"type":"response_delta","turn_id":"t1","text":"$i,"}');
+      }
+      await until(() => chat.turns.isNotEmpty && chat.turns.single.text.endsWith('299,'));
+      slow.resume();
+      await done.future;
+
+      expect(read, [
+        for (var i = 0; i < 256; i++) '$i,',
+        isA<FellBehindException>().having((error) => error.events, 'events', 256),
+      ]);
+      await chat.close();
+    });
+
+    test('a reader that falls behind leaves the session connected', () async {
+      final chat = await agents.chat();
+      final socket = await router.socket();
+      final slow = chat.events().listen(null, onError: (Object _) {})..pause();
 
       for (var i = 0; i < 300; i++) {
         socket.send('{"type":"response_delta","turn_id":"t1","text":"."}');
       }
       await until(() => chat.turns.isNotEmpty && chat.turns.single.text.length == 300);
 
-      expect(await slow.length, 256);
       expect(chat.isConnected, isTrue);
+      await slow.cancel();
+      await chat.close();
+    });
+
+    test('a handler given to on() gets every event however far behind it was', () async {
+      final chat = await agents.chat();
+      final socket = await router.socket();
+      final kinds = <AgentEventKind?>[];
+      final handled = chat.on(AgentEventKind.responseDelta, (event) => kinds.add(event.kind))
+        ..pause();
+
+      for (var i = 0; i < 300; i++) {
+        if (i % 50 == 0) {
+          socket.send('{"type":"backchannel"}');
+        }
+        socket.send('{"type":"response_delta","turn_id":"t1","text":"."}');
+      }
+      await until(() => chat.turns.isNotEmpty && chat.turns.single.text.length == 300);
+      handled.resume();
+
+      await until(() => kinds.length >= 300);
+      expect(kinds, List.filled(300, AgentEventKind.responseDelta));
       await chat.close();
     });
 

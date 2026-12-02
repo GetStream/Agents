@@ -62,6 +62,11 @@ in the `vision-agents_pgdata19` volume. Rerun it after router changes so you nev
 build. Those two ports are also what the standalone `va-pg` and `va-redis` containers use, so
 stop those first if they are running.
 
+Never rename the default project: the data lives in `vision-agents_pgdata19`. For a second,
+isolated stack (its own containers, volume and `<name>-router` image), use
+`docker compose -p <name>` with `ROUTER_PUBLISH_PORT`, `USAGE_PUBLISH_PORT`,
+`POSTGRES_PUBLISH_PORT` and `REDIS_PUBLISH_PORT` set in the shell; see DEVELOPMENT.md.
+
 Postgres 16 data in the old `vision-agents_pgdata` volume is not read by the 19 image. To keep
 it, dump it with a 16 server and restore it into the new one before starting the router:
 

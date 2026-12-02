@@ -9,11 +9,15 @@ custom data, project and tools, stores Ada's time zone as Bob's, and hands Bob's
 screen that asked for Ada's. One carrying `memory.user_id` is refused with a 403 instead, which
 reads as a permission problem rather than the sign-out it was.
 
-Swift, Kotlin and JavaScript retry as whoever is set now:
+Swift does the same: `CredentialMiddleware.intercept` and the socket's reopen in
+`AgentSession.swift` read the user id before the token, and `Backend.expireToken(_:sentFor:)`
+answers false once `Identity`'s user is another or none. On Swift's socket that check is a
+second line: `setUser` with another user already detaches the sessions opened as the last one
+(`2026-12-02-sign-out-detaches-sessions.md`), which in its test ended the session before the
+refusal arrived.
 
-* Swift: `CredentialMiddleware.intercept` and `Identity.expire` in
-  `sdks/swift/core/Sources/StreamAgents/Backend.swift`. `expire` answers `provider != nil`; take
-  the user id read with the first `headers()` and answer false when `state.user?.id` differs.
+Kotlin and JavaScript retry as whoever is set now:
+
 * Kotlin: `Backend.send` in `Requests.kt` and `Backend.expireToken` in `Backend.kt`, which answers
   `identity != null`. `SessionSocket` also calls `expireToken()` after a refused socket, which
   would reconnect Ada's session socket with Bob's token; compare the user there too.

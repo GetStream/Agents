@@ -51,6 +51,25 @@ import os
         #expect(agents.backend.url == address)
     }
 
+    /// A router behind a gateway's path, such as `https://gateway.example.com/agents`, is reached
+    /// under that path by a session's socket as by its requests, so the session opens watched.
+    @MainActor
+    @Test func aRouterBehindAPathIsWatchedUnderIt() async throws {
+        let server = try RouterServer(under: "/agents")
+        defer { server.listener.cancel() }
+        let address = try await server.url()
+        let agents = StreamAgents(
+            url: try #require(URL(string: address.absoluteString + "/agents/")), customerID: "acme")
+
+        let session = try await agents.agent("myagent").sessions.create()
+        defer { Task { await session.close() } }
+
+        #expect(session.isConnected)
+        var requests = server.requests.makeAsyncIterator()
+        #expect(try await requests.next()?.path == "/agents/v1/agents/sessions")
+        #expect(try await requests.next()?.path == "/agents/v1/agents/sessions/s1/events")
+    }
+
     /// An id or a name that is empty, `.` or `..` names nothing, and in a path it says go nowhere
     /// or go up: behind a proxy that normalizes paths, withdrawing a tool named `..` would delete
     /// the session. Such a request is refused before it is sent.
@@ -856,9 +875,10 @@ import os
         #expect(session.state != .ended)
     }
 
-    /// Signed out while the socket is away, there is nobody to open it again for: following stops,
-    /// saying so, rather than trying for good. A call looks itself up before each attempt, which
-    /// needs somebody to act for as much as opening the socket does.
+    /// Signed out while the socket is away, there is nobody to open it again for: signing out
+    /// detaches the session, so following stops at once rather than trying for good. Signing out
+    /// is the app's doing, not a failure, so none is reported, a call's included, which would look
+    /// itself up before each attempt.
     @MainActor
     @Test(.timeLimit(.minutes(1)), arguments: [false, true])
     func aSessionSignedOutWhileItsSocketIsAwayStopsTrying(onCall: Bool) async throws {
@@ -875,10 +895,7 @@ import os
         backend.clearUser()
 
         try await waitUntil { session.state == .ended }
-        guard case .configuration? = session.failure else {
-            Issue.record("\(String(describing: session.failure)) does not say there is nobody to act for")
-            return
-        }
+        #expect(session.failure == nil, "signing out is no failure")
     }
 
     /// A call that ended while its socket was away, as when the agent left it, is not opened
@@ -1651,6 +1668,74 @@ import os
         #expect(next.path == "/v1/agents/sessions/s1")
     }
 
+    /// Signing out detaches every session opened as the user who signed out: its socket would go
+    /// on carrying their conversation and running their tools here. The session is left running
+    /// for them, so nothing stops it.
+    @MainActor
+    @Test func signingOutDetachesTheSessionsOpenedAsThem() async throws {
+        let server = try RouterServer()
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        agents.setUser(User(id: "ada"), token: "")
+        let session = try await agents.sessions.create()
+        #expect(session.isConnected)
+
+        agents.clearUser()
+
+        let carried = try #require(try await server.closes.first { @Sendable _ in true }, "the socket is closed")
+        #expect(carried.isEmpty, "nothing, such as a close command, is sent to end the session")
+        #expect(!session.isConnected)
+        #expect(session.state == .ended)
+        _ = try await agents.sessions.get("s1")
+        var requests = server.requests.makeAsyncIterator()
+        #expect(try await requests.next()?.path == "/v1/agents/sessions")
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
+        let next = try #require(try await requests.next())
+        #expect(next.method == "GET", "the session is not stopped")
+        #expect(next.path == "/v1/agents/sessions/s1")
+    }
+
+    /// Another user detaches the sessions opened as the last one, as signing out does. The same
+    /// user with a new token keeps theirs.
+    @MainActor
+    @Test func anotherUserDetachesTheLastUsersSessionsAndANewTokenKeepsThem() async throws {
+        let server = try RouterServer()
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        agents.setUser(User(id: "ada"), token: "first")
+        let session = try await agents.sessions.create()
+        defer { Task { await session.close() } }
+
+        agents.setUser(User(id: "ada"), token: "second")
+        // A detach the change started would have begun by now: both run on the main actor, in order.
+        await Task { @MainActor in }.value
+        #expect(session.isConnected, "the same user with a new token keeps their session")
+
+        agents.setUser(User(id: "bob"), token: "")
+
+        let carried = try #require(try await server.closes.first { @Sendable _ in true }, "the socket is closed")
+        #expect(carried.isEmpty, "nothing is sent to end the session")
+        #expect(!session.isConnected)
+        #expect(session.state == .ended)
+    }
+
+    /// A session opened before any user was set, as a local router allows, is nobody's: the
+    /// first user set detaches it, as another user would.
+    @MainActor
+    @Test func aSessionOpenedBeforeAnyUserIsDetachedByTheFirst() async throws {
+        let server = try RouterServer()
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        let session = try await agents.sessions.create()
+        #expect(session.isConnected)
+
+        agents.setUser(User(id: "ada"), token: "")
+
+        let carried = try #require(try await server.closes.first { @Sendable _ in true }, "the socket is closed")
+        #expect(carried.isEmpty, "nothing is sent to end the session")
+        #expect(session.state == .ended)
+    }
+
     /// A session released without `close()` or `detach()` closes its socket, rather than keeping
     /// it open with nothing to answer its tools, and leaves the session running, as detaching
     /// does. A reader of its events is not left waiting.
@@ -1969,8 +2054,9 @@ struct RouterServer {
     private let addresses: AsyncThrowingStream<URL, any Error>
 
     /// A server answering the socket's upgrades with `upgrades`, in order, and taking every one
-    /// after them, and reading the session back in `state`.
-    init(upgrades: [Upgrade] = [], state: String = "live") throws {
+    /// after them, and reading the session back in `state`. With `under`, it answers only under
+    /// that path, as a router behind a gateway's path does, and anything else is a 404.
+    init(upgrades: [Upgrade] = [], state: String = "live", under prefix: String = "") throws {
         let queue = DispatchQueue(label: "router-server")
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
@@ -2004,7 +2090,7 @@ struct RouterServer {
         }
         listener.newConnectionHandler = { connection in
             connection.start(queue: queue)
-            Self.read(connection, Data(), state, nextUpgrade, request, command, close)
+            Self.read(connection, Data(), state, prefix, nextUpgrade, request, command, close)
         }
         queue.asyncAfter(deadline: .now() + 30) {
             address.finish(
@@ -2022,7 +2108,7 @@ struct RouterServer {
     }
 
     private static func read(
-        _ connection: NWConnection, _ buffer: Data, _ state: String,
+        _ connection: NWConnection, _ buffer: Data, _ state: String, _ prefix: String,
         _ nextUpgrade: @escaping @Sendable () -> Upgrade,
         _ request: AsyncThrowingStream<Request, any Error>.Continuation,
         _ command: AsyncThrowingStream<Data, any Error>.Continuation,
@@ -2032,7 +2118,7 @@ struct RouterServer {
             var buffer = buffer
             if let data { buffer.append(data) }
             guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else {
-                if error == nil, !done { read(connection, buffer, state, nextUpgrade, request, command, close) }
+                if error == nil, !done { read(connection, buffer, state, prefix, nextUpgrade, request, command, close) }
                 return
             }
             let head = String(decoding: buffer[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
@@ -2045,7 +2131,7 @@ struct RouterServer {
             let length = Int(headers["content-length"] ?? "") ?? 0
             let body = Data(buffer[end.upperBound...])
             guard body.count >= length else {
-                if error == nil, !done { read(connection, buffer, state, nextUpgrade, request, command, close) }
+                if error == nil, !done { read(connection, buffer, state, prefix, nextUpgrade, request, command, close) }
                 return
             }
             let line = head[0].split(separator: " ").map(String.init)
@@ -2057,8 +2143,13 @@ struct RouterServer {
                 Request(
                     method: line[0], path: path, query: query, headers: headers,
                     body: (try? JSONDecoder().decode([String: RawJSON].self, from: body)) ?? [:]))
+            guard path.hasPrefix(prefix + "/") else {
+                let head = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                return connection.send(
+                    content: Data(head.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            }
             guard let key = headers["sec-websocket-key"] else {
-                return respond(connection, method: line[0], path: path, state: state)
+                return respond(connection, method: line[0], path: String(path.dropFirst(prefix.count)), state: state)
             }
             switch nextUpgrade() {
             case .accept:

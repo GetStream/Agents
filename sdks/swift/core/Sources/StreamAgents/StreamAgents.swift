@@ -138,7 +138,7 @@ public struct StreamAgents: Sendable {
     /// Says who this device is acting for, and how to prove it, with Stream Chat's
     /// `TokenProvider`: the closure an app hands `ChatClient.connectUser` works here too. See
     /// `Backend.setUser`: another user than the one set disconnects the Stream clients built for
-    /// the last one.
+    /// the last one and detaches the sessions opened as them.
     public func setUser(_ user: User, token: @escaping TokenProvider) {
         backend.setUser(user, token: token)
     }
@@ -156,7 +156,8 @@ public struct StreamAgents: Sendable {
     }
 
     /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
-    /// clients built for them. The ones the app gave with `use` stay connected.
+    /// clients built for them. The ones the app gave with `use` stay connected. Every session
+    /// opened as them is detached, and left running on the router for them to attach to again.
     public func clearUser() {
         backend.clearUser()
     }
@@ -170,7 +171,8 @@ public struct StreamAgents: Sendable {
     /// set it is asked for anonymously, which a router must admit; one that does not is
     /// answered with a guest your backend mints instead. One address minting too many new guests
     /// is refused with a 429 `rate_limited`, whose `HTTPFailure.retryAfter` says when to ask
-    /// again. Moving a
+    /// again. A renewal that `forgetGuest` or a fresh guest overtook writes nothing back and
+    /// throws `AgentsError.configuration`, leaving the store as they left it. Moving a
     /// guest's conversations onto the account they turn out to be is server-side only: it is
     /// the backend that just authenticated them that knows which guest they were.
     public func guestUser(
@@ -180,10 +182,13 @@ public struct StreamAgents: Sendable {
     }
 
     /// Forgets the remembered guest without minting another, which is what signing out is, and
-    /// disconnects the Stream clients built for them, as `clearUser` does.
+    /// disconnects the Stream clients built for them and detaches their sessions, as `clearUser`
+    /// does. A renewal of their token, still running or starting after this, is not written back,
+    /// so the next launch does not sign them in again, and what it was for fails. A guest from
+    /// the store set again keeps the token they came with. A store that fails to clear throws
+    /// and leaves the user set.
     public func forgetGuest(store: any GuestStore) throws {
-        try store.clear()
-        backend.clearUser()
+        try backend.forgetGuest(store)
     }
 
     /// Disconnects the Stream Chat and Video clients built for the app's sessions. Clients the

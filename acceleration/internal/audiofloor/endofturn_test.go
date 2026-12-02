@@ -317,3 +317,64 @@ func (s *EndOfTurnSuite) TestAChoiceTheServerNoLongerHasFallsBackToItsDefault() 
 		s.Equal(1, strings.Count(s.log.String(), "names nothing the server publishes"), s.log.String())
 	}
 }
+
+// When Interpolate is set, Bar decays smoothly in log-odds space between consecutive bars
+// instead of jumping at a single cliff, while preserving exact endpoints and first-pause raise.
+func TestInterpolatedBarsDecaySmoothlyInLogOdds(t *testing.T) {
+	bars := []PolicyBar{{FromMs: 0, Bar: 0.99}, {FromMs: 1000, Bar: 0.1}}
+	step := Policy{FirstPauseLogit: 0.5}
+	smooth := Policy{Interpolate: true, FirstPauseLogit: 0.5}
+
+	// Step policy holds 0.99 until 1000 ms.
+	require.InDelta(t, 0.99, step.Bar(bars, 500*time.Millisecond, false), 1e-12)
+	require.InDelta(t, 0.1, step.Bar(bars, 1000*time.Millisecond, false), 1e-12)
+
+	// Interpolated policy matches endpoints and moves monotonically in between.
+	require.InDelta(t, 0.99, smooth.Bar(bars, 0, false), 1e-12)
+	require.InDelta(t, 0.1, smooth.Bar(bars, 1000*time.Millisecond, false), 1e-12)
+	require.InDelta(t, 0.1, smooth.Bar(bars, 1500*time.Millisecond, false), 1e-12)
+
+	at250 := smooth.Bar(bars, 250*time.Millisecond, false)
+	at500 := smooth.Bar(bars, 500*time.Millisecond, false)
+	at750 := smooth.Bar(bars, 750*time.Millisecond, false)
+	require.Greater(t, 0.99, at250)
+	require.Greater(t, at250, at500)
+	require.Greater(t, at500, at750)
+	require.Greater(t, at750, 0.1)
+	require.InDelta(t, interpolateBar(0.99, 0.1, 0.5), at500, 1e-12)
+	require.InDelta(t, raised(at500, 0.5), smooth.Bar(bars, 500*time.Millisecond, true), 1e-12)
+}
+
+// OverAfterMs overrides the default over-agent voiced onset when positive and is rejected when negative.
+func TestPolicyOverAfterAndValidation(t *testing.T) {
+	p := policyOf(t, testInfo)
+	require.Equal(t, overAfter, p.OverAfter())
+
+	p.OverAfterMs = 200
+	require.True(t, p.valid())
+	require.Equal(t, 200*time.Millisecond, p.OverAfter())
+
+	p.OverAfterMs = -1
+	require.False(t, p.valid())
+}
+
+type muteIsolator struct{ calls int }
+
+func (m *muteIsolator) Isolate(frame []int16) []int16 {
+	m.calls++
+	return make([]int16, len(frame))
+}
+
+// WithIsolator routes isolated frames to the speech gate while keeping raw audio intact in heard.
+func TestIsolatorGatesSpeechWithoutAlteringRawAudio(t *testing.T) {
+	iso := &muteIsolator{}
+	tr := NewTranscriber(New("http://127.0.0.1:0", PCM, nil), DefaultModel, nil, slog.Default()).WithIsolator(iso)
+	raw := make([]int16, frameSamples)
+	for i := range raw {
+		raw[i] = 4000
+	}
+	gate := tr.gateFrame(raw)
+	require.Equal(t, 1, iso.calls)
+	require.Zero(t, level(gate), "isolated gate frame is silenced")
+	require.Greater(t, level(raw), voiceLevel, "raw frame is untouched for transcription")
+}
