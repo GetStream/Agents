@@ -432,6 +432,24 @@ describe("VoiceSession", () => {
     assert.match(voice.state.getLatestValue().failure?.message ?? "", /ended/, "kept for the page to show");
   });
 
+  it("leaves the call when its person signs out, saying so rather than that the session ended", async () => {
+    await api.setUser({ id: "john", name: "John" }, "token-for-john");
+    const [voice] = await started();
+    await voice.join();
+
+    api.clearUser();
+    await until(() => voice.state.getLatestValue().failure !== undefined, "the page was never told why the call went");
+
+    const { call, failure } = voice.state.getLatestValue();
+    assert.equal(log.at(-1), "leave");
+    assert.equal(call, undefined);
+    assert.match(failure?.message ?? "", /signed out/);
+    assert.match(failure?.message ?? "", /sessions\.resume/, "says how to carry on");
+    assert.doesNotMatch(failure?.message ?? "", /has ended/, "the conversation goes on for their other devices");
+    assert.equal(router.requestsTo("POST", "/v1/agents/sessions/sess_1/stop").length, 0);
+    await assert.rejects(() => voice.join(), /signed out/);
+  });
+
   it("refuses to join again once the session has ended under the call", async () => {
     const [voice] = await started();
     await voice.join();
