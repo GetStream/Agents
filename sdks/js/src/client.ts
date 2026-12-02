@@ -266,7 +266,7 @@ export class Client {
    * opened next waits for it, up to `timeoutMs`, and `disconnect` does too. The sessions this
    * client opened as them let go of their conversations, which go on for the person's other
    * devices: each one's `connection` is `disconnected` with `signed_out`, and it is carried on
-   * with `sessions.resume(id)` by whoever may. The clients the app gave with `use` stay
+   * with `sessions.attach(id)` by whoever may. The clients the app gave with `use` stay
    * connected.
    */
   clearUser(): void {

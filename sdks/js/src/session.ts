@@ -198,7 +198,7 @@ export interface SessionOptions {
    * While it is away, the `connection` of `session.state` says so, and `events()`, the state and
    * the calls waiting for approval carry on. Once it is back the router sends what was missed. A
    * session whose socket could not come back within `windowMs` ends, and is carried on with
-   * `sessions.resume(id)`, which `AgentChat` does by itself.
+   * `sessions.attach(id)`, which `AgentChat` does by itself.
    */
   reconnect?: false | ReconnectOptions;
 }
@@ -207,13 +207,16 @@ export interface SessionOptions {
  * How to carry a conversation on. The tools given are declared to the router in place of the
  * ones it was opened with, as on a fork.
  */
-export interface ResumeOptions extends SessionOptions {
+export interface AttachOptions extends SessionOptions {
   /**
    * How long the model waits for one of your tools, in milliseconds, in place of what the
    * conversation ran with. Left out, it keeps that, also after it ended. Zero is 30 seconds.
    */
   tool_timeout_ms?: number;
 }
+
+/** @deprecated `AttachOptions`, which this was called before `sessions.resume` became `sessions.attach`. */
+export type ResumeOptions = AttachOptions;
 
 /** What to change about a conversation while continuing it. */
 export interface ForkOptions
@@ -586,7 +589,7 @@ export class Session {
    * runs: the model is told the person declined, and the call's step shows `summary`.
    *
    * A call this session was not asked on its own socket, such as one shown from the channel
-   * after `sessions.resume` or a restart, is answered when `call` says what the conversation
+   * after `sessions.attach` or a restart, is answered when `call` says what the conversation
    * shows of it, which `AgentChat.decide` reads for you: an allowed call of one of this
    * session's tools then runs here. Without `call`, such a call is left alone, so answering
    * twice does nothing; the router ignores an answer that reaches no waiting call. If the answer
@@ -816,7 +819,7 @@ export class Session {
   /**
    * Dials the socket now rather than once the wait before the next try is out: a Retry button's,
    * while the state's `connection` is `reconnecting`. Does nothing otherwise. A session whose socket is
-   * `disconnected` is over here, and is carried on with `sessions.resume(id)`.
+   * `disconnected` is over here, and is carried on with `sessions.attach(id)`.
    */
   reconnect(): void {
     this.hurry?.();
@@ -1184,7 +1187,7 @@ export class Session {
   private noLongerTheirs(): ConfigurationError {
     return new ConfigurationError(
       `this session was opened as ${this.openedAs}, who has since signed out: carry the ` +
-        "conversation on with sessions.resume(id) as whoever is signed in now",
+        "conversation on with sessions.attach(id) as whoever is signed in now",
     );
   }
 

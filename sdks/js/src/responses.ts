@@ -176,7 +176,7 @@ export class Responses {
   private readonly branching: Branching | undefined;
 
   /**
-   * @internal An app reads a session's turns from `session.responses` rather than making one.
+   * An app reads a session's turns from `session.responses` rather than making one.
    *
    * `asked` hears each question as it goes, with what it goes with and the request id it goes
    * under, for a transcript that shows it before the router does and a socket that asks after it,
