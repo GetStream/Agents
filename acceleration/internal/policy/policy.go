@@ -40,6 +40,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -115,7 +116,7 @@ type Settings struct {
 	// LimitHit is told of every refusal of an organization at its credit, Stream's spend hard
 	// limit or its own spend limits, and in shadow of every one that would have been, on the
 	// admission's goroutine: it must not block. Nil tells nobody.
-	LimitHit func(LimitHit)
+	LimitHit publish.Publisher[LimitHit]
 }
 
 // LimitHit is an organization refused at a money limit, or one that would have been in shadow.

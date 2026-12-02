@@ -15,7 +15,7 @@ type limitHits struct {
 	hits []LimitHit
 }
 
-func (l *limitHits) take(hit LimitHit) {
+func (l *limitHits) Publish(hit LimitHit) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.hits = append(l.hits, hit)
@@ -29,7 +29,7 @@ func (l *limitHits) all() []LimitHit {
 
 func (s *PolicySuite) TestARefusalAtNoCreditIsAHit() {
 	var hits limitHits
-	enforcer := s.billed(func(settings *Settings) { settings.LimitHit = hits.take })
+	enforcer := s.billed(func(settings *Settings) { settings.LimitHit = &hits })
 	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 
@@ -48,7 +48,7 @@ func (s *PolicySuite) TestAWouldRefuseInShadowIsAHitThatWasNotEnforced() {
 	var hits limitHits
 	enforcer := s.billed(func(settings *Settings) {
 		settings.Mode = config.LimitsShadow
-		settings.LimitHit = hits.take
+		settings.LimitHit = &hits
 	})
 	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
@@ -63,7 +63,7 @@ func (s *PolicySuite) TestAWouldRefuseInShadowIsAHitThatWasNotEnforced() {
 
 func (s *PolicySuite) TestASuspensionIsNoLimitHit() {
 	var hits limitHits
-	enforcer := s.billed(func(settings *Settings) { settings.LimitHit = hits.take })
+	enforcer := s.billed(func(settings *Settings) { settings.LimitHit = &hits })
 	s.usage().Credit(s.T(), s.org, 1_000_000)
 	s.usage().Suspend(s.T(), s.org, "a test")
 	enforcer.Join(s.T().Context(), s.app, s.org, openTier)

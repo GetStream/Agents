@@ -3,6 +3,7 @@ package policy
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -94,21 +95,13 @@ func (m *money) noticesPass(ctx context.Context) {
 // sends it; the others find it written and send nothing. One that could not be written is due
 // again after the next pass.
 func (m *money) notify(ctx context.Context, due []notice) {
-	db := m.enforcer.config
-	if len(due) == 0 || db == nil {
+	if len(due) == 0 || m.notices == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, noticesTimeout)
 	defer cancel()
 	for _, warning := range due {
-		row, err := warning.row().Notice()
-		if err != nil {
-			m.failedRead("could not write that an organization's credit is running out", err,
-				"organization", warning.organization, "kind", warning.kind, "due", len(due))
-			continue
-		}
-		sent, queued, err := db.Notices.InsertQueued(ctx, &row, warning.delivery(), warning.body)
-		if err != nil {
+		if err := m.notices.Publish(ctx, warning); err != nil {
 			m.failedRead("could not write that an organization's credit is running out", err,
 				"organization", warning.organization, "kind", warning.kind, "due", len(due))
 			if ctx.Err() != nil {
@@ -124,16 +117,36 @@ func (m *money) notify(ctx context.Context, due []notice) {
 			acct.noticed[warning.kind] = warning.granted
 		}
 		m.mu.Unlock()
-		if !sent {
-			continue
-		}
-		m.enforcer.logger.Info("warned an organization that its credit is running out",
-			"organization", warning.organization, "kind", warning.kind, "balance_micros", warning.balance,
-			"granted_micros", warning.granted, "destinations", queued)
-		if queued > 0 && m.settings.Notified != nil {
-			m.settings.Notified()
-		}
 	}
+}
+
+// balanceNotices stores a warning and queues it for the organization's stream
+// destinations.
+type balanceNotices struct {
+	db       *store.Store
+	notified func() // Settings.Notified; nil leaves the forwarder to its next look
+	logger   *slog.Logger
+}
+
+func (b balanceNotices) Publish(ctx context.Context, warning notice) error {
+	row, err := warning.row().Notice()
+	if err != nil {
+		return err
+	}
+	sent, queued, err := b.db.Notices.InsertQueued(ctx, &row, warning.delivery(), warning.body)
+	if err != nil {
+		return err
+	}
+	if !sent {
+		return nil
+	}
+	b.logger.Info("warned an organization that its credit is running out",
+		"organization", warning.organization, "kind", warning.kind, "balance_micros", warning.balance,
+		"granted_micros", warning.granted, "destinations", queued)
+	if queued > 0 && b.notified != nil {
+		b.notified()
+	}
+	return nil
 }
 
 func (n notice) row() store.BalanceNotice {
