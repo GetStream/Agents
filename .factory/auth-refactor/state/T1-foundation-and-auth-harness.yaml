@@ -13,17 +13,17 @@ regions: [staging]
 steps:
   migration-expand-org-tier-and-app-owner: done  # pushed: auth-refactor-t1-schema-expand (no PR yet)
   migration-contract-drop-old-tables: todo
-  api-keys-es256-columns: todo
-  router-keys-es256: todo
-  store-mandatory-app-id: todo
-  endpoint-and-routes-framework: todo
+  api-keys-es256-columns: in_progress  # auth-refactor-t1-es256-keys, local; integration rerun pending
+  router-keys-es256: in_progress  # same branch
+  store-mandatory-app-id: in_progress  # first slice pushed: auth-refactor-t1-store-app-scope; 16 (a') tables left (store-scope-inventory.md)
+  endpoint-and-routes-framework: todo  # endpoint.Controller/Spec and createSession already on main (#2728, #2804)
   sessions-guests-controllers: todo
-  consent-listener: todo
-  manage-org-app-upsert: todo
-  gateway-upsert-on-agent-sync: todo
-  auth-harness-go-js-python: todo
-  localdev-consent-port-and-agents-auth-scenario: todo
-  localdev-agents-exec-and-auth-mode: todo
+  consent-listener: done  # pushed: auth-refactor-t1-consent-listener (router); chart in chat auth-refactor-t1-gateway-upsert (off by default)
+  manage-org-app-upsert: done  # pushed on auth-refactor-t1-schema-expand (0e923be22)
+  gateway-upsert-on-agent-sync: done  # pushed: chat auth-refactor-t1-gateway-upsert (2e6255deed); needs a [KEY-n] ticket for the PR title
+  auth-harness-go-js-python: in_progress  # Go runner + cases.yaml pushed: auth-refactor-t1-auth-harness; JS and Python todo
+  localdev-consent-port-and-agents-auth-scenario: done  # localdevelopment feat/agents-auth-exec; destroy/apply/verify twice pending (person)
+  localdev-agents-exec-and-auth-mode: done  # same branch; make check green
   staging-fixtures-human: todo
   local-e2e: todo
   staging-snapshot-migrate-deploy: todo

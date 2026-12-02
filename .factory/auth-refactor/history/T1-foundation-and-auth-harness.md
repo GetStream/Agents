@@ -47,3 +47,28 @@ In progress.
 - before: the plan deleted both helpers as part of the app-scoped store, as if they scoped store reads after the fetch
 - after: neither reads the store for the row it guards. `refuseChannelOutside` asks Stream Chat whether an agent channel is stamped for another customer; `refuseUserOutside` refuses a token for a user id in a Stream app the customer shares with others unless the router minted that guest for it. Both protect deployments where several customers share one Stream app (self-hosted, the router's shared app), and an app-scoped store does not replace them: deleting them would let one customer mint a token for another customer's user, or read another customer's agent channel, in a shared app. They stay until shared Stream apps are scoped another way (for example app-prefixed channel and user ids). The real after-fetch store reads are three: `ChannelThreads.Get` (`threadhooks.go:577`, `scheduled_thread_delivery.go:51`) and `ConnectorConnections.SelectByIdentity` (`connector_events.go:419`), now scoped on `auth-refactor-t1-store-app-scope`
 - verdict: pass (plan changed; T1 task text updated)
+
+### 2026-12-02 06:30 UTC | step | local | T1 pieces built on their own branches | tommaso
+- command: per-branch `go test` (unit) and the touched packages' integration suites on a separate tmpfs Postgres; `make check` in localdevelopment with the example config
+- before: only the expand migration existed
+- after: pushed, no PRs opened:
+  - Agents `auth-refactor-t1-schema-expand`: + manage upsert `PUT/GET /v1/manage/organizations/{id}`, `PUT /v1/manage/apps/{id}` (manage key; not audited)
+  - Agents `auth-refactor-t1-consent-listener`: `ROUTER_CONSENT_ADDR`, unset by default (the chart and localdev set `:62884`)
+  - Agents `auth-refactor-t1-auth-harness`: `sdks/testdata/auth/cases.yaml` (44 rows) + `sdks/go/authit`
+  - Agents `auth-refactor-t1-store-app-scope`: 3 customer-reachable reads scoped in SQL; inventory in `store-scope-inventory.md`
+  - chat `auth-refactor-t1-gateway-upsert`: upsert after a 2xx `POST /v1/agents/sync`; consent upstream + chart `router.consent` (off by default)
+  - localdevelopment `feat/agents-auth-exec`: `localdev agents exec`, `agents.auth_mode`, consent port, `agents-auth` and `agents-consent` scenarios
+  - Agents `auth-refactor-t1-es256-keys` is local until its store integration rerun passes
+- verdict: pass (local units and touched suites); live harness rows needing the app secret not yet run
+
+### 2026-12-02 06:30 UTC | finding | local | harness: today's auth differs from refactor-api §1 in four places | tommaso
+- command: reading `acceleration/internal/auth/auth.go`, chat `projects/stream-accelerate/proxy.go`, `internal/api/money.go`
+- before: §1 as written
+- after: (1) `api_key` mode takes only `Authorization: Bearer <token>` (`auth.go:633-647`); if the Go SDK sends a bare token it fails against an `api_key` router, to check in the T2 cutover. (2) A server caller needs `server: true` in the token (`auth.go:560`), not just no `user_id`. (3) Through the gateway a backend is `stream-auth-type: jwt` with an app-signed token naming no user. (4) A suspended org is 403 at the router; behind the gateway a suspended app is 403 and an expired key 401
+- verdict: pass (cases.yaml encodes the actual behaviour)
+
+### 2026-12-02 06:30 UTC | finding | local | migration ordering between the expand and ES256 branches | tommaso
+- command: reading the store's goose setup
+- before: two unmerged global migrations, 20270301009900 (expand) and 20270301009910 (ES256)
+- after: the store refuses a lower version that has not run once a higher one has, so expand must merge (and migrate) first; if ES256 merges first, renumber one at merge
+- verdict: pass
