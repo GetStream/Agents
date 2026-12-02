@@ -481,7 +481,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 				ThreadSessionIDsSwitch.Applies(spec.CustomerID, "CreateSession")
 				taken = true
 			} else {
-				_, err := m.options.Store.ChannelThreads.Get(ctx, folded)
+				_, err := m.options.Store.ChannelThreads.GetUnscoped(ctx, folded)
 				if err != nil && !errors.Is(err, store.ErrNoChannelThread) {
 					return nil, stack.Wrap(err)
 				}

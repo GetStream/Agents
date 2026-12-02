@@ -1362,7 +1362,7 @@ func (s *InboundSuite) TestAdmitDecidesTheChatPersonFromTheMessageAlone() {
 			thread := s.thread("linq")
 			s.Require().NoError(s.store.ChannelThreads.SetChatPerson(s.ctx, thread.ChannelID, "U0000BOB"))
 			s.queueLinq(thread, "m1", test.isGroup)
-			stored, err := s.store.ChannelThreads.Get(s.ctx, thread.ChannelID)
+			stored, err := s.store.ChannelThreads.GetUnscoped(s.ctx, thread.ChannelID)
 			s.Require().NoError(err)
 			s.Require().Equal("U0000BOB", stored.ChatPerson, "the thread arrives with a stored person")
 
@@ -1370,7 +1370,7 @@ func (s *InboundSuite) TestAdmitDecidesTheChatPersonFromTheMessageAlone() {
 			s.Require().NoError(err)
 			s.True(admitted)
 
-			after, err := s.store.ChannelThreads.Get(s.ctx, thread.ChannelID)
+			after, err := s.store.ChannelThreads.GetUnscoped(s.ctx, thread.ChannelID)
 			s.Require().NoError(err)
 			s.Equal(test.want, after.ChatPerson)
 		})

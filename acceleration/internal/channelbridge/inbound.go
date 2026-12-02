@@ -227,7 +227,7 @@ func (b *Bridge) attempt(message store.ChannelInbound) {
 // written. The message is done only once its turn is claimed, so a router that stops between
 // the write and the claim leaves it queued, and the next attempt finds it written and claims it.
 func (b *Bridge) writeQueued(ctx context.Context, message store.ChannelInbound) error {
-	thread, err := b.store.ChannelThreads.Get(ctx, message.ChannelID)
+	thread, err := b.store.ChannelThreads.GetUnscoped(ctx, message.ChannelID)
 	if err != nil {
 		return err
 	}

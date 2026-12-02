@@ -601,7 +601,7 @@ func (b *Bridge) Send(reply conversation.FinishedReply) error {
 func (b *Bridge) reply(parent context.Context, reply conversation.FinishedReply) error {
 	ctx, cancel := context.WithTimeout(parent, sendTimeout)
 	defer cancel()
-	thread, err := b.store.ChannelThreads.Get(ctx, strings.TrimPrefix(reply.CID, chatlog.ChannelType+":"))
+	thread, err := b.store.ChannelThreads.GetUnscoped(ctx, strings.TrimPrefix(reply.CID, chatlog.ChannelType+":"))
 	if err != nil {
 		return err
 	}

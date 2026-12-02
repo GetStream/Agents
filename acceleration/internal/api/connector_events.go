@@ -416,12 +416,15 @@ func (s *Server) revokeAccount(ctx context.Context, m core.Manifest, signal core
 			metadata[name] = value
 		}
 	}
-	refs, err := s.store.ConnectorConnections.SelectByIdentity(ctx, m.ID, inputs, metadata)
+	var refs []core.ConnectionRef
+	var err error
+	if customerID != "" {
+		refs, err = s.store.ConnectorConnections.SelectByIdentity(ctx, customerID, m.ID, inputs, metadata)
+	} else {
+		refs, err = s.store.ConnectorConnections.SelectByIdentityUnscoped(ctx, m.ID, inputs, metadata)
+	}
 	if err != nil {
 		return err
-	}
-	if customerID != "" {
-		refs = slices.DeleteFunc(refs, func(ref core.ConnectionRef) bool { return ref.CustomerID != customerID })
 	}
 	for _, ref := range refs {
 		// A connection deleted since the lookup has no grant left to end, so it counts as

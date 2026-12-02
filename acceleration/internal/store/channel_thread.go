@@ -85,13 +85,29 @@ func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (creat
 	return thread.ChannelID == proposed, nil
 }
 
-// Get returns the external thread linked to a thread channel, or ErrNoChannelThread.
-func (r *ChannelThreads) Get(ctx context.Context, channelID string) (ChannelThread, error) {
+// Get returns the customer's external thread linked to a thread channel, or ErrNoChannelThread,
+// which is also the answer for another customer's: a customer's path never learns that another
+// customer holds a thread channel of that id.
+func (r *ChannelThreads) Get(ctx context.Context, customerID, channelID string) (ChannelThread, error) {
+	if customerID == "" {
+		return ChannelThread{}, stack.Wrap(errors.New("store: a customer id is required"))
+	}
+	return r.get(ctx, channelID, func(q *bun.SelectQuery) *bun.SelectQuery { return q.Where("ct.customer_id = ?", customerID) })
+}
+
+// GetUnscoped returns the external thread linked to a thread channel, whoever's it is, or
+// ErrNoChannelThread. It is for the paths that learn the customer from the row: a provider's
+// webhook, the channel bridge, and the check that a session id is no thread channel's.
+func (r *ChannelThreads) GetUnscoped(ctx context.Context, channelID string) (ChannelThread, error) {
+	return r.get(ctx, channelID, func(q *bun.SelectQuery) *bun.SelectQuery { return q })
+}
+
+func (r *ChannelThreads) get(ctx context.Context, channelID string, scope func(*bun.SelectQuery) *bun.SelectQuery) (ChannelThread, error) {
 	if channelID == "" {
 		return ChannelThread{}, stack.Wrap(errors.New("store: a channel id is required"))
 	}
 	var thread ChannelThread
-	err := r.store.global.NewSelect().Model(&thread).Where("ct.channel_id = ?", channelID).Scan(ctx)
+	err := scope(r.store.global.NewSelect().Model(&thread).Where("ct.channel_id = ?", channelID)).Scan(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ChannelThread{}, stack.Wrap(fmt.Errorf("%w: %s", ErrNoChannelThread, channelID))
 	}

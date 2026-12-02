@@ -1026,7 +1026,7 @@ func (s *StoreSuite) TestConnectionsByIdentityFindTheAccountInEveryCustomer() {
 	s.connection("acme-app", withAccount("T1", "U2"))
 	s.connection("acme-app", withAccount("T2", "U1"))
 
-	refs, err := s.store.ConnectorConnections.SelectByIdentity(s.ctx, "acme", nil, map[string]string{"team_id": "T1", "user_id": "U1"})
+	refs, err := s.store.ConnectorConnections.SelectByIdentityUnscoped(s.ctx, "acme", nil, map[string]string{"team_id": "T1", "user_id": "U1"})
 
 	s.Require().NoError(err)
 	s.ElementsMatch([]core.ConnectionRef{
@@ -1042,7 +1042,7 @@ func (s *StoreSuite) TestConnectionsByIdentityWithFewerPartsFindEveryAccountWith
 	bob := s.connection("acme-app", withAccount("T1", "U2"))
 	s.connection("acme-app", withAccount("T2", "U1"))
 
-	refs, err := s.store.ConnectorConnections.SelectByIdentity(s.ctx, "acme", nil, map[string]string{"team_id": "T1"})
+	refs, err := s.store.ConnectorConnections.SelectByIdentityUnscoped(s.ctx, "acme", nil, map[string]string{"team_id": "T1"})
 
 	s.Require().NoError(err)
 	s.ElementsMatch([]core.ConnectionRef{
@@ -1055,16 +1055,34 @@ func (s *StoreSuite) TestConnectionsByIdentityLeaveOutADeletedConnection() {
 	gone := s.connection("acme-app", withAccount("T1", "U1"))
 	s.Require().NoError(s.store.ConnectorConnections.Delete(s.ctx, "acme-app", gone.ID))
 
-	refs, err := s.store.ConnectorConnections.SelectByIdentity(s.ctx, "acme", nil, map[string]string{"team_id": "T1"})
+	refs, err := s.store.ConnectorConnections.SelectByIdentityUnscoped(s.ctx, "acme", nil, map[string]string{"team_id": "T1"})
 
 	s.Require().NoError(err)
 	s.Empty(refs)
 }
 
 func (s *StoreSuite) TestConnectionsByIdentityNeedAPart() {
-	_, err := s.store.ConnectorConnections.SelectByIdentity(s.ctx, "acme", nil, nil)
+	_, err := s.store.ConnectorConnections.SelectByIdentityUnscoped(s.ctx, "acme", nil, nil)
 
 	s.ErrorContains(err, "at least one identity part are required")
+}
+
+// Defect: an event on one customer's provider app revoking another customer's connection to
+// the same account.
+func (s *StoreSuite) TestConnectionsByIdentityOfACustomerLeaveOutAnotherCustomers() {
+	mine := s.connection("acme-app", withAccount("T1", "U1"))
+	s.connection("other-app", withAccount("T1", "U1"))
+
+	refs, err := s.store.ConnectorConnections.SelectByIdentity(s.ctx, "acme-app", "acme", nil, map[string]string{"team_id": "T1", "user_id": "U1"})
+
+	s.Require().NoError(err)
+	s.Equal([]core.ConnectionRef{{CustomerID: "acme-app", ConnectionID: mine.ID}}, refs)
+}
+
+func (s *StoreSuite) TestConnectionsByIdentityOfNoCustomerAreRefused() {
+	_, err := s.store.ConnectorConnections.SelectByIdentity(s.ctx, "", "acme", nil, map[string]string{"team_id": "T1"})
+
+	s.ErrorContains(err, "a customer id is required")
 }
 
 func (s *StoreSuite) TestConnectorConnectionQueryBudgets() {
@@ -1137,7 +1155,7 @@ func (s *StoreSuite) TestConnectorConnectionQueryBudgets() {
 			func(*ConnectorConnection, func() error) (bool, error) { return false, nil }))
 	}), "WithLocked, unchanged")
 	s.Equal(1, s.countQueries(func() {
-		_, err := s.store.ConnectorConnections.SelectByIdentity(s.ctx, "acme", map[string]string{"workspace": "acme"}, nil)
+		_, err := s.store.ConnectorConnections.SelectByIdentityUnscoped(s.ctx, "acme", map[string]string{"workspace": "acme"}, nil)
 		s.Require().NoError(err)
 	}), "SelectByIdentity")
 	// BEGIN, the soft delete, the event subscriptions' delete, COMMIT.

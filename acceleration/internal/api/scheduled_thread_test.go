@@ -149,7 +149,7 @@ func (s *RouterSuite) threadTurnIsFree(channel string) {
 
 // takeThreadTurn leases the turn of the thread channel channel to holder for a minute.
 func (s *RouterSuite) takeThreadTurn(channel, holder string) (bool, error) {
-	thread, err := s.store.ChannelThreads.Get(context.Background(), channel)
+	thread, err := s.store.ChannelThreads.GetUnscoped(context.Background(), channel)
 	if err != nil {
 		return false, err
 	}
@@ -159,7 +159,7 @@ func (s *RouterSuite) takeThreadTurn(channel, holder string) (bool, error) {
 
 // releaseThreadTurn lets go of the turn holder leased in the thread channel channel.
 func (s *RouterSuite) releaseThreadTurn(channel, holder string) {
-	thread, err := s.store.ChannelThreads.Get(context.Background(), channel)
+	thread, err := s.store.ChannelThreads.GetUnscoped(context.Background(), channel)
 	s.Require().NoError(err)
 	s.Require().NoError(s.store.ChannelTurns.Release(context.Background(), thread.StreamAppPK, chatlog.ChannelType+":"+channel, holder))
 }

@@ -28,7 +28,7 @@ func (s *StoreSuite) TestTheFirstMessageOfAThreadLinksItsChannel() {
 
 	s.Require().NoError(err)
 	s.True(created)
-	found, err := s.store.ChannelThreads.Get(s.ctx, "thread-one")
+	found, err := s.store.ChannelThreads.GetUnscoped(s.ctx, "thread-one")
 	s.Require().NoError(err)
 	s.Equal("C0000CHAN:1759740000.000100", found.ThreadKey)
 	s.Equal(map[string]string{"channel": "C0000CHAN", "thread_ts": "1759740000.000100"}, found.ThreadParts)
@@ -47,10 +47,10 @@ func (s *StoreSuite) TestASecondMessageOfAThreadKeepsItsChannelAndTakesTheLatest
 	s.Require().NoError(err)
 	s.False(created)
 	s.Equal("thread-one", again.ChannelID, "the thread keeps the channel it was first written to")
-	found, err := s.store.ChannelThreads.Get(s.ctx, "thread-one")
+	found, err := s.store.ChannelThreads.GetUnscoped(s.ctx, "thread-one")
 	s.Require().NoError(err)
 	s.Equal("connection-two", found.ConnectionID)
-	_, err = s.store.ChannelThreads.Get(s.ctx, "thread-two")
+	_, err = s.store.ChannelThreads.GetUnscoped(s.ctx, "thread-two")
 	s.ErrorIs(err, ErrNoChannelThread)
 }
 
@@ -114,7 +114,7 @@ func (s *StoreSuite) TestTwoFirstMessagesOfOneThreadAtOnceLinkOneChannel() {
 }
 
 func (s *StoreSuite) TestAChannelNoThreadIsLinkedToIsNoThread() {
-	_, err := s.store.ChannelThreads.Get(s.ctx, "plain-conversation")
+	_, err := s.store.ChannelThreads.GetUnscoped(s.ctx, "plain-conversation")
 
 	s.ErrorIs(err, ErrNoChannelThread)
 }
@@ -166,7 +166,7 @@ func (s *StoreSuite) TestAThreadLinkedAgainKeepsItsChatPerson() {
 
 // chatPerson is the person store.ChannelThread reads for a thread channel.
 func (s *StoreSuite) chatPerson(channelID string) string {
-	found, err := s.store.ChannelThreads.Get(s.ctx, channelID)
+	found, err := s.store.ChannelThreads.GetUnscoped(s.ctx, channelID)
 	s.Require().NoError(err)
 	return found.ChatPerson
 }
@@ -178,7 +178,7 @@ func (s *StoreSuite) TestChannelThreadQueryBudgets() {
 		s.True(created)
 	}), "Link")
 	s.Equal(1, s.countQueries(func() {
-		_, err := s.store.ChannelThreads.Get(s.ctx, "thread-one")
+		_, err := s.store.ChannelThreads.GetUnscoped(s.ctx, "thread-one")
 		s.Require().NoError(err)
 	}), "Get")
 	s.Equal(1, s.countQueries(func() {
@@ -193,4 +193,31 @@ func (s *StoreSuite) TestChannelThreadQueryBudgets() {
 		s.Require().NoError(err)
 		s.Equal("U0000ADA", starter)
 	}), "Starter")
+}
+
+func (s *StoreSuite) TestACustomersThreadIsReadUnderThatCustomer() {
+	_, err := s.store.ChannelThreads.Link(s.ctx, thread("thread-one", "C0000CHAN:1"))
+	s.Require().NoError(err)
+
+	found, err := s.store.ChannelThreads.Get(s.ctx, "acme-app", "thread-one")
+
+	s.Require().NoError(err)
+	s.Equal("C0000CHAN:1", found.ThreadKey)
+}
+
+// Defect: a customer's path reading, or learning of, another customer's thread channel.
+func (s *StoreSuite) TestAnotherCustomersThreadReadsAsNoThread() {
+	_, err := s.store.ChannelThreads.Link(s.ctx, thread("thread-one", "C0000CHAN:1"))
+	s.Require().NoError(err)
+
+	_, err = s.store.ChannelThreads.Get(s.ctx, "other-app", "thread-one")
+
+	s.ErrorIs(err, ErrNoChannelThread)
+}
+
+func (s *StoreSuite) TestAThreadReadUnderNoCustomerIsRefused() {
+	_, err := s.store.ChannelThreads.Get(s.ctx, "", "thread-one")
+
+	s.Require().Error(err)
+	s.NotErrorIs(err, ErrNoChannelThread)
 }

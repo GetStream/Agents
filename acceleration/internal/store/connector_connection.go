@@ -841,7 +841,7 @@ func (r *ConnectorConnections) saveAtRevision(ctx context.Context, conn bun.ICon
 	return nil
 }
 
-// SelectByIdentity is every live connection of a connector, of any customer, whose
+// SelectByIdentityUnscoped is every live connection of a connector, of any customer, whose
 // inputs hold every pair of inputs and whose metadata hold every pair of metadata: the
 // connections of the account a provider event names (core.Signal.Identity), split by whether
 // each identity part is an input or a captured value. An event names fewer parts for every
@@ -852,7 +852,21 @@ func (r *ConnectorConnections) saveAtRevision(ctx context.Context, conn bun.ICon
 // connector's id is its customer's alone (CustomPrefix), so no other customer's connection
 // can match. The parts are compared one by one as stored (JSONB containment, @>), never by
 // splitting the joined account id, whose parts may themselves hold the ":" it is joined with.
-func (r *ConnectorConnections) SelectByIdentity(ctx context.Context, connectorID string, inputs, metadata map[string]string) ([]core.ConnectionRef, error) {
+func (r *ConnectorConnections) SelectByIdentityUnscoped(ctx context.Context, connectorID string, inputs, metadata map[string]string) ([]core.ConnectionRef, error) {
+	return r.selectByIdentity(ctx, "", connectorID, inputs, metadata)
+}
+
+// SelectByIdentity is SelectByIdentityUnscoped kept to one customer's connections: the
+// connections an event on a customer's own provider app names, which no other customer's
+// connection may answer.
+func (r *ConnectorConnections) SelectByIdentity(ctx context.Context, customerID, connectorID string, inputs, metadata map[string]string) ([]core.ConnectionRef, error) {
+	if customerID == "" {
+		return nil, stack.Wrap(errors.New("store: a customer id is required"))
+	}
+	return r.selectByIdentity(ctx, customerID, connectorID, inputs, metadata)
+}
+
+func (r *ConnectorConnections) selectByIdentity(ctx context.Context, customerID, connectorID string, inputs, metadata map[string]string) ([]core.ConnectionRef, error) {
 	if connectorID == "" || len(inputs)+len(metadata) == 0 {
 		return nil, stack.Wrap(errors.New("store: a connector id and at least one identity part are required"))
 	}
@@ -871,6 +885,12 @@ func (r *ConnectorConnections) SelectByIdentity(ctx context.Context, connectorID
 		Where("inputs @> ?::jsonb", string(inputsJSON)).
 		Where("metadata @> ?::jsonb", string(metadataJSON)).
 		Where("deleted_at IS NULL").
+		Apply(func(q *bun.SelectQuery) *bun.SelectQuery {
+			if customerID != "" {
+				return q.Where("customer_id = ?", customerID)
+			}
+			return q
+		}).
 		Order("customer_id", "id").
 		Scan(ctx)
 	if err != nil {

@@ -70,7 +70,7 @@ func (s *Server) linkedThread(ctx context.Context, origin hookOrigin, channelID 
 	if s.store == nil || s.sessions == nil || !strings.HasPrefix(channelID, conversation.ThreadChannelPrefix) {
 		return store.ChannelThread{}, false, nil
 	}
-	thread, err := s.store.ChannelThreads.Get(ctx, channelID)
+	thread, err := s.store.ChannelThreads.GetUnscoped(ctx, channelID)
 	if errors.Is(err, store.ErrNoChannelThread) {
 		return store.ChannelThread{}, false, nil
 	}
@@ -461,7 +461,7 @@ func (s *Server) answerThreadTurnForPeer(w http.ResponseWriter, r *http.Request)
 		writeError(w, notFound("no such thread"))
 		return
 	}
-	thread, err := s.store.ChannelThreads.Get(r.Context(), handed.ChannelID)
+	thread, err := s.store.ChannelThreads.GetUnscoped(r.Context(), handed.ChannelID)
 	if errors.Is(err, store.ErrNoChannelThread) {
 		writeError(w, notFound("no such thread"))
 		return
@@ -530,7 +530,7 @@ func (s *Server) heldOnThread(ctx context.Context, found session.Found) (bool, e
 	if !held || !strings.HasPrefix(channel, conversation.ThreadChannelPrefix) {
 		return false, nil
 	}
-	_, err := s.store.ChannelThreads.Get(ctx, channel)
+	_, err := s.store.ChannelThreads.GetUnscoped(ctx, channel)
 	if errors.Is(err, store.ErrNoChannelThread) {
 		return false, nil
 	}
@@ -574,7 +574,8 @@ func (s *Server) threadConversation(ctx context.Context, customerID string, spec
 		return ctx
 	}
 	cid := chatlog.ChannelType + ":" + keyed
-	thread, err := s.store.ChannelThreads.Get(ctx, folded)
+	// Another customer's thread channel reads as none: the session is then not held as a thread.
+	thread, err := s.store.ChannelThreads.Get(ctx, customerID, folded)
 	if err != nil && !errors.Is(err, store.ErrNoChannelThread) {
 		// Whether it is a thread channel is not known, so a device is kept out of it.
 		s.logger.Error("could not tell whether an agent id names a thread channel", "channel", keyed, "error", err)
@@ -583,7 +584,7 @@ func (s *Server) threadConversation(ctx context.Context, customerID string, spec
 		}
 		return ctx
 	}
-	if err != nil || thread.CustomerID != customerID {
+	if err != nil {
 		return ctx
 	}
 	if !ServerSideFrom(ctx) {

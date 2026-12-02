@@ -48,18 +48,22 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 	if s.store == nil {
 		return "", "", errors.New("this router has no store to find a task's thread in")
 	}
-	thread, err := s.store.ChannelThreads.Get(ctx, channelID)
+	if delivery.CustomerID == "" {
+		return "", "", undeliveredFinally(scheduling.ReasonThreadGone, errors.New("the task names no customer to find its thread under"))
+	}
+	// Read under the task's customer: another customer's thread of that id is no thread here.
+	thread, err := s.store.ChannelThreads.Get(ctx, delivery.CustomerID, channelID)
 	if errors.Is(err, store.ErrNoChannelThread) {
 		return "", "", undeliveredFinally(scheduling.ReasonThreadGone, err)
 	}
 	if err != nil {
 		return "", "", err
 	}
-	// The thread is reached only under the task's customer, and only while it is still its
-	// user's: the row names whose thread it is, not the task. A thread that is no one person's
-	// names nobody (threadPerson), so no task's user.
+	// The thread is reached only while it is still its user's: the row names whose thread it
+	// is, not the task. A thread that is no one person's names nobody (threadPerson), so no
+	// task's user.
 	person, _ := threadPerson(thread)
-	if thread.CustomerID != delivery.CustomerID || person != delivery.UserID {
+	if person != delivery.UserID {
 		return "", "", undeliveredFinally(scheduling.ReasonThreadGone, errors.New("the task's thread is not its user's thread"))
 	}
 	if err := s.channelBridge.Reachable(ctx, thread); err != nil {

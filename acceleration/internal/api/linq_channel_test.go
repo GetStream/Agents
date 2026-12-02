@@ -1016,7 +1016,7 @@ func (s *LinqChannelSuite) TestAKeywordAnswerThatFailsOtherwiseIsAnError() {
 // reachable is what the bridge answers a scheduled delivery into a thread channel asks
 // (channelbridge.Bridge.Reachable).
 func (s *linqLine) reachable(channel string) error {
-	thread, err := s.store.ChannelThreads.Get(context.Background(), channel)
+	thread, err := s.store.ChannelThreads.GetUnscoped(context.Background(), channel)
 	s.Require().NoError(err)
 	return s.bridge.(*channelbridge.Bridge).Reachable(context.Background(), thread)
 }
