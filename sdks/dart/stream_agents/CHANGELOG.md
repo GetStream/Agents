@@ -108,7 +108,7 @@
   rather than a field name: `SessionSort(field: 'pinned')` is `SessionSort.pinned`, and
   `SessionSort(field: 'last_message_at', direction: 1)` is
   `SessionSort.lastMessageAt(ascending: true)`. Its `field` and `direction` are `@internal`, and
-  a sort the router refuses, such as `review_score`, can no longer be written.
+  a sort the router refuses, such as `review_score` or `relevance`, can no longer be written.
 - `TokenProvider` is no longer exported: `setUser(user, token:)` takes a
   `Future<String> Function()`, written as a closure as before. `stream_video` exports a
   `TokenProvider` class, which an app naming the type had to hide.
