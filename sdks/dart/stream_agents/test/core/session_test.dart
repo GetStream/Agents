@@ -1027,6 +1027,22 @@ void main() {
         },
       );
 
+      test('a call on a session that names no agent is refused, and nothing is sent', () async {
+        final chat = AgentSession(
+          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          backend: agents.backend,
+          sessions: agents.sessions,
+        );
+        await chat.start();
+        final socket = await router.socket();
+
+        expect(() => chat.decideShown(forged(writtenBy: ''), allowed: false), throwsStateError);
+
+        chat.say('next');
+        expect(await socket.next(), {'type': 'say', 'text': 'next'});
+        await chat.close();
+      });
+
       test('a call the agent shows waiting for this user is answered', () async {
         final chat = await open(agents.withUser('ada'));
         final socket = await router.socket();
