@@ -199,7 +199,8 @@ public class AgentSession internal constructor(
     private var closing = false
     private val lifecycle = Any()
 
-    private val state = MutableStateFlow(Conversation())
+    /** Seeded with whether the session was opened on its call, which `joined` then follows. */
+    private val state = MutableStateFlow(Conversation().onCall(session.callId.isNotEmpty()))
     private val connected = MutableStateFlow(false)
     private val stoppedBy = MutableStateFlow<AgentsException?>(null)
     /** Whether this has stopped following the conversation, which one never started has not. */
@@ -227,6 +228,13 @@ public class AgentSession internal constructor(
 
     /** The transcript and what the agent is doing. */
     public val conversation: StateFlow<Conversation> = state.asStateFlow()
+
+    /**
+     * Whether the agent is on the session's call: voice started here or on another device, and not
+     * stopped since. [session]'s `callId` says only what this device last heard from a request.
+     * Observe it as [conversation]'s [Conversation.isOnCall].
+     */
+    public val isOnCall: Boolean get() = state.value.isOnCall
 
     /**
      * Whether the socket is carrying the conversation. False while a socket that
@@ -477,10 +485,16 @@ public class AgentSession internal constructor(
     }
 
     /** Puts the agent on the session's call, `agent:<session id>`. See [Sessions.startVoice]. */
-    public suspend fun startVoice(): Session = Sessions(backend).startVoice(session.id).also { session = it }
+    public suspend fun startVoice(): Session {
+        val reports = state.value.onCallReports
+        return took(Sessions(backend).startVoice(session.id), askedAfter = reports)
+    }
 
     /** Takes the agent off the call and carries on in writing. See [Sessions.stopVoice]. */
-    public suspend fun stopVoice(): Session = Sessions(backend).stopVoice(session.id).also { session = it }
+    public suspend fun stopVoice(): Session {
+        val reports = state.value.onCallReports
+        return took(Sessions(backend).stopVoice(session.id), askedAfter = reports)
+    }
 
     /** Renames this conversation or relabels it, and returns it as it now is. See [Sessions.update]. */
     public suspend fun update(
@@ -488,7 +502,21 @@ public class AgentSession internal constructor(
         description: String? = null,
         custom: JsonObject? = null,
         pinned: Boolean? = null,
-    ): Session = Sessions(backend).update(session.id, title, description, custom, pinned).also { session = it }
+    ): Session {
+        val reports = state.value.onCallReports
+        return took(Sessions(backend).update(session.id, title, description, custom, pinned), askedAfter = reports)
+    }
+
+    /**
+     * Holds [answer], the session as the router answered a request sent when the socket had said
+     * [askedAfter] times whether the agent is on the call, and what it says of the call, unless a
+     * `joined` read since says so more lately.
+     */
+    private fun took(answer: Session, askedAfter: Int): Session {
+        session = answer
+        state.update { it.onCall(it.isOnCall(answering = answer.callId, askedAfter = askedAfter)) }
+        return answer
+    }
 
     /** Pins this conversation, and returns it with its [Session.pinnedAt]. See [Sessions.pin]. */
     public suspend fun pin(): Session = update(pinned = true)

@@ -267,7 +267,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Puts the agent on the chat session's call and joins it, with a second session of its own
      * that runs no tools: the chat's socket stays open and runs them. The microphone is asked for
-     * first. The agent leaving ends voice mode.
+     * first. The agent leaving, or voice stopping here or on another device, ends voice mode.
      */
     fun startVoice() {
         val session = this.session.value ?: return
@@ -282,7 +282,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val voice = VoiceSession.attach(getApplication(), Assistant.agents, session.id)
                 calling.value = voice
                 voice.join()
-                voice.session.conversation.first { it.state == Conversation.State.Ended }
+                // Voice stopped, here or on another device, carries the conversation on in
+                // writing: leave the call Juno left. Voice is not stopped again, which would end a
+                // call started since. Only Juno leaving counts, not the call's session arriving.
+                var wasOnCall = false
+                voice.session.conversation.first { conversation ->
+                    val left = wasOnCall && !conversation.isOnCall
+                    wasOnCall = conversation.isOnCall
+                    conversation.state == Conversation.State.Ended || left
+                }
                 closeVoice()
             } catch (e: AgentsException) {
                 voiceFailed.value = e.message

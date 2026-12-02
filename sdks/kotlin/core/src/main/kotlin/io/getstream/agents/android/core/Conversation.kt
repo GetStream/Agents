@@ -206,20 +206,31 @@ public class Conversation private constructor(
      * left, since no turn carries on a call the router stopped.
      */
     private val owed: Set<String>,
+    /**
+     * Whether the agent is on the session's call, as the session and its socket last said it: a
+     * `joined` says so each time voice starts or stops, on this device or any other. False for a
+     * conversation in writing, and for one folded here with nothing to say so.
+     */
+    public val isOnCall: Boolean,
+    /**
+     * How many `joined` frames said whether the agent is on the call. A request's answer brings
+     * back the session as it was before the ones read since the request was sent.
+     */
+    internal val onCallReports: Int,
 ) {
     /** A conversation holding these, empty and idle by default. */
     public constructor(
         turns: List<Turn> = emptyList(),
         state: State = State.Idle,
         failure: AgentsException? = null,
-    ) : this(turns, state, failure, emptyMap(), emptyMap(), emptySet(), emptySet(), emptyList(), emptySet(), emptyList(), emptySet())
+    ) : this(turns, state, failure, emptyMap(), emptyMap(), emptySet(), emptySet(), emptyList(), emptySet(), emptyList(), emptySet(), false, 0)
 
     /** This conversation with the given parts changed, and the UI being written kept. */
     public fun copy(
         turns: List<Turn> = this.turns,
         state: State = this.state,
         failure: AgentsException? = this.failure,
-    ): Conversation = Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed, owed)
+    ): Conversation = Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed, owed, isOnCall, onCallReports)
 
     public operator fun component1(): List<Turn> = turns
 
@@ -240,30 +251,44 @@ public class Conversation private constructor(
             delegated == other.delegated &&
             unspoken == other.unspoken &&
             echoed == other.echoed &&
-            owed == other.owed
+            owed == other.owed &&
+            isOnCall == other.isOnCall &&
+            onCallReports == other.onCallReports
 
-    override fun hashCode(): Int = listOf(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed, owed).hashCode()
+    override fun hashCode(): Int = listOf(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed, owed, isOnCall, onCallReports).hashCode()
 
     override fun toString(): String = "Conversation(turns=$turns, state=$state, failure=$failure)"
 
     private fun writing(uiWritten: Map<String, UiWritten>): Conversation =
-        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed, owed)
+        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed, owed, isOnCall, onCallReports)
 
     /** This conversation with [unspoken] as the lines said as written that nobody has heard yet. */
     private fun unspoken(unspoken: Set<String>): Conversation =
-        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed, owed)
+        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed, owed, isOnCall, onCallReports)
 
     /** This conversation with agent turn [turnId] taken up again [at], or done with for null. */
     private fun resumed(turnId: String, at: Instant?): Conversation =
-        Conversation(turns, state, failure, uiWritten, if (at == null) resumedAt - turnId else resumedAt + (turnId to at), cut, unheard, delegated, unspoken, echoed, owed)
+        Conversation(turns, state, failure, uiWritten, if (at == null) resumedAt - turnId else resumedAt + (turnId to at), cut, unheard, delegated, unspoken, echoed, owed, isOnCall, onCallReports)
 
     /** This conversation with [delegated] as the tasks handed to skills still running. */
     private fun delegating(delegated: List<Delegation>): Conversation =
-        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed, owed)
+        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed, owed, isOnCall, onCallReports)
 
     /** This conversation with [owed] as the replies whose tools or work are still to come. */
     private fun owing(owed: Set<String>): Conversation =
-        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed, owed)
+        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed, owed, isOnCall, onCallReports)
+
+    /** This conversation with the agent on the session's call, or off it, as [isOnCall] says. */
+    internal fun onCall(isOnCall: Boolean): Conversation =
+        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed, owed, isOnCall, onCallReports)
+
+    /**
+     * Whether the agent is on the call, once the answer to a request sent when [onCallReports] was
+     * [askedAfter] comes back with [answering] as its session's `call_id`: as that record says,
+     * unless a `joined` read since says so more lately, which then stands.
+     */
+    internal fun isOnCall(answering: String, askedAfter: Int): Boolean =
+        if (onCallReports == askedAfter) answering.isNotEmpty() else isOnCall
 
     /** A task the agent handed to a skill, by the id the router gave it. */
     private data class Delegation(val task: String, val skill: String)
@@ -305,11 +330,11 @@ public class Conversation private constructor(
 
     /** Shows what the caller asked as turn [id], so it can be taken back if the router never took it. */
     internal fun asked(id: String, text: String, at: Instant = Clock.System.now()): Conversation =
-        Conversation(turns + Turn(id, Turn.Speaker.Person(null), text, at), state, failure, uiWritten, resumedAt, cut, unheard + id, delegated, unspoken, echoed, owed)
+        Conversation(turns + Turn(id, Turn.Speaker.Person(null), text, at), state, failure, uiWritten, resumedAt, cut, unheard + id, delegated, unspoken, echoed, owed, isOnCall, onCallReports)
 
     /** Takes back the question shown as turn [id], which started no turn. */
     internal fun takenBack(id: String): Conversation =
-        Conversation(turns.filterNot { !it.isAgent && it.id == id }, state, failure, uiWritten, resumedAt, cut, unheard - id, delegated, unspoken, echoed, owed)
+        Conversation(turns.filterNot { !it.isAgent && it.id == id }, state, failure, uiWritten, resumedAt, cut, unheard - id, delegated, unspoken, echoed, owed, isOnCall, onCallReports)
 
     /**
      * Folds one event into the conversation.
@@ -328,7 +353,7 @@ public class Conversation private constructor(
             AgentEvent.Kind.Heard -> {
                 val typed = typedAndUnheard(event.text)
                 if (typed != null) {
-                    Conversation(turns, resting, failure, uiWritten, resumedAt, cut, unheard - typed, delegated, unspoken, echoed + event.text, owed)
+                    Conversation(turns, resting, failure, uiWritten, resumedAt, cut, unheard - typed, delegated, unspoken, echoed + event.text, owed, isOnCall, onCallReports)
                 } else {
                     val heard = Turn(UUID.randomUUID().toString(), Turn.Speaker.Person(event.participant), event.text, at)
                     copy(turns = turns + heard, state = resting)
@@ -475,7 +500,7 @@ public class Conversation private constructor(
                 if (event.turnId in unspoken && event.string("synthesis_id").isEmpty()) {
                     Conversation(
                         turns.filterNot { it.id == event.turnId && it.isAgent },
-                        state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken - event.turnId, echoed, owed - event.turnId,
+                        state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken - event.turnId, echoed, owed - event.turnId, isOnCall, onCallReports,
                     )
                 } else {
                     unspoken(unspoken - event.turnId).ended(event.turnId, at).cutOff(event.turnId).let { it.copy(state = it.resting) }
@@ -495,6 +520,17 @@ public class Conversation private constructor(
                 (if (event.string("code") in unscreened) refused() else this)
                     .let { if (event.string("context") == replyModel) it.endedOpenReplies(at) else it }
                     .copy(failure = AgentsException.Reported(event.string("code"), event.string("context"), event.errorText))
+            }
+
+            // Sent each time voice starts or stops, `on_call` saying which: the one frame that says
+            // so of a change made on another device. A router from before it sends none.
+            AgentEvent.Kind.Joined -> {
+                val onCall = (event["on_call"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+                if (onCall == null) {
+                    this
+                } else {
+                    Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed, owed, onCall, onCallReports + 1)
+                }
             }
 
             // The work handed to skills goes with the agent: none of it settles after this, and
@@ -609,10 +645,10 @@ public class Conversation private constructor(
         if (prompt.isEmpty()) return this
         val index = echoed.indexOf(prompt)
         if (index >= 0) {
-            return Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed.filterIndexed { i, _ -> i != index }, owed)
+            return Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed.filterIndexed { i, _ -> i != index }, owed, isOnCall, onCallReports)
         }
         val typed = typedAndUnheard(prompt) ?: return this
-        return Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard - typed, delegated, unspoken, echoed, owed)
+        return Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard - typed, delegated, unspoken, echoed, owed, isOnCall, onCallReports)
     }
 
     /**
@@ -663,7 +699,7 @@ public class Conversation private constructor(
         if (turns.none { it.id == turnId && it.isAgent && it.ui != null }) {
             this
         } else {
-            Conversation(turns, state, failure, uiWritten, resumedAt, cut + turnId, unheard, delegated, unspoken, echoed, owed)
+            Conversation(turns, state, failure, uiWritten, resumedAt, cut + turnId, unheard, delegated, unspoken, echoed, owed, isOnCall, onCallReports)
         }
 
     /**

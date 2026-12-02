@@ -415,6 +415,42 @@ class ConversationTest {
         assertEquals(Conversation(resumed.turns, Conversation.State.Idle), resumed, "nothing is kept owed")
     }
 
+    /**
+     * `joined` says whether the agent is on the call each time voice starts or stops, wherever it
+     * was started or stopped; one from a router that does not say changes nothing. Voice stopping
+     * carries the conversation on in writing, so nothing ends.
+     */
+    @Test
+    fun `joined says whether the agent is on the call`() {
+        val on = Conversation().after("""{"type":"joined","at":"2026-09-02T17:00:00Z","on_call":true}""")
+        assertTrue(on.isOnCall)
+
+        val unsaid = on.after("""{"type":"joined","at":"2026-09-02T17:01:00Z"}""")
+        assertTrue(unsaid.isOnCall, "a router that does not say")
+        assertEquals(on, unsaid)
+
+        val off = unsaid.after("""{"type":"joined","at":"2026-09-02T17:05:00Z","on_call":false}""")
+        assertEquals(false, off.isOnCall)
+        assertEquals(Conversation.State.Idle, off.state)
+    }
+
+    /**
+     * The session a request's answer brings back was read when the request arrived, so a `joined`
+     * read since it was sent says more lately whether the agent is on the call. An answer to a
+     * request sent after that `joined` says so itself.
+     */
+    @Test
+    fun `a joined read since a request was sent outranks its answer`() {
+        val onCall = Conversation().onCall(true)
+        val asked = onCall.onCallReports
+
+        val conversation = onCall.after("""{"type":"joined","at":"2026-09-02T17:05:00Z","on_call":false}""")
+
+        assertEquals(false, conversation.isOnCall(answering = "agent:s1", askedAfter = asked))
+        assertTrue(conversation.isOnCall(answering = "agent:s1", askedAfter = conversation.onCallReports))
+        assertEquals(false, conversation.isOnCall(answering = "", askedAfter = conversation.onCallReports))
+    }
+
     /** A `tool_call.*` frame of turn `t1`, as `frameOf` writes one. */
     private fun call(id: String, tool: String, status: String, finished: Boolean = false, extra: String = ""): String =
         """{"type":"tool_call.${if (finished) "finished" else "started"}","tool_call_id":"$id","tool":"$tool","turn_id":"t1","status":"$status","started_at":"2026-11-19T10:00:03Z","duration_ms":0$extra}"""

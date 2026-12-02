@@ -85,7 +85,11 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   attempt is made until `ON_START`, which wakes the wait. A socket that opens in the background
   with the grace over is let go at once (`letGoIfAway`). A session moved onto a call
   (`session.callId` not empty) keeps its socket and may reopen it in the background; the network
-  going still lets it go. A process already in the background when the watch starts (the
+  going still lets it go. That reads only what this device last heard from a request: whether the
+  agent is on the call is `Conversation.isOnCall` (`AgentSession.isOnCall`), seeded from
+  `session.callId` and then following `joined`'s `on_call`, sent each time voice starts or stops
+  on any device. An answer to `startVoice`, `stopVoice` or `update` sent before a `joined` the
+  socket read since does not undo it (`onCallReports`, counted per `joined` that says). A process already in the background when the watch starts (the
   observer is added while `ProcessLifecycleOwner` is below `STARTED`, so no `ON_STOP` comes) is
   taken as away: `Recovery.Signal.Watching(appStarted = false)` decides `TimeGrace`, as `ON_STOP`
   does, and the grace timer starts. The watch stops on `close()`, `detach()`, the socket stopping, and
