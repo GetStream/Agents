@@ -335,6 +335,12 @@ func (p *Proxy) BodyTimeout() time.Duration {
 	return p.bodyTimeout
 }
 
+// SendTimeout is how long a write to the sandbox may wait for the sandbox to take a byte. The router's listener
+// allows it for each refusal it writes, after the body timeout; a grant's tunnel allows it for each write.
+func (p *Proxy) SendTimeout() time.Duration {
+	return p.sendTimeout
+}
+
 // idleTunnel is the idle deadline of a blind tunnel's two ends. Each byte either end sends moves
 // the deadline of both, so a tunnel with a transfer in one direction and silence in the other
 // lives on, and a copy stuck writing to a peer that reads nothing fails at the deadline too.

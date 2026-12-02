@@ -97,8 +97,12 @@ func serveSandboxProxy(proxy *egress.Proxy, addr string, fd int, publicURL strin
 	// ErrorLog: a failed handshake is the router's log line, as in a tunnel, not the std log's.
 	// IdleTimeout: a sandbox's connection that sends no next request is closed, as a grant's
 	// tunnel's is; a CONNECT tunnel is hijacked and has its own idle limit in the proxy.
+	// WriteTimeout: the listener writes only refusals, so a client that does not read them must not hold the
+	// connection. net/http starts the deadline anew when it reads each request's header, and a hijack clears it, so
+	// it never times a tunnel. A refused request's body may take the body timeout to drain before its answer goes out,
+	// so the answer gets the send timeout after that: 2 min by default (nginx's client_body_timeout and send_timeout).
 	server := &http.Server{Handler: withoutBodies(proxy, proxy.BodyTimeout()), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: proxy.KeepAliveTimeout(),
-		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelInfo)}
+		WriteTimeout: proxy.BodyTimeout() + proxy.SendTimeout(), ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelInfo)}
 	// mu orders a listen while waiting against the hand-over, so a router done with the
 	// address never takes it.
 	var mu sync.Mutex

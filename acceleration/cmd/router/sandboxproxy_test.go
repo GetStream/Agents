@@ -12,6 +12,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -296,15 +297,23 @@ func newLoggedListenedProxy(t *testing.T, publicURL string, logger *slog.Logger)
 	t.Cleanup(redis.Close)
 	host := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "hello") }))
 	t.Cleanup(host.Close)
+	dialHost := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, host.Listener.Addr().String())
+	}
+	// The host's certificate names example.com and every name under it, so a grant's tunnel to api.example.com
+	// reaches it too.
+	transport := host.Client().Transport.(*http.Transport).Clone()
+	transport.DialContext = dialHost
 	caCert, caKey := newCA(t)
 	proxy, err := egress.New(egress.Options{Store: sandboxStore(redis), CACert: []byte(caCert), CAKey: []byte(caKey),
-		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, host.Listener.Addr().String())
-		}, Logger: slog.New(slog.DiscardHandler), BodyTimeout: stalledBodyWait})
+		Transport: transport, Dial: dialHost, Logger: slog.New(slog.DiscardHandler), BodyTimeout: stalledBodyWait,
+		SendTimeout: stalledAnswerWait})
 	require.NoError(t, err)
 	credential := "w15tlsl-" + egress.NewCredential()
 	require.NoError(t, sandboxStore(redis).Put(context.Background(), credential,
-		egress.Record{Session: "w15tlsl-session", Allowed: []string{"example.com"}}, time.Minute))
+		egress.Record{Session: "w15tlsl-session", Allowed: []string{"example.com"},
+			Grants: []egress.Grant{{Binding: "w15tlsl-binding", Placeholder: "va_ph_w15tlsl", Hosts: []string{"api.example.com"}}}},
+		time.Minute))
 	t.Cleanup(func() { _ = sandboxStore(redis).Delete(context.Background(), credential) })
 	listen := freeAddress(t)
 	stop, _, err := serveSandboxProxy(proxy, listen, 0, publicURL, false, func(server *http.Server, listener net.Listener) {
@@ -489,7 +498,7 @@ func serveBareProxy(t *testing.T, address string, overlap bool) (stop func() err
 	t.Helper()
 	caCert, caKey := newCA(t)
 	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), Logger: slog.New(slog.DiscardHandler),
-		BodyTimeout: stalledBodyWait})
+		BodyTimeout: stalledBodyWait, SendTimeout: stalledAnswerWait})
 	require.NoError(t, err)
 	stop, handOver, err = serveSandboxProxy(proxy, address, 0, "", overlap, func(server *http.Server, listener net.Listener) {
 		_ = server.Serve(listener)
@@ -515,6 +524,14 @@ func servesProxy(address string) bool {
 // stalledBodyWait is the body timeout the tests give the proxy in place of the 60 s it has by
 // default, so a body that stops arriving ends within a test.
 const stalledBodyWait = 500 * time.Millisecond
+
+// stalledAnswerWait is the send timeout the tests give the proxy in place of the 60 s it has by default. It is
+// shorter than stalledBodyWait, so a write timeout that leaves out either of the two cuts the answer to a stalled body.
+const stalledAnswerWait = 300 * time.Millisecond
+
+// answerWait is how long the listener the tests serve waits for a client to take a refusal: the body timeout, then
+// the send timeout.
+const answerWait = stalledBodyWait + stalledAnswerWait
 
 // stalledRequest sends head and then the first bytes of a body that never finishes, to a bare
 // proxy on address, and gives the reader of the connection once the proxy has answered. The
@@ -786,6 +803,215 @@ func TestTheProxyServerOutlastsEverySandboxClientsIdleLimitByDefault(t *testing.
 	keepAlive := (<-served).IdleTimeout
 	require.Greater(t, keepAlive, http.DefaultTransport.(*http.Transport).IdleConnTimeout)
 	require.Greater(t, keepAlive, 118*time.Second)
+}
+
+// TestTheProxyServerGivesEachRefusalTwoMinutesByDefault: a router that sets nothing waits 2 min for a client to take
+// a refusal: nginx's client_body_timeout default for the body to drain, then its send_timeout default for the
+// answer (https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout).
+func TestTheProxyServerGivesEachRefusalTwoMinutesByDefault(t *testing.T) {
+	caCert, caKey := newCA(t)
+	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), Logger: slog.New(slog.DiscardHandler)})
+	require.NoError(t, err)
+	served := make(chan *http.Server, 1)
+
+	stop, _, err := serveSandboxProxy(proxy, freeAddress(t), 0, "", false, func(server *http.Server, _ net.Listener) {
+		served <- server
+	}, slog.New(slog.DiscardHandler))
+
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stop() })
+	require.Equal(t, 2*time.Minute, (<-served).WriteTimeout)
+}
+
+// TestTheProxyServerWaitsTheBodyTimeoutAndThenTheSendTimeoutForARefusal: the proxy's two timeouts, as a test sets
+// them, make the listener's write timeout.
+func TestTheProxyServerWaitsTheBodyTimeoutAndThenTheSendTimeoutForARefusal(t *testing.T) {
+	caCert, caKey := newCA(t)
+	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), Logger: slog.New(slog.DiscardHandler),
+		BodyTimeout: 500 * time.Millisecond, SendTimeout: 300 * time.Millisecond})
+	require.NoError(t, err)
+	served := make(chan *http.Server, 1)
+
+	stop, _, err := serveSandboxProxy(proxy, freeAddress(t), 0, "", false, func(server *http.Server, _ net.Listener) {
+		served <- server
+	}, slog.New(slog.DiscardHandler))
+
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stop() })
+	require.Equal(t, 800*time.Millisecond, (<-served).WriteTimeout)
+}
+
+// serveBareProxyOnASocketFile serves the server serveSandboxProxy builds for a bare proxy on a Unix socket, and
+// gives a client's connection to it. A loopback TCP connection on macOS grows its buffers to megabytes whatever a
+// test sets, and a Unix socket keeps the small send buffer the test gives it, so a client that stops reading blocks
+// the server after a few dozen answers. closed is told when the server closes a connection.
+func serveBareProxyOnASocketFile(t *testing.T) (dial func() net.Conn, closed <-chan struct{}) {
+	t.Helper()
+	caCert, caKey := newCA(t)
+	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), Logger: slog.New(slog.DiscardHandler),
+		BodyTimeout: stalledBodyWait, SendTimeout: stalledAnswerWait})
+	require.NoError(t, err)
+	// macOS limits a socket file's path to 104 bytes, which t.TempDir's long names can pass.
+	dir, err := os.MkdirTemp("", "sbxproxy")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := dir + "/proxy.sock"
+	socket, err := net.Listen("unix", path)
+	require.NoError(t, err)
+	closes := make(chan struct{}, 1)
+	stop, _, err := serveSandboxProxy(proxy, freeAddress(t), 0, "", false, func(server *http.Server, _ net.Listener) {
+		server.ConnState = func(conn net.Conn, state http.ConnState) {
+			switch state {
+			case http.StateNew:
+				_ = conn.(*net.UnixConn).SetWriteBuffer(4096)
+			case http.StateClosed:
+				select {
+				case closes <- struct{}{}:
+				default:
+				}
+			}
+		}
+		_ = server.Serve(socket)
+	}, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stop() })
+	return func() net.Conn {
+		conn, err := net.Dial("unix", path)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn
+	}, closes
+}
+
+// pipelinedRefusals is how many refused requests a test sends at once: their answers are far more than the buffers of
+// both ends hold, so the server blocks on a write until the client reads.
+const pipelinedRefusals = 400
+
+// requireCutOffWhenNotRead sends pipelinedRefusals copies of request, reads none of the answers, and requires the
+// server to close the connection once a refusal has waited answerWait to be taken. On base 698f88fd0 the server held
+// the connection for as long as the client kept it open.
+func requireCutOffWhenNotRead(t *testing.T, request string) {
+	t.Helper()
+	dial, closed := serveBareProxyOnASocketFile(t)
+	conn := dial()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(10*time.Second)))
+	sent := time.Now()
+	// The write blocks once the server stops reading, and fails once it closes the connection.
+	go func() { _, _ = io.WriteString(conn, strings.Repeat(request, pipelinedRefusals)) }()
+
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "the server held a connection whose client does not read its refusals")
+	}
+
+	require.GreaterOrEqual(t, time.Since(sent), answerWait, "the server cut the connection before a refusal waited answerWait")
+	answers, err := io.ReadAll(conn)
+	require.False(t, errors.Is(err, os.ErrDeadlineExceeded), "the client's connection stayed open")
+	require.Less(t, strings.Count(string(answers), "HTTP/1.1 "), pipelinedRefusals, "every answer was written")
+}
+
+// TestARequestThatIsNotConnectWhoseRefusalsAreNotReadLosesItsConnection: the 405s fill the buffers, and the server
+// closes the connection once one has waited answerWait.
+func TestARequestThatIsNotConnectWhoseRefusalsAreNotReadLosesItsConnection(t *testing.T) {
+	requireCutOffWhenNotRead(t, "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n")
+}
+
+// TestAClientThatReadsItsRefusalsSlowlyButSteadilyGetsThemAllAsOnBase is the control, the values of base 698f88fd0:
+// a client that takes ten answers every 50 ms reads for 2 s, longer than answerWait, while each refusal waits at
+// most 50 ms. It gets every 405, and the connection is kept for the next request.
+func TestAClientThatReadsItsRefusalsSlowlyButSteadilyGetsThemAllAsOnBase(t *testing.T) {
+	dial, _ := serveBareProxyOnASocketFile(t)
+	conn := dial()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(10*time.Second)))
+	const request = "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n"
+	// The write blocks while the server waits for the client to take its answers.
+	written := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(conn, strings.Repeat(request, pipelinedRefusals))
+		written <- err
+	}()
+	reader := bufio.NewReader(conn)
+	started := time.Now()
+
+	for read := 0; read < pipelinedRefusals; read++ {
+		if read%10 == 0 {
+			time.Sleep(50 * time.Millisecond)
+		}
+		response, err := http.ReadResponse(reader, nil)
+		require.NoError(t, err, "answer %d", read)
+		require.Equal(t, http.StatusMethodNotAllowed, response.StatusCode)
+		_, err = io.Copy(io.Discard, response.Body)
+		require.NoError(t, err)
+	}
+
+	require.Greater(t, time.Since(started), answerWait)
+	require.NoError(t, <-written)
+	_, err := io.WriteString(conn, request)
+	require.NoError(t, err)
+	response, err := http.ReadResponse(reader, nil)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusMethodNotAllowed, response.StatusCode)
+	require.False(t, response.Close)
+}
+
+// openListenedTunnel sends a CONNECT to target with the sandbox's credential and gives the connection once the
+// proxy has answered 200.
+func (l listenedProxy) openListenedTunnel(t *testing.T, target string) net.Conn {
+	t.Helper()
+	conn, err := net.Dial("tcp", l.address)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	require.NoError(t, conn.SetDeadline(time.Now().Add(10*time.Second)))
+	_, err = io.WriteString(conn, l.connectHead(target, 0)+"\r\n\r\n")
+	require.NoError(t, err)
+	reader := bufio.NewReader(conn)
+	response, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	require.Zero(t, reader.Buffered())
+	return conn
+}
+
+// getThrough is the status and body the host answers a GET for name with, over TLS through conn, and the certificate
+// the tunnel's TLS was served with: the host's own in a tunnel to an allowed domain, the router CA's in a grant's.
+func getThrough(t *testing.T, conn net.Conn, name string) (string, *x509.Certificate) {
+	t.Helper()
+	secure := tls.Client(conn, &tls.Config{InsecureSkipVerify: true, ServerName: name})
+	require.NoError(t, secure.Handshake())
+	_, err := io.WriteString(secure, "GET / HTTP/1.1\r\nHost: "+name+"\r\nConnection: close\r\n\r\n")
+	require.NoError(t, err)
+	answer, err := http.ReadResponse(bufio.NewReader(secure), nil)
+	require.NoError(t, err)
+	body, err := io.ReadAll(answer.Body)
+	require.NoError(t, err)
+	return fmt.Sprintf("%d %s", answer.StatusCode, body), secure.ConnectionState().PeerCertificates[0]
+}
+
+// TestATunnelToAnAllowedDomainOutlivesTheListenersWriteTimeoutAsOnBase is the control, the value of base 698f88fd0:
+// the tunnel sits idle past answerWait, and the host's answer still comes through it.
+func TestATunnelToAnAllowedDomainOutlivesTheListenersWriteTimeoutAsOnBase(t *testing.T) {
+	proxy := newListenedProxy(t, "")
+	conn := proxy.openListenedTunnel(t, "example.com:443")
+
+	time.Sleep(2 * answerWait)
+
+	answer, served := getThrough(t, conn, "example.com")
+	require.Equal(t, "200 hello", answer)
+	require.True(t, served.Equal(proxy.host.Certificate()), "the tunnel was not a blind one")
+}
+
+// TestAGrantsTunnelOutlivesTheListenersWriteTimeoutAsOnBase is the control for a grant's tunnel, the value of base
+// 698f88fd0.
+func TestAGrantsTunnelOutlivesTheListenersWriteTimeoutAsOnBase(t *testing.T) {
+	proxy := newListenedProxy(t, "")
+	conn := proxy.openListenedTunnel(t, "api.example.com:443")
+
+	time.Sleep(2 * answerWait)
+
+	answer, served := getThrough(t, conn, "api.example.com")
+	require.Equal(t, "200 hello", answer)
+	require.False(t, served.Equal(proxy.host.Certificate()), "the tunnel was not a grant's")
 }
 
 // TestAnAddressThatCannotBeListenedOnStillFailsTheStart: only an address another router holds
