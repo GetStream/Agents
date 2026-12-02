@@ -86,9 +86,28 @@
 - A tool call's `duration` is zero when `duration_ms` is no number a `Duration` holds, rather
   than throwing; `LiveReasoning` ignores a window at an offset no thinking could reach.
 - The session socket's URL carries `X-Stream-Client`, so the router counts it under the SDK.
+- `AgentsException` has a sixth case, `FellBehindException`, so a `switch` over it with no
+  `default` needs it. A listener of `session.events()` that falls 256 events behind reads the
+  ones it holds, in order, and then gets a `FellBehindException` (`events` says how many) where
+  its stream used to end as though the conversation had. The session goes on, and `events()`
+  again reads what comes next.
+- `responses.items(responseId: '')` and `unwind(responseId: '')` throw an `ArgumentError`
+  before anything is sent. An empty id is a turn the router named none for (an incognito or
+  speech-to-speech session, or the retry of a request id already taken), and it used to read
+  every turn in the session as that one's. Read `items()` with no id for the whole session, or
+  follow `session.events()`.
 
 🔄 Changed
 
+- `session.start()` - a socket the router refused leaves the session as it was: the conversation
+  does not end, `connection` stays not started with no `failure`, `events()` listeners stay, and
+  calling `start()` again tries again. `say`, `interrupt` and the other commands throw a
+  `StateError` meanwhile, as before `start()`, where they threw a `SocketClosedException`.
+  Before, it ended the conversation and every later `start()` threw the same error. A refused
+  socket is dialled once more with a fresh token before `start()` throws, since an expired token
+  is the likeliest reason for it.
+- `session.on(kind, handler)` calls its handler for every event of its kind, however far a
+  paused subscription fell behind, where it used to stop once 256 events of any kind waited.
 - `forgetGuest` also clears the user, so signing a guest out is one call, and `Backend.forgetGuest`
   does the same. It also disconnects the Stream Chat and Video clients the SDK connected for them.
   A guest from the store set again afterwards keeps the token they came with.
@@ -105,6 +124,8 @@
 
 ✅ Added
 
+- `FellBehindException` - what a listener of `session.events()` that fell 256 events behind
+  gets after the events it held.
 - `StreamUser` - the user's id, name and image. Stream Chat and Stream Video show the name and
   picture.
 - `setUser`, `setGuest` and `clearUser` - change who one `StreamAgents` (or `Backend`) acts for
@@ -137,9 +158,22 @@
   while it runs, such as "Comparing 40 flights", otherwise its display title, such as "Checking
   the weather", falling back to the tool's name.
 - `session.toolCallsForTurn(turnId)` - the calls one agent turn made, to show under its message.
+- `session.shownToolCall(messages, toolCallId)` - the tool call the agent's own reply in the
+  channel shows waiting for this user, for `decideShown`. A card another member posted, or one
+  asking somebody else, is never read, so its arguments never reach a tool on this device.
+- `ShownToolCall.writtenBy` and `targetUserId` - who wrote the message showing the call, and
+  whom its step waits for. `writtenBy` is required. `decideShown` throws an `ArgumentError`, and
+  sends and runs nothing, for a call written by anybody but `Session.agentId` or waiting for
+  another user than `backend.user`, and a `StateError` on a session whose `agentId` is empty.
+- `ConnectorScopeRequired.authorizationUrl` - what an app opens to finish a connector step-up, in
+  a session opened with a `returnUrl` in the app's own scheme.
 
 🐞 Fixed
 
+- `session.start()` - off the web, a router that cannot be reached throws a `TransportException`
+  and can be started again. It threw the platform's own exception, the session never started,
+  and `chat` and `voice` left the session they had opened running on the router; they now stop
+  it, as for a refused socket.
 - A guest from `guestUser(store:)` kept working only a day: once the router refused their token,
   every request failed until the app restarted, and asking for the guest again sent the expired
   token. `setGuest` now renews the token through the store when the router refuses it, a guest

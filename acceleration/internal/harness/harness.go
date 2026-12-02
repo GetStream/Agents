@@ -455,6 +455,33 @@ func (h *Harness) Forget(turnID string, generation uint64) {
 	}
 }
 
+// Rekey moves a turn's in-flight state from from to to, used when a pre-EOT speculative
+// reply started before the candidate ID existed is adopted under the candidate's turn ID.
+func (h *Harness) Rekey(from, to string) {
+	if from == "" || to == "" || from == to {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if carried, ok := h.carried[from]; ok {
+		delete(h.carried, from)
+		h.carried[to] = carried
+	}
+	if toolless, ok := h.toolless[from]; ok {
+		delete(h.toolless, from)
+		h.toolless[to] = toolless
+	}
+	if gen, ok := h.generations[from]; ok {
+		delete(h.generations, from)
+		h.generations[to] = gen
+	}
+	for i := range h.notes {
+		if h.notes[i].turn == from {
+			h.notes[i].turn = to
+		}
+	}
+}
+
 // resume works out how much of the input still has to be sent, and what to continue from.
 //
 // It returns the whole input and no previous response whenever the shortcut cannot be

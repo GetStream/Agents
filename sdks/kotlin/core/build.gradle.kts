@@ -16,12 +16,6 @@ android {
     compileSdk = 37
     defaultConfig {
         minSdk = 24
-        // The release this build is, which the SDK names itself with in X-Stream-Client. A
-        // release passes it as -Pversion, so it is never written back by hand.
-        buildConfigField("String", "SDK_VERSION", "\"${project.version}\"")
-    }
-    buildFeatures {
-        buildConfig = true
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -47,6 +41,38 @@ android {
 
 base {
     archivesName = "stream-agents-android-core"
+}
+
+/**
+ * Writes the release this build is, which the SDK names itself with in X-Stream-Client, as an
+ * internal constant: AGP's BuildConfig would be a public class, and so part of the SDK's API. A
+ * release passes it as -Pversion, so it is never written back by hand.
+ */
+abstract class SdkVersion : DefaultTask() {
+    @get:Input abstract val version: Property<String>
+
+    @get:OutputDirectory abstract val output: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val dir = output.get().dir("io/getstream/agents/android/core").asFile
+        dir.mkdirs()
+        dir.resolve("SdkVersion.kt").writeText(
+            "package io.getstream.agents.android.core\n\n" +
+                "/** This SDK's release. */\n" +
+                "internal const val SDK_VERSION: String = \"${version.get()}\"\n",
+        )
+    }
+}
+
+val sdkVersion = tasks.register<SdkVersion>("sdkVersion") {
+    version = project.version.toString()
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.kotlin?.addGeneratedSourceDirectory(sdkVersion, SdkVersion::output)
+    }
 }
 
 // .github/workflows/publish-sdk-kotlin.yml publishes this to the Stream repository: Gradle signs
@@ -105,7 +131,7 @@ kotlin {
 // The public API is dumped to api/core.api, and apiCheck (part of check) fails when the API and
 // the dump differ: ./gradlew :core:apiDump rewrites it. The validator wires itself up only when the
 // kotlin-android plugin is applied, which AGP 9 replaces with its own Kotlin compilation, so its
-// tasks are registered here against the release classes, Kotlin and Java (BuildConfig) alike.
+// tasks are registered here against the release classes, Kotlin and Java alike.
 val apiValidationRuntime = configurations.dependencyScope("apiValidationRuntime")
 val apiValidationRuntimeClasspath = configurations.resolvable("apiValidationRuntimeClasspath") {
     extendsFrom(apiValidationRuntime.get())

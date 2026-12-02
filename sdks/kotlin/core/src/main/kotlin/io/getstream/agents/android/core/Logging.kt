@@ -11,3 +11,11 @@ private const val TAG = "StreamAgents"
 internal fun warn(message: String, cause: Throwable? = null) {
     Log.w(TAG, message, cause)
 }
+
+/**
+ * Writes to logcat, at info level, what the SDK did on its own that an app developer would want to
+ * follow, such as a socket dropping and being opened again. Never a token, a URL or what was said.
+ */
+internal fun info(message: String) {
+    Log.i(TAG, message)
+}

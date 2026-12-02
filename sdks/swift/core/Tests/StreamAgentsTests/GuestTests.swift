@@ -226,6 +226,119 @@ import Testing
         #expect(agents.backend.user?.id == "guest-1")
     }
 
+    /// A guest signing out while their renewal is answered stays signed out: the renewal writes
+    /// nothing back, or the next launch would sign them in again, and says why it failed.
+    @Test func aRenewalAnsweredAfterTheGuestSignedOutIsNotWrittenBack() async throws {
+        try store.write(
+            #"{"id":"guest-1","token":"old","expires_at":"2020-01-01T00:00:00Z","refresh_secret":"s1"}"#)
+        let signOut = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+        let server = try SessionServer { method, _, _ in
+            guard method == "POST" else { return nil }
+            signOut.withLock { $0 }?()
+            return Self.minted(
+                #"{"id":"guest-1","token":"new","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s2"}"#)
+        }
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        let store = store
+        signOut.withLock { $0 = { try? agents.forgetGuest(store: store) } }
+
+        let error = try await #require(throws: AgentsError.self) { try await agents.guestUser(store: store) }
+
+        guard case .configuration(let message) = error, message.contains("signed out") else {
+            Issue.record("\(error) does not say the guest signed out")
+            return
+        }
+        #expect(store.read() == nil, "the signed-out guest is not written back")
+    }
+
+    /// A renewal behind a refused request can start after the guest signed out, as the token
+    /// provider runs on a later turn. It is for the guest set before, so it writes nothing.
+    @Test func aRenewalStartingAfterTheGuestSignedOutWritesNothing() async throws {
+        try store.write(
+            #"{"id":"guest-1","token":"old","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s1"}"#)
+        let server = try SessionServer(
+            answer: Self.minted(#"{"id":"guest-1","token":"new","expires_at":"2999-01-01T00:00:00Z"}"#))
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(apiKey: "key", url: try await server.url())
+        let token = agents.backend.token(for: try await agents.guestUser(store: store))
+        #expect(try await token() == "old")
+
+        try agents.forgetGuest(store: store)
+
+        await #expect(throws: AgentsError.self) { try await token() }
+        #expect(store.read() == nil, "the signed-out guest is not written back")
+    }
+
+    /// A guest from the store set again after signing out keeps the token they came with: their
+    /// store was cleared, and renewing through it would mint somebody else.
+    @Test func aGuestSetAgainAfterSigningOutKeepsTheirToken() async throws {
+        try store.write(
+            #"{"id":"guest-1","token":"old","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s1"}"#)
+        let server = try SessionServer(answer: Self.minted(#"{"id":"guest-2","token":"other"}"#))
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(apiKey: "key", url: try await server.url())
+        let guest = try await agents.guestUser(store: store)
+
+        try agents.forgetGuest(store: store)
+        let token = agents.backend.token(for: guest)
+
+        #expect(try await token() == "old")
+        #expect(try await token() == "old", "asked again, as after a refusal, with no store to renew through")
+    }
+
+    /// Somebody new minted for a "not me" while the last guest is renewed is the one kept: the
+    /// renewal, which read the store before, does not write the last guest back over them.
+    @Test func aRenewalDoesNotWriteOverAGuestMintedWhileItRan() async throws {
+        let held = HeldStore(
+            #"{"id":"guest-1","token":"old","expires_at":"2020-01-01T00:00:00Z","refresh_secret":"s1"}"#)
+        let server = try SessionServer { method, _, body in
+            guard method == "POST" else { return nil }
+            return body["refresh_secret"] == nil
+                ? Self.minted(#"{"id":"guest-2","token":"fresh"}"#)
+                : Self.minted(#"{"id":"guest-1","token":"new","refresh_secret":"s2"}"#)
+        }
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+
+        let renewing = Task { try await agents.guestUser(store: held) }
+        _ = await held.reading.first { @Sendable _ in true }
+        let fresh = try await agents.guestUser(GuestOptions(fresh: true), store: held)
+        held.release.signal()
+
+        #expect(fresh.id == "guest-2")
+        await #expect(throws: AgentsError.self) { try await renewing.value }
+        let kept = try #require(held.value.withLock { $0 })
+        let stored = try JSONDecoder().decode([String: String].self, from: Data(kept.utf8))
+        #expect(stored["id"] == "guest-2", "the fresh guest is kept")
+    }
+
+    /// A store that fails to clear leaves the guest signed in, so a renewal still running for them
+    /// is written as usual.
+    @Test func aStoreThatFailsToClearLeavesARenewalToWrite() async throws {
+        let failing = FailingToClear(store)
+        try failing.write(
+            #"{"id":"guest-1","token":"old","expires_at":"2020-01-01T00:00:00Z","refresh_secret":"s1"}"#)
+        let signOut = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+        let server = try SessionServer { method, _, _ in
+            guard method == "POST" else { return nil }
+            signOut.withLock { $0 }?()
+            return Self.minted(
+                #"{"id":"guest-1","token":"new","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s2"}"#)
+        }
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        let refused = OSAllocatedUnfairLock(initialState: false)
+        signOut.withLock { $0 = { refused.withLock { $0 = (try? agents.forgetGuest(store: failing)) == nil } } }
+
+        let renewed = try await agents.guestUser(store: failing)
+
+        #expect(refused.withLock { $0 }, "signing out threw")
+        #expect(renewed.token == "new")
+        let stored = try JSONDecoder().decode([String: String].self, from: Data(try #require(failing.read()).utf8))
+        #expect(stored["refresh_secret"] == "s2")
+    }
+
     static let unauthenticated = SessionServer.Answer(
         status: 401, headers: ["Content-Type": "application/json"],
         body: #"{"error":{"type":"authentication","code":"unauthenticated","message":"the token has expired"}}"#)
@@ -241,4 +354,46 @@ import Testing
         #expect(guest.id == "guest-1")
         #expect(try await server.request().body == [:])
     }
+}
+
+/// A store whose reads wait for `release`, handing back what it held when they began: a
+/// renewal that read the guest before somebody new was written.
+private struct HeldStore: GuestStore {
+    let value: OSAllocatedUnfairLock<String?>
+    let reading: AsyncStream<Void>
+    private let began: AsyncStream<Void>.Continuation
+    let release = DispatchSemaphore(value: 0)
+
+    init(_ value: String) {
+        self.value = OSAllocatedUnfairLock(initialState: value)
+        (reading, began) = AsyncStream<Void>.makeStream()
+    }
+
+    func read() -> String? {
+        let held = value.withLock { $0 }
+        began.yield()
+        _ = release.wait(timeout: .now() + 10)
+        return held
+    }
+
+    func write(_ value: String) throws { self.value.withLock { $0 = value } }
+
+    func clear() throws { value.withLock { $0 = nil } }
+}
+
+/// A store whose clear fails, as a keychain that is locked can.
+private struct FailingToClear: GuestStore {
+    struct Refused: Error {}
+
+    let store: any GuestStore
+
+    init(_ store: any GuestStore) {
+        self.store = store
+    }
+
+    func read() -> String? { store.read() }
+
+    func write(_ value: String) throws { try store.write(value) }
+
+    func clear() throws { throw Refused() }
 }

@@ -138,6 +138,8 @@ describe("agentChatTransport, branching", () => {
   async function connected(
     messages: Record<string, unknown>[] = conversationOf,
     more: Pick<AgentChatTransportOptions<AgentChatMessage, Shown>, "images"> = {},
+    /** Follow the channel on a Stream Chat client of the app's own, not the one sessions open on. */
+    handed = false,
   ) {
     const streamChat = await chatClient(router.url);
     api.use({ chat: streamChat as never });
@@ -150,6 +152,10 @@ describe("agentChatTransport, branching", () => {
         return opening;
       },
     });
+    if (handed) {
+      const own = (await chatClient(router.url)) as unknown as { channel(type: string, id: string): unknown };
+      await chat.follow(own.channel("agent", "support-1"));
+    }
     await chat.prepare();
     const transport = agentChatTransport(chat, {
       adapt: (message: AgentChatMessage): Shown => ({
@@ -228,6 +234,15 @@ describe("agentChatTransport, branching", () => {
     assert.equal(regenerate["text"], "");
     assert.equal(regenerate["replaces"], "resp_2");
     assert.equal(regenerate["request_id"], "ctl_regen", "the controller's id, new for each regenerate and kept by its retry");
+  });
+
+  it("drops what a regenerate hid from a channel on the app's own Stream Chat client, which the session's does not reach", async () => {
+    const { transport, feed } = await connected(conversationOf, {}, true);
+    router.serve("POST", responsesPath, answering({ message_id: "q1", inclusive: false }));
+
+    await transport.send(request({ kind: "regenerate", message: feed.find("r2"), messageId: "ctl_regen" }));
+
+    assert.deepEqual(feed.ids, ["q0", "r0", "q1"], "the old answer is gone before the new one arrives");
   });
 
   it("retries a regenerate whose reply the first attempt already hid, as the request the router took", async () => {

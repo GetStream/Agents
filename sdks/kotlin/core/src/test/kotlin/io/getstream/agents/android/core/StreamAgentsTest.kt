@@ -3,6 +3,7 @@ package io.getstream.agents.android.core
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -11,6 +12,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -19,6 +21,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -71,6 +74,69 @@ class VisionAgentsTest {
     }
 
     @Test
+    fun `constructing a client builds no HTTP client until a request needs one`() = runBlocking {
+        StreamAgents(url = router.url, customerId = "acme").use { fresh ->
+            // Read off the backend's own fields: building Ktor's client loads kotlin-reflect, which
+            // must not happen on whatever thread constructs the SDK, such as the main one.
+            fun built(field: String): Boolean =
+                (Backend::class.java.getDeclaredField(field).apply { isAccessible = true }.get(fresh.backend) as Lazy<*>)
+                    .isInitialized()
+            assertFalse(built("client"), "Ktor's client was built by the constructor")
+            assertFalse(built("okHttp\$delegate"), "OkHttp's client was built by the constructor")
+
+            fresh.backend.http()
+            assertTrue(built("client"))
+        }
+    }
+
+    @Test
+    fun `a request after close fails as the client being closed, built or not`() = runBlocking {
+        router.answer = { Reply(200, sessionJson()) }
+        for (builtFirst in listOf(true, false)) {
+            val backend = Backend(router.url, customerId = "acme")
+            if (builtFirst) Sessions(backend).get("s1")
+            backend.close()
+
+            val refused = assertFailsWith<AgentsException.Configuration>("built first: $builtFirst") { Sessions(backend).get("s1") }
+
+            assertEquals("the client is closed", refused.message)
+        }
+        assertEquals(1, router.requests.size, "a request after close reached the router")
+    }
+
+    @Test
+    fun `a client still being built when the backend closes is closed once it is built`() = runBlocking {
+        val backend = Backend(router.url, customerId = "acme")
+        // Kotlin's lazy builds while holding its own monitor: holding it here keeps the client
+        // being built until close() has run.
+        val client = Backend::class.java.getDeclaredField("client").apply { isAccessible = true }.get(backend) as Lazy<*>
+        val asked = java.util.concurrent.CompletableFuture<Result<io.ktor.client.HttpClient>>()
+        synchronized(client) {
+            Thread { asked.complete(runCatching { runBlocking { backend.http() } }) }.start()
+            // Not until(), which suspends: the monitor is held by this thread.
+            val deadline = System.nanoTime() + 5_000_000_000
+            while (!buildWaits(client)) {
+                check(System.nanoTime() < deadline) { "nothing started building the client" }
+                Thread.sleep(10)
+            }
+            backend.close()
+        }
+
+        val refused = asked.get(10, java.util.concurrent.TimeUnit.SECONDS).exceptionOrNull()
+        assertTrue(refused is AgentsException.Configuration, "$refused")
+        assertTrue(client.isInitialized())
+        val built = client.value as io.ktor.client.HttpClient
+        assertFalse(built.coroutineContext[kotlinx.coroutines.Job]!!.isActive, "the client built after close was left open")
+    }
+
+    /** Whether a thread is waiting for [client]'s monitor to build it. */
+    private fun buildWaits(client: Lazy<*>): Boolean = Thread.getAllStackTraces().keys.any { thread ->
+        thread.state == Thread.State.BLOCKED &&
+            java.lang.management.ManagementFactory.getThreadMXBean()
+                .getThreadInfo(thread.id)?.lockName == "${client.javaClass.name}@${Integer.toHexString(System.identityHashCode(client))}"
+    }
+
+    @Test
     fun `a region is the hosted router there`() {
         assertEquals("https://accelerate-us-east4.gcp.stream-io-api.com", Backend.regionUrl("us-east4"))
         assertEquals("https://accelerate-europe-west4.gcp.stream-io-api.com", Backend.regionUrl("europe-west4"))
@@ -96,20 +162,20 @@ class VisionAgentsTest {
         assertNull(arrived.header("Authorization"))
         assertNull(arrived.header("X-Stream-User-Id"))
         assertEquals(Backend.CLIENT, arrived.header("X-Stream-Client"))
-        assertEquals("stream-agents-kotlin/${BuildConfig.SDK_VERSION}", arrived.header("User-Agent"))
+        assertEquals("stream-agents-kotlin/${SDK_VERSION}", arrived.header("User-Agent"))
     }
 
     @Test
     fun `the client names the SDK first, then the OS and the device, as Stream's Android SDKs do`() {
         assertEquals(
-            "stream-agents-kotlin-v${BuildConfig.SDK_VERSION}|os=Android 16|api_version=36|device_model=Google Pixel 9",
+            "stream-agents-kotlin-v${SDK_VERSION}|os=Android 16|api_version=36|device_model=Google Pixel 9",
             Backend.client(os = "Android 16", apiLevel = 36, deviceModel = "Google Pixel 9"),
         )
         // The router counts it as the SDK by its start alone, in any case.
-        assertTrue(Backend.CLIENT.lowercase().startsWith("stream-agents-kotlin-v${BuildConfig.SDK_VERSION}|os="))
+        assertTrue(Backend.CLIENT.lowercase().startsWith("stream-agents-kotlin-v${SDK_VERSION}|os="))
         // OkHttp refuses a header with anything but printable ASCII, and | separates the fields.
         assertEquals(
-            "stream-agents-kotlin-v${BuildConfig.SDK_VERSION}|os=unknown|api_version=0|device_model=Xiaomi Redmi_K__ Pro",
+            "stream-agents-kotlin-v${SDK_VERSION}|os=unknown|api_version=0|device_model=Xiaomi Redmi_K__ Pro",
             Backend.client(os = "  ", apiLevel = 0, deviceModel = " Xiaomi Redmi\u00a0K|\u7d05 Pro "),
         )
     }
@@ -156,7 +222,7 @@ class VisionAgentsTest {
         assertNull(router.requests.first().header("X-Api-Key"))
         assertEquals("jwt", router.requests.first().header("Stream-Auth-Type"))
         assertEquals(Backend.CLIENT, router.requests.first().header("X-Stream-Client"))
-        assertEquals("stream-agents-kotlin/${BuildConfig.SDK_VERSION}", router.requests.first().header("User-Agent"))
+        assertEquals("stream-agents-kotlin/${SDK_VERSION}", router.requests.first().header("User-Agent"))
         assertNull(router.requests.first().header("X-Customer-Id"))
         keyed.close()
     }
@@ -1046,6 +1112,41 @@ class VisionAgentsTest {
     }
 
     @Test
+    fun `another user set while a guest is renewed does not leave the request waiting for good`() = runBlocking {
+        val file = FileGuestStore(File(Files.createTempDirectory("guest").toFile(), "guest.json"))
+        file.write("""{"id":"guest-1","token":"old","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s1"}""")
+        router.answer = {
+            when {
+                it.method == "POST" ->
+                    Reply(201, """{"id":"guest-1","token":"new","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"s2"}""")
+                it.header("Authorization") == "Bearer old" -> Reply(401, envelope("authentication", "unauthenticated", "expired"))
+                else -> Reply(200, sessionJson())
+            }
+        }
+        val keyed = StreamAgents(url = router.url, apiKey = "key")
+        // Somebody else signs in at the moment the renewal reads the store: after the token was
+        // asked for, holding its lock, and before the renewal is sent.
+        val signIn = AtomicReference<(() -> Unit)?>(null)
+        val store = object : GuestStore by file {
+            override fun read(): String? {
+                signIn.getAndSet(null)?.invoke()
+                return file.read()
+            }
+        }
+        keyed.setUser(keyed.guestUser(store = store))
+        signIn.set { keyed.setUser(User("jane"), "jane-token") }
+
+        // Before the fix the renewal asked for Jane's token, waiting on the lock it held.
+        val failure = assertFailsWith<AgentsException.Configuration> { withTimeout(5.seconds) { keyed.sessions.get("s1") } }
+
+        assertTrue("signed out" in failure.message.orEmpty(), failure.message)
+        val renewal = router.requests.single { it.method == "POST" }
+        assertEquals("anonymous", renewal.header("Stream-Auth-Type"), "the guest's renewal went as somebody else")
+        assertEquals("s2", Json.parseToJsonElement(file.read()!!).jsonObject["refresh_secret"]?.jsonPrimitive?.content)
+        keyed.close()
+    }
+
+    @Test
     fun `a renewal answered with somebody new is not acted on`() = runTest {
         val store = FileGuestStore(File(Files.createTempDirectory("guest").toFile(), "guest.json"))
         store.write("""{"id":"guest-1","token":"old","expires_at":"2999-01-01T00:00:00Z","refresh_secret":"spent"}""")
@@ -1085,7 +1186,7 @@ class VisionAgentsTest {
         val arrived = router.requests.single()
         assertEquals("anonymous", arrived.header("Stream-Auth-Type"))
         assertEquals(Backend.CLIENT, arrived.header("X-Stream-Client"))
-        assertEquals("stream-agents-kotlin/${BuildConfig.SDK_VERSION}", arrived.header("User-Agent"))
+        assertEquals("stream-agents-kotlin/${SDK_VERSION}", arrived.header("User-Agent"))
         assertNull(arrived.header("Authorization"))
         assertEquals(listOf("key"), arrived.query["api_key"])
     }

@@ -77,10 +77,11 @@ final class Session {
   final String callId;
   final String callType;
 
-  /// Who the agent is on the call, which is also who its replies are written as in chat.
+  /// Who the agent is on the call.
   final String userId;
 
-  /// Keys the transcript and the statistics.
+  /// Keys the transcript and the statistics, and is who the agent's replies are written as in
+  /// chat.
   final String agentId;
   final bool isText;
   final SessionState state;
@@ -479,10 +480,14 @@ final class SessionOptions {
 final class SessionMemory {
   const SessionMemory({this.filter = const {}, this.appId});
 
-  /// Your own labels, which narrow what is recalled. They cannot widen it past the user.
+  /// Your own labels, which narrow what is recalled. They cannot widen it past the user, and
+  /// since a device may set them or leave them out, they keep none of the user's other memories
+  /// out of reach: memories a user must not reach across groups, such as workspaces, need a user
+  /// id per group, which your backend names.
   final Map<String, String> filter;
 
-  /// Separates two of your apps sharing one memory account.
+  /// Narrows what is recalled to one of your apps sharing a memory account. As with [filter], a
+  /// device may leave it out, so it keeps nothing of the user's out of reach.
   final String? appId;
 }
 

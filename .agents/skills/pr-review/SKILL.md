@@ -152,9 +152,10 @@ Before judging tests, read the matching skill: `.claude/skills/go-testing/SKILL.
 
 ## Repo checks
 
-Before judging a change, read the skill for the area it touches: the `router-*` skill for a router
-option or provider, `pagination` and `query` for a list endpoint, `sdk` and the `sdk-<lang>` skill
-for an SDK.
+Before judging a change, read the skill for the area it touches: the `go` skill
+(`.claude/skills/go/SKILL.md` and the file that its list names for the change) for Go code, the
+`router-*` skill for a router option or provider, `pagination` and `query` for a list endpoint,
+`sdk` and the `sdk-<lang>` skill for an SDK.
 
 - **Generated files.** A change to a Huma operation must ship a regenerated
   `acceleration/api/openapi.yaml` and regenerated clients. Do not review those files or another
@@ -180,6 +181,11 @@ for an SDK.
   empty database. Flag a lock or rewrite of a large table and a down migration that loses data.
 - **Plugins.** A `plugins/*/pyproject.toml` must keep `packages = ["vision_agents"]` and
   `readme = "README.md"`.
+- **Errors and descriptions.** For a new or changed message or code of an `APIError`, a socket
+  error frame or the `error` field of a resource, read "Messages for a caller" in
+  `.claude/skills/go/errors.md`. For a new or changed `doc:` tag or other API description, read
+  "Descriptions" in `.claude/skills/go/api.md`. A new or changed text that breaks these rules is a
+  finding: name the rule. Do not report old texts that the PR does not change.
 
 ## Report
 

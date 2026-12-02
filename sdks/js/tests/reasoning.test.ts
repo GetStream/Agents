@@ -36,6 +36,17 @@ describe("LiveReasoning", () => {
     assert.equal(reasoning.get("reply", "r1"), "Checking the policy, which allows 30 days");
   });
 
+  it("ignores a window whose offset counts no code point or reaches past any thinking, which any member could write", () => {
+    window("The order was ", 0);
+    // Taken, a window this far on would make every later one look old, and the thinking stop.
+    window("x", 1e300);
+    window("y", -5);
+    window("z", 2.5);
+    window("delivered unopened.", 14);
+
+    assert.equal(reasoning.get("reply", "r1"), "The order was delivered unopened.");
+  });
+
   it("leaves a paragraph break for a missed window rather than running on", () => {
     window("First thought.", 0);
 

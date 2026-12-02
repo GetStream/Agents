@@ -161,7 +161,9 @@ public final class VoiceSession: ObservableObject {
     /// front-facing frame is ever published.
     ///
     /// It joins on the `StreamVideo` handed over with `use`, or else on one built for the
-    /// agents' key and user, which every voice session then shares.
+    /// agents' key and user, which every voice session then shares. One handed over for somebody
+    /// other than the user set is refused in `failure`, and so is one once no user is set, as
+    /// after signing out: it can only be the last user's.
     ///
     /// A join while one is under way, or after the call is joined, does nothing. One after
     /// `leave` or `end`, which are for good, joins nothing either, and says so in `failure`.
@@ -191,11 +193,7 @@ public final class VoiceSession: ObservableObject {
             let backend = session.backend
             let video = try await backend.shared(
                 kind, open: { build(backend, $0) }, disconnect: { await $0.disconnect() })
-            if let user = backend.user, video.user.id != user.id {
-                throw AgentsError.configuration(
-                    "the video client is connected as \(video.user.id) but setUser named "
-                        + "\(user.id): connect it as the same user, or the call is somebody else's")
-            }
+            try backend.check("video", connectedAs: video.user.id, opening: "call")
             guard phase.isCurrent(generation) else { return }
 
             let call = video.call(callType: session.session.callType, callId: session.session.callID)

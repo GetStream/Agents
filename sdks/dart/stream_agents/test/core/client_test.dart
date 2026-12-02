@@ -1517,6 +1517,60 @@ void main() {
       ]);
     });
 
+    test('reads no items for a turn with no id', () async {
+      router.answer(
+        'GET /v1/agents/sessions/s1/responses/items',
+        Answer(
+          200,
+          pageJson([
+            {'response_id': 'r1', 'ordinal': 0, 'kind': 'said', 'at': '2026-09-24T15:54:56Z'},
+            {'response_id': 'r2', 'ordinal': 0, 'kind': 'said', 'at': '2026-09-24T15:55:56Z'},
+          ]),
+        ),
+      );
+
+      final read = agents.sessions.responses('s1').items(responseId: '');
+
+      await expectLater(
+        read,
+        throwsA(
+          isA<ArgumentError>().having(
+            (error) => '${error.message}',
+            'message',
+            startsWith('the turn has no id'),
+          ),
+        ),
+      );
+      expect(router.arrived, isEmpty);
+    });
+
+    test('unwinds no items for a turn with no id', () async {
+      router.answer(
+        'GET /v1/agents/sessions/s1/responses/items',
+        Answer(
+          200,
+          pageJson([
+            {'response_id': 'r1', 'ordinal': 0, 'kind': 'said', 'at': '2026-09-24T15:54:56Z'},
+            {'response_id': 'r2', 'ordinal': 0, 'kind': 'said', 'at': '2026-09-24T15:55:56Z'},
+          ]),
+        ),
+      );
+
+      final read = agents.sessions.responses('s1').unwind(responseId: '').toList();
+
+      await expectLater(
+        read,
+        throwsA(
+          isA<ArgumentError>().having(
+            (error) => '${error.message}',
+            'message',
+            startsWith('the turn has no id'),
+          ),
+        ),
+      );
+      expect(router.arrived, isEmpty);
+    });
+
     test('rewinds to a response, which answers nothing', () async {
       router.answer('POST /v1/agents/sessions/s1/rewind', const Answer(204));
 

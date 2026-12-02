@@ -1,6 +1,7 @@
+import { StateStore } from "@stream-io/state-store";
+
 import { followRewinds, heldIds, pruneRewound } from "./branches.js";
 import type { Client, Schemas } from "./client.js";
-import { Conversation } from "./conversation.js";
 import {
   ConfigurationError,
   EventsOverrunError,
@@ -12,7 +13,6 @@ import {
 } from "./errors/index.js";
 import { CameraFrames } from "./frames.js";
 import {
-  SocketConnection,
   type ConnectionState,
   deviceNetwork,
   type Network,
@@ -26,11 +26,11 @@ import {
   wait,
   Watchdog,
 } from "./reconnect.js";
-import { Responses } from "./responses.js";
+import { Responses, createResponse, type CreateResponseOptions } from "./responses.js";
 import { Socket, type Frame, flag, nested, number, text } from "./socket.js";
+import { SessionFold, isLive, type SessionInput } from "./session-state.js";
 import { Speech } from "./speech.js";
-import { ConversationState } from "./state.js";
-import { ToolCalls, type ToolCallState } from "./tool-calls.js";
+import type { SessionState } from "./state-types.js";
 import type { ChatClient, VideoClient } from "./stream.js";
 import { Holds, socketLine, toolCallContextOf } from "./tool_line.js";
 import { anySignal, type ToolApproval, Tools } from "./tools.js";
@@ -49,12 +49,56 @@ const DEFAULT_HEALTHCHECK_MS = 10_000;
  */
 const BUFFERED_EVENTS = 256;
 
+/**
+ * How recent a question a socket that came back says was interrupted is asked once more: one
+ * interrupted while the phone was put away is not answered when the app comes back hours later.
+ */
+const ASK_AGAIN_WITHIN_MS = 5 * 60_000;
+
+/** How long `close()` lets a question being asked again reach the router before giving it up. */
+const ASK_AGAIN_CLOSE_WAIT_MS = 2_000;
+
+/** The states a question is over in, which it is never moved out of. */
+const SETTLED: ReadonlySet<string> = new Set(["completed", "cancelled", "interrupted", "failed"]);
+
+/**
+ * How long what a socket that came back missed is waited for before it is shown without the
+ * rest. The router sends it at once, so this only matters when its last frame never comes.
+ */
+const REPLAY_SETTLE_MS = 300;
+
+/**
+ * How long `voice.start()` and `voice.stop()` wait for the socket to agree with the router's
+ * answer, when a `joined` frame read while the request was out said otherwise. The router sends
+ * the frame for the change it answered as it makes it, so this only matters when that frame is
+ * lost, or the change was undone at once from another device.
+ */
+const ON_CALL_SETTLE_MS = 3_000;
+
+/** A socket that will not come back by itself, and why. */
+type Disconnected = Extract<ConnectionState, { kind: "disconnected" }>;
+
+/** What a socket that came back missed, while it is still arriving. */
+interface Replay {
+  /** The cursor of the last frame missed. */
+  readonly until: string;
+  /** The events of what arrived so far, told once all of it is in the state. */
+  readonly events: SessionEvent[];
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
 /** One caller's `events()`: what arrived for it, and how to tell it more has. */
 interface Reader {
   queue: SessionEvent[];
   wake: (() => void) | undefined;
   /** Fallen too far behind: it throws once it has read what it holds. */
   behind: boolean;
+  /**
+   * How many more than the bound it may hold: what a replay told it at once, given back as it
+   * reads. A reader that reads along is not behind for a replay, nor for what follows it before
+   * it has had the chance to read the replay.
+   */
+  room: number;
 }
 
 /** A call of one of the caller's functions, waiting for the person to allow it. */
@@ -106,10 +150,10 @@ export interface Participant {
  * `kind` is the backend's own name for it: joined, hearing, heard, decision, responding,
  * response_delta, responded, blocked, speaking, spoke, turn, delegated, task_settled,
  * task_cancelled, tool_started, tool_updated, tool_ran, tool_call.started, tool_call.progress
- * and tool_call.finished (each call's state, also kept in `session.toolCalls`), transferred,
+ * and tool_call.finished (each call's state, also kept in `session.state`), transferred,
  * pressed, looked_up, backchannel, interrupted, overlap_decided, conversation_compacted,
- * conversation_updated, error and left, and tool_call for a call waiting in
- * `session.approvals`. The fields
+ * conversation_updated, error and left, and tool_call for a call waiting in the state's
+ * `approvals`. An event is told after `session.state` holds what its frame changed. The fields
  * below are filled from whichever of those carry them, and `frame` is the whole thing for
  * anything they do not cover.
  *
@@ -151,8 +195,8 @@ export interface SessionOptions {
    * How the socket is dialled again when it drops, as it does when the network blinks or the
    * router is redeployed, or `false` to end the session with it. On by default.
    *
-   * While it is away, `session.connection` says so, and `live`, `events()`, the stores and the
-   * calls waiting for approval carry on. Once it is back the router sends what was missed. A
+   * While it is away, the `connection` of `session.state` says so, and `events()`, the state and
+   * the calls waiting for approval carry on. Once it is back the router sends what was missed. A
    * session whose socket could not come back within `windowMs` ends, and is carried on with
    * `sessions.resume(id)`, which `AgentChat` does by itself.
    */
@@ -213,8 +257,14 @@ export interface SessionVideo {
  * here is function calling, because the functions are here.
  */
 export class Session {
-  /** What the router said when it created this. */
-  readonly created: Schemas["Session"];
+  /**
+   * Everything the session knows, as one value: the session as the router last described it,
+   * where its socket is, the turns, their tool calls, the calls waiting for the person, what
+   * the agent is doing and what it last reported going wrong. One frame off the socket is one
+   * new value, so nobody sees part of what a frame changed without the rest. Follow a part of
+   * it with `subscribeWithSelector`, or in React with `useSessionState`.
+   */
+  readonly state: StateStore<SessionState>;
   /** This conversation's turns, and what each of them was made of. */
   readonly responses: Responses;
   /** Starts and stops the agent talking on the session's call. */
@@ -222,48 +272,22 @@ export class Session {
   /**
    * How much of each of the agent's replies has been heard on the call, by turn: what a
    * page reveals a reply's Chat message by, as it is said rather than as it is written.
-   * Fed from the socket beside `events()`, so it needs no loop of its own and takes nothing
-   * from one. Empty for a conversation in writing, one not watched, or a router that does
-   * not send `speaking`. While the agent is on the call, a reply known to be coming is held
-   * at nothing heard until its voice starts, for up to `SPEECH_GRACE_MS`; `voice.stop()`,
-   * voice stopped by another process, the agent leaving the call and the session ending stop
-   * that.
+   * `heard` moves with the clock, so a page animating a reply asks it each frame, and
+   * `subscribe` says when it changed otherwise: a reply's voice started, was measured or cut
+   * off, or a reply began or stopped being held for it. Where the voice last was, and whether a
+   * reply is still to be said, are in `state`. Nothing is heard
+   * for a conversation in writing, one not watched, or a router that does not send `speaking`.
+   * While the agent is on the call, a reply known to be coming is held at nothing heard until
+   * its voice starts, for up to `SPEECH_GRACE_MS`; voice stopped, here or by another process,
+   * and the session ending stop that.
    */
-  readonly speech = new Speech({ voice: () => this.voice.started });
-  /**
-   * What the agent is doing: listening, responding, working or idle, and ended once the
-   * conversation is over. Fed from the socket beside `events()`, like `speech`, so a page can
-   * show it without a loop of its own. Not the lifecycle: `created` is the session as it was
-   * opened and never changes; `live`, `wait()` and a state of `ended` say whether it goes on.
-   */
-  readonly state = new ConversationState();
-  /**
-   * The conversation as this device heard it: its turns, what the agent reported going wrong,
-   * the calls waiting in `approvals`, and whether the socket is still carrying it. Fed from the
-   * socket beside `events()`, like `state`.
-   */
-  readonly conversation: Conversation;
-  /**
-   * Every tool call of the session by `tool_call_id`, as it was last reported: running,
-   * waiting for a person's approval, or how it ended, whichever process runs it. Fed from the
-   * socket beside `events()`, like `state`.
-   */
-  readonly toolCalls = new ToolCalls();
-  /**
-   * Where the socket carrying the conversation is: connected, coming back after a drop, offline,
-   * or gone. `disconnected` with `unwatched` for a session opened with `watch: false`. Kept
-   * beside `events()`, like `state`, for a page to show a banner by.
-   */
-  readonly connection: SocketConnection;
+  readonly speech: Pick<Speech, "heard" | "subscribe">;
   /** @internal What says the device lost and regained its network. Tests give their own. */
   network: Network = deviceNetwork;
   /** @internal The shortest healthcheck interval taken at the router's word. Tests lower it. */
   healthcheckFloorMs: number = HEALTHCHECK_INTERVAL_MS.min;
-  /**
-   * @internal What this device's camera showed lately, set by a `VoiceSession` while its
-   * camera is on. The router's `get_video_frames` is answered from it.
-   */
-  cameraFrames: CameraFrames | undefined;
+  /** @internal How long `close()` lets a question being asked again reach the router. Tests lower it. */
+  askAgainCloseWaitMs: number = ASK_AGAIN_CLOSE_WAIT_MS;
 
   /**
    * Undefined for a conversation that is read and written to over HTTP rather than watched
@@ -271,6 +295,20 @@ export class Session {
    * `responses.items`.
    */
   private socket: Socket | undefined;
+  /**
+   * What `state` is made from. Everything that moves the state goes into it, and what acts,
+   * such as `decide` or the next dial, reads it or the fields below, never the published value:
+   * during what a socket that came back missed, that value is behind.
+   */
+  private readonly fold: SessionFold;
+  /** What this device's camera showed lately, while something provides it: see `provideCameraFrames`. */
+  private cameraFrames: CameraFrames | undefined;
+  /** The clock `speech.heard` reads, fed every frame. What it says of the voice goes into `fold`. */
+  private readonly speechClock: Speech;
+  /** Above zero while several things are folded in that are to be published as one value. */
+  private holding = 0;
+  /** What a socket that came back missed, while it arrives: published once, when all of it is in. */
+  private replay: Replay | undefined;
   /** Where the socket was dialled, and with what, for dialling it again. */
   private readonly socketPath: string;
   private readonly socketQuery: Record<string, string>;
@@ -280,6 +318,13 @@ export class Session {
   private cursor = "";
   /** The request id of the last question asked, whose receipt a socket dialled again asks for. */
   private awaiting = "";
+  /**
+   * The last question asked through `responses`, as it was asked and when, which a socket that
+   * came back may ask once more. Undefined once it has been, so it is asked again only once.
+   */
+  private question: { readonly text: string; readonly options: CreateResponseOptions & { requestId: string }; readonly at: number } | undefined;
+  /** The question being asked again, which closing waits for a while, and what gives it up. */
+  private askingAgain: { readonly done: Promise<void>; readonly stop: AbortController } | undefined;
   /** Dials in a row that did not get a lasting socket back, which the next wait grows with. */
   private attempts = 0;
   /**
@@ -305,11 +350,35 @@ export class Session {
   private readonly answers = new Map<string, { frames: Frame[]; sentOn: Socket | undefined }>();
   /** The Stream Chat channel and the video call, each opened on first use. */
   private chatPeer: Promise<SessionChat> | undefined;
-  /** `client.peers.letGo` when the channel and the call were asked for. */
-  private chatLetGo = 0;
-  private videoLetGo = 0;
+  /**
+   * Who was signed in on the client when the session opened, or the empty string for a client
+   * that named nobody, such as a backend's. Their signing out lets go of the session.
+   */
+  private readonly openedAs: string;
+  /** How many requests about the session were asked, and which of them was last applied. */
+  private askedAbout = 0;
+  private describedFrom = 0;
+  /**
+   * How many requests about the session had been asked when the socket last said whether the
+   * agent is on the call (`joined`'s `on_call`): an answer to one of those is older than that.
+   */
+  private onCallAsOf = 0;
+  /** How many `joined` frames have said whether the agent is on the call. */
+  private onCallFrames = 0;
+  /** Stops hearing who is signed in. */
+  private readonly unfollowUser: () => void;
+  /** What the client tells who is signed in: held here, so it lives as long as the session. */
+  private readonly userFollower = {
+    followUser: (userId: string): void => {
+      if (userId !== this.openedAs) {
+        this.signOut();
+      }
+    },
+  };
   /** The channel once it has opened, which a regenerate, an edit or an activation prunes. */
   private chatOpened: SessionChat | undefined;
+  /** Channels shown from elsewhere, such as one an `AgentChat` was handed, pruned as the session's own is. */
+  private readonly alsoPruned = new Set<unknown>();
   /** Stops following the channel's rewinds. */
   private unfollowRewinds: (() => void) | undefined;
   /** Gives the channel back the `stopAIResponse` Stream Chat gave it. */
@@ -344,10 +413,20 @@ export class Session {
   /** Calls allowed from the conversation without their arguments, run once the router sends them. */
   private readonly allowedShown = new Set<string>();
   private readonly finished: Promise<void>;
-  private ended = false;
-  private stopped = false;
-  /** Let go of with `detach`, which ends nothing but this client's socket. */
-  private wasDetached = false;
+  /**
+   * How this side let go of the session, which its socket ending then says: `detached`, by
+   * `detach`, which ends nothing but this client's socket; `signed_out`, the person it was
+   * opened as signed out; `closed`, by a `close` the router took, which ended it for everyone.
+   * Whether it is over is its `connection`, in the fold.
+   */
+  private letGo: "detached" | "signed_out" | "closed" | undefined;
+  /**
+   * Whether the session is over here: its connection, as folded, will not come back. Read off
+   * the working state rather than kept beside it. One never watched is over only once closed.
+   */
+  private get ended(): boolean {
+    return !isLive(this.fold.state);
+  }
   /** The stop under way, or done, which a second `close()` waits for rather than sending again. */
   private closing: Promise<void> | undefined;
 
@@ -366,26 +445,42 @@ export class Session {
   ) {
     const socket = watched?.socket;
     this.client = client;
-    this.created = created;
     this.socket = socket;
     this.socketPath = watched?.path ?? "";
     this.socketQuery = watched?.query ?? {};
     this.redialing = watched?.redialing;
     this.tools = options.tools;
-    this.connection = new SocketConnection(socket ? { kind: "connected" } : { kind: "disconnected", reason: "unwatched" });
-    this.conversation = new Conversation(socket !== undefined);
+    this.fold = new SessionFold({
+      session: created,
+      connection: socket ? { kind: "connected" } : { kind: "disconnected", reason: "unwatched" },
+    });
+    this.state = new StateStore<SessionState>(this.fold.state);
+    const speech = new Speech({ voice: () => this.fold.state.isOnCall });
+    this.speechClock = speech;
+    this.speech = speech;
+    speech.subscribe(() => this.apply({ type: "speech", speech: speech.get(), awaiting: speech.awaiting }));
     this.responses = new Responses(
       client,
       created.id,
-      (asked, requestId) => {
-        this.awaiting = requestId;
-        return this.conversation.said(asked);
+      (asked, options) => {
+        this.awaiting = options.requestId;
+        this.question = { text: asked, options, at: Date.now() };
+        const id = crypto.randomUUID();
+        this.apply({ type: "said", id, text: asked });
+        return () => this.apply({ type: "unsaid", id });
       },
       () => this.branching(),
     );
-    this.voice = new Voice(client, created.id, Boolean(created.call_id), (on) =>
-      this.speech.voiceChanged(on),
+    this.voice = new Voice(
+      client,
+      created.id,
+      () => this.describing(),
+      (on) => this.onCallSettled(on),
+      Boolean(created.call_id),
     );
+    this.openedAs = client.backend.userId;
+    // Only a session opened as somebody has anybody to sign out, and the client holds it weakly.
+    this.unfollowUser = this.openedAs ? client.onUser(this.userFollower) : () => undefined;
     this.finished = socket ? this.watch() : Promise.resolve();
   }
 
@@ -476,37 +571,16 @@ export class Session {
 
   /** The backend's id for the session. */
   get id(): string {
-    return this.created.id;
+    return this.fold.state.session.id;
   }
 
   /** The conversation replies are written into, typed or spoken. Empty for an incognito session. */
   get conversationId(): string {
-    return this.created.conversation_id ?? "";
-  }
-
-  /** Whether the conversation is still being held. */
-  get live(): boolean {
-    return !this.ended;
+    return this.fold.state.session.conversation_id ?? "";
   }
 
   /**
-   * Why the socket stopped carrying the conversation, or undefined: while it is open, and once
-   * it has ended normally. `conversation` says the same, for a page to follow.
-   */
-  get failure(): Error | undefined {
-    return this.conversation.get().socketError;
-  }
-
-  /**
-   * Calls of functions that ask first, waiting for the person to answer with `decide`,
-   * oldest first. Each also arrives through `events` as a `tool_call`.
-   */
-  get approvals(): readonly ToolApprovalRequest[] {
-    return this.conversation.get().approvals;
-  }
-
-  /**
-   * Answers a call waiting in `approvals`, or one the conversation shows waiting.
+   * Answers a call waiting in the state's `approvals`, or one the conversation shows waiting.
    *
    * Allowed, the function runs and its result goes back as it would have. Declined, it never
    * runs: the model is told the person declined, and the call's step shows `summary`.
@@ -589,6 +663,14 @@ export class Session {
   }
 
   /**
+   * @internal Whether the call `id` waits for the person on this session's socket, as it is now:
+   * not the published `approvals`, which lag behind while a socket that came back catches up.
+   */
+  asks(id: string): boolean {
+    return this.asking.has(id);
+  }
+
+  /**
    * Declines the sign-in a call of one of the agent's connectors waits for, whose step in the
    * conversation is `awaiting_authorization`: the person's Not now. The router answers the call
    * itself, so it runs nothing and the agent is told the person did not connect. A call that
@@ -612,11 +694,15 @@ export class Session {
       queue: this.readers.size === 0 ? this.backlog.splice(0) : [],
       wake: undefined,
       behind: false,
+      room: 0,
     };
     this.readers.add(reader);
     try {
       while (true) {
         const next = reader.queue.shift();
+        if (next !== undefined && reader.room > 0) {
+          reader.room -= 1;
+        }
         if (next !== undefined) {
           yield next;
           continue;
@@ -640,7 +726,8 @@ export class Session {
   /**
    * Calls `handler` with every event of `kind` that `events()` yields, such as
    * `tool_call.finished` or `responded`, from now until the returned function is called. It
-   * needs no loop over `events()` and takes nothing from one.
+   * needs no loop over `events()` and takes nothing from one. `session.state` already holds
+   * what the event's frame changed when `handler` is called.
    */
   on(kind: string, handler: (event: SessionEvent) => void): () => void {
     let handlers = this.handlers.get(kind);
@@ -656,9 +743,19 @@ export class Session {
     };
   }
 
-  /** The tool call `id` as it was last reported, or undefined before the session said anything of it. */
-  toolCall(id: string): ToolCallState | undefined {
-    return this.toolCalls.get().get(id);
+  /**
+   * Answers the router's `get_video_frames` from `frames`, what this device's camera showed
+   * lately, until the returned function is called. A `VoiceSession` does this while its camera
+   * is on; it is here for a page that films some other way. The last to provide is the one
+   * asked, and letting go of an earlier one changes nothing.
+   */
+  provideCameraFrames(frames: CameraFrames): () => void {
+    this.cameraFrames = frames;
+    return () => {
+      if (this.cameraFrames === frames) {
+        this.cameraFrames = undefined;
+      }
+    };
   }
 
   /**
@@ -718,7 +815,7 @@ export class Session {
 
   /**
    * Dials the socket now rather than once the wait before the next try is out: a Retry button's,
-   * while `connection` is `reconnecting`. Does nothing otherwise. A session whose socket is
+   * while the state's `connection` is `reconnecting`. Does nothing otherwise. A session whose socket is
    * `disconnected` is over here, and is carried on with `sessions.resume(id)`.
    */
   reconnect(): void {
@@ -734,13 +831,17 @@ export class Session {
    * from is untouched and a field left out is left as it is. A session that ended can still be
    * renamed, relabelled and pinned; the rest needs it running and takes over from its next
    * turn, so a reply being spoken finishes on what it started with. A target that does not
-   * route is refused and the conversation carries on.
+   * route is refused and the conversation carries on. The state's `session` is what the router
+   * answered.
    */
-  update(changes: Schemas["UpdateSessionRequest"]): Promise<Schemas["Session"]> {
-    return this.client.patch("/v1/agents/sessions/{id}", {
+  async update(changes: Schemas["UpdateSessionRequest"]): Promise<Schemas["Session"]> {
+    const answered = this.describing();
+    const updated = await this.client.patch("/v1/agents/sessions/{id}", {
       path: { id: this.id },
       body: changes,
     });
+    answered(updated);
+    return updated;
   }
 
   /**
@@ -765,8 +866,10 @@ export class Session {
    * model is offered them from the next turn: so do not wait for this from inside one of this
    * session's functions, which it would be waiting for. A name the session already has is
    * refused with a 409: to change a function, `removeTool` it first, so that no call runs half
-   * under each. Only the kind of caller that opened the session may (a device its own, a backend
-   * a backend's), and a name the session offers from elsewhere, such as a connector's, is a 409.
+   * under each. A name the router holds that this session did not add, as one a session of this
+   * conversation added before a page reloaded, is taken over: withdrawn and added again. Only
+   * the kind of caller that opened the session may (a device its own, a backend a backend's),
+   * and a name the session offers from elsewhere, such as a connector's, is a 409.
    * Refused with a 4xx, the router offers none of them and none is run here. When the answer is
    * lost, or is any other failure, such as a 502 from a gateway in front of a router that had
    * added them, the functions go on being run here, and adding one of their names again
@@ -790,18 +893,59 @@ export class Session {
       const fresh = declared
         .map(({ name }) => name)
         .filter((name) => !this.added.has(name) && (this.withdrawn.has(name) || !this.tools?.has(name)));
-      for (const name of fresh) {
-        this.added.set(name, more);
-      }
-      try {
-        await this.client.post("/v1/agents/sessions/{id}/tools", {
+      const post = (tools: typeof declared, names: readonly string[]) => {
+        for (const name of names) {
+          this.added.set(name, more);
+        }
+        return this.client.post("/v1/agents/sessions/{id}/tools", {
           path: { id: this.id },
-          body: { tools: declared },
+          body: { tools },
         });
+      };
+      // Names this took over and gave back after the batch was refused, which it now runs.
+      const kept = new Set<string>();
+      try {
+        try {
+          await post(declared, fresh);
+        } catch (cause) {
+          // The router holds a name this session never added: one an earlier session of the same
+          // caller on this conversation added and never gave back, as a page reloaded with a
+          // card open does. Its calls would go to a session that no longer runs it, so it is
+          // taken over: withdrawn and added once more. A name only the caller can withdraw: one
+          // the session offers from elsewhere, such as a connector's, stays, and is still a 409.
+          if (!(cause instanceof RouterError && cause.status === 409) || fresh.length === 0) {
+            throw cause;
+          }
+          const withdrawn: string[] = [];
+          for (const name of fresh) {
+            if (await this.withdrawIfHeld(name)) {
+              withdrawn.push(name);
+            }
+          }
+          try {
+            await post(declared, fresh);
+          } catch (again) {
+            // Refused still, for a name that is not the caller's: what was withdrawn for it is
+            // given back, so a refused batch leaves the conversation the tools it had. They are
+            // run here from now on.
+            if (withdrawn.length > 0) {
+              try {
+                await post(
+                  declared.filter(({ name }) => withdrawn.includes(name)),
+                  withdrawn,
+                );
+                withdrawn.forEach((name) => kept.add(name));
+              } catch {
+                withdrawn.forEach((name) => this.unsettled.add(name));
+              }
+            }
+            throw again;
+          }
+        }
       } catch (cause) {
         // Refused, the router offers none of them. Otherwise it may have added them, so their
         // calls are still run here until a later change of the name settles it.
-        for (const name of fresh) {
+        for (const name of fresh.filter((each) => !kept.has(each))) {
           if (refusal(cause)) {
             this.added.delete(name);
           } else {
@@ -915,9 +1059,10 @@ export class Session {
    * of Stream Chat's composers calls, also interrupts the reply, as `interrupt()` does.
    */
   chat(): Promise<SessionChat> {
-    // Signing out since disconnected the client it was opened on, so it is opened again.
-    if (!this.chatPeer || this.chatLetGo !== this.client.peers.letGo) {
-      this.chatLetGo = this.client.peers.letGo;
+    if (this.notTheirs()) {
+      return Promise.reject(this.noLongerTheirs());
+    }
+    if (!this.chatPeer) {
       const opening = this.openChat();
       this.chatPeer = opening;
       // A failure is not kept: the next call tries again, since what failed may have been the
@@ -940,8 +1085,10 @@ export class Session {
    * asking for one says so.
    */
   video(): Promise<SessionVideo> {
-    if (!this.videoPeer || this.videoLetGo !== this.client.peers.letGo) {
-      this.videoLetGo = this.client.peers.letGo;
+    if (this.notTheirs()) {
+      return Promise.reject(this.noLongerTheirs());
+    }
+    if (!this.videoPeer) {
       const opening = this.openVideo();
       this.videoPeer = opening;
       // Not kept when it fails, for the same reason as chat's, and so a failed join can be tried again.
@@ -988,7 +1135,7 @@ export class Session {
    * twice.
    */
   async detach(): Promise<void> {
-    this.wasDetached = true;
+    this.letGo ??= "detached";
     // Stops the dialling too: a socket that is away must not come back after the page let go.
     this.unwatching.abort();
     this.unfollowRewinds?.();
@@ -997,16 +1144,48 @@ export class Session {
     this.detachStop = undefined;
     this.socket?.close();
     await this.finished.catch(() => undefined);
+    // One never watched has no socket whose end says so, and nothing else lets go of it.
+    if (!this.socket && !this.ended) {
+      this.end({ kind: "disconnected", reason: "closed" });
+    }
   }
 
   /**
-   * Whether this client let go of the session with `detach`, so a socket it ended says nothing
-   * of whether the session did.
-   *
-   * @internal
+   * The person the session was opened as signed out, or another signed in: this client lets go
+   * of their conversation, as `detach` does, and no longer hands out their channel or call.
    */
-  get detached(): boolean {
-    return this.wasDetached;
+  private signOut(): void {
+    if (this.letGo || this.ended) {
+      return;
+    }
+    this.letGo = "signed_out";
+    this.unwatching.abort();
+    this.unfollowRewinds?.();
+    this.unfollowRewinds = undefined;
+    this.detachStop?.();
+    this.detachStop = undefined;
+    if (this.socket) {
+      // The read loop ends with the socket, and says why.
+      this.socket.close();
+    } else {
+      this.end({ kind: "disconnected", reason: "signed_out" });
+    }
+  }
+
+  /**
+   * Whether the person this session was opened as is no longer the one signed in: read from the
+   * client itself, so a session that ended or was let go of before they signed out is not
+   * handed to whoever is signed in now.
+   */
+  private notTheirs(): boolean {
+    return this.letGo === "signed_out" || (this.openedAs !== "" && this.client.backend.userId !== this.openedAs);
+  }
+
+  private noLongerTheirs(): ConfigurationError {
+    return new ConfigurationError(
+      `this session was opened as ${this.openedAs}, who has since signed out: carry the ` +
+        "conversation on with sessions.resume(id) as whoever is signed in now",
+    );
   }
 
   /**
@@ -1038,9 +1217,12 @@ export class Session {
   }
 
   private async shut(): Promise<void> {
-    if (this.stopped) {
+    if (this.letGo === "closed") {
       return;
     }
+    // A question being asked again would otherwise reach the router after the stop, and carry
+    // on the conversation that was just ended.
+    await this.letAskingAgainLand();
     // A socket that went quiet may be gone without a word, and a close written into it would
     // never arrive: the router is told over HTTP instead.
     if (this.socket && this.writable(this.socket)) {
@@ -1052,13 +1234,17 @@ export class Session {
         if (!(cause instanceof RouterError) || cause.status !== 404 || cause.code !== "session_not_found") {
           // The conversation may still be going, and closing again asks again. But a session
           // told to close stops watching now: one whose socket is away would otherwise keep
-          // dialling, and come back, after the app was done with it.
+          // dialling, and come back, after the app was done with it. Its socket then says this
+          // client let go, not that the conversation ended.
+          if (this.socket) {
+            this.letGo ??= "detached";
+          }
           this.unwatching.abort();
           throw cause;
         }
       }
     }
-    this.stopped = true;
+    this.letGo = "closed";
     this.unwatching.abort();
     this.unfollowRewinds?.();
     this.unfollowRewinds = undefined;
@@ -1066,8 +1252,12 @@ export class Session {
     this.detachStop = undefined;
     this.socket?.close();
     await this.finished;
-    if (!this.socket) {
-      this.end();
+    // One nothing watched, or that this client had let go of, has no socket left to say so.
+    const { connection } = this.fold.state;
+    const letGo =
+      connection.kind === "disconnected" && (connection.reason === "detached" || connection.reason === "signed_out");
+    if (!this.socket || letGo) {
+      this.end({ kind: "disconnected", reason: "closed" });
     }
   }
 
@@ -1080,7 +1270,7 @@ export class Session {
    * is dialled again after the last frame read, and reading carries on from the new one.
    */
   private async watch(): Promise<void> {
-    let ended: Extract<ConnectionState, { kind: "disconnected" }> = { kind: "disconnected", reason: "ended" };
+    let ended: Disconnected = { kind: "disconnected", reason: "ended" };
     try {
       let socket = this.held();
       let resumed = false;
@@ -1098,7 +1288,7 @@ export class Session {
         }
         clearTimeout(this.steady);
         const dropped = socket.closedBy;
-        if (this.unwatching.signal.aborted || this.stopped) {
+        if (this.unwatching.signal.aborted || this.letGo === "closed") {
           ended = { kind: "disconnected", reason: "closed" };
           break;
         }
@@ -1120,15 +1310,14 @@ export class Session {
       ended = { kind: "disconnected", reason: "ended", cause: cause instanceof Error ? cause : new Error(String(cause)) };
       throw cause;
     } finally {
-      this.end(ended.cause);
-      this.connection.set(ended);
+      this.end(ended);
     }
   }
 
   /** Marks `socket` as the one carrying the conversation, and sends it what is still unanswered. */
   private connected(socket: Socket, resumed: boolean): void {
     if (resumed) {
-      this.connection.set({ kind: "connected" });
+      this.apply({ type: "connection", connection: { kind: "connected" } });
       for (const kept of this.answers.values()) {
         this.sendAnswers(kept, socket);
       }
@@ -1150,7 +1339,7 @@ export class Session {
    * watching, the router says the conversation is gone or refuses it, or the window runs out.
    * Returns the socket, or where the connection ended up instead.
    */
-  private async redial(dropped: Error): Promise<Socket | Extract<ConnectionState, { kind: "disconnected" }>> {
+  private async redial(dropped: Error): Promise<Socket | Disconnected> {
     const { windowMs, baseDelayMs, maxDelayMs, dialTimeoutMs } = this.redialing ?? RECONNECT_DEFAULTS;
     const stopping = this.unwatching.signal;
     this.outage ??= Date.now();
@@ -1170,7 +1359,7 @@ export class Session {
       try {
         if (this.network.offline()) {
           // Nothing to dial while the device has no network: wait for it.
-          this.connection.set({ kind: "offline", since, cause });
+          this.apply({ type: "connection", connection: { kind: "offline", since, cause } });
           await wait(deadline - Date.now(), until);
           now = hurried.signal.aborted;
           continue;
@@ -1178,7 +1367,10 @@ export class Session {
         this.attempts += 1;
         const delay = now ? 0 : Math.min(reconnectDelay(this.attempts, baseDelayMs, maxDelayMs), deadline - Date.now());
         now = false;
-        this.connection.set({ kind: "reconnecting", attempt: this.attempts, retryAt: Date.now() + delay, since, cause });
+        this.apply({
+          type: "connection",
+          connection: { kind: "reconnecting", attempt: this.attempts, retryAt: Date.now() + delay, since, cause },
+        });
         await wait(delay, until);
       } finally {
         stopWatchingNetwork();
@@ -1189,7 +1381,7 @@ export class Session {
       }
       // Dialling reopens a session the router ended, and a call's in writing, without the agent
       // on the call: one on a call is looked up first, and left ended.
-      const onCall = this.voice.started;
+      const onCall = this.fold.state.isOnCall;
       // Looked up within the time a dial gets: a router that answers nothing answers this neither.
       const lookUp = async () => {
         const late = timeoutSignal(dialTimeoutMs);
@@ -1228,7 +1420,10 @@ export class Session {
             ? failure
             : new Error(String(failure));
         // Said now, not once the look-up below is answered, which can take as long as a dial.
-        this.connection.set({ kind: "reconnecting", attempt: this.attempts, retryAt: Date.now(), since, cause });
+        this.apply({
+          type: "connection",
+          connection: { kind: "reconnecting", attempt: this.attempts, retryAt: Date.now(), since, cause },
+        });
         // A browser is told nothing about why the socket was refused: the session says. A call's
         // is looked up before its next dial anyway.
         const gone = onCall ? undefined : await lookUp();
@@ -1260,8 +1455,14 @@ export class Session {
   private async gone(signal: AbortSignal): Promise<"ended" | "refused" | undefined> {
     try {
       // Not retried: the next dial is the retry.
+      const answered = this.describing();
       const found = await this.client.get("/v1/agents/sessions/{id}", { path: { id: this.id }, signal, idempotent: false });
-      return found.state === "live" ? undefined : "ended";
+      // Only a session the router says has ended is over: one in a state a newer router added,
+      // which this SDK has never heard of, is still worth dialling rather than taken for finished.
+      const ended = (found.state as string) === "ended";
+      // A session found over is shown with the end of its connection, in the one value the end is.
+      answered(found, !ended);
+      return ended ? "ended" : undefined;
     } catch (cause) {
       if (cause instanceof RouterError && cause.status === 404) {
         return "ended";
@@ -1273,127 +1474,358 @@ export class Session {
     }
   }
 
-  /** What a socket that came back was told. Some of what moved the stores may be gone when it is incomplete. */
+  /** What a socket that came back was told. Some of what moved the state may be gone when it is incomplete. */
   private resumed(frame: Frame): void {
     const command = nested(frame, "command");
     const resumption: Resumption = {
       complete: frame["complete"] !== false,
       ...(command ? { command: command as unknown as Schemas["CommandReceipt"] } : {}),
     };
-    this.connection.set({ kind: "connected", resumed: resumption });
+    this.fold.apply({ type: "connection", connection: { kind: "connected", resumed: resumption } });
+    this.fold.apply({ type: "resumed", complete: resumption.complete });
     if (!resumption.complete) {
-      this.state.reset();
-      this.speech.release();
+      this.speechClock.release();
       // The router sends the calls still waiting to a socket that attaches, which asks again.
       if (this.asking.size > 0) {
         this.asking.clear();
         this.approvalsChanged();
       }
+      if (resumption.command?.state === "interrupted") {
+        this.askAgain(resumption.command.request_id);
+      }
     }
+  }
+
+  /**
+   * Asks the last question once more, under a new request id, when the router restarted while
+   * answering it: it never reruns an interrupted command itself. Only the question asked
+   * through `responses` that the receipt names, only once, and only if it was asked recently.
+   */
+  private askAgain(requestId: string): void {
+    const question = this.question;
+    if (!question || question.options.requestId !== requestId || Date.now() - question.at > ASK_AGAIN_WITHIN_MS) {
+      return;
+    }
+    this.question = undefined;
+    const options = { ...question.options, requestId: crypto.randomUUID() };
+    this.awaiting = options.requestId;
+    const stop = new AbortController();
+    // Nobody waits on this request to be told it failed: the reply stays interrupted, as the
+    // transcript already shows, and the person can ask again.
+    const done = createResponse(this.client, this.id, question.text, options, { signal: stop.signal }).then(
+      () => undefined,
+      () => undefined,
+    );
+    const asking = { done, stop };
+    this.askingAgain = asking;
+    void done.finally(() => {
+      if (this.askingAgain === asking) {
+        this.askingAgain = undefined;
+      }
+    });
+  }
+
+  /**
+   * Lets a question being asked again reach the router before the session is stopped, so the
+   * router does not carry on the conversation just ended, but waits no longer than
+   * `askAgainCloseWaitMs`: a router still down would otherwise hold `close()` for every retry
+   * of the request. Past that the request is given up.
+   */
+  private async letAskingAgainLand(): Promise<void> {
+    const asking = this.askingAgain;
+    if (!asking) {
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, this.askAgainCloseWaitMs);
+    });
+    await Promise.race([asking.done, late]);
+    clearTimeout(timer);
+    asking.stop.abort();
+    await asking.done;
   }
 
   /** Reads one socket until it closes, telling `watchdog` of everything that arrives. */
   private async read(socket: Socket, resumed: boolean, watchdog: Watchdog): Promise<void> {
-    for await (const message of socket.messages()) {
-      watchdog.heard();
-      if (message instanceof Uint8Array) {
-        continue;
-      }
-      if (message.type === "healthcheck") {
-        // The socket's, not the conversation's: it has no cursor and is no event. Its interval
-        // is the router's to set, within reason: outside it a router is wrong, and its word would
-        // drop every socket the moment it opens, or never notice a dead one.
-        const interval = number(message, "interval_ms") || DEFAULT_HEALTHCHECK_MS;
-        watchdog.heard(Math.min(HEALTHCHECK_INTERVAL_MS.max, Math.max(this.healthcheckFloorMs, interval)));
-        continue;
-      }
-      const cursor = text(message, "cursor");
-      // A `resumed` names the newest frame, and what was missed comes after it: taken, a drop
-      // before those are read would skip them for good. Only where there is no cursor yet, or
-      // the one asked with is no good any more (a router that restarted numbers afresh).
-      if (cursor && (message.type !== "resumed" || !this.cursor || message["complete"] === false)) {
-        this.cursor = cursor;
-      }
-      if (message.type === "resumed") {
+    try {
+      for await (const message of socket.messages()) {
+        watchdog.heard();
+        if (message instanceof Uint8Array) {
+          continue;
+        }
+        if (message.type === "healthcheck") {
+          // The socket's, not the conversation's: it has no cursor and is no event. Its interval
+          // is the router's to set, within reason: outside it a router is wrong, and its word would
+          // drop every socket the moment it opens, or never notice a dead one.
+          const interval = number(message, "interval_ms") || DEFAULT_HEALTHCHECK_MS;
+          watchdog.heard(Math.min(HEALTHCHECK_INTERVAL_MS.max, Math.max(this.healthcheckFloorMs, interval)));
+          continue;
+        }
+        const asked = this.cursor;
+        const cursor = text(message, "cursor");
+        // A `resumed` names the newest frame, and what was missed comes after it: taken, a drop
+        // before those are read would skip them for good. Only where there is no cursor yet, or
+        // the one asked with is no good any more (a router that restarted numbers afresh).
+        if (cursor && (message.type !== "resumed" || !this.cursor || message["complete"] === false)) {
+          this.cursor = cursor;
+        }
         // The first socket's only says where the stream starts.
-        if (!resumed) {
+        if (message.type === "resumed" && !resumed) {
           continue;
         }
-        this.resumed(message);
-      }
-      if (message.type === "tool_call.finished" || message.type === "tool_ran") {
-        // The call is settled: nothing more needs saying about it. Not `tool_result_ignored` or
-        // `tool_approval_ignored`, which every watcher is sent for any watcher's answer: another
-        // device's would take this one's back before it arrived.
-        this.answers.delete(text(message, "tool_call_id"));
-      }
-      // Read here rather than off events(), so a store needs no reader of its own.
-      this.speech.observe(message);
-      this.state.observe(message);
-      this.conversation.observe(message);
-      this.toolCalls.observe(message);
-
-      if (message.type === "tool_call" && text(message, "name") === CameraFrames.toolName) {
-        // Answered by the session rather than offered as a tool, and only by a device whose
-        // camera is on and that the router asked: a video worker may be the one answering it.
-        if (this.cameraFrames && message["run"] !== false) {
-          this.show(this.cameraFrames, message);
+        // Everything one frame moves is published as one value, and its event told after it.
+        this.holding += 1;
+        let event: SessionEvent | undefined;
+        try {
+          event = this.take(socket, message);
+        } finally {
+          this.holding -= 1;
         }
-        continue;
-      }
-      if (message.type === "tool_call") {
-        // Every watcher is sent every call, and the router says which are to run it. One
-        // from before it said holds the same rule: answering a tool held elsewhere would
-        // beat whoever runs it, with an error.
-        const functions = this.functionsFor(text(message, "name"));
-        if (message["run"] === false || !functions?.has(text(message, "name"))) {
-          continue;
+        // Complete or not: a router that kept only part of what was missed still sends that part.
+        if (message.type === "resumed" && asked && cursor && cursor !== asked) {
+          // What was missed follows, up to the frame this names. It is published once all of it
+          // is in, rather than a frame at a time: a page would otherwise replay, in a blink,
+          // everything that happened while the socket was away.
+          const timer = setTimeout(() => this.replayed(), REPLAY_SETTLE_MS);
+          (timer as { unref?: () => void }).unref?.();
+          this.replay = { until: cursor, events: [], timer };
         }
-        const id = text(message, "id");
-        // Allowed from the conversation before its arguments were known: this is the call
-        // that answer was waiting for.
-        const allowedShown = this.allowedShown.delete(id);
-        // A call this session already answered, is running or is asking about, delivered
-        // again, as the router does to a socket that attaches while it waits. Asking again
-        // would put a settled question back in front of the person, and running it again
-        // would do what it does twice.
-        if (!allowedShown && (this.answered.has(id) || this.running.has(id) || this.asking.has(id))) {
-          // Sent again while it waits: an answer that went into a socket that was dropping
-          // never arrived, so it goes again.
-          const kept = this.answers.get(id);
-          if (kept && kept.sentOn !== socket) {
-            this.sendAnswers(kept, socket);
+        if (!this.replay) {
+          this.publish();
+          if (event) {
+            this.deliver(event);
           }
           continue;
         }
-        // A caller who already said yes, on a voice call or to the call shown in the
-        // conversation before it reached here, is not asked again.
-        const allowed = message.approved === true || allowedShown;
-        const approval = allowed ? undefined : functions.approval(text(message, "name"));
-        if (approval) {
-          this.hold(message, approval);
-          this.deliver(eventOf(message));
-        } else {
-          void this.runTool(message);
+        if (event) {
+          this.replay.events.push(event);
         }
-        continue;
-      }
-      if (message.type === "tool_cancel") {
-        const id = text(message, "id");
-        this.answers.delete(id);
-        this.holds.answer(id, false);
-        if (!this.holds.held(id)) {
-          this.running.get(id)?.abort();
+        if (message.type !== "resumed" && cursor && reached(cursor, this.replay.until)) {
+          this.replayed();
         }
-        if (this.asking.delete(id)) {
-          this.approvalsChanged();
+      }
+    } finally {
+      // A socket that closed part way through what it missed has no more of it to wait for.
+      this.replayed();
+    }
+  }
+
+  /**
+   * Folds one frame into the state, answering the model's tool calls on the way. Returns the
+   * event to tell of it, or undefined for a frame that is the session's own business.
+   */
+  private take(socket: Socket, message: Frame): SessionEvent | undefined {
+    if (message.type === "resumed") {
+      this.resumed(message);
+    }
+    this.settled(message);
+    if (message.type === "joined" && typeof message["on_call"] === "boolean") {
+      // Newer than the answer to any request asked so far, whenever that arrives.
+      this.onCallAsOf = this.askedAbout;
+      this.onCallFrames += 1;
+    }
+    if (message.type === "tool_call.finished" || message.type === "tool_ran") {
+      // The call is settled: nothing more needs saying about it. Not `tool_result_ignored` or
+      // `tool_approval_ignored`, which every watcher is sent for any watcher's answer: another
+      // device's would take this one's back before it arrived.
+      this.answers.delete(text(message, "tool_call_id"));
+    }
+    // Read here rather than off events(), so the state needs no reader of its own.
+    this.speechClock.observe(message);
+    this.fold.apply({ type: "frame", frame: message });
+
+    if (message.type === "tool_call" && text(message, "name") === CameraFrames.toolName) {
+      // Answered by the session rather than offered as a tool, and only by a device whose
+      // camera is on and that the router asked: a video worker may be the one answering it.
+      if (this.cameraFrames && message["run"] !== false) {
+        this.show(this.cameraFrames, message);
+      }
+      return undefined;
+    }
+    if (message.type === "tool_call") {
+      // Every watcher is sent every call, and the router says which are to run it. One
+      // from before it said holds the same rule: answering a tool held elsewhere would
+      // beat whoever runs it, with an error.
+      const functions = this.functionsFor(text(message, "name"));
+      if (message["run"] === false || !functions?.has(text(message, "name"))) {
+        return undefined;
+      }
+      const id = text(message, "id");
+      // Allowed from the conversation before its arguments were known: this is the call
+      // that answer was waiting for.
+      const allowedShown = this.allowedShown.delete(id);
+      // A call this session already answered, is running or is asking about, delivered
+      // again, as the router does to a socket that attaches while it waits. Asking again
+      // would put a settled question back in front of the person, and running it again
+      // would do what it does twice.
+      if (!allowedShown && (this.answered.has(id) || this.running.has(id) || this.asking.has(id))) {
+        // Sent again while it waits: an answer that went into a socket that was dropping
+        // never arrived, so it goes again.
+        const kept = this.answers.get(id);
+        if (kept && kept.sentOn !== socket) {
+          this.sendAnswers(kept, socket);
         }
-        continue;
+        return undefined;
       }
-      if (message.type === "tool_held") {
-        this.holds.answer(text(message, "id"), true);
+      // A caller who already said yes, on a voice call or to the call shown in the
+      // conversation before it reached here, is not asked again.
+      const allowed = message.approved === true || allowedShown;
+      const approval = allowed ? undefined : functions.approval(text(message, "name"));
+      if (approval) {
+        this.hold(message, approval);
+        return eventOf(message);
       }
-      this.deliver(eventOf(message));
+      void this.runTool(message);
+      return undefined;
+    }
+    if (message.type === "tool_cancel") {
+      const id = text(message, "id");
+      this.answers.delete(id);
+      this.holds.answer(id, false);
+      if (!this.holds.held(id)) {
+        this.running.get(id)?.abort();
+      }
+      // No longer wanted, whether it was asked here or only shown in the conversation, which
+      // may still show it waiting: an answer to it from there must not run it now, nor one
+      // already given there that waits for the call's arguments.
+      this.answered.add(id);
+      this.allowedShown.delete(id);
+      if (this.asking.delete(id)) {
+        this.approvalsChanged();
+      }
+      return undefined;
+    }
+    if (message.type === "tool_held") {
+      this.holds.answer(text(message, "id"), true);
+    }
+    return eventOf(message);
+  }
+
+  /**
+   * Forgets the last question once the router says it is over, so a socket dialled again
+   * stops asking after it: its `resumed` or `command_stopped` receipt, or its reply's message,
+   * in a state it does not leave.
+   */
+  private settled(frame: Frame): void {
+    if (!this.awaiting) {
+      return;
+    }
+    const said =
+      frame.type === "resumed" || frame.type === "command_stopped"
+        ? nested(frame, "command")
+        : frame.type === "conversation_updated"
+          ? nested(frame, "message")
+          : undefined;
+    // The person's own message is written complete as it is asked; only the reply says it is over.
+    const reply = frame.type !== "conversation_updated" || text(said ?? {}, "role") === "assistant";
+    if (said && reply && text(said, "request_id") === this.awaiting && SETTLED.has(text(said, "state"))) {
+      this.awaiting = "";
+    }
+  }
+
+  /** Folds `input` in and publishes what it left, unless more is being folded in with it. */
+  private apply(input: SessionInput): void {
+    this.fold.apply(input);
+    this.publish();
+  }
+
+  /**
+   * Publishes the state as everything folded in so far leaves it. Nothing is told when nothing
+   * changed, and nothing is published part way through a frame or through what a socket that
+   * came back missed.
+   */
+  private publish(): void {
+    if (this.holding === 0 && !this.replay) {
+      this.state.next(this.fold.state);
+    }
+  }
+
+  /** What a socket that came back missed is all in, or will not be: it shows, and its events are told. */
+  private replayed(): void {
+    const replay = this.replay;
+    if (!replay) {
+      return;
+    }
+    this.replay = undefined;
+    clearTimeout(replay.timer);
+    this.publish();
+    // Told at once rather than a socket read apart, so a reader is given room for all of them,
+    // kept until it has read them: the router replays no more than a reader holds, and one
+    // reading along must not be taken to have fallen behind for it.
+    // Bounded: room for one replay over the usual bound, so a reader that reads nothing through
+    // several reconnects is still found behind rather than held without limit.
+    for (const reader of this.readers) {
+      reader.room = Math.min(reader.room + replay.events.length, BUFFERED_EVENTS);
+    }
+    for (const event of replay.events) {
+      this.deliver(event);
+    }
+  }
+
+  /**
+   * The session as the router just described it: what the state's `session` is from now on,
+   * which also says whether the agent is on its call.
+   */
+  /**
+   * What takes the router's answer to a request about the session, asked now: the state's
+   * `session` from then on, unless the answer to a request asked later already is. Answers can
+   * arrive in another order than they were asked in, and an older one would put back what a
+   * newer one changed, `isOnCall` included.
+   */
+  private describing(): (session: Schemas["Session"], publish?: boolean) => void {
+    const asked = ++this.askedAbout;
+    return (session, publish) => {
+      if (asked > this.describedFrom) {
+        this.describedFrom = asked;
+        this.described(session, publish, asked <= this.onCallAsOf);
+      }
+    };
+  }
+
+  /**
+   * Waits until `isOnCall` is `on`, as the router answered a change of voice it was asked for.
+   * A `joined` frame read while that request was out wins over its answer, since it may be
+   * newer, so the state can disagree with the answer for a moment: the frame was the earlier
+   * change's, sent before the router made this one, and this one's own frame follows. Waiting
+   * for it means a caller that reads `isOnCall` once voice started sees it on. A later `joined`
+   * frame, the session ending or `ON_CALL_SETTLE_MS` ends the wait, whatever it says.
+   */
+  private async onCallSettled(on: boolean): Promise<void> {
+    const frames = this.onCallFrames;
+    const settled = (): boolean => this.fold.state.isOnCall === on || this.ended || this.onCallFrames !== frames;
+    if (settled()) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      const finish = (): void => {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve();
+      };
+      const timer = setTimeout(finish, ON_CALL_SETTLE_MS);
+      const unsubscribe = this.state.subscribe(() => {
+        if (settled()) {
+          finish();
+        }
+      });
+    });
+  }
+
+  private described(session: Schemas["Session"], publish = true, keepOnCall = false): void {
+    const was = this.fold.state.isOnCall;
+    this.holding += 1;
+    try {
+      this.fold.apply({ type: "session", session, keepOnCall });
+      const on = this.fold.state.isOnCall;
+      if (on !== was) {
+        this.speechClock.voiceChanged(on);
+      }
+    } finally {
+      this.holding -= 1;
+    }
+    if (publish) {
+      this.publish();
     }
   }
 
@@ -1458,7 +1890,7 @@ export class Session {
     if (this.ended) {
       throw new SocketClosedError("the conversation has ended");
     }
-    const { kind } = this.connection.get();
+    const { kind } = this.fold.state.connection;
     if (kind !== "reconnecting" && kind !== "offline" && !this.redials(socket)) {
       throw new SocketClosedError();
     }
@@ -1477,24 +1909,35 @@ export class Session {
     return (
       dropped !== undefined &&
       this.redialing !== undefined &&
-      !this.stopped &&
+      this.letGo !== "closed" &&
       !this.unwatching.signal.aborted &&
       code !== 4009 &&
-      !(code === 1012 && this.voice.started)
+      !(code === 1012 && this.fold.state.isOnCall)
     );
   }
 
-  private end(cause?: Error): void {
-    this.ended = true;
+  /**
+   * The session is over here, and `ended` says why: the last value of `state`, with its
+   * connection, everything in flight settled and nothing waiting for the person, all at once.
+   */
+  private end(ended: Disconnected): void {
     clearTimeout(this.steady);
     this.answers.clear();
     // The button goes back to whatever it did before, rather than trying a socket that is gone.
     this.detachStop?.();
     this.detachStop = undefined;
-    this.speech.close();
-    this.state.end();
     this.asking.clear();
-    this.conversation.disconnected(cause);
+    this.unfollowUser();
+    // A socket this side closed says how it let go: of its own socket only, or for everyone.
+    const connection: Disconnected = ended.reason === "closed" && this.letGo ? { ...ended, reason: this.letGo } : ended;
+    this.holding += 1;
+    try {
+      this.speechClock.close();
+      this.fold.apply({ type: "connection", connection });
+    } finally {
+      this.holding -= 1;
+    }
+    this.publish();
     this.ending.abort();
     for (const cancel of this.running.values()) {
       cancel.abort();
@@ -1539,6 +1982,22 @@ export class Session {
    * settles a name whose last change was never settled: the router having no tool by it is as
    * good as withdrawing it.
    */
+  /**
+   * Withdraws `name` if the router holds it for this caller, and says whether it did: a 404 says
+   * it does not, as for a name the session offers from elsewhere.
+   */
+  private async withdrawIfHeld(name: string): Promise<boolean> {
+    try {
+      await this.withdraw(name, false);
+      return true;
+    } catch (cause) {
+      if (cause instanceof RouterError && cause.status === 404) {
+        return false;
+      }
+      throw cause;
+    }
+  }
+
   private async withdraw(name: string, absentIsFine: boolean): Promise<void> {
     try {
       // Not retried: sent again after its answer was lost, the 404 would say the router had no
@@ -1587,9 +2046,9 @@ export class Session {
     return Tools.of(running);
   }
 
-  /** Tells `conversation` which calls are waiting now. */
+  /** Puts the calls waiting now into the state. */
   private approvalsChanged(): void {
-    this.conversation.approvalsChanged([...this.asking.values()].map(({ request }) => request));
+    this.apply({ type: "approvals", approvals: [...this.asking.values()].map(({ request }) => request) });
   }
 
   /**
@@ -1681,7 +2140,7 @@ export class Session {
   }
 
   private async openChat(): Promise<SessionChat> {
-    const channel = this.created.conversation_id ?? "";
+    const channel = this.conversationId;
     if (!channel) {
       throw new ConfigurationError(
         "this session keeps no transcript, so there is no channel to read: an incognito " +
@@ -1697,7 +2156,7 @@ export class Session {
     // A rewind another device made, or this one, hides messages this client already holds.
     // Not followed for a session closed while the channel opened: nothing would stop it.
     // Nor is its stop button attached, which would interrupt a session that has ended.
-    if (!this.stopped) {
+    if (this.letGo !== "closed") {
       this.unfollowRewinds?.();
       this.unfollowRewinds = followRewinds(connected, opened.channel, channel);
       this.detachStop?.();
@@ -1714,20 +2173,34 @@ export class Session {
    * comes back. A channel not opened yet holds nothing, and is not opened for this.
    */
   private branching(): (rewoundTo: Schemas["RewoundTo"] | undefined) => void {
-    const chat = this.chatOpened;
-    if (!chat) {
-      return () => undefined;
+    const channels = new Set(this.alsoPruned);
+    if (this.chatOpened) {
+      channels.add(this.chatOpened.channel);
     }
-    const before = heldIds(chat.channel);
+    const held = [...channels].map((channel) => [channel, heldIds(channel)] as const);
     return (rewoundTo) => {
       if (rewoundTo) {
-        pruneRewound(chat.channel, rewoundTo, before);
+        for (const [channel, before] of held) {
+          pruneRewound(channel, rewoundTo, before);
+        }
       }
     };
   }
 
+  /**
+   * @internal Has a regenerate, an edit or an activation of this session drop what it hid from
+   * `channel` too, until the returned function is called: a channel the conversation is shown
+   * from that this session did not open, which the same object as its own costs nothing.
+   */
+  prunes(channel: unknown): () => void {
+    this.alsoPruned.add(channel);
+    return () => {
+      this.alsoPruned.delete(channel);
+    };
+  }
+
   private async openVideo(): Promise<SessionVideo> {
-    if (!this.voice.started) {
+    if (!this.fold.state.isOnCall) {
       throw new ConfigurationError(
         "this conversation is held in writing, so there is no call to join",
       );
@@ -1754,7 +2227,7 @@ export class Session {
       return;
     }
     for (const reader of this.readers) {
-      if (reader.queue.length >= BUFFERED_EVENTS) {
+      if (reader.queue.length >= BUFFERED_EVENTS + reader.room) {
         reader.behind = true;
       } else if (!reader.behind) {
         reader.queue.push(event);
@@ -1773,39 +2246,63 @@ export class Session {
 export class Voice {
   private readonly client: Client;
   private readonly sessionId: string;
-  private on: boolean;
-  private readonly changed: ((on: boolean) => void) | undefined;
+  private readonly describing: () => (session: Schemas["Session"]) => void;
+  private readonly settled: (on: boolean) => Promise<void>;
+  private putOn: boolean;
 
-  /** `changed` hears the agent being put on the call or taken off it from here. */
-  constructor(client: Client, sessionId: string, on: boolean, changed?: (on: boolean) => void) {
+  /**
+   * `describing`, asked as each change goes, takes the session as the router answered it, and
+   * `settled` waits for the state to say what the answer did.
+   */
+  constructor(
+    client: Client,
+    sessionId: string,
+    describing: () => (session: Schemas["Session"]) => void,
+    settled: (on: boolean) => Promise<void> = async () => undefined,
+    openedOnCall = false,
+  ) {
+    this.putOn = openedOnCall;
     this.client = client;
     this.sessionId = sessionId;
-    this.on = on;
-    this.changed = changed;
+    this.describing = describing;
+    this.settled = settled;
   }
 
-  /** Whether the agent is on the call, as far as this process knows. */
-  get started(): boolean {
-    return this.on;
+  /**
+   * @internal Whether the agent is on the call by this client's doing: the session was on it
+   * when this client opened it, or `start()` put it there, and `stop()` has not taken it off
+   * since. Unlike the state's `isOnCall`, a call another device started after that does not
+   * count.
+   */
+  get startedHere(): boolean {
+    return this.putOn;
   }
 
-  /** Has the agent join the call and carry the conversation on there. Already on does nothing. */
+
+  /**
+   * Has the agent join the call and carry the conversation on there. Already on does nothing.
+   * The state's `isOnCall` says it is there once this resolves.
+   */
   async start(): Promise<Schemas["Session"]> {
+    const answered = this.describing();
     const started = await this.client.post("/v1/agents/sessions/{id}/voice", {
       path: { id: this.sessionId },
     });
-    this.on = true;
-    this.changed?.(true);
+    answered(started);
+    this.putOn = true;
+    await this.settled(Boolean(started.call_id));
     return started;
   }
 
   /** Takes the agent off the call and carries the conversation on in writing. Already off does nothing. */
   async stop(): Promise<Schemas["Session"]> {
+    const answered = this.describing();
     const stopped = await this.client.delete("/v1/agents/sessions/{id}/voice", {
       path: { id: this.sessionId },
     });
-    this.on = false;
-    this.changed?.(false);
+    answered(stopped);
+    this.putOn = false;
+    await this.settled(Boolean(stopped.call_id));
     return stopped;
   }
 }
@@ -1910,7 +2407,11 @@ function argumentsOf(frame: Frame): Frame {
  * until the step-up succeeds, and the same call works afterwards in the same session.
  *
  * A page finishes it as it does any consent: it opens `launchUrl` in a popup from a page of the
- * session's `return_url` origin and posts it `handoffToken`.
+ * session's `return_url` origin and posts it `handoffToken`. A native app, such as one in React
+ * Native, whose session was opened with a `return_url` in its own scheme opens `authorizationUrl`
+ * in its web authentication session with that scheme as the callback instead, and the router
+ * carries the consent back to the app. In a session opened with no `return_url`, the launch page
+ * waits for a page of the dashboard to hand it the token, so neither can finish it.
  */
 export interface ConnectorScopeRequired {
   /** The binding's alias. */
@@ -1922,6 +2423,11 @@ export interface ConnectorScopeRequired {
   readonly authorizationId: string;
   readonly launchUrl: string;
   readonly handoffToken: string;
+  /**
+   * What a native app opens to grant it: `launchUrl` with `handoffToken` in its fragment, which no
+   * server and no Referer sees. Empty when the event named no launch page.
+   */
+  readonly authorizationUrl: string;
   /** When the consent stops being offered, if the router said. */
   readonly expiresAt?: Date;
 }
@@ -1936,16 +2442,38 @@ export function connectorScopeRequiredOf(event: SessionEvent): ConnectorScopeReq
     ? frame["scopes"].filter((scope): scope is string => typeof scope === "string")
     : [];
   const expires = Date.parse(text(frame, "expires_at"));
+  const launchUrl = text(frame, "launch_url");
+  const handoffToken = text(frame, "handoff_token");
   return {
     name: text(frame, "name"),
     connectorId: text(frame, "connector_id"),
     connectionId: text(frame, "connection_id"),
     scopes,
     authorizationId: text(frame, "authorization_id"),
-    launchUrl: text(frame, "launch_url"),
-    handoffToken: text(frame, "handoff_token"),
+    launchUrl,
+    handoffToken,
+    authorizationUrl: launchUrl && handoffToken ? `${launchUrl}#handoff_token=${handoffToken}` : "",
     ...(Number.isFinite(expires) ? { expiresAt: new Date(expires) } : {}),
   };
+}
+
+/**
+ * Whether the frame at `cursor` is the one at `until`, or one after it. A cursor names a stream
+ * and a place in it, `<stream>.<number>`; any other is only ever the one it equals.
+ */
+function reached(cursor: string, until: string): boolean {
+  if (cursor === until) {
+    return true;
+  }
+  const [stream, place] = placeOf(cursor);
+  const [untilStream, untilPlace] = placeOf(until);
+  return stream !== "" && stream === untilStream && place >= untilPlace;
+}
+
+function placeOf(cursor: string): [stream: string, place: number] {
+  const dot = cursor.lastIndexOf(".");
+  const place = dot === -1 ? Number.NaN : Number(cursor.slice(dot + 1));
+  return Number.isInteger(place) ? [cursor.slice(0, dot), place] : ["", 0];
 }
 
 /** Fills in the fields the frames that carry them have in common. */

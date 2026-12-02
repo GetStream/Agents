@@ -132,7 +132,7 @@ describe("sessions", () => {
     assert.equal(body["start_voice"], undefined, "a session resource is a conversation");
     assert.equal(body["title"], "Is Stream better than Sendbird");
     assert.equal(held.conversationId, "agent:support-7");
-    assert.equal(held.voice.started, false);
+    assert.equal(held.state.getLatestValue().isOnCall, false);
     await held.close();
   });
 
@@ -148,7 +148,7 @@ describe("sessions", () => {
     const body = router.received[0]?.body as Record<string, unknown>;
     assert.equal(body["start_voice"], true);
     assert.equal(body["id"], "chosen-id_1", "a session id is whatever the caller picks");
-    assert.equal(held.voice.started, true);
+    assert.equal(held.state.getLatestValue().isOnCall, true);
     await held.close();
   });
 
@@ -545,7 +545,7 @@ describe("sessions", () => {
     const forked = await forking;
 
     assert.equal(forked.id, "session-2");
-    assert.equal(forked.created.forked_from, "session-1");
+    assert.equal(forked.state.getLatestValue().session.forked_from, "session-1");
     assert.match(connection.path, /session-2\/events$/, "the fork is watched, not the parent");
     const body = router.last.body as Record<string, unknown>;
     assert.equal(body["title"], "asked again");

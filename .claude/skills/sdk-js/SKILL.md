@@ -33,10 +33,17 @@ imported.** Do not add a `server-only` guard, a `typeof window` check, or a seco
 the browser. `Backend.serverSide` exists to let a caller ask before a call instead of reading
 a 403 afterwards; it is not an enforcement point, and the router is.
 
-## Zero runtime dependencies
+## One runtime dependency
 
-`dependencies` is empty and stays empty. `fetch`, `WebSocket`, `crypto.subtle`, `btoa`,
-`TextEncoder`, `URL` and `AbortController` are all in both runtimes. This is why:
+`dependencies` holds `@stream-io/state-store` and nothing else, and stays that way. It is the
+store `stream-chat` and Stream's AI components already keep their state in, so a page reads this
+package's state with the `useStateStore` it already has, and an app that has Stream Chat already
+has the package. It is never bundled and never re-exported: `StateStore` has protected members,
+which TypeScript tells apart by where the class was declared, so a second copy would not be the
+one the other packages take.
+
+For everything else, `fetch`, `WebSocket`, `crypto.subtle`, `btoa`, `TextEncoder`, `URL` and
+`AbortController` are all in both runtimes. This is why:
 
 - **JWTs are signed with Web Crypto**, not `jsonwebtoken` or `jose`. HS256 is about fifteen
   lines (`signToken` in `backend.ts`). A JWT library here would be a dependency in every
@@ -165,19 +172,37 @@ would hang on a session nobody is watching.
   ending as though the conversation had. Neither ever drops a turn, because turns
   are answered by `watch`.
 
-## Stores fed beside `events()`
+## One store per object, fed beside `events()`
 
-What a page shows is fed from the frames `watch` reads, never from `events()`: `session.state`
-(what the agent is doing), `session.speech` (how much of a reply has been heard) and
-`session.conversation` (turns, `failure` with `failureContext` and `failureAt`, cleared when the
-agent next hears, answers or speaks, the `approvals` waiting, `connected` and `socketError`).
-Each has bound `get` and `subscribe` for `useSyncExternalStore`, and a snapshot that stays the
-same object until it changes. Extend one of these rather than adding a store or asking a page to
-loop over `events()`.
+What a page shows is one `StateStore` per object, `state`: `session.state`, `chat.state`,
+`voice.state`, `dispatch.state` and `client.state`, typed in `state-types.ts`. Never add a
+second store to an object, a `get`/`subscribe` pair of your own, or a getter that repeats a
+field of the state.
 
-- `socketError` comes from `Socket.closedBy`: an error event, or a close other than 1000 or 1005,
-  never a close this side asked for. A browser reports a drop as an error and then the close,
-  and the close's code wins.
+- **One fact in one place.** A value worked out from others is stored only in the store that
+  holds everything it is worked out from, and written in the same update. Nothing is copied from
+  one store into another: `chat.state` holds its `session`, not the session's connection.
+- **One writer, one update.** `session.state` is fed from the frames `watch` reads, never from
+  `events()`, through `SessionFold` (`session-state.ts`): everything a frame moves is folded in
+  and published with one `next()`, and the frame's event is told after it. What a socket that
+  came back missed is published once, when all of it is in. A new frame kind is a case in the
+  fold, with its row in `tests/session-state.test.ts`.
+- **What acts reads working data.** `decide`, `interrupt` and the next dial read the fold or the
+  session's private fields, never `state.getLatestValue()`, which is behind during a replay.
+- **Publish the minimum.** A field is public only if a page or Stream's AI components read it.
+  Adding one is a minor release; renaming, retyping or removing one is not. Runtime handles and
+  bookkeeping stay private.
+- **Each field keeps its identity until it changes,** and every state is frozen, so a selector
+  returning fields as they are stays quiet. Selectors live at module scope.
+- **A union can grow.** A kind, reason or status gains a member in a minor release, and its doc
+  comment says a `switch` needs a `default`.
+- State another library owns (the call's microphone and camera, the channel's messages) comes
+  in at one place, and is what that library says, not what was last asked of it.
+- `@stream-io/state-store` 1.3.0 reports a handler that throws and queues a value set from a
+  handler. Do not wrap it or write another.
+- A session's `connection.cause` comes from `Socket.closedBy`: an error event, or a close other
+  than 1000 or 1005, never a close this side asked for. A browser reports a drop as an error and
+  then the close, and the close's code wins.
 - A tool returns words, or a `ToolOutput` with `images`, which goes on the wire as parts.
 - Session options keep the wire's snake_case names, with camelCase only where the phones' name
   differs from the wire's and a port would reach for it: `modelOverwrites`, `returnUrl`.
@@ -192,9 +217,10 @@ with another user take the last user's out at once and disconnect them in the ba
 built next waits for that, so two of a kind are never connected at once, which Stream Video warns
 against, but no longer than `timeoutMs`: a token fetch or a connect can hang, and must not stall
 every user after it. One asked for as a user who signed out while it waited is refused rather
-than connected. A session remembers its channel and call, so `peers.letGo` counts each let-go and
-a session opened before it moved opens them again. The same user with a new token keeps them,
-and `disconnect` waits for a sign-out's disconnect before closing the rest.
+than connected. A session opened as that person is let go of with them, as `detach` does, and
+ends `signed_out` (`Client.onUser`, `Session.signOut`): its `chat()` and `video()` reject from
+then on, since the next person must not be handed the last one's channel. The same user with a
+new token keeps both, and `disconnect` waits for a sign-out's disconnect before closing the rest.
 `GetStream/Agents#2736` does the same for Swift, without the bound or the refusal.
 
 ## nil means omit
@@ -349,7 +375,8 @@ checked.
 
 Reject it if it:
 
-- adds a runtime dependency, or reaches for `node:` anything outside `folder.ts`;
+- adds a runtime dependency beside `@stream-io/state-store`, re-exports that one, or reaches
+  for `node:` anything outside `folder.ts`;
 - shows `client.get/post/put/patch/delete("/v1/...")` in an example, the README or the docs
   instead of a resource method, or re-declares a generated schema;
 - copies a schema default into a request, or sends a field the caller did not set;

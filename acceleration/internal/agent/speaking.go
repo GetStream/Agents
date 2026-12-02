@@ -36,9 +36,10 @@ type utterance struct {
 	turnID      string
 	synthesisID string
 	// text is what the voice has been sent for it, and message where that is in the
-	// reply's message. Agent.mu guards both.
+	// reply's message. Agent.mu guards both, and timings when the voice reports word alignment.
 	text    string
 	message MessageSpan
+	timings []tts.WordTiming
 	// closed is set once a streaming voice was told the utterance is over. Agent.mu guards it.
 	closed bool
 	// published is set once any of its audio went to the edge.
@@ -353,7 +354,8 @@ func (a *Agent) cutShortLocked(turnID string, now time.Time) cutShort {
 }
 
 // replyHeardLocked is reply, the message of the turn the agent is saying, as far as the caller
-// has heard it by now, and whether the agent could tell. The router has no word timing: an
+// has heard it by now, and whether the agent could tell. When the voice reports word timings
+// for the utterance being played, those exact played words are used directly; otherwise an
 // utterance is heard from when the edge's track took its first audible frame, never more than
 // was published (heardBy), and what the voice says in that time is told by its speaking rate on
 // this call, from the syntheses it finished whole; before one has finished the agent can't
@@ -364,12 +366,10 @@ func (a *Agent) cutShortLocked(turnID string, now time.Time) cutShort {
 // Agent.mu must be held.
 func (a *Agent) replyHeardLocked(reply string, now time.Time) (string, bool) {
 	turnID := a.speakingTurn
-	if turnID == "" || a.voicedMs == 0 || a.ratedVoice != a.tts {
+	if turnID == "" {
 		return "", false
 	}
-	if a.voiced != turnID {
-		return "", true
-	}
+	rated := a.voicedMs > 0 && a.ratedVoice == a.tts
 	var playing *utterance
 	var latest int64
 	start := -1
@@ -384,12 +384,24 @@ func (a *Agent) replyHeardLocked(reply string, now time.Time) (string, bool) {
 			playing, latest = heard, pulled
 		}
 	}
+	hasTimings := playing != nil && len(playing.timings) > 0
+	if !rated && !hasTimings {
+		return "", false
+	}
+	if a.voiced != turnID {
+		return "", true
+	}
 	runes := []rune(reply)
 	end := len(runes)
 	switch {
 	case start < 0:
 	case playing == nil:
 		end = start
+	case hasTimings:
+		heardMs, _ := playing.heardBy(now)
+		prefix := strings.TrimSpace(string(runes[:max(0, min(playing.message.Start, len(runes)))]))
+		played := playedWords(playing.timings, heardMs)
+		return strings.TrimSpace(prefix + " " + played), true
 	default:
 		heardMs, _ := playing.heardBy(now)
 		share := 1.0
@@ -399,6 +411,17 @@ func (a *Agent) replyHeardLocked(reply string, now time.Time) (string, bool) {
 		end = playing.message.Start + int(share*float64(playing.message.End-playing.message.Start))
 	}
 	return wholeWords(runes, max(0, min(end, len(runes)))), true
+}
+
+// playedWords is the words in timings whose speech finished by heardMs, joined by spaces.
+func playedWords(timings []tts.WordTiming, heardMs float64) string {
+	var words []string
+	for _, w := range timings {
+		if w.EndMs <= heardMs && w.Word != "" {
+			words = append(words, w.Word)
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // wholeWords is text up to end, without the word end falls part way through.

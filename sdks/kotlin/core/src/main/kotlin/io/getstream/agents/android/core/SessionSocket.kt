@@ -14,14 +14,20 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.ClosedSendChannelException
+import kotlinx.coroutines.completeWith
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.serialization.json.JsonPrimitive
@@ -69,6 +75,21 @@ internal class SessionSocket(
     /** How many times this socket was opened, which names the opening a [drop] is meant for. */
     @Volatile var openings: Int = 0
         private set
+
+    /**
+     * Whether the socket open now has had nothing from the router for one and a half of its
+     * healthcheck intervals: a healthcheck missed, so it may be gone without anything here having
+     * heard yet, and what is sent on it may never arrive. One interval would be when the next is
+     * due, which a healthy socket passes whenever one is a little late; two would be when the one
+     * after is due, the same edge again. False with no healthcheck read on it yet, as nothing says
+     * how often they come.
+     */
+    val isQuiet: Boolean
+        get() {
+            val opening = current ?: return false
+            val every = opening.interval ?: return false
+            return opening.lastRead.elapsedNow() >= every * QUIET_AFTER
+        }
 
     /**
      * Connects, and returns the session's events.
@@ -140,6 +161,7 @@ internal class SessionSocket(
                         read.exceptionOrNull()?.let { throw it }
                         break
                     }
+                    opening.lastRead = TimeSource.Monotonic.markNow()
                     val text = when (val frame = read.getOrThrow()) {
                         is Frame.Text -> frame.readText()
                         is Frame.Binary -> frame.readBytes().decodeToString()
@@ -150,7 +172,13 @@ internal class SessionSocket(
                     // and carries no cursor, so nothing past here sees it.
                     if (event.kind == AgentEvent.Kind.Healthcheck) {
                         val every = (event["interval_ms"] as? JsonPrimitive)?.longOrNull
-                        if (every != null && every > 0) silence = every.milliseconds * HEALTHCHECKS_MISSED
+                        if (every != null && every > 0) {
+                            // Held to a sane range: an interval of a few milliseconds from a node
+                            // that got it wrong would drop a healthy socket over and over.
+                            val interval = every.milliseconds.coerceIn(HEALTHCHECK_FLOOR, HEALTHCHECK_CEILING)
+                            opening.interval = interval
+                            silence = interval * HEALTHCHECKS_MISSED
+                        }
                         continue
                     }
                     emit(event)
@@ -203,13 +231,53 @@ internal class SessionSocket(
         return AgentsException.SocketClosed(0, opening.lost.getCompleted()).also { dropped = it }
     }
 
-    /** Dials the socket with the headers held now, and what the router said if it refuses. */
+    /**
+     * Dials the socket with the headers held now, and what the router said if it refuses.
+     *
+     * Ktor opens the socket on the client's own scope and only waits for it here, so a caller
+     * cancelled during the handshake stops waiting while the socket goes on opening, and once
+     * open nothing would read or close it. So the dial is handed its own coroutine on the client,
+     * and a socket it opens after the caller went away is closed, going away rather than
+     * normally, as the caller may only have let go of the session.
+     */
     private suspend fun connect(resuming: List<Pair<String, String>>): DefaultClientWebSocketSession {
         val headers = backend.headers()
         val url = backend.socketUrl("v1", "agents", "sessions", sessionId, "events", query = query + resuming)
+        val client = backend.http()
+        val dialled = CompletableDeferred<DefaultClientWebSocketSession>()
+        client.launch {
+            val ws = try {
+                Result.success(
+                    client.webSocketSession(url) {
+                        headers.forEach { (name, value) -> header(name, value) }
+                    },
+                )
+            } catch (_: CancellationException) {
+                // Nothing cancels the dial but the client closing, whose engine then refuses with
+                // a cancellation, which handed over as it is would look to the caller as if it
+                // had been cancelled itself.
+                Result.failure(closedClient())
+            } catch (e: Throwable) {
+                Result.failure(e)
+            }
+            if (!dialled.completeWith(ws)) ws.getOrNull()?.close(CloseReason(CloseReason.Codes.GOING_AWAY, ""))
+        }.invokeOnCompletion { cause ->
+            // A client already closed cancels the dial before it runs, which would leave the
+            // caller waiting for a socket nobody opens.
+            if (cause != null) dialled.completeExceptionally(closedClient())
+        }
         return try {
-            backend.http.webSocketSession(url) {
-                headers.forEach { (name, value) -> header(name, value) }
+            try {
+                dialled.await()
+            } catch (e: CancellationException) {
+                // Given up on: the dial closes what it opens from now on. One that opened just as
+                // the caller went away was handed over too late to be read, and is closed here.
+                if (!dialled.completeExceptionally(e)) {
+                    @OptIn(ExperimentalCoroutinesApi::class) // getCompleted, read only once it has completed.
+                    val ws = runCatching { dialled.getCompleted() }.getOrNull()
+                    ws?.let { client.launch { it.close(CloseReason(CloseReason.Codes.GOING_AWAY, "")) } }
+                }
+                throw e
             }
         } catch (e: HandshakeRefused) {
             throw e.failure
@@ -261,6 +329,12 @@ internal class SessionSocket(
     /** One opening of the socket, by its number, and why it was let go of once it is. */
     private class Opening(val number: Int) {
         val lost = CompletableDeferred<String>()
+
+        /** When the router last sent anything on it, or when it opened. */
+        @Volatile var lastRead: TimeMark = TimeSource.Monotonic.markNow()
+
+        /** How often the router said its healthchecks come on it, once it said. */
+        @Volatile var interval: Duration? = null
     }
 
     private companion object {
@@ -275,6 +349,15 @@ internal class SessionSocket(
          * taken for gone: one late healthcheck, or a frame slow to arrive, is not a dead connection.
          */
         const val HEALTHCHECKS_MISSED = 3
+
+        /** How many healthcheck intervals with nothing read make a socket quiet. See [isQuiet]. */
+        const val QUIET_AFTER = 1.5
+
+        /** The shortest healthcheck interval taken as the router said it. */
+        val HEALTHCHECK_FLOOR: Duration = 1.seconds
+
+        /** The longest healthcheck interval taken as the router said it. */
+        val HEALTHCHECK_CEILING: Duration = 5.minutes
     }
 }
 

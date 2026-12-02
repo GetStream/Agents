@@ -73,8 +73,14 @@ extension Backend {
     /// replaces what was remembered, its next secret included.
     ///
     /// `refused` is a token the router refused: a remembered guest holding it is renewed whatever
-    /// its expiry says, and one holding another was renewed since, so it is handed back.
-    func guest(_ options: GuestOptions, store: (any GuestStore)?, refused: String? = nil) async throws -> Guest {
+    /// its expiry says, and one holding another was renewed since, so it is handed back. `since`
+    /// is the count the guests were at when the guest was set, so a sign-out after that is seen
+    /// even when the renewal starts after it.
+    func guest(
+        _ options: GuestOptions, store: (any GuestStore)?, refused: String? = nil, since: Int? = nil
+    ) async throws -> Guest {
+        // Taken before the store is read, so a sign-out at any point after it is seen.
+        let generation = since ?? guests.generation
         let held = options.fresh ? nil : store?.read().flatMap(remembered)
         if let held, held.guest.token != refused, held.guest.expiresAt.map({ $0 > Date() }) ?? true {
             if let store { guests.remember(store, for: held.guest.id) }
@@ -96,15 +102,41 @@ extension Backend {
         } else {
             minted = try await call { try await $0.createGuestUser(guestUserRequest: body) }
         }
-        try store?.write(remembering(minted))
-        if let store { guests.remember(store, for: minted.id) }
+        if let store {
+            // A renewal for a refused token is for whoever the store held when it began, so it
+            // writes nothing once they were signed out, even when it found the store already empty.
+            try guests.write(
+                remembering(minted), to: store, renewing: secret != nil || refused != nil ? generation : nil,
+                somebodyNew: secret == nil)
+            guests.remember(store, for: minted.id)
+        }
         return Guest(minted)
+    }
+
+    /// Clears `store` and forgets every guest handed out, which is what signing a guest out is. A
+    /// renewal of their token, still running or starting after this, writes nothing back, and
+    /// what it was for fails. A store that fails to clear leaves a renewal as it was.
+    func forgetGuest(_ store: any GuestStore) throws {
+        // Counted before the store is cleared, so a renewal answered meanwhile is not written.
+        let (before, counted) = guests.replaced()
+        do {
+            try store.clear()
+        } catch {
+            guests.restore(counted: counted, before: before)
+            throw error
+        }
+        // Counted again, so a renewal that began while the store was being cleared is not written.
+        guests.replaced()
+        guests.forget()
+        clearUser()
     }
 
     /// What `setUser` acts as a guest with: the token they came with, and once the router refused
     /// it, the one the store they came from is renewed to. A guest from no store keeps theirs.
     func token(for guest: Guest) -> FetchToken {
         let store = guests.store(of: guest.id)
+        // A renewal is for the guest the store held when they were set, however late it starts.
+        let since = guests.generation
         // The token handed out last, nil until the first is: asked again, it is the one refused.
         let handed = AllocatedUnfairLock<String?>(nil)
         return { [self] in
@@ -112,7 +144,7 @@ extension Backend {
                 handed.withLock { $0 = guest.token }
                 return guest.token
             }
-            let renewed = try await self.guest(GuestOptions(), store: store, refused: refused)
+            let renewed = try await self.guest(GuestOptions(), store: store, refused: refused, since: since)
             guard renewed.id == guest.id else {
                 throw AgentsError.configuration(
                     "guest \(guest.id) could not be renewed, so the router made another, \(renewed.id), "
@@ -125,19 +157,71 @@ extension Backend {
 }
 
 /// Which store each guest this backend handed out came from, so their token can be renewed
-/// through it, and what each refresh secret was spent on.
+/// through it, what each refresh secret was spent on, and the count the guests are at.
 final class Guests: Sendable {
     private struct State {
         var stores: [String: any GuestStore] = [:]
         /// By the secret spent. Kept once it succeeded: a caller that read the secret before the
         /// store was written gets what it was spent on rather than spending it again.
         var renewals: [String: Task<GuestUser, any Error>] = [:]
+        /// A new count each time a store is cleared or handed somebody new here. One for every
+        /// store of this backend, since a store need not be an object with an identity to count.
+        var generation = 0
+        /// The last count handed out, so none is handed out twice.
+        var counted = 0
     }
 
     private let state = AllocatedUnfairLock(State())
 
+    /// The count the guests are at. A renewal that began at another writes nothing back, since
+    /// the guest it renews is no longer the one held.
+    var generation: Int { state.withLock { $0.generation } }
+
+    /// Counts a store as cleared or handed somebody new, before either happens, and answers the
+    /// count it replaced and the new one.
+    @discardableResult
+    func replaced() -> (before: Int, counted: Int) {
+        state.withLock {
+            let before = $0.generation
+            $0.counted += 1
+            $0.generation = $0.counted
+            return (before, $0.counted)
+        }
+    }
+
+    /// Takes back `counted`, which `replaced` answered for a clear that failed, putting `before`
+    /// back, unless the guests were counted again since. `counted` is never handed out again,
+    /// so a later clear is not mistaken for this one. A renewal that began at `counted`, while
+    /// the clear was failing, still throws.
+    func restore(counted: Int, before: Int) {
+        state.withLock { if $0.generation == counted { $0.generation = before } }
+    }
+
+    /// Writes `value` to `store`. A renewal that began at `renewing` throws instead once the
+    /// guests were counted since; somebody new is counted first, so a renewal still running
+    /// writes nothing back over them. The count is checked and the store written in one step,
+    /// so a clear counted after it lands after the write.
+    func write(_ value: String, to store: any GuestStore, renewing: Int?, somebodyNew: Bool) throws {
+        try state.withLock {
+            if let renewing, renewing != $0.generation {
+                throw AgentsError.configuration("the guest was signed out while their token was renewed")
+            }
+            if somebodyNew {
+                $0.counted += 1
+                $0.generation = $0.counted
+            }
+            try store.write(value)
+        }
+    }
+
     func remember(_ store: any GuestStore, for id: String) {
         state.withLock { $0.stores[id] = store }
+    }
+
+    /// Forgets every guest handed out, so none is renewed through a store any more: one set
+    /// again keeps the token they came with.
+    func forget() {
+        state.withLock { $0.stores = [:] }
     }
 
     func store(of id: String) -> (any GuestStore)? {

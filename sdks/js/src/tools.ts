@@ -62,9 +62,9 @@ export interface Tool<In = Readonly<Record<string, unknown>>> {
    */
   displayTitle?: string;
   /**
-   * What a person is asked before each call runs. A call that asks waits in
-   * `session.approvals` until `session.decide` answers it. On a voice call the agent asks
-   * the caller out loud instead, with each `{name}` in the title filled in from the call's
+   * What a person is asked before each call runs. A call that asks waits in the `approvals`
+   * of `session.state` until `session.decide` answers it. On a voice call the agent asks the
+   * caller out loud instead, with each `{name}` in the title filled in from the call's
    * arguments, and runs the call on a yes within 15 seconds (`toolCallContext.approved`). A
    * tool hosted through dispatch is asked about only on a voice call.
    */
