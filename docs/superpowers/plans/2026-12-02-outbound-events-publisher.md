@@ -253,6 +253,31 @@ git add acceleration/internal/relay acceleration/internal/api acceleration/inter
 git commit -m "refactor(relay): Bus.Send, so Publish means an outbound event"
 ```
 
+### Task 6: balance notices and limit hits behind the interfaces
+
+**Spec section:** «Follow-up in the same PR: money notices».
+
+**Files:**
+- Modify: `acceleration/internal/policy/notices.go` (adapter `balanceNotices`, `notify`), `acceleration/internal/policy/money.go` (field `notices`, set in `start`; `limitHit` call at ~703), `acceleration/internal/policy/policy.go` (`Settings.LimitHit` type at ~118, its comment)
+- Modify: `acceleration/internal/limitnotice/limitnotice.go:78` (`Hit` -> `Publish`, comment at :52), `acceleration/cmd/router/limits.go:78`
+- Test: `acceleration/internal/policy/notices_test.go` (new test), `acceleration/internal/policy/limit_hits_test.go`, `acceleration/internal/metered/sandbox_admission_integration_test.go:279`, `acceleration/internal/limitnotice/limitnotice_test.go`
+
+**Interfaces:**
+- Consumes: `publish.Publisher[E]`, `publish.DurablePublisher[E]` (Task 1).
+- Produces: `type balanceNotices struct{ db *store.Store; notified func(); logger *slog.Logger }` with `Publish(ctx context.Context, warning notice) error`; `money.notices publish.DurablePublisher[notice]`; `policy.Settings.LimitHit publish.Publisher[LimitHit]`; `func (n *Notifier) Publish(hit policy.LimitHit)`.
+
+- [ ] **Step 1: Write the test** in `notices_test.go` (`PolicySuite`, integration): `TestAQueuedWarningWakesWhatSendsIt`. Build an enforcer the way `TestCrossingLowSendsOneEventAcrossTwoRouters` does, with a stream destination and `Settings.Notified` set to a func that counts calls (atomic); cross low; assert the warning is queued (as that test does) and the count is exactly 1, waiting with a deadline. It passes on today's code (it pins today's behaviour); its RED is the mutation in Step 5.
+
+- [ ] **Step 2: Run it**: `cd acceleration && go test -race -p 1 -tags integration ./internal/policy/ -run 'TestPolicySuite/TestAQueuedWarningWakesWhatSendsIt'` (integration env exported). Expected: PASS.
+
+- [ ] **Step 3: Balance notices**: add `balanceNotices` with the body moved from `notify` (row(), Notice(), InsertQueued, the `sent` log line with its fields, the `queued > 0` wake); `money.notices` set in `money.start` only when the store is non-nil; `notify` calls `m.notices.Publish(ctx, warning)` and keeps timeout, `failedRead`, `ctx.Err()` return and the `acct.noticed` update. Keep existing comments.
+
+- [ ] **Step 4: Limit hits**: `Settings.LimitHit` becomes `publish.Publisher[LimitHit]` (adjust its comment only where it describes a func), the call in `limitHit`, `Notifier.Hit` -> `Publish`, `cmd/router/limits.go`, and the three test sites.
+
+- [ ] **Step 5: Verify**: `go build ./... && go vet ./... && go vet -tags integration ./internal/... ./cmd/...`; `go test -race ./internal/policy/ ./internal/limitnotice/... ./cmd/router/`; with the integration env, `go test -race -p 1 -tags integration ./internal/policy/ ./internal/limitnotice/... ./internal/metered/` (must run, not skip); mutation: delete the wake from `balanceNotices.Publish`, see `TestAQueuedWarningWakesWhatSendsIt` fail, restore. `grep -rn '\.Hit(' internal cmd --include='*.go'` shows no caller of the old name.
+
+- [ ] **Step 6: Commit** (explicit paths): `refactor(policy): balance notices and limit hits go through publish`
+
 ### Task 5: the whole branch
 
 - [ ] **Step 1:** From `acceleration/`: `go build ./... && go vet ./... && go vet -tags integration ./internal/... ./cmd/... && go test -race ./...`, then the integration suites of Tasks 1-4 on a merge with current `origin/main`. Expected: PASS.

@@ -489,7 +489,6 @@ at compile time, but a search for "Publisher" finds it too. "Find implementation
 | `Session.watch` replay (`session.go:650-725`) | sends to one watcher at attach (resume, missed events, pending asks); part of attaching, not publishing |
 | `Transcript.Reply` | writes the agent's written answer as a chat message; a message, not an event, as its existing comment says |
 | `conversation.sendWith` and `conversation.sendIndicator` | synchronous, ordered with the message edits they belong to; they sync a message's state |
-| Balance notices, `policy.money.notify` -> `store.Notices.InsertQueued` (`policy/notices.go:96-137`, `store/notice.go:189`) | a store transaction that dedupes, writes the notice row and queues deliveries at once, and returns `(sent, queued, err)` that the caller logs and acts on. Forcing it into `Publish(ctx, E) error` would drop `sent`/`queued`. A candidate for a later step (see "Later") |
 | `relayws.publishSessionEvents` | transport behind `watcherPublisher`; producers never see it |
 | `internal/emit` | in-process channel from a provider to its owner |
 | Inbound webhooks | inbound |
@@ -552,8 +551,76 @@ are internal.
   store from its own worker. It needs the same JSON the socket sends, so `frameOf`
   (`internal/api/sessionws.go:707`) would move to a package both import. Per-session
   extra publishers would come in through a manager option; that option is not added now.
-- Balance notices could implement `DurablePublisher` once the caller no longer needs
-  `sent`/`queued` from the same call, or with an event type that carries them back.
+
+## Follow-up in the same PR: money notices
+
+Added after the first four commits, approved by the requester. Two more outbound paths in
+`internal/policy` go behind the interfaces. Same rules as above: no behaviour change, code
+that publishes holds the interface.
+
+### Balance notices: `publish.DurablePublisher[notice]`
+
+Today `money.notify` (`internal/policy/notices.go:96`) does, per warning due:
+`warning.row().Notice()`, then `db.Notices.InsertQueued(ctx, &row, warning.delivery(),
+warning.body)`, which in one transaction writes the notice row (once per organization,
+kind and amount granted, however many routers saw it) and queues one delivery per stream
+destination, returning `(sent, queued, err)`. On success the caller records
+`acct.noticed[kind] = granted`; when `sent` it logs "warned an organization that its
+credit is running out"; when `queued > 0` it calls `settings.Notified()` so the forwarder
+looks at once.
+
+The log line and the wake are part of sending, not of the money pass, so they move into
+an adapter and the caller needs only the error:
+
+```go
+// balanceNotices stores a warning and queues it for the organization's stream
+// destinations: the body of today's notify loop from row() to Notified().
+type balanceNotices struct {
+	db       *store.Store
+	notified func() // Settings.Notified; nil leaves the forwarder to its next look
+	logger   *slog.Logger
+}
+
+func (b balanceNotices) Publish(ctx context.Context, warning notice) error
+```
+
+- `money` gets a field `notices publish.DurablePublisher[notice]`, set in `money.start`
+  from `e.config`, `e.settings.Notified` and `e.logger`, only when `e.config != nil`
+  (never a nil `*store.Store` inside a non-nil interface). `notify` returns early when
+  `m.notices == nil`, as it returns today when `db == nil`.
+- `notify` keeps: the timeout, the loop, `failedRead` on an error (one message for both
+  the conversion and the insert, as today), the `ctx.Err()` early return, and the
+  `acct.noticed` update on success.
+- Composition stays inside `policy` (as `usePublishers` does for the session), because
+  `notice` is unexported; exporting it for injection from `cmd/router` waits for a second
+  publisher.
+- `store.Notices.InsertQueued` is unchanged.
+
+### Limit hits: `publish.Publisher[LimitHit]`
+
+`policy.Settings.LimitHit func(LimitHit)` (`internal/policy/policy.go:118`) is told of
+every refusal at a money limit "on the admission's goroutine: it must not block", which
+is the `Publisher` contract in function form. Its only production receiver is
+`limitnotice.Notifier.Hit` (`internal/limitnotice/limitnotice.go:78`), which posts to the
+operator's Slack and drops when its queue is full.
+
+- `Settings.LimitHit` becomes `publish.Publisher[LimitHit]` (field name kept); the call
+  in `limitHit` (`internal/policy/money.go:703`) becomes `e.settings.LimitHit.Publish(...)`,
+  nil check kept.
+- `Notifier.Hit` is renamed `Publish`, body unchanged.
+- `cmd/router/limits.go:78` assigns it only inside the existing `if notices != nil`.
+- Tests: `internal/policy/limit_hits_test.go` (`hits.take` becomes a `Publish` method on
+  `*limitHits`, assigned as `&hits`), `internal/metered/sandbox_admission_integration_test.go:279`
+  (the func becomes a small test type), `internal/limitnotice/limitnotice_test.go`
+  (`.Hit(` becomes `.Publish(`).
+
+### Testing
+
+- Existing `internal/policy/notices_test.go` (integration) checks rows and queued
+  deliveries and must pass unchanged.
+- New, in `PolicySuite`: a warning queued for a destination calls `Settings.Notified`
+  once (defect: the adapter drops the wake, so a warning waits a whole forwarder lease).
+- `LimitHit` is covered by the existing hit tests through the renamed method.
 
 ## Left to the builder
 
