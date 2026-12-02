@@ -1,8 +1,10 @@
 package egress
 
 import (
+	"io"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -48,12 +50,13 @@ var (
 		Help: "Requests of sandbox code through the egress proxy, by granted host, method, decision and status class. " +
 			"A tunnel opened to a granted host is counted by the requests in it, one to an allowed domain by its CONNECT",
 	}, []string{"host", "method", "decision", "status"})
-	// A request is timed to its response header, the proxy's wait for the host; a body's time
-	// is the sandbox's reading.
+	// A request is timed to its response header, the proxy's wait for the host, less the time the proxy waited for the
+	// sandbox's request body (timed); the time the sandbox takes to read the answer's body is not counted either.
 	upstreamSeconds = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: "router",
 		Name:      "sandbox_egress_upstream_seconds",
-		Help:      "How long a granted host took to answer a request the proxy sent on, to its response header or its failure",
+		Help: "How long a granted host took to answer a request the proxy sent on, to its response header or its failure, " +
+			"less the time the proxy waited for the sandbox to send the request body",
 		// 50 ms to 51.2 s, up to the 60 s header timeout (headerTimeout).
 		Buckets: prometheus.ExponentialBuckets(0.05, 2, 11),
 	}, []string{"host"})
@@ -96,7 +99,11 @@ func (w *statusWriter) WriteHeader(status int) {
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// timed is a transport that records how long next takes to answer a request to host.
+// timed is a transport that records how long next takes to answer a request to host, less the time next waited inside
+// reads of the request body. A body that streams from the sandbox is read while it arrives, so a sandbox that sends it
+// slowly, or stops sending it until the body timeout cuts it off, would otherwise be counted as the host's time.
+// A body's reads wait for the sandbox and for nothing else, so next's dial, its TLS handshake, its writes to the host
+// and the host's answer all stay in the time.
 type timed struct {
 	next http.RoundTripper
 	host string
@@ -104,7 +111,54 @@ type timed struct {
 
 func (t timed) RoundTrip(request *http.Request) (*http.Response, error) {
 	start := time.Now()
+	var body *waitedBody
+	if request.Body != nil && request.Body != http.NoBody {
+		// A round tripper must not change the request it is given, so next gets a copy that has the timed body.
+		body = &waitedBody{ReadCloser: request.Body}
+		sent := *request
+		sent.Body = body
+		request = &sent
+	}
 	response, err := t.next.RoundTrip(request)
-	upstreamSeconds.WithLabelValues(t.host).Observe(time.Since(start).Seconds())
+	upstreamSeconds.WithLabelValues(t.host).Observe(body.hostTime(start).Seconds())
 	return response, err
+}
+
+// waitedBody is a request body that adds up how long its reads wait. Go's transport reads it in a goroutine of its own,
+// which can still be inside a read when the round trip returns, since a host may answer before the body ends.
+type waitedBody struct {
+	io.ReadCloser
+	mu     sync.Mutex
+	waited time.Duration
+	// reading is when the read in flight began, and is zero with none.
+	reading time.Time
+}
+
+func (b *waitedBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	b.reading = time.Now()
+	b.mu.Unlock()
+	n, err := b.ReadCloser.Read(p)
+	b.mu.Lock()
+	b.waited += time.Since(b.reading)
+	b.reading = time.Time{}
+	b.mu.Unlock()
+	return n, err
+}
+
+// hostTime is the time since start less what the reads waited, a read in flight included. It takes the time under the
+// lock, so no read that begins after it is counted in one and not in the other. A request with no body has no
+// waitedBody, which is nil, and waited for nothing.
+func (b *waitedBody) hostTime(start time.Time) time.Duration {
+	if b == nil {
+		return time.Since(start)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := time.Now()
+	waited := b.waited
+	if !b.reading.IsZero() {
+		waited += now.Sub(b.reading)
+	}
+	return now.Sub(start) - waited
 }
