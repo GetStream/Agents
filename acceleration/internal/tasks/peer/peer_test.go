@@ -3,9 +3,11 @@ package peer
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -13,6 +15,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/suite"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
@@ -523,3 +528,41 @@ func (s *PeerSuite) TestSuccessResponseHasCacheControlNoStore() {
 	s.Equal("no-store", cacheControl)
 }
 
+func (s *PeerSuite) TestOversizedBodyIsRefused() {
+	// Connect directly via gRPC with a large max-send-message-size: the gRPC client's
+	// default equals enqueueBodyLimit, preventing a body larger than that from reaching
+	// the handler before MaxBytesReader can act.
+	conn, err := grpc.NewClient(
+		s.peerSrv.Listener.Addr().String(),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(
+			grpc.MaxCallRecvMsgSize(math.MaxInt32),
+			grpc.MaxCallSendMsgSize(math.MaxInt32),
+		),
+	)
+	s.Require().NoError(err)
+	defer conn.Close()
+
+	// "x-acceleration-node-credential" is the metadata key node.Forwarder sends
+	// (forward.go credentialKey constant).
+	credential := hex.EncodeToString(s.credential)
+	ctx := metadata.AppendToOutgoingContext(s.T().Context(), "x-acceleration-node-credential", credential)
+
+	// Build a JSON body of enqueueBodyLimit+1 bytes: valid structure padded so that
+	// removing MaxBytesReader would let the full body be read and the task enqueued.
+	prefix := `{"task_type":"test:peer_event","pad":"`
+	suffix := `","queue":"events","scope":"shard","payload":{"id":"1"}}`
+	pad := bytes.Repeat([]byte("a"), enqueueBodyLimit+1-len(prefix)-len(suffix))
+	body := append(append([]byte(prefix), pad...), []byte(suffix)...)
+
+	resp, err := node.NewNodeClient(conn).Forward(ctx, &node.ForwardRequest{
+		Method:  http.MethodPost,
+		Url:     TaskEnqueuePath,
+		Headers: []*node.Header{{Name: "Content-Type", Values: []string{"application/json"}}},
+		Body:    body,
+	})
+	s.Require().NoError(err)
+	s.Equal(int32(http.StatusBadRequest), resp.Status)
+	s.Equal("invalid_request", s.decodeError(resp.Body).Error.Code)
+	s.Equal(0, s.runner.PendingCount())
+}
