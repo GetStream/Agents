@@ -5,6 +5,7 @@ The one way connector traffic leaves the router. Tenants supply the URLs connect
 ## API
 
 - `ValidatePublicHTTPSURL(ctx, raw)` checks a URL before it is stored: `https` only, no userinfo, query or fragment, a port in 1–65535, no numeric host that is not an IP address, and every address the host resolves to public.
+- `ValidatePublicPageURL(ctx, raw)` checks a page a tenant asks the router to have read (a knowledge base's url), when it is stored and before each read: `http` or `https`, a query and fragment allowed, and otherwise the host checks above.
 - `NewClient(timeout, wrap)` is the client for connector traffic. `wrap` is `Scheme.Wrap` and may be nil. It sits between the redirect policy and the address checks, so it can remove neither.
 - `NewUnpooledClient(timeout, wrap)` is `NewClient` for the sandbox egress proxy (`sandbox/egress/proxy.go`): the same checks, and a request Go cannot send twice goes out on a new HTTP/1.1 connection (see the rules).
 - `UserAgent` is the User-Agent the router sends when it fetches a URL someone else gave it (a photo, a voice note, a video clip). Hosts such as Wikimedia refuse Go's default one.

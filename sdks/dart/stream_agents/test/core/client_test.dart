@@ -1341,6 +1341,25 @@ void main() {
       await expectLater(unreachable.sessions.get('s1'), throwsA(isA<TransportException>()));
       unreachable.close();
     });
+
+    test('a TLS handshake that fails is a transport failure', () async {
+      // The router speaks plain HTTP, so a TLS handshake with it fails.
+      final tls = StreamAgents(
+        url: router.url.replace(scheme: 'https'),
+        customerId: 'acme',
+      );
+
+      await expectLater(tls.sessions.get('s1'), throwsA(isA<TransportException>()));
+      tls.close();
+    });
+
+    test('a header the HTTP client refuses is not a transport failure', () async {
+      // A token ending in a newline is not a header value.
+      final keyed = StreamAgents(url: router.url, apiKey: 'key', token: () async => 'tok\n');
+
+      await expectLater(keyed.sessions.get('s1'), throwsFormatException);
+      keyed.close();
+    });
   });
 
   group('Responses', () {

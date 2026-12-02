@@ -113,7 +113,11 @@ only.
   the call is answered with an error (declined), since the router wants a `tool_result` either
   way. A `tool_cancel` drops a waiting call, stops a running one (its task is cancelled, and
 nothing is sent for it), and keeps an answer on its way from running it. A failed send puts the call back, so the person can
-  answer again. A call the conversation shows waiting that the socket never asked, one the router
+  answer again, unless the session closed or ended. A close or detach can cut an answer off:
+  `decide` then throws `.transport`, or `.socketClosed` if the close reached the socket first, and
+  the call stays out of `approvals`. A tool of the session does not run then, but a call the
+  router runs, such as a connector's, may run if the answer reached the router. A call the
+  conversation shows waiting that the socket never asked, one the router
   holds itself (a connector's `require_approval`, the agent's scheduling tools for a repeating
   task) or one shown from
   the channel after a restart, is answered with `decide(_: ShownToolCall, ...)`, which sends

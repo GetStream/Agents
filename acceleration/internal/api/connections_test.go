@@ -521,6 +521,7 @@ func (s *ConnectionsSuite) TestACursorThisListDidNotHandOutIsRefused() {
 // which is what cmd/router builds when connectors.enabled is false.
 type ConnectionsWithoutConnectorsSuite struct {
 	RouterSuite
+	logged *lockedLog
 }
 
 func TestConnectionsWithoutConnectorsSuite(t *testing.T) {
@@ -528,6 +529,8 @@ func TestConnectionsWithoutConnectorsSuite(t *testing.T) {
 }
 
 func (s *ConnectionsWithoutConnectorsSuite) SetupSuite() {
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.RouterSuite.SetupSuite()
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
 }
@@ -541,6 +544,16 @@ func (s *ConnectionsWithoutConnectorsSuite) TestACreateSaysConnectorsAreNotEnabl
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(errConnectorsOff.Message, failure, "not a scheme or an input the caller never chose")
+}
+
+// Defect: a create refused because connectors are off logged as a bare not_configured.
+func (s *ConnectionsWithoutConnectorsSuite) TestARefusedCreateLogsWhy() {
+	id := s.utils.uuid()
+
+	status, _ := s.serverClient.with(RequestIDHeader, id).call(http.MethodPost, "/v1/agents/connections", appOwned("linear"))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(s.logged.accessLine(s.T(), id), ` error="connectors are not enabled on this deployment" `)
 }
 
 func (s *ConnectionsWithoutConnectorsSuite) TestTheListStillAnswers() {

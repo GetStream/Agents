@@ -9,12 +9,12 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/danielgtaylor/huma/v2"
@@ -1010,26 +1010,12 @@ func phoneTags(tags *map[string]string) routing.Tags {
 
 var errSessionTaken = conflict("session_id is taken")
 
-// errCallUnchecked refuses a session id whose call the router could not tell the customer of.
-var errCallUnchecked = unavailable("could not tell whose call that session id is, try again")
+var errCallUnchecked = apierr.ErrCallUnchecked
 
 var errNoTelephony = notConfigured("phone numbers are not available: no telephony configured")
 
-// callApp is the Stream app a live call is in, which a human transferred into it has to be
-// routed in too: the running session's, then the app its lines were made in, then the
-// customer's own.
 func (s *Server) callApp(ctx context.Context, customerID, callType, callID string) (int64, error) {
-	if callType == "" {
-		callType = defaultCallType
-	}
-	if s.sessions != nil {
-		for _, running := range s.sessions.List(session.Owner{CustomerID: customerID, Kind: auth.KindServer}) {
-			if spec := running.Spec(); spec.CallID == callID && spec.CallType == callType {
-				return spec.StreamApp, nil
-			}
-		}
-	}
-	return s.callPinApp(ctx, customerID, callType, callID)
+	return callapp.App(ctx, s.sessions, s.store, s.stream, customerID, callType, callID)
 }
 
 // anotherCustomersSession reports whether a session id is held by another customer, whose
@@ -1051,22 +1037,6 @@ func (s *Server) anotherCustomersSession(ctx context.Context, customerID, id str
 	}
 	_, err = s.store.Sessions.Get(ctx, customerID, id)
 	return err != nil, nil
-}
-
-// callPinApp is the Stream app a call no session is running in is in: the app its lines were
-// made in, else the customer's own. It is the app the session manager acts in for a new
-// session joining the call.
-func (s *Server) callPinApp(ctx context.Context, customerID, callType, callID string) (int64, error) {
-	if s.store != nil {
-		pin, found, err := s.store.CallResources.Pin(ctx, customerID, callType, callID)
-		if err != nil || found {
-			return pin, err
-		}
-	}
-	if s.stream == nil {
-		return 0, nil
-	}
-	return s.stream.Pin(ctx, customerID)
 }
 
 // registerPhone declares the operations served in phone.go.

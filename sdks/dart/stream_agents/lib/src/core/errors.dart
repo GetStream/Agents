@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 /// What went wrong talking to the router.
 ///
 /// Sealed so a caller can switch over every case. Five kinds, kept apart on purpose: a request
@@ -113,9 +115,21 @@ final class RouterException extends AgentsException {
 
 /// The request never got an answer.
 final class TransportException extends AgentsException {
-  const TransportException(this.cause);
+  const TransportException(this.cause) : sent = true;
+
+  /// A failure for a request that [sent] says did or did not start going out.
+  @internal
+  const TransportException.internal(this.cause, {required this.sent});
 
   final Object cause;
+
+  /// Whether the HTTP wire's request may have reached the router.
+  ///
+  /// Only the HTTP wire sets it false, for one that never left: no connection, a failed TLS
+  /// handshake, a request the HTTP client never read, or a token whose own request failed.
+  /// Every other [TransportException], a socket's included, says true.
+  @internal
+  final bool sent;
 
   @override
   String toString() =>
@@ -134,9 +148,18 @@ final _credentialInQuery = RegExp(
 
 /// The router answered with something this SDK cannot read.
 final class UnreadableException extends AgentsException {
-  const UnreadableException(this.what);
+  const UnreadableException(this.what) : sent = true;
+
+  /// An answer this SDK could not read, for a request that [sent] says did or did not go out.
+  @internal
+  const UnreadableException.internal(this.what, {required this.sent});
 
   final String what;
+
+  /// Whether the request had gone out. False only when the answer that could not be read was
+  /// for its token, so it never left.
+  @internal
+  final bool sent;
 
   @override
   String toString() => "UnreadableException: could not read the router's answer: $what";

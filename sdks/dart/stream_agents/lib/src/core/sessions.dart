@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 import 'agent_session.dart';
 import 'backend.dart';
 import 'convert.dart';
+import 'errors.dart';
 import 'generated/api.dart' as api;
 import 'models.dart';
 import 'tools.dart';
@@ -280,7 +281,9 @@ api.SessionSort _sortOf(SessionSort sort) {
 }
 
 /// The turns of a session being held here, which show each question in [asking] as it is
-/// asked. What [asking] returns takes the question back, for one the router never took.
+/// asked.
+///
+/// What [asking] returns takes the question back, for one that started no turn.
 Responses heldResponses(
   Sessions sessions,
   String id, {
@@ -299,9 +302,10 @@ final class Responses {
   ///
   /// It returns as soon as the turn has started, not when it has finished, so what comes back
   /// is a handle: [items] with its id reads what has been written down so far, and the
-  /// session's events are what watch it arrive. Every question carries a fresh request id,
-  /// so a retry of the same request starts no second turn. A conversation kept in Stream Chat
-  /// takes [images] as data URIs only, and uploads them to its channel.
+  /// session's events are what watch it arrive. The question carries a request id of its own,
+  /// so the request sent again after a refused token starts no second turn; calling this again
+  /// asks again. A conversation kept in Stream Chat takes [images] as data URIs only, and
+  /// uploads them to its channel.
   ///
   /// [maxOutputTokens] caps this answer, reasoning included, and [reasoningEffort] is how long
   /// the model may think first, one of the efforts the session's model accepts. Both cover the
@@ -313,8 +317,13 @@ final class Responses {
   /// JSON. Their message carries it, and the model is told it after the text. An empty one is
   /// not sent.
   ///
-  /// A question the router did not take is taken back out of the conversation, and the
-  /// failure thrown.
+  /// A session held here shows the question in its conversation at once. If this throws a
+  /// [RouterException] with a 4xx, or fails before the question left the device (the app's
+  /// token provider failing, also when asked again after a 401, or no connection to be had),
+  /// the question is taken back out. A 5xx, or a connection lost once the question was on its
+  /// way, may come after the turn started, so then it stays for its answer. In a browser, or
+  /// with an `httpClient` that reads the question before connecting or sends a copy of it,
+  /// every network failure of the question's own request keeps it.
   Future<AgentResponse> create(
     String text, {
     List<AgentImage> images = const [],
@@ -337,8 +346,8 @@ final class Responses {
           ),
         ),
       );
-    } on Object {
-      takeBack?.call();
+    } on Object catch (error) {
+      if (_startedNothing(error)) takeBack?.call();
       rethrow;
     }
   }
@@ -433,6 +442,21 @@ Future<void> removeSessionTool(Sessions sessions, String id, String name) =>
 
 /// A name left empty, which means the same as leaving it out.
 String? _named(String? name) => name == null || name.isEmpty ? null : name;
+
+/// Whether a question that failed certainly started no turn.
+///
+/// A 5xx can come from a gateway after the turn started, a connection lost once the question
+/// was on its way may have delivered it, and an answer that could not be read came from a turn
+/// that started.
+bool _startedNothing(Object error) => switch (error) {
+  // One for another operation came from the app's token provider: this one never left.
+  RouterException(:final status, :final operation) =>
+    operation != 'createResponse' || status >= 400 && status < 500,
+  TransportException(:final sent) || UnreadableException(:final sent) => !sent,
+  AgentsException() => false,
+  // The app's token provider, or an argument refused before anything was sent.
+  _ => true,
+};
 
 /// A fresh request id: 32 hex digits, within what the router accepts.
 String _requestId() =>

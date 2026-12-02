@@ -1154,6 +1154,71 @@ import os
         #expect(try await requests.next()?.query["cursor"] == cursor)
     }
 
+    /// An answer that cannot be sent, as its socket was lost, puts its call back to be answered
+    /// again, unless the session closed meanwhile.
+    @available(iOS 26, *)
+    @MainActor
+    @Test(arguments: [true, false])
+    func aCallWhoseAnswerCouldNotBeSentWaitsAgainUnlessTheSessionClosed(closes: Bool) async throws {
+        let server = try RouterServer(upgrades: [
+            .frames(
+                [#"{"type":"tool_call","id":"c7","name":"issue_refund","arguments":"{}","request_id":"m1","turn_id":"t1"}"#],
+                then: .drop)
+        ])
+        defer { server.listener.cancel() }
+        let refund = AgentTool(
+            name: "issue_refund", description: "Refund an order", approval: .init(title: "Refund the order?")
+        ) { (_: [String: RawJSON]) -> String in "Refunded" }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [refund])
+        // The socket is lost and not opened again within the test, so the answer cannot be sent.
+        session.reconnection.retries = { Waits([3600]) }
+        await session.start()
+        try await waitUntil { session.approvals.count == 1 && !session.isConnected }
+
+        let deciding = Task.immediate { try await session.decide("c7", allowed: true) }
+        if closes { await session.close() }
+        await #expect(throws: AgentsError.self) { try await deciding.value }
+
+        #expect(session.approvals.map(\.id) == (closes ? [] : ["c7"]))
+        await session.close()
+    }
+
+    /// An answer cut off by the router ending the session does not put its call back: the ended
+    /// session emptied `approvals`, and nothing could answer the call there.
+    @available(iOS 26, *)
+    @MainActor
+    @Test func aCallAnsweredAsTheRouterEndsTheSessionDoesNotWaitAgain() async throws {
+        let server = try RouterServer(upgrades: [
+            .frames(
+                [
+                    #"{"type":"tool_call","id":"c7","name":"issue_refund","arguments":"{}","request_id":"m1","turn_id":"t1"}"#,
+                    #"{"type":"marker"}"#,
+                ],
+                then: .close(1000, "ended"))
+        ])
+        defer { server.listener.cancel() }
+        let refund = AgentTool(
+            name: "issue_refund", description: "Refund an order", approval: .init(title: "Refund the order?")
+        ) { (_: [String: RawJSON]) -> String in "Refunded" }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [refund])
+        // The answer goes out after the router's last frame, so the close usually cuts it off.
+        let deciding = OSAllocatedUnfairLock<Task<Void, any Error>?>(initialState: nil)
+        let watching = session.on(AgentEvent.Kind(rawValue: "marker")) { _ in
+            let decided = Task.immediate { try await session.decide("c7", allowed: true) }
+            deciding.withLock { $0 = decided }
+        }
+        defer { watching.cancel() }
+
+        await session.start()
+        try await waitUntil { deciding.withLock { $0 } != nil }
+        _ = try? await deciding.withLock { $0 }?.value
+        try await waitUntil { session.state == .ended }
+
+        #expect(session.approvals.isEmpty, "the ended session shows a call waiting")
+    }
+
     /// A reconnected socket that missed frames may be talking to a router that restarted and has
     /// none of the calls waiting for the person, so they stop waiting here, and the ones it still
     /// waits on it asks about again. One that missed nothing keeps them waiting.
@@ -1752,9 +1817,9 @@ struct SessionServer {
             Self.read(connection, Data(), answering, request)
         }
         queue.asyncAfter(deadline: .now() + 30) {
-            let error = AgentsError.unreadable("test server timed out")
-            address.finish(throwing: error)
-            request.finish(throwing: error)
+            address.finish(
+                throwing: AgentsError.unreadable("test server timed out after 30 s waiting to start listening"))
+            request.finish(throwing: AgentsError.unreadable("test server timed out after 30 s waiting for a request"))
         }
         listener.start(queue: queue)
     }
@@ -1898,8 +1963,8 @@ struct RouterServer {
     /// Every request in the order it arrived, the socket's upgrade included.
     let requests: AsyncThrowingStream<Request, any Error>
     let commands: AsyncThrowingStream<Data, any Error>
-    /// Each time the session closes its socket with a close frame, what it sent on that socket
-    /// before.
+    /// Each time the session closes its socket, with a close frame or by ending the connection under
+    /// it, what it sent on that socket before.
     let closes: AsyncThrowingStream<[Data], any Error>
     private let addresses: AsyncThrowingStream<URL, any Error>
 
@@ -1942,11 +2007,12 @@ struct RouterServer {
             Self.read(connection, Data(), state, nextUpgrade, request, command, close)
         }
         queue.asyncAfter(deadline: .now() + 30) {
-            let error = AgentsError.unreadable("test server timed out")
-            address.finish(throwing: error)
-            request.finish(throwing: error)
-            command.finish(throwing: error)
-            close.finish(throwing: error)
+            address.finish(
+                throwing: AgentsError.unreadable("test server timed out after 30 s waiting to start listening"))
+            request.finish(throwing: AgentsError.unreadable("test server timed out after 30 s waiting for a request"))
+            command.finish(throwing: AgentsError.unreadable("test server timed out after 30 s waiting for a frame"))
+            close.finish(
+                throwing: AgentsError.unreadable("test server timed out after 30 s waiting for the socket to close"))
         }
         listener.start(queue: queue)
     }
@@ -2124,7 +2190,12 @@ struct RouterServer {
             }
         }
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [buffer, carried] data, _, done, error in
-            guard let data, error == nil else { return }
+            guard let data, error == nil else {
+                // URLSession sometimes ends the connection without sending the close frame it was asked for,
+                // as it does under load, so the end of the connection counts as the socket closing too.
+                close.yield(carried)
+                return connection.cancel()
+            }
             listen(connection, buffer + data, carried, command, close)
             if done { connection.cancel() }
         }

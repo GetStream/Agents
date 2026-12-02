@@ -171,7 +171,7 @@ func (s *Server) listScheduledTasks(ctx context.Context, request *listScheduledT
 // the tasks the caller may see and comes back full.
 func (s *Server) reachableTaskConfigs(ctx context.Context, customerID string, scope store.ScheduledTaskScope) (*[]string, error) {
 	teams, err := s.teamsGateFor(ctx, customerID)
-	if err != nil || !teams.checked {
+	if err != nil || !teams.Checked() {
 		return nil, err
 	}
 	configs, err := s.store.ScheduledTasks.Configs(ctx, customerID, scope)
@@ -180,7 +180,7 @@ func (s *Server) reachableTaskConfigs(ctx context.Context, customerID string, sc
 	}
 	reachable := []string{}
 	for _, config := range configs {
-		if !teams.refuses(ctx, config) {
+		if !teams.Refuses(ctx, config) {
 			reachable = append(reachable, config.ID)
 		}
 	}

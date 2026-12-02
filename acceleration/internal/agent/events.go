@@ -18,12 +18,15 @@ type Event interface {
 	isAgentEvent()
 }
 
-// Joined means the agent is in the call and listening. Everyone already in the call when it
-// joined has been reported before it (ParticipantJoined). SFU is zero when the edge cannot
-// say which one it is on.
+// Joined means the agent is in the call and listening, or, with Text, that it joined no call
+// and holds the conversation in writing. A session joins a new agent each time voice starts
+// or stops, so Text is what tells a watcher which way it went. Everyone already in the call
+// when it joined has been reported before it (ParticipantJoined). SFU is zero when the edge
+// cannot say which one it is on.
 type Joined struct {
-	At  time.Time
-	SFU SFU
+	At   time.Time
+	SFU  SFU
+	Text bool
 }
 
 func (Joined) isAgentEvent() {}

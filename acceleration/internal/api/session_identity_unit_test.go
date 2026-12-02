@@ -6,15 +6,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // deviceAsking is an end user's device of the given kind, going by userID.
 func deviceAsking(kind auth.Kind, userID string) context.Context {
-	ctx := context.WithValue(context.Background(), kindContextKey{}, kind)
+	ctx := reqctx.WithKind(context.Background(), kind)
 	return routing.WithCaller(ctx, routing.Caller{UserID: userID})
 }
 
@@ -90,11 +90,34 @@ func TestADevicesVoiceSessionIsNotKeyedUnderTheIdItChose(t *testing.T) {
 	}
 }
 
-func TestABackendsVoiceSessionIsStillKeyedUnderItsCall(t *testing.T) {
-	spec := session.Spec{ID: "bob"}
-	keyDeviceAgent(backendAsking(), &spec)
+// Two sessions under one agent id would write to one Chat channel.
+func TestADevicesVoiceSessionsAreEachGivenAnAgentIdOfTheirOwn(t *testing.T) {
+	first, second := session.Spec{ID: "bob"}, session.Spec{ID: "bob"}
+	keyDeviceAgent(deviceAsking(auth.KindAuthenticated, "alice"), &first)
+	keyDeviceAgent(deviceAsking(auth.KindAuthenticated, "alice"), &second)
 
-	require.Empty(t, spec.AgentID, "Normalize keys it under its call id")
+	require.NotEqual(t, first.AgentID, second.AgentID)
+}
+
+// A device that names no user is still a device, so the user id does not tell one from a backend.
+func TestADeviceThatNamesNoUserIsGivenAnAgentIdToo(t *testing.T) {
+	spec := session.Spec{ID: "bob"}
+	keyDeviceAgent(deviceAsking(auth.KindAnonymous, ""), &spec)
+
+	require.NotEmpty(t, spec.AgentID)
+	require.NotEqual(t, "bob", spec.AgentID)
+}
+
+func TestABackendsVoiceSessionIsStillKeyedUnderItsCall(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"for itself": backendAsking(),
+		"for a user": routing.WithCaller(backendAsking(), routing.Caller{UserID: "alice"}),
+	} {
+		spec := session.Spec{ID: "bob"}
+		keyDeviceAgent(ctx, &spec)
+
+		require.Empty(t, spec.AgentID, name+": Normalize keys it under its call id")
+	}
 }
 
 // A text session gets a fresh agent id from Normalize, and a resumed one its conversation's.
@@ -106,57 +129,5 @@ func TestADevicesTextOrResumedSessionKeepsItsAgentIDUnset(t *testing.T) {
 		keyDeviceAgent(deviceAsking(auth.KindAuthenticated, "alice"), &spec)
 
 		require.Empty(t, spec.AgentID, name)
-	}
-}
-
-// A config's identity fills in only what the request left to it.
-func TestASessionTakesTheConfigsIdentityWhereTheRequestNamedNone(t *testing.T) {
-	config := store.AgentIdentity{AgentID: "support", UserID: "support-bot", UserName: "Support"}
-	for name, c := range map[string]struct {
-		asked, want session.Spec
-	}{
-		"nothing named": {
-			asked: session.Spec{},
-			want:  session.Spec{AgentID: "support", AgentIDName: "Support", UserID: "support-bot", UserName: "Support"},
-		},
-		"the defaults named": {
-			asked: session.Spec{UserID: session.DefaultUserID, UserName: session.DefaultUserName},
-			want:  session.Spec{AgentID: "support", AgentIDName: "Support", UserID: "support-bot", UserName: "Support"},
-		},
-		"its own named": {
-			asked: session.Spec{AgentID: "own", UserID: "alice", UserName: "Own"},
-			want:  session.Spec{AgentID: "own", UserID: "alice", UserName: "Own"},
-		},
-		"carrying on a conversation": {
-			asked: session.Spec{ConversationID: "agent:held"},
-			want:  session.Spec{ConversationID: "agent:held", UserID: "support-bot", UserName: "Support"},
-		},
-		"incognito": {
-			asked: session.Spec{Incognito: true},
-			want:  session.Spec{Incognito: true, UserID: "support-bot", UserName: "Support"},
-		},
-	} {
-		spec := c.asked
-		identifyAs(&spec, config)
-
-		require.Equal(t, c.want, spec, name)
-	}
-}
-
-// Each field of the identity stands alone: one the config leaves empty leaves the session as it was.
-func TestAConfigsIdentityFieldLeftEmptyNamesNothing(t *testing.T) {
-	for name, c := range map[string]struct {
-		identity store.AgentIdentity
-		want     session.Spec
-	}{
-		"none":         {want: session.Spec{UserID: session.DefaultUserID, UserName: session.DefaultUserName}},
-		"agent id":     {identity: store.AgentIdentity{AgentID: "support"}, want: session.Spec{AgentID: "support", UserID: session.DefaultUserID, UserName: session.DefaultUserName}},
-		"user id":      {identity: store.AgentIdentity{UserID: "support-bot"}, want: session.Spec{UserID: "support-bot", UserName: session.DefaultUserName}},
-		"display name": {identity: store.AgentIdentity{UserName: "Support"}, want: session.Spec{UserID: session.DefaultUserID, UserName: "Support"}},
-	} {
-		spec := session.Spec{UserID: session.DefaultUserID, UserName: session.DefaultUserName}
-		identifyAs(&spec, c.identity)
-
-		require.Equal(t, c.want, spec, name)
 	}
 }

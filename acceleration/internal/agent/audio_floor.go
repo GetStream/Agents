@@ -304,6 +304,9 @@ func (v *audioFloor) claimWords(participant string, utterance int64, turn *harne
 	if utterance == 0 || turn.Unfinished {
 		return
 	}
+	// The checks keep the number their transcriber gave, and the words' number is negative once
+	// another transcriber took over (replacedNumber).
+	utterance = max(utterance, -utterance)
 	v.mu.Lock()
 	var claimed []store.FloorCheck
 	if v.floors[participant] == nil {

@@ -39,7 +39,7 @@ A state change that is more than a column write gets a domain verb on the same r
   positive limit), and returns a `*ValidationError` naming the field.
 - `Insert`, `Update` and `Upsert` call `Validate` before they touch the database, so invalid
   data never reaches Postgres. The API maps `*ValidationError` to a 400 with
-  `invalidRequest` (`internal/api/apierror.go`).
+  `invalidRequest` (`internal/api/apierror.go`, which wraps `internal/api/apierr`).
 - Keep the database constraints as well: they guard writers outside the store (migrations, a
   psql session).
 
