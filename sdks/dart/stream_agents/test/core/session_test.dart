@@ -295,11 +295,8 @@ void main() {
     });
 
     test('a question whose token the app could not give is taken back', () async {
-      final keyed = StreamAgents(
-        url: router.url,
-        apiKey: 'key',
-        token: () async => throw StateError('signed out'),
-      );
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => throw StateError('signed out'));
       addTearDown(keyed.close);
       final chat = AgentSession(
         Session(id: 's1', createdAt: DateTime.utc(2026)),
@@ -319,11 +316,8 @@ void main() {
       );
       final guests = StreamAgents(url: router.url, apiKey: 'key');
       addTearDown(guests.close);
-      final keyed = StreamAgents(
-        url: router.url,
-        apiKey: 'key',
-        token: () async => (await guests.guestUser()).token,
-      );
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => (await guests.guestUser()).token);
       addTearDown(keyed.close);
       final chat = AgentSession(
         Session(id: 's1', createdAt: DateTime.utc(2026)),
@@ -343,11 +337,8 @@ void main() {
       router.answer('POST /v1/agents/guests', const Answer(201, '{"id":'));
       final guests = StreamAgents(url: router.url, apiKey: 'key');
       addTearDown(guests.close);
-      final keyed = StreamAgents(
-        url: router.url,
-        apiKey: 'key',
-        token: () async => (await guests.guestUser()).token,
-      );
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => (await guests.guestUser()).token);
       addTearDown(keyed.close);
       final chat = AgentSession(
         Session(id: 's1', createdAt: DateTime.utc(2026)),
@@ -367,11 +358,8 @@ void main() {
       router.answer('POST /v1/agents/guests', const Answer.hangUp());
       final guests = StreamAgents(url: router.url, apiKey: 'key');
       addTearDown(guests.close);
-      final keyed = StreamAgents(
-        url: router.url,
-        apiKey: 'key',
-        token: () async => (await guests.guestUser()).token,
-      );
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => (await guests.guestUser()).token);
       addTearDown(keyed.close);
       final chat = AgentSession(
         Session(id: 's1', createdAt: DateTime.utc(2026)),
@@ -438,11 +426,11 @@ void main() {
         Answer(401, errorJson('unauthorized', 'token_expired', 'the token has expired')),
       );
       final tokens = ['tok'];
-      final keyed = StreamAgents(
-        url: router.url,
-        apiKey: 'key',
-        token: () async => tokens.isEmpty ? throw StateError('signed out') : tokens.removeAt(0),
-      );
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(
+          const StreamUser(id: 'ada'),
+          token: () async => tokens.isEmpty ? throw StateError('signed out') : tokens.removeAt(0),
+        );
       addTearDown(keyed.close);
       final chat = AgentSession(
         Session(id: 's1', createdAt: DateTime.utc(2026)),

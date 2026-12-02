@@ -1355,7 +1355,8 @@ void main() {
 
     test('a header the HTTP client refuses is not a transport failure', () async {
       // A token ending in a newline is not a header value.
-      final keyed = StreamAgents(url: router.url, apiKey: 'key', token: () async => 'tok\n');
+      final keyed = StreamAgents(url: router.url, apiKey: 'key')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => 'tok\n');
 
       await expectLater(keyed.sessions.get('s1'), throwsFormatException);
       keyed.close();
