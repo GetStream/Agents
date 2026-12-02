@@ -314,7 +314,12 @@ class AgentChat with AIConversationTransport<AgentMessage> {
       ..add(session.conversation.stream.listen((_) => _sessionChanged(session)))
       ..add(session.connection.stream.listen((_) => _sessionChanged(session)))
       // A reply that fails ends with nothing written in the channel: only the socket says so.
-      ..add(session.events().listen((event) => _report(event, session)));
+      ..add(
+        session.events().listen(
+          (event) => _report(event, session),
+          onError: (Object error) => debugPrint('Reading the session failed: $error'),
+        ),
+      );
     _sessionChanged(session);
   }
 
