@@ -245,18 +245,19 @@ def sync_detailed(
     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call
     going when the caller talks over the agent, which would otherwise cancel a call to an
     `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel`
-    when the call had already stopped. An explicit `interrupt` still cancels a held call. It may also
-    send `tool_update` (`tool_call_id`, `text`, `verbatim`, `custom`) to say how the call is going: the
-    agent tells a voice caller in its own words once nobody is talking, and a persistent conversation
-    shows `text` as the summary of the call's step until it ends. On speech-to-speech, OpenAI Realtime,
-    Gemini 3.1 Flash Live and Gemini 3.8 Live are told while the call is open; other models only report
-    it. With `verbatim` true, the agent says or posts `text` as written instead. From an end user's
-    device `verbatim` is ignored, so the update is handled as one without it. A newer update replaces
-    one not yet said, and a call's result replaces both. `custom`, an object, replaces the call's
-    `custom` in its `ToolCallState`; an update with `custom` and no `text` changes nothing else and is
-    not said. Every watcher is sent `tool_updated` (`id`, `turn_id`, `tool`, `text`, `verbatim`,
-    `custom`) for each update with text. An update or hold from a watcher that does not run the call is
-    dropped.
+    when the call had already stopped, its `id` the call's whole id, or the first 128 bytes of the one
+    sent when the session knows no such call. An explicit `interrupt` still cancels a held call. It may
+    also send `tool_update` (`tool_call_id`, `text`, `verbatim`, `custom`) to say how the call is going:
+    the agent tells a voice caller in its own words once nobody is talking, and a persistent
+    conversation shows `text` as the summary of the call's step until it ends. On speech-to-speech,
+    OpenAI Realtime, Gemini 3.1 Flash Live and Gemini 3.8 Live are told while the call is open; other
+    models only report it. With `verbatim` true, the agent says or posts `text` as written instead. From
+    an end user's device `verbatim` is ignored, so the update is handled as one without it. A newer
+    update replaces one not yet said, and a call's result replaces both. `custom`, an object, replaces
+    the call's `custom` in its `ToolCallState`; an update with `custom` and no `text` changes nothing
+    else and is not said. Every watcher is sent `tool_updated` (`id`, `turn_id`, `tool`, `text`,
+    `verbatim`, `custom`) for each update with text. An update or hold from a watcher that does not run
+    the call is dropped.
     On a voice call, a call to a tool declared with an `approval` is asked about out loud instead, and
     sent only once the caller said yes, with `approved` true; a watcher does not ask again. In writing,
     a call to a tool declared with an `approval` waits for a person. The client reports their answer
@@ -270,11 +271,12 @@ def sync_detailed(
     left out or not. Declined, or not answered in 10 minutes, it is not sent and the model is told so.
     It needs no `tool_result`. A `tool_approval` no call waits for (answered already, stopped, or naming
     another `request_id` or `turn_id`) is answered with `tool_approval_ignored`: the `tool_call_id`,
-    `request_id` and `turn_id` it was sent with, each left out when it was, and `reason`, a sentence
-    saying why; the socket stays open. Every watcher is sent it. The call of a durable command answered
-    with its `request_id` and no `turn_id` is answered so too, its `reason` naming the missing
-    `turn_id`. A call outside a durable command waits for its `tool_result`, so an approval sent before
-    it without a `request_id` gets no answer.
+    `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
+    bytes, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent it. The
+    call of a durable command answered with its `request_id` and no `turn_id` is answered so too, under
+    the call's whole `tool_call_id`, its `reason` naming the missing `turn_id`. A call outside a durable
+    command waits for its `tool_result`, so an approval sent before it without a `request_id` gets no
+    answer.
     `tool_result.output` is a string, or an array of parts `[{type: text|image_url, ...}]`. An image has
     an `image_url` object containing `url` (HTTP(S) or data URI), optionally with `detail` of `auto`,
     `low` or `high`. One socket message is at most 5 MB.
@@ -501,18 +503,19 @@ def sync(
     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call
     going when the caller talks over the agent, which would otherwise cancel a call to an
     `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel`
-    when the call had already stopped. An explicit `interrupt` still cancels a held call. It may also
-    send `tool_update` (`tool_call_id`, `text`, `verbatim`, `custom`) to say how the call is going: the
-    agent tells a voice caller in its own words once nobody is talking, and a persistent conversation
-    shows `text` as the summary of the call's step until it ends. On speech-to-speech, OpenAI Realtime,
-    Gemini 3.1 Flash Live and Gemini 3.8 Live are told while the call is open; other models only report
-    it. With `verbatim` true, the agent says or posts `text` as written instead. From an end user's
-    device `verbatim` is ignored, so the update is handled as one without it. A newer update replaces
-    one not yet said, and a call's result replaces both. `custom`, an object, replaces the call's
-    `custom` in its `ToolCallState`; an update with `custom` and no `text` changes nothing else and is
-    not said. Every watcher is sent `tool_updated` (`id`, `turn_id`, `tool`, `text`, `verbatim`,
-    `custom`) for each update with text. An update or hold from a watcher that does not run the call is
-    dropped.
+    when the call had already stopped, its `id` the call's whole id, or the first 128 bytes of the one
+    sent when the session knows no such call. An explicit `interrupt` still cancels a held call. It may
+    also send `tool_update` (`tool_call_id`, `text`, `verbatim`, `custom`) to say how the call is going:
+    the agent tells a voice caller in its own words once nobody is talking, and a persistent
+    conversation shows `text` as the summary of the call's step until it ends. On speech-to-speech,
+    OpenAI Realtime, Gemini 3.1 Flash Live and Gemini 3.8 Live are told while the call is open; other
+    models only report it. With `verbatim` true, the agent says or posts `text` as written instead. From
+    an end user's device `verbatim` is ignored, so the update is handled as one without it. A newer
+    update replaces one not yet said, and a call's result replaces both. `custom`, an object, replaces
+    the call's `custom` in its `ToolCallState`; an update with `custom` and no `text` changes nothing
+    else and is not said. Every watcher is sent `tool_updated` (`id`, `turn_id`, `tool`, `text`,
+    `verbatim`, `custom`) for each update with text. An update or hold from a watcher that does not run
+    the call is dropped.
     On a voice call, a call to a tool declared with an `approval` is asked about out loud instead, and
     sent only once the caller said yes, with `approved` true; a watcher does not ask again. In writing,
     a call to a tool declared with an `approval` waits for a person. The client reports their answer
@@ -526,11 +529,12 @@ def sync(
     left out or not. Declined, or not answered in 10 minutes, it is not sent and the model is told so.
     It needs no `tool_result`. A `tool_approval` no call waits for (answered already, stopped, or naming
     another `request_id` or `turn_id`) is answered with `tool_approval_ignored`: the `tool_call_id`,
-    `request_id` and `turn_id` it was sent with, each left out when it was, and `reason`, a sentence
-    saying why; the socket stays open. Every watcher is sent it. The call of a durable command answered
-    with its `request_id` and no `turn_id` is answered so too, its `reason` naming the missing
-    `turn_id`. A call outside a durable command waits for its `tool_result`, so an approval sent before
-    it without a `request_id` gets no answer.
+    `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
+    bytes, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent it. The
+    call of a durable command answered with its `request_id` and no `turn_id` is answered so too, under
+    the call's whole `tool_call_id`, its `reason` naming the missing `turn_id`. A call outside a durable
+    command waits for its `tool_result`, so an approval sent before it without a `request_id` gets no
+    answer.
     `tool_result.output` is a string, or an array of parts `[{type: text|image_url, ...}]`. An image has
     an `image_url` object containing `url` (HTTP(S) or data URI), optionally with `detail` of `auto`,
     `low` or `high`. One socket message is at most 5 MB.
@@ -752,18 +756,19 @@ async def asyncio_detailed(
     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call
     going when the caller talks over the agent, which would otherwise cancel a call to an
     `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel`
-    when the call had already stopped. An explicit `interrupt` still cancels a held call. It may also
-    send `tool_update` (`tool_call_id`, `text`, `verbatim`, `custom`) to say how the call is going: the
-    agent tells a voice caller in its own words once nobody is talking, and a persistent conversation
-    shows `text` as the summary of the call's step until it ends. On speech-to-speech, OpenAI Realtime,
-    Gemini 3.1 Flash Live and Gemini 3.8 Live are told while the call is open; other models only report
-    it. With `verbatim` true, the agent says or posts `text` as written instead. From an end user's
-    device `verbatim` is ignored, so the update is handled as one without it. A newer update replaces
-    one not yet said, and a call's result replaces both. `custom`, an object, replaces the call's
-    `custom` in its `ToolCallState`; an update with `custom` and no `text` changes nothing else and is
-    not said. Every watcher is sent `tool_updated` (`id`, `turn_id`, `tool`, `text`, `verbatim`,
-    `custom`) for each update with text. An update or hold from a watcher that does not run the call is
-    dropped.
+    when the call had already stopped, its `id` the call's whole id, or the first 128 bytes of the one
+    sent when the session knows no such call. An explicit `interrupt` still cancels a held call. It may
+    also send `tool_update` (`tool_call_id`, `text`, `verbatim`, `custom`) to say how the call is going:
+    the agent tells a voice caller in its own words once nobody is talking, and a persistent
+    conversation shows `text` as the summary of the call's step until it ends. On speech-to-speech,
+    OpenAI Realtime, Gemini 3.1 Flash Live and Gemini 3.8 Live are told while the call is open; other
+    models only report it. With `verbatim` true, the agent says or posts `text` as written instead. From
+    an end user's device `verbatim` is ignored, so the update is handled as one without it. A newer
+    update replaces one not yet said, and a call's result replaces both. `custom`, an object, replaces
+    the call's `custom` in its `ToolCallState`; an update with `custom` and no `text` changes nothing
+    else and is not said. Every watcher is sent `tool_updated` (`id`, `turn_id`, `tool`, `text`,
+    `verbatim`, `custom`) for each update with text. An update or hold from a watcher that does not run
+    the call is dropped.
     On a voice call, a call to a tool declared with an `approval` is asked about out loud instead, and
     sent only once the caller said yes, with `approved` true; a watcher does not ask again. In writing,
     a call to a tool declared with an `approval` waits for a person. The client reports their answer
@@ -777,11 +782,12 @@ async def asyncio_detailed(
     left out or not. Declined, or not answered in 10 minutes, it is not sent and the model is told so.
     It needs no `tool_result`. A `tool_approval` no call waits for (answered already, stopped, or naming
     another `request_id` or `turn_id`) is answered with `tool_approval_ignored`: the `tool_call_id`,
-    `request_id` and `turn_id` it was sent with, each left out when it was, and `reason`, a sentence
-    saying why; the socket stays open. Every watcher is sent it. The call of a durable command answered
-    with its `request_id` and no `turn_id` is answered so too, its `reason` naming the missing
-    `turn_id`. A call outside a durable command waits for its `tool_result`, so an approval sent before
-    it without a `request_id` gets no answer.
+    `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
+    bytes, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent it. The
+    call of a durable command answered with its `request_id` and no `turn_id` is answered so too, under
+    the call's whole `tool_call_id`, its `reason` naming the missing `turn_id`. A call outside a durable
+    command waits for its `tool_result`, so an approval sent before it without a `request_id` gets no
+    answer.
     `tool_result.output` is a string, or an array of parts `[{type: text|image_url, ...}]`. An image has
     an `image_url` object containing `url` (HTTP(S) or data URI), optionally with `detail` of `auto`,
     `low` or `high`. One socket message is at most 5 MB.
@@ -1006,18 +1012,19 @@ async def asyncio(
     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call
     going when the caller talks over the agent, which would otherwise cancel a call to an
     `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel`
-    when the call had already stopped. An explicit `interrupt` still cancels a held call. It may also
-    send `tool_update` (`tool_call_id`, `text`, `verbatim`, `custom`) to say how the call is going: the
-    agent tells a voice caller in its own words once nobody is talking, and a persistent conversation
-    shows `text` as the summary of the call's step until it ends. On speech-to-speech, OpenAI Realtime,
-    Gemini 3.1 Flash Live and Gemini 3.8 Live are told while the call is open; other models only report
-    it. With `verbatim` true, the agent says or posts `text` as written instead. From an end user's
-    device `verbatim` is ignored, so the update is handled as one without it. A newer update replaces
-    one not yet said, and a call's result replaces both. `custom`, an object, replaces the call's
-    `custom` in its `ToolCallState`; an update with `custom` and no `text` changes nothing else and is
-    not said. Every watcher is sent `tool_updated` (`id`, `turn_id`, `tool`, `text`, `verbatim`,
-    `custom`) for each update with text. An update or hold from a watcher that does not run the call is
-    dropped.
+    when the call had already stopped, its `id` the call's whole id, or the first 128 bytes of the one
+    sent when the session knows no such call. An explicit `interrupt` still cancels a held call. It may
+    also send `tool_update` (`tool_call_id`, `text`, `verbatim`, `custom`) to say how the call is going:
+    the agent tells a voice caller in its own words once nobody is talking, and a persistent
+    conversation shows `text` as the summary of the call's step until it ends. On speech-to-speech,
+    OpenAI Realtime, Gemini 3.1 Flash Live and Gemini 3.8 Live are told while the call is open; other
+    models only report it. With `verbatim` true, the agent says or posts `text` as written instead. From
+    an end user's device `verbatim` is ignored, so the update is handled as one without it. A newer
+    update replaces one not yet said, and a call's result replaces both. `custom`, an object, replaces
+    the call's `custom` in its `ToolCallState`; an update with `custom` and no `text` changes nothing
+    else and is not said. Every watcher is sent `tool_updated` (`id`, `turn_id`, `tool`, `text`,
+    `verbatim`, `custom`) for each update with text. An update or hold from a watcher that does not run
+    the call is dropped.
     On a voice call, a call to a tool declared with an `approval` is asked about out loud instead, and
     sent only once the caller said yes, with `approved` true; a watcher does not ask again. In writing,
     a call to a tool declared with an `approval` waits for a person. The client reports their answer
@@ -1031,11 +1038,12 @@ async def asyncio(
     left out or not. Declined, or not answered in 10 minutes, it is not sent and the model is told so.
     It needs no `tool_result`. A `tool_approval` no call waits for (answered already, stopped, or naming
     another `request_id` or `turn_id`) is answered with `tool_approval_ignored`: the `tool_call_id`,
-    `request_id` and `turn_id` it was sent with, each left out when it was, and `reason`, a sentence
-    saying why; the socket stays open. Every watcher is sent it. The call of a durable command answered
-    with its `request_id` and no `turn_id` is answered so too, its `reason` naming the missing
-    `turn_id`. A call outside a durable command waits for its `tool_result`, so an approval sent before
-    it without a `request_id` gets no answer.
+    `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
+    bytes, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent it. The
+    call of a durable command answered with its `request_id` and no `turn_id` is answered so too, under
+    the call's whole `tool_call_id`, its `reason` naming the missing `turn_id`. A call outside a durable
+    command waits for its `tool_result`, so an approval sent before it without a `request_id` gets no
+    answer.
     `tool_result.output` is a string, or an array of parts `[{type: text|image_url, ...}]`. An image has
     an `image_url` object containing `url` (HTTP(S) or data URI), optionally with `detail` of `auto`,
     `low` or `high`. One socket message is at most 5 MB.
