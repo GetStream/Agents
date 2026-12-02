@@ -4,7 +4,6 @@
   "private": true,
   "main": "expo-router/entry",
   "scripts": {
-    "sdk": "npm --prefix ../../../../sdks/js install && npm --prefix ../../../../sdks/js run build",
     "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",
@@ -16,7 +15,7 @@
     "@react-native-community/netinfo": "12.0.1",
     "@shopify/react-native-skia": "^2.14.0",
     "@stream-io/state-store": "^1.3.1",
-    "@stream-io/stream-agents": "file:../../../../sdks/js",
+    "@stream-io/stream-agents": "^0.7.0",
     "@types/jest": "30.0.0",
     "babel-preset-expo": "~58.0.0",
     "expo": "^58.0.8",
@@ -63,10 +62,6 @@
   },
   "jest": {
     "preset": "jest-expo",
-    "moduleNameMapper": {
-      "^(react|stream-chat|@stream-io/state-store)$": "<rootDir>/node_modules/$1",
-      "^@babel/runtime/(.*)$": "<rootDir>/node_modules/@babel/runtime/$1"
-    },
     "testMatch": [
       "<rootDir>/tests/**/*.test.ts"
     ],
