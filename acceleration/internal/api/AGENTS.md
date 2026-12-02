@@ -14,7 +14,7 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 
 - `endpoint/`: the transport-free `Controller`, `Spec` and `Access` types.
 - `humabind/`: turns a controller into a Huma operation and runs the validators.
-- `deps/`: `Deps`, which holds what one process runs on and implements the `Deps` a resource's controllers read.
+- `deps/`: `Container`, which holds what one process runs on and implements the `Deps` a resource's controllers read.
 - `schema/`: wire types used by more than one resource, and helpers for their optional fields (`ptr.go`).
 - `reqctx/`: who a request is from, read from its context.
 - `apierr/`: the `APIError` type, its constructors, and shared codes and `ErrX` values.
@@ -73,15 +73,15 @@ var _ endpoint.Controller[*payload.CreateSessionInput, *payload.CreateSessionOut
 
 ```go
 // sessions/routes.go
-func Register(api *humabind.API, d deps.Deps) {
-	api = api.With(RequireSessions(d.SessionManager))
+func Register(api *humabind.API, d deps.Container) {
+	api = api.With(humabind.Require(d.SessionManager != nil, apierr.ErrNoSessions))
 	humabind.Post(api, "/v1/agents/sessions", controller.CreateSession{Deps: d})
 }
 ```
 
 `api.With` returns a copy of the API with validators for this resource only. They run after the ones
-`newAPI` adds. `RequireSessions` answers `not_configured` on a deployment that runs no sessions, so the
-controller reads `Sessions()` without a check.
+`newAPI` adds. `humabind.Require` answers `not_configured` on a deployment that lacks a required layer,
+so the controller reads `Sessions()` without a check.
 
 A new resource's `Register` is called from `Server.newAPI` in `openapi.go`, after
 `api.UseValidator(validators...)`: a validator only runs for controllers registered after it.
@@ -98,17 +98,20 @@ Never return `errors.New` for a client error, and never import `internal/api`.
 ## Dependencies and package direction
 
 - Construct dependencies at registration and pass them into the controller. `Server.deps`
-  (`deps.go`) builds `deps.Deps` from the process-wide layers (the session manager, the store, the Stream
+  (`openapi.go`) builds `deps.Container` from the core process-wide layers (the session manager, the store, the Stream
   clients, the audio floor, the user-teams resolver, the logger), and `Server.newAPI` passes it to each
   resource's `Register`.
+- Keep `deps.Container` limited to core process-wide components. Pass feature- or resource-specific
+  services directly to that resource's `Register` (e.g. `dlc.Register(api, d, s.dlc, s.gate)`) rather
+  than growing `Container` with every subsystem.
 - `Deps` is an interface in the resource's controller package, as `sessions/controller/deps.go` is.
   A method goes on it only when more than one resource needs it: who made the request, the config it
   names, or a layer. Logic of one operation stays beside its controller, as an unexported method of it.
 - The resource's own `Deps` (`sessions/deps.go`) embeds the `Deps` of each of its controller packages
-  and asserts `var _ Deps = deps.Deps{}`, so the feature's dependencies read in one place and a method
-  `deps.Deps` lacks fails the build. It cannot be the controllers' type: the resource package imports them.
+  and asserts `var _ Deps = deps.Container{}`, so the feature's dependencies read in one place and a method
+  `deps.Container` lacks fails the build. It cannot be the controllers' type: the resource package imports them.
 - The getter of a required layer (`Sessions`, `Logger`) panics when the layer was not wired. It panics
-  when it is called, never when `Deps` is built, because `openapi.yaml` is rendered from an empty
+  when it is called, never when `Container` is built, because `openapi.yaml` is rendered from an empty
   `Server`. The controller does not check it.
 - The getter of an optional layer (`Store`, `Stream`, `AudioFloor`) returns nil on a deployment without
   it, and its comment says so. The code that reads the layer handles nil.
@@ -142,7 +145,7 @@ The HTTP test lives in `internal/api` as `<resource>_<operation>_test.go`
 declared in `package api` (`router_suite_test.go`) and cannot be embedded from a subpackage.
 
 A unit test in the controller package may call `Handle`, or an unexported method of the controller,
-with a `deps.Deps` that holds only the layers the path needs, to pin a refusal. A stub of the
+with a `deps.Container` that holds only the layers the path needs, to pin a refusal. A stub of the
 `Deps` interface, or a fake or stub of a layer, is never allowed. `sessions/controller/create_session_test.go` does this.
 
 See the `go-testing` skill.

@@ -224,6 +224,24 @@ func (s *HumabindSuite) TestACopyRegistersOnTheSameAPI() {
 	s.NotNil(s.api.OpenAPI().Paths["/v1/items/{id}"])
 }
 
+func (s *HumabindSuite) TestRequireRefusesRequestsWhenConditionIsFalse() {
+	s.echoes(s.api.With(humabind.Require(false, huma.Error400BadRequest("not configured"))), "/missing")
+
+	req := httptest.NewRequest(http.MethodPost, "/missing", bytes.NewBufferString(`{"name":"alpha"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.router.ServeHTTP(rec, req)
+
+	s.Equal(http.StatusBadRequest, rec.Code)
+	s.Contains(rec.Body.String(), "not configured")
+}
+
+func (s *HumabindSuite) TestRequireAllowsRequestsWhenConditionIsTrue() {
+	s.echoes(s.api.With(humabind.Require(true, huma.Error400BadRequest("not configured"))), "/present")
+
+	s.Equal(http.StatusCreated, s.answers("/present", "alpha"))
+}
+
 func (s *HumabindSuite) TestBodyControllerRefusesMissingRequestBody() {
 	humabind.Post(s.api, "/v1/items", bodyEchoController{
 		spec: endpoint.Spec{

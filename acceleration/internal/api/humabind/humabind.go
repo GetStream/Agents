@@ -24,6 +24,16 @@ type Option func(*huma.Operation)
 // answered with, or nil. The input is a pointer to the request.
 type ValidateFunc func(ctx context.Context, input any) error
 
+// Require refuses every request with err when ok is false.
+func Require(ok bool, err error) ValidateFunc {
+	return func(context.Context, any) error {
+		if !ok {
+			return err
+		}
+		return nil
+	}
+}
+
 // Validators is a list of checks that run in order before a handler. The first error stops the
 // rest and is the answer to the request.
 type Validators []ValidateFunc

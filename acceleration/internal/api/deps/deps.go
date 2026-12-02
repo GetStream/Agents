@@ -15,11 +15,11 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 )
 
-// Deps is what one process runs on. The fields have longer names than the getters, since a Go type cannot have a
+// Container is what one process runs on. The fields have longer names than the getters, since a Go type cannot have a
 // field and a method with the same name.
 //
-// A field may be nil when Deps is built, because openapi.yaml is rendered from a server that has none of them.
-type Deps struct {
+// A field may be nil when Container is built, because openapi.yaml is rendered from a server that has none of them.
+type Container struct {
 	SessionManager   *session.Manager
 	Database         *store.Store
 	StreamClients    *streamapp.Clients
@@ -29,7 +29,7 @@ type Deps struct {
 }
 
 // Identity is who made the request. It fails with apierr.ErrMissingCustomer when the request has no customer.
-func (d Deps) Identity(ctx context.Context) (reqctx.Identity, error) {
+func (c Container) Identity(ctx context.Context) (reqctx.Identity, error) {
 	identity := reqctx.IdentityFrom(ctx)
 	if identity == nil {
 		return reqctx.Identity{}, apierr.ErrMissingCustomer
@@ -38,38 +38,38 @@ func (d Deps) Identity(ctx context.Context) (reqctx.Identity, error) {
 }
 
 // ConfigFor finds the agent config the request names by id or by name, and nil when it names none.
-func (d Deps) ConfigFor(ctx context.Context, appID string, configID, name *string) (*store.AgentConfig, error) {
-	return agentconfig.Resolve(ctx, d.Database, d.UserTeams, appID, configID, name)
+func (c Container) ConfigFor(ctx context.Context, appID string, configID, name *string) (*store.AgentConfig, error) {
+	return agentconfig.Resolve(ctx, c.Database, c.UserTeams, appID, configID, name)
 }
 
-// Sessions is the session manager. It panics when there is none, so a resource that uses it is registered with
-// sessions.RequireSessions.
-func (d Deps) Sessions() *session.Manager {
-	if d.SessionManager == nil {
-		panic("deps: the session manager is not wired: set Deps.SessionManager")
+// Sessions is the session manager. It panics when there is none, so a resource that uses it guards its routes with
+// humabind.Require.
+func (c Container) Sessions() *session.Manager {
+	if c.SessionManager == nil {
+		panic("deps: the session manager is not wired: set Container.SessionManager")
 	}
-	return d.SessionManager
+	return c.SessionManager
 }
 
 // Store is the database, or nil on a deployment that has none.
-func (d Deps) Store() *store.Store {
-	return d.Database
+func (c Container) Store() *store.Store {
+	return c.Database
 }
 
 // Stream is the Stream clients, or nil on a deployment that has none.
-func (d Deps) Stream() *streamapp.Clients {
-	return d.StreamClients
+func (c Container) Stream() *streamapp.Clients {
+	return c.StreamClients
 }
 
 // AudioFloor is the chorus-asr client, or nil on a deployment that has no chorus-asr server.
-func (d Deps) AudioFloor() *audiofloor.Client {
-	return d.AudioFloorClient
+func (c Container) AudioFloor() *audiofloor.Client {
+	return c.AudioFloorClient
 }
 
 // Logger is the process's logger. It panics when there is none.
-func (d Deps) Logger() *slog.Logger {
-	if d.Log == nil {
-		panic("deps: the logger is not wired: set Deps.Log")
+func (c Container) Logger() *slog.Logger {
+	if c.Log == nil {
+		panic("deps: the logger is not wired: set Container.Log")
 	}
-	return d.Log
+	return c.Log
 }

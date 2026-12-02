@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
@@ -421,6 +422,18 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerManage(api)
 	s.registerPriceLists(api)
 	return api
+}
+
+// deps is what this server's controllers run on.
+func (s *Server) deps() deps.Container {
+	return deps.Container{
+		SessionManager:   s.sessions,
+		Database:         s.store,
+		StreamClients:    s.stream,
+		AudioFloorClient: s.audioFloor,
+		UserTeams:        s.userTeams,
+		Log:              s.logger,
+	}
 }
 
 // requireCustomer answers a request nobody authenticated with a 401 before its input is

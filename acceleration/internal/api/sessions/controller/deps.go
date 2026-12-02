@@ -12,7 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 )
 
-// Deps is what the session controllers ask the platform for. deps.Deps implements it.
+// Deps is what the session controllers ask the platform for. deps.Container implements it.
 //
 // Sessions and Logger panic when the layer is not wired, so a controller does not check them. Store, Stream and
 // AudioFloor are nil on a deployment that lacks them, and the code they are passed to handles that.
