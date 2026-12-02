@@ -117,9 +117,8 @@ extension Backend {
     /// renewal of their token, still running or starting after this, writes nothing back, and
     /// what it was for fails. A store that fails to clear leaves a renewal as it was.
     func forgetGuest(_ store: any GuestStore) throws {
-        let before = guests.generation
         // Counted before the store is cleared, so a renewal answered meanwhile is not written.
-        let counted = guests.replaced()
+        let (before, counted) = guests.replaced()
         do {
             try store.clear()
         } catch {
@@ -127,7 +126,7 @@ extension Backend {
             throw error
         }
         // Counted again, so a renewal that began while the store was being cleared is not written.
-        _ = guests.replaced()
+        guests.replaced()
         guests.forget()
         clearUser()
     }
@@ -179,18 +178,21 @@ final class Guests: Sendable {
     var generation: Int { state.withLock { $0.generation } }
 
     /// Counts a store as cleared or handed somebody new, before either happens, and answers the
-    /// new count.
-    func replaced() -> Int {
+    /// count it replaced and the new one.
+    @discardableResult
+    func replaced() -> (before: Int, counted: Int) {
         state.withLock {
+            let before = $0.generation
             $0.counted += 1
             $0.generation = $0.counted
-            return $0.counted
+            return (before, $0.counted)
         }
     }
 
     /// Takes back `counted`, which `replaced` answered for a clear that failed, putting `before`
     /// back, unless the guests were counted again since. `counted` is never handed out again,
-    /// so a later clear is not mistaken for this one.
+    /// so a later clear is not mistaken for this one. A renewal that began at `counted`, while
+    /// the clear was failing, still throws.
     func restore(counted: Int, before: Int) {
         state.withLock { if $0.generation == counted { $0.generation = before } }
     }
