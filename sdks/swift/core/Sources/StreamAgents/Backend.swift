@@ -264,11 +264,13 @@ public struct Backend: Sendable {
 
     /// Drops the token a request carrying `refused` was refused for, so the next request asks
     /// the provider again, unless a fresher one was fetched since or one is being fetched.
-    /// Reports whether there is a provider to ask, which is whether a retry could go any
-    /// differently.
-    func expireToken(_ refused: [String: String]) -> Bool {
+    /// Reports whether a retry could go any differently and should be sent: there is a provider
+    /// to ask, and it is still for `sentFor`, the id of the user the request was sent for. A
+    /// request is written for whoever sent it, so once another user is set, or none, its 401 is
+    /// final; the same user with a new token is still them.
+    func expireToken(_ refused: [String: String], sentFor: String?) -> Bool {
         guard customerID.isEmpty, let authorization = refused["Authorization"] else { return false }
-        return identity.expire(String(authorization.dropFirst("Bearer ".count)))
+        return identity.expire(String(authorization.dropFirst("Bearer ".count)), sentFor: sentFor)
     }
 
     /// The query every request and socket carries: the API key, which is the public half of
@@ -375,9 +377,11 @@ final class Identity: Sendable {
     }
 
     /// Drops the token held if it is `refused`. One fetched since, or still being fetched, is
-    /// kept: it is what the refused request is tried again with.
-    func expire(_ refused: String) -> Bool {
+    /// kept: it is what the refused request is tried again with. Nothing is dropped or retried
+    /// once the user is no longer `sentFor`, whom the request was sent for.
+    func expire(_ refused: String, sentFor: String?) -> Bool {
         state.withLock {
+            guard $0.user?.id == sentFor else { return false }
             if $0.fetched == refused {
                 $0.token = nil
                 $0.fetched = nil
@@ -504,9 +508,12 @@ struct CredentialMiddleware: DefaultAPIClientMiddleware {
             }
             return answer
         }
+        // Read before the token is: a body written for this user is never sent again as another.
+        let sentFor = backend.identity.user?.id
         let headers = try await backend.headers()
         let answer = try await next(credentialed(request, headers))
-        guard (answer.1 as? HTTPURLResponse)?.statusCode == 401, backend.expireToken(headers) else { return answer }
+        guard (answer.1 as? HTTPURLResponse)?.statusCode == 401, backend.expireToken(headers, sentFor: sentFor)
+        else { return answer }
         return try await next(credentialed(request, try await backend.headers()))
     }
 

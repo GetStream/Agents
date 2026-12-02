@@ -407,7 +407,9 @@ Async/await only. No completion handlers, no `.shared` singleton, no configurati
 `TokenProvider` in `setUser`, asks it through `Backend.ask` (on the main queue, as Stream Chat
 does; the first answer heard, a second ignored rather than resuming a continuation twice, and a
 completion released uncalled failing the fetch rather than hanging it) and threads the result
-through requests, the socket handshake and a single 401 retry, single-flighted. Inside, a token
+through requests, the socket handshake and a single 401 retry, single-flighted. The retry goes
+only to the user the refused request was sent for (`expireToken(_:sentFor:)`, the user id read
+before the token): a body written for one user is never sent again as the next. Inside, a token
 is the async `FetchToken`, which the string form of `setUser` and guest renewal hand over
 directly. There is no public `TokenProvider` of our own: one beside Stream Chat's is ambiguous
 wherever an app importing both names it.
