@@ -215,7 +215,7 @@ class _VoiceViewState extends State<VoiceView> {
       // A dropped socket ends the conversation too, and is said rather than looking like the
       // agent hanging up.
       if (_voice?.session.failure case final failure?) {
-        setState(() => _failure = '$failure');
+        setState(() => _failure = failure.message);
       }
       unawaited(_leave());
       return;

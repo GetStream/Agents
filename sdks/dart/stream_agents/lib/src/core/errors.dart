@@ -281,7 +281,7 @@ final class ReportedException extends AgentsException {
   int get hashCode => Object.hash(code, context, message);
 
   @override
-  String toString() => 'ReportedException(code: $code, context: $context): $message';
+  String toString() => 'ReportedException${code.isEmpty ? '' : ' ($code)'}: $message';
 }
 
 /// Stream Video answered a join, a mute or a camera change with a failure; [message] is what it

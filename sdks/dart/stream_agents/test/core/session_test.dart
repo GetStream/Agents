@@ -324,6 +324,44 @@ void main() {
       expect(chat.turns, isEmpty);
     });
 
+    test('a question whose guest was renewed as somebody new is taken back', () async {
+      final later = DateTime.utc(2999).toIso8601String();
+      router
+        ..answer(
+          'POST /v1/agents/guests',
+          Answer(201, {
+            'id': 'guest-2',
+            'token': 'other',
+            'name': 'Guest',
+            'expires_at': later,
+            'refresh_secret': 's9',
+          }),
+        )
+        ..answer(
+          'POST /v1/agents/sessions/s1/responses',
+          Answer(401, errorJson('authentication', 'unauthenticated', 'the token has expired')),
+        );
+      final keyed = StreamAgents(url: router.url, apiKey: 'key');
+      addTearDown(keyed.close);
+      final store = MemoryGuestStore();
+      await store.write(
+        '{"id":"guest-1","token":"old","refresh_secret":"spent","expires_at":"$later"}',
+      );
+      keyed.setGuest(await keyed.guestUser(store: store));
+      final chat = AgentSession(
+        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        backend: keyed.backend,
+        sessions: keyed.sessions,
+      );
+
+      await expectLater(
+        chat.responses.create('Where is order 1042?'),
+        throwsA(isA<GuestRenewalException>()),
+      );
+
+      expect(chat.turns, isEmpty);
+    });
+
     test('a question whose token the guest service refused is taken back', () async {
       router.answer(
         'POST /v1/agents/guests',

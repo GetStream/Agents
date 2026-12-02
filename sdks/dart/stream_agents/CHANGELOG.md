@@ -200,6 +200,9 @@
 
 🐞 Fixed
 
+- `responses.create` - a question whose guest token could not be renewed, so that it throws a
+  `GuestRenewalException`, is taken back out of the conversation, as a token the app's provider
+  could not give already was. It stayed before.
 - `session.start()` - off the web, a router that cannot be reached throws a `TransportException`
   and can be started again. It threw the platform's own exception, the session never started,
   and `chat` and `voice` left the session they had opened running on the router; they now stop

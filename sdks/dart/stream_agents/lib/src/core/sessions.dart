@@ -469,8 +469,8 @@ bool _startedNothing(Object error) => switch (error) {
   RouterException(:final status, :final operation) =>
     operation != 'createResponse' || status >= 400 && status < 500,
   TransportException(:final sent) || UnreadableException(:final sent) => !sent,
-  // Refused here, before anything was sent.
-  ConfigurationException() => true,
+  // Refused here, or its token's renewal refused, before the question was sent.
+  ConfigurationException() || GuestRenewalException() => true,
   AgentsException() => false,
   // The app's token provider, or an argument refused before anything was sent.
   _ => true,
