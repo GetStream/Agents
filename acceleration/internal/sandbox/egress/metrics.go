@@ -50,8 +50,8 @@ var (
 		Help: "Requests of sandbox code through the egress proxy, by granted host, method, decision and status class. " +
 			"A tunnel opened to a granted host is counted by the requests in it, one to an allowed domain by its CONNECT",
 	}, []string{"host", "method", "decision", "status"})
-	// A request is timed to its response header, the proxy's wait for the host, less the time the proxy waited for the
-	// sandbox's request body (timed); the time the sandbox takes to read the answer's body is not counted either.
+	// upstreamSeconds times a request from sending it to the response header, less the time spent waiting for the
+	// sandbox's request body (see timed). The time the sandbox takes to read the answer's body is not counted.
 	upstreamSeconds = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: "router",
 		Name:      "sandbox_egress_upstream_seconds",
@@ -133,7 +133,7 @@ type waitedBody struct {
 	io.ReadCloser
 	mu     sync.Mutex
 	waited time.Duration
-	// reading is when the read in flight began, and is zero with none.
+	// reading is when the read in flight began. It is the zero time when no read is running.
 	reading time.Time
 }
 
@@ -150,9 +150,9 @@ func (b *waitedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// hostTime is the time since start less what the reads waited, a read in flight included. It takes the time under the
-// lock, so no read that begins after it is counted in one and not in the other. A request with no body has no
-// waitedBody, which is nil, and waited for nothing.
+// hostTime is the time since start, less what the body's reads waited, a read still running included. It reads the clock
+// under the lock, so the elapsed time and the waited time are measured at the same moment. A request with no body has a
+// nil waitedBody, which waited for nothing.
 func (b *waitedBody) hostTime(start time.Time) time.Duration {
 	if b == nil {
 		return time.Since(start)
