@@ -1586,10 +1586,29 @@ class AgentSessionTest {
         router.script.send(Script.HangUp)
 
         until { !chat.isConnected.value }
-        assertIs<AgentsException.SocketClosed>(assertFails { chat.say("still there?") })
-        assertIs<AgentsException.SocketClosed>(assertFails { chat.interrupt() })
+        // The drop the socket went away with, not a frame taken into the dead connection's buffer.
+        assertEquals(1006, assertIs<AgentsException.SocketClosed>(assertFails { chat.say("still there?") }).code)
+        assertEquals(1006, assertIs<AgentsException.SocketClosed>(assertFails { chat.interrupt() }).code)
         chat.close()
         assertTrue(listening.isCancelled)
+    }
+
+    @Test
+    fun `what is sent while the socket is opened again fails with why it went`() = runBlocking {
+        val chat = agents.chat()
+        val reopening = CompletableDeferred<Unit>()
+        router.holdHandshake = reopening
+
+        router.script.send(Script.Close(1011, "the session's node went away"))
+        until { router.handshakes.size == 2 }
+
+        val failure = assertIs<AgentsException.SocketClosed>(assertFails { chat.say("still there?") })
+        assertEquals(1011, failure.code)
+        assertEquals("the session's node went away", failure.reason)
+        assertIs<AgentsException.SocketClosed>(assertFails { chat.interrupt() })
+        assertNull(router.sent.tryReceive().getOrNull())
+        reopening.complete(Unit)
+        chat.close()
     }
 
     @Test
