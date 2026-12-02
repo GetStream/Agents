@@ -161,3 +161,28 @@ func (s *KeptBodySuite) TestABodyACheckReadGoesOnceItsRequestWentToTheHost() {
 		s.ErrorIs(err, errGivenBack, c.name)
 	}
 }
+
+// TestALargeBodyGivesItsShareBackOnceTheTransportClosesIt: a chunked body longer than the proxy keeps takes the most
+// a body may of the budget, and streams with no GetBody. Once the transport has closed it, which it does once the
+// body has gone to the host, the share is given back, once, and its first bytes are no longer read.
+func (s *KeptBodySuite) TestALargeBodyGivesItsShareBackOnceTheTransportClosesIt() {
+	proxy := &Proxy{keptBudget: maxKeptBodies}
+	body := strings.Repeat("x", maxResentBody+1<<10)
+	request := httptest.NewRequest(http.MethodPost, "https://api.github.test/o/r.git/git-upload-pack", strings.NewReader(body))
+	request.ContentLength = -1
+
+	release := proxy.resendable(request)
+
+	s.Nil(request.GetBody)
+	s.Equal(int64(maxResentBody), proxy.KeptBodies())
+	read, err := io.ReadAll(request.Body)
+	s.Require().NoError(err)
+	s.Equal(body, string(read))
+	s.Equal(int64(maxResentBody), proxy.KeptBodies(), "a body read to its end is not closed yet")
+	s.Require().NoError(request.Body.Close())
+	s.Zero(proxy.KeptBodies())
+	_, err = request.Body.Read(make([]byte, 1))
+	s.ErrorIs(err, http.ErrBodyReadAfterClose)
+	release()
+	s.Zero(proxy.KeptBodies(), "the share is given back once")
+}

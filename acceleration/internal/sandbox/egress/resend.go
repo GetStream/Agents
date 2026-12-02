@@ -51,7 +51,7 @@ func (p *Proxy) resendable(r *http.Request) (release func()) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxResentBody+1))
 	r.Trailer = checked
 	if err != nil || len(body) > maxResentBody {
-		r.Body = rest{Reader: io.MultiReader(bytes.NewReader(body), r.Body), Closer: r.Body}
+		r.Body = &rest{reader: io.MultiReader(bytes.NewReader(body), r.Body), body: r.Body, release: release}
 		return release
 	}
 	keep(r, body, release)
@@ -167,8 +167,30 @@ func (p *Proxy) reserveBody(n int64) bool {
 	}
 }
 
-// rest is a body whose first bytes were read already: they come first, then the rest of the body it closes.
+// rest is a body whose first bytes were read already: they come first, then the rest of the body it closes. It has no
+// GetBody, so no transport sends it again: once the transport has closed it, the request has gone to the host, and
+// Close drops the first bytes and gives back the budget share, while the answer may still be streaming.
 type rest struct {
-	io.Reader
-	io.Closer
+	mu      sync.Mutex
+	reader  io.Reader
+	body    io.Closer
+	release func()
+}
+
+func (r *rest) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	reader := r.reader
+	r.mu.Unlock()
+	if reader == nil {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	return reader.Read(p)
+}
+
+func (r *rest) Close() error {
+	r.mu.Lock()
+	r.reader = nil
+	r.mu.Unlock()
+	r.release()
+	return r.body.Close()
 }

@@ -183,3 +183,52 @@ func (s *ProxySuite) TestAKeptBodyGivesItsBudgetBackOnceItReachedTheHost() {
 		s.Zero(proxy.KeptBodies(), authorization)
 	}
 }
+
+// TestALargeChunkedBodyGivesItsBudgetBackOnceItReachedTheHost: a chunked body longer than the proxy keeps takes 1 MiB
+// of the budget of kept bodies before it is read, then streams to the host with no GetBody. It gives its share back
+// once it has reached the host, with the token or without it, while the sandbox is still reading the answer, and the
+// host gets all of it. On the base (09e7f0084) it held its share until the whole answer was sent.
+func (s *ProxySuite) TestALargeChunkedBodyGivesItsBudgetBackOnceItReachedTheHost() {
+	s.readsUploadPack()
+	body := strings.Repeat("x", keptBody+1024)
+	// The first piece is longer than a token, which the rewrite of an answer to a request with the token holds back.
+	pad, last := strings.Repeat("f", 32<<10), "and last"
+	more := make(chan struct{})
+	s.answering(func(w http.ResponseWriter, r *http.Request) {
+		got, _ := io.ReadAll(r.Body)
+		_, _ = io.WriteString(w, digest(got)+pad)
+		_ = http.NewResponseController(w).Flush()
+		select {
+		case <-more:
+			_, _ = io.WriteString(w, last)
+		case <-r.Context().Done():
+		}
+	})
+	for _, authorization := range []string{"Bearer " + s.placeholder, ""} {
+		proxy := s.newProxy(s.store, func(options *egress.Options) { options.KeptBodies = keptBody })
+		s.proxy.Close()
+		s.proxy = httptest.NewServer(proxy)
+		s.T().Cleanup(s.proxy.Close)
+		request, err := http.NewRequestWithContext(s.ctx, http.MethodPost, "https://api.github.test/o/r.git/git-upload-pack",
+			unsized{strings.NewReader(body)})
+		s.Require().NoError(err)
+		if authorization != "" {
+			request.Header.Set("Authorization", authorization)
+		}
+
+		response, err := s.sandbox(s.credential).Do(request)
+		s.Require().NoError(err, authorization)
+		started := make([]byte, 1<<10)
+		_, err = io.ReadFull(response.Body, started)
+		s.Require().NoError(err, authorization)
+
+		s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond,
+			"%q: the body's share is given back while the answer streams", authorization)
+		more <- struct{}{}
+		rest, err := io.ReadAll(response.Body)
+		s.Require().NoError(err, authorization)
+		_ = response.Body.Close()
+		s.Equal(digest([]byte(body))+pad+last, string(started)+string(rest), "%q: the host got the whole body", authorization)
+		s.Zero(proxy.KeptBodies(), authorization)
+	}
+}
