@@ -59,6 +59,9 @@ private val FIRST_RETRY = 1.seconds
 /** The code the router closes a resumable socket with when it goes down. */
 private const val ROUTER_RESTARTING = 1012
 
+/** What a connection lost with no close frame reads as, which RFC 6455 keeps from the wire. */
+private const val CONNECTION_LOST = 1006
+
 /** The longest wait between two attempts to open a dropped socket again. */
 private val LAST_RETRY = 25.seconds
 
@@ -663,8 +666,8 @@ public class AgentSession internal constructor(
      * [on] handlers and the tool calls still running. Then the router is told, over the socket
      * while it is carrying the conversation, and over HTTP when it is not, such as before
      * [start], while it starts or is opened again, after [detach], or once the socket stopped.
-     * A socket the router has sent nothing on for one of its healthcheck intervals may be gone
-     * unnoticed, so the router is told over both.
+     * A socket the router has sent nothing on for one and a half of its healthcheck intervals, a
+     * healthcheck missed, may be gone unnoticed, so the router is told over both.
      * A question being asked again once the socket was, and an attempt to open it again, are
      * over first, since the router carries an ended conversation on when it is asked something
      * or watched again. Telling it is a best
@@ -681,9 +684,10 @@ public class AgentSession internal constructor(
         // Not cancellable, so a caller that goes away while closing still lets go of all of it.
         val told = withContext(NonCancellable) {
             askingAgain?.join()
-            // A socket the router has said nothing on for a healthcheck interval may be gone
-            // without anything here having heard: a close sent on it would be taken without
-            // ever arriving, so the session is stopped over HTTP as well.
+            // A socket the router has missed a healthcheck on may be gone without anything here
+            // having heard: a close sent on it would be taken without ever arriving, so the
+            // session is stopped over HTTP as well. Should the close arrive after all, the router
+            // answers that stop with a 404, which is not warned about below.
             val quiet = socket?.isQuiet == true
             val sent = socket != null && was == Phase.Connected && try {
                 socket.send(Command.Close)
@@ -815,7 +819,11 @@ public class AgentSession internal constructor(
                 // The router closed it normally, which is how it says the session ended.
                 return stopped(null)
             } catch (e: AgentsException.SocketClosed) {
-                info("session ${session.id}: socket dropped (${e.code}${e.reason.ifEmpty { null }?.let { ": $it" }.orEmpty()})")
+                // The reason of a close the router sent, or of a drop decided here (0), says why. A
+                // connection lost with none has only the transport's message, which can name the
+                // router's host, so its code goes alone.
+                val why = e.reason.takeIf { e.code != CONNECTION_LOST && it.isNotEmpty() }
+                info("session ${session.id}: socket dropped (${e.code}${why?.let { ": $it" }.orEmpty()})")
                 if (call && e.code == ROUTER_RESTARTING) return stopped(e)
                 events = reconnect(call) ?: return
                 reconnected = true

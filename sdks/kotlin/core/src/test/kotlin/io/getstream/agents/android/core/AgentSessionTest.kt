@@ -2106,6 +2106,25 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a connection lost without a close says only its code in logcat, not the url its error names`() = runBlocking {
+        // OkHttp's message for a connection that ended mid-read names where it was connected to.
+        val lost = "unexpected end of stream on ${router.url}/v1/agents/sessions/s1/events"
+        val client = okhttp3.OkHttpClient.Builder().socketFactory(EndsSaying(lost)).build()
+        StreamAgents(url = router.url, customerId = "acme", okHttpClient = client).use { own ->
+            val chat = own.chat()
+            val before = Log.logged.size
+
+            router.script.send(Script.HangUp)
+            until { router.handshakes.size == 2 && chat.isConnected.value }
+
+            val said = Log.logged.drop(before).filter { it.tag == "StreamAgents" }.map { it.message.orEmpty() }
+            assertTrue("session ${chat.session.id}: socket dropped (1006)" in said, "no drop line in $said")
+            assertTrue(said.none { router.url.substringAfter("://") in it || "unexpected end" in it }, "$said")
+            chat.close()
+        }
+    }
+
+    @Test
     fun `a socket the router refuses back says it stopped reconnecting in logcat`() = runBlocking {
         val chat = agents.chat()
         val before = Log.logged.size
@@ -2556,8 +2575,8 @@ class AgentSessionTest {
         val chat = agents.chat()
         router.script.send(healthcheck(1_000))
         until { router.handshakes.size == 1 }
-        // Past one interval with nothing read, short of the three that would drop it.
-        delay(1_500)
+        // Past a healthcheck missed with nothing read, short of the three that would drop it.
+        delay(2_000)
         assertTrue(chat.isConnected.value)
 
         chat.close()
@@ -2572,10 +2591,14 @@ class AgentSessionTest {
     }
 
     @Test
-    fun `closing a socket whose healthchecks keep coming stops the session over it alone`() = runBlocking {
+    fun `closing a socket whose healthcheck is a little late stops the session over it alone`() = runBlocking {
         val chat = agents.chat()
         router.script.send(healthcheck(1_000))
-        delay(200)
+        // Read once the frame after it is: the interval is known from here on.
+        router.script.send(Script.Send("""{"type":"responding","turn_id":"t1"}"""))
+        until { chat.conversation.value.state == Conversation.State.Responding }
+        // The next healthcheck is due, and a little late: not a missed one.
+        delay(1_100)
 
         chat.close()
 
@@ -2813,3 +2836,40 @@ class AgentSessionTest {
 private fun AgentSession.calls(turn: String): List<AgentEvent.ToolCallState> =
     conversation.value.turns.firstOrNull { it.id == turn && it.isAgent }?.steps.orEmpty()
         .filterIsInstance<TurnStep.ToolCall>().map { it.call }
+
+/**
+ * Sockets whose reads, once the far end has gone, fail saying [message] rather than whatever the
+ * JVM says, as OkHttp's own "unexpected end of stream on <url>" does.
+ */
+private class EndsSaying(private val message: String) : javax.net.SocketFactory() {
+    override fun createSocket(): java.net.Socket = object : java.net.Socket() {
+        override fun getInputStream(): java.io.InputStream {
+            val raw = super.getInputStream()
+            return object : java.io.FilterInputStream(raw) {
+                override fun read(): Int = ended { super.read() }
+
+                override fun read(b: ByteArray, off: Int, len: Int): Int = ended { super.read(b, off, len) }
+            }
+        }
+    }
+
+    private inline fun ended(read: () -> Int): Int {
+        val got = try {
+            read()
+        } catch (_: java.io.IOException) {
+            -1
+        }
+        if (got < 0) throw java.io.IOException(message)
+        return got
+    }
+
+    override fun createSocket(host: String, port: Int): java.net.Socket = throw UnsupportedOperationException()
+
+    override fun createSocket(host: String, port: Int, localHost: java.net.InetAddress, localPort: Int): java.net.Socket =
+        throw UnsupportedOperationException()
+
+    override fun createSocket(host: java.net.InetAddress, port: Int): java.net.Socket = throw UnsupportedOperationException()
+
+    override fun createSocket(address: java.net.InetAddress, port: Int, localAddress: java.net.InetAddress, localPort: Int): java.net.Socket =
+        throw UnsupportedOperationException()
+}

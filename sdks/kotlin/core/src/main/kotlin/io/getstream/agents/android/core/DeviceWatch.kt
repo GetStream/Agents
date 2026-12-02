@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -26,9 +27,9 @@ import kotlin.time.Duration.Companion.seconds
 private val BACKGROUND_GRACE = 10.seconds
 
 /**
- * How long a socket waits, once the network came back metered after the device was offline, for
- * Wi-Fi to take its place: on an emulator and on phones that held both, Wi-Fi followed cellular
- * three to four seconds later.
+ * How long a socket waits, once the network came back on cellular after the device was offline,
+ * for Wi-Fi to take its place: on an emulator and on phones that held both, Wi-Fi followed
+ * cellular three to four seconds later.
  */
 private val NETWORK_SETTLE = 5.seconds
 
@@ -56,11 +57,23 @@ internal class DeviceWatch(
     private var watchingNetwork = false
 
     private val network = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) =
-            act(recovery.on(Recovery.Signal.NetworkAvailable(network, metered = isMetered(network))))
+        // What the network is comes next, in onCapabilitiesChanged, from Android 8 on: asked for
+        // here it may be stale or missing. Before that nothing promises it comes, so the network
+        // is taken as there now, and as not cellular.
+        override fun onAvailable(network: Network) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) available(network, cellular = false)
+        }
+
+        // Said again whenever anything about the network changes, which for the same network
+        // decides nothing.
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
+            available(network, cellular = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
 
         override fun onLost(network: Network) = act(recovery.on(Recovery.Signal.NetworkLost(network)))
     }
+
+    private fun available(network: Network, cellular: Boolean) =
+        act(recovery.on(Recovery.Signal.NetworkAvailable(network, cellular = cellular, onCall = onCall())))
 
     private val graceOver = Runnable { act(recovery.on(Recovery.Signal.GraceOver)) }
 
@@ -125,14 +138,6 @@ internal class DeviceWatch(
     /** Runs [block] on the main thread: now when this is it, else after what was posted before it. */
     private fun onMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
-    }
-
-    /** Whether [network] is one the user pays for by use. Not known, it is taken for not. */
-    private fun isMetered(network: Network): Boolean = try {
-        connectivity?.getNetworkCapabilities(network)
-            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
-    } catch (_: RuntimeException) {
-        false
     }
 
     private fun act(decision: Recovery.Decision) {
