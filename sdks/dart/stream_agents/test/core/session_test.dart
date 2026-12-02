@@ -2410,6 +2410,26 @@ void main() {
         await expectLater(held.start(), throwsA(isA<TransportException>()));
       });
 
+      test('a router it cannot reach keeps its token, started again too', () async {
+        var minted = 0;
+        final unreachable = StreamAgents(
+          url: Uri.parse('http://127.0.0.1:9'),
+          apiKey: 'key',
+          token: () async => 'token-${++minted}',
+        );
+        addTearDown(unreachable.close);
+        final held = AgentSession(
+          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          backend: unreachable.backend,
+          sessions: unreachable.sessions,
+        );
+
+        await expectLater(held.start(), throwsA(isA<TransportException>()));
+        await expectLater(held.start(), throwsA(isA<TransportException>()));
+
+        expect(minted, 1);
+      });
+
       test('talking to it after its socket was refused is a StateError', () async {
         router.refuseSockets = true;
         await expectLater(chat.start(), throwsA(isA<TransportException>()));
@@ -2500,6 +2520,22 @@ void main() {
           fresh.complete('token-2');
           await started;
           await held.close();
+        });
+
+        test('closed meanwhile dials no more and stays closed', () async {
+          router.answer('POST /v1/agents/sessions/s1/stop', const Answer(204));
+          final started = held.start();
+          await asked.future;
+
+          // Its stop waits for the token too.
+          final closing = held.close();
+          fresh.complete('token-2');
+          await closing;
+          await started;
+          await pumpEventQueue();
+
+          expect(router.upgrades, hasLength(1));
+          expect(held.connection.value, const Disconnected());
         });
       });
     });
