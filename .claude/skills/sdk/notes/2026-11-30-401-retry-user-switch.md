@@ -11,9 +11,10 @@ reads as a permission problem rather than the sign-out it was.
 
 Swift does the same: `CredentialMiddleware.intercept` and the socket's reopen in
 `AgentSession.swift` read the user id before the token, and `Backend.expireToken(_:sentFor:)`
-answers false once `Identity`'s user is another or none. Swift's socket was already safe:
-`setUser` with another user detaches the sessions opened as the last one
-(`2026-12-02-sign-out-detaches-sessions.md`), so its reconnect never goes out as the next.
+answers false once `Identity`'s user is another or none. On Swift's socket that check is a
+second line: `setUser` with another user already detaches the sessions opened as the last one
+(`2026-12-02-sign-out-detaches-sessions.md`), which in its test ended the session before the
+refusal arrived.
 
 Kotlin and JavaScript retry as whoever is set now:
 
