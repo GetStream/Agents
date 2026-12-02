@@ -384,6 +384,20 @@ class TestMulawEncode:
                 f"pos={pos_mulaw:#04x}, neg={neg_mulaw:#04x}"
             )
 
+    def test_encode_resamples_non_8khz(self):
+        """Non-8kHz PCM should be resampled to 8kHz before mulaw encoding."""
+        samples = (np.sin(np.linspace(0, 2 * np.pi, 160)) * 10000).astype(np.int16)
+        pcm = PcmData(
+            samples=samples,
+            sample_rate=16000,
+            channels=1,
+            format=AudioFormat.S16,
+        )
+
+        mulaw_bytes = pcm_to_mulaw(pcm)
+
+        assert len(mulaw_bytes) == len(samples) // 2
+
 
 class TestRoundTrip:
     """Test round-trip conversion accuracy."""

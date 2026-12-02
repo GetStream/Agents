@@ -260,8 +260,8 @@ and the answer arrives when it comes back.
 `agent.chat(agent_id)` answers in a conversation that already exists rather than in one of
 the agent's own, which is how a message written to a channel is answered where it was asked.
 
-See [the docs agent](../../examples/text_agents/docs_agent) for the whole thing, including
-reading this repo's markdown into a knowledge base.
+See [the travel support agent](../../examples/text_agents/travel_support_py) for a full
+text agent with knowledge, skills and custom tools.
 
 A config can also be named rather than looked up by id, which is what an agent usually
 wants:
@@ -512,7 +512,9 @@ A placed call is held by a session, and the answered leg lands in its call,
 gets every caller a session of their own: the `InboundCall` dispatch hands over names it in
 `session_id`.
 
-See [example 13](../../examples/old/13_outbound_call_example) for the whole thing.
+See [the outbound recruiter](../../examples/voice_agents/recruiter_voice) and
+[the inbound restaurant](../../examples/voice_agents/restaurant_orders) examples for the
+whole thing.
 
 ## One modality at a time
 
