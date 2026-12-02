@@ -66,9 +66,9 @@ func (s *ChatEpisodesSuite) SetupSuite() {
 	s.chatInbounds.keys(&s.RouterSuite)
 	s.deploymentKnown = true
 	s.database = "chatcards"
-	s.RouterSuite.SetupSuite()
 	s.configReads = &configReads{}
-	s.store.GlobalDB().AddQueryHook(s.configReads)
+	s.queryHooks = append(s.queryHooks, s.configReads)
+	s.RouterSuite.SetupSuite()
 }
 
 func (s *ChatEpisodesSuite) SetupTest() {

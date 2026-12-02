@@ -473,6 +473,10 @@ type RouterSuite struct {
 	logs io.Writer
 	// failing makes the queries that a test names with failQueries fail.
 	failing *failingQueries
+	// queryHooks are hooks a suite sets before SetupSuite runs, to count or hold the queries of
+	// the global database. SetupSuite adds them before the router's goroutines start, because
+	// bun's AddQueryHook appends to a slice that every query reads without a lock.
+	queryHooks []bun.QueryHook
 	// telnyxPublicKey, set by a suite about Telnyx's call webhook before it starts the
 	// harness, is the key Telnyx's requests are checked against. Nil leaves it unconfigured.
 	telnyxPublicKey ed25519.PublicKey
@@ -671,6 +675,9 @@ func (s *RouterSuite) SetupSuite() {
 	s.store = pgStore
 	s.failing = &failingQueries{}
 	s.failing.hook(pgStore)
+	for _, hook := range s.queryHooks {
+		pgStore.GlobalDB().AddQueryHook(hook)
+	}
 	s.T().Cleanup(func() { s.Require().NoError(pgStore.Close()) })
 	s.otherStore = pgStore
 	if s.otherShard != s.shard {
