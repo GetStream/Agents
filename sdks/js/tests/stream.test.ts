@@ -324,6 +324,21 @@ describe("signing out", () => {
     await disconnecting;
   });
 
+  it("takes a clearUser with nobody signed in for no sign-out, and keeps the app's own client", async () => {
+    const api = new Client({ url: "http://127.0.0.1:9", customerId: "local", apiKey: "key" });
+    const given = {
+      userID: "kiosk",
+      channel: (type: string, id: string) => ({ type, id }),
+      connectUser: async () => undefined,
+      disconnectUser: async () => undefined,
+    };
+    api.use({ chat: given });
+
+    api.clearUser();
+
+    assert.equal(await api.peers.chat(), given);
+  });
+
   it("refuses the app's own clients still connected as the last user once nobody is set", async () => {
     counted();
     const api = await signedIn("john");

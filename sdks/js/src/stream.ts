@@ -93,6 +93,8 @@ export class StreamPeers {
   private leaving: Promise<void> = Promise.resolve();
   /** Somebody was signed in and nobody is now: an app's own client still connected is theirs. */
   private signedOut = false;
+  /** Who `followUser` last saw signed in, so a `clearUser` with nobody signed in is no sign-out. */
+  private followed = "";
   /** Bumped each time clients built here are let go, so whatever holds one knows to ask again. */
   private generationValue = 0;
 
@@ -183,8 +185,9 @@ export class StreamPeers {
    */
   followUser(): void {
     const user = this.backend.userId;
-    // Only `setUser` and `clearUser` call this, so nobody here is somebody having signed out.
-    this.signedOut = !user;
+    // Nobody now after somebody, or still nobody after a sign-out.
+    this.signedOut = !user && (this.followed !== "" || this.signedOut);
+    this.followed = user;
     const left = [...leave(this.chats, user), ...leave(this.videos, user)];
     if (left.length === 0) {
       return;

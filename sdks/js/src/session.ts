@@ -1195,8 +1195,8 @@ export class Session {
   private noLongerTheirs(): ConfigurationError {
     if (this.openedAs === "") {
       return new ConfigurationError(
-        "this session was opened before anybody signed in: carry the conversation on with " +
-          "sessions.resume(id) as whoever is signed in now",
+        "this session was opened before anybody signed in, so it is nobody's to carry on: open " +
+          "the conversation again as whoever is signed in now",
       );
     }
     return new ConfigurationError(
