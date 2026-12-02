@@ -1143,15 +1143,36 @@ void main() {
   });
 
   group('AgentEvent', () {
-    test('keeps an unknown event whole, with no kind and every field', () {
+    test('keeps an unknown event whole, with every field', () {
       final event = frame('{"type":"astonished","degree":11,"nested":{"a":[1,2]}}');
 
-      expect(event.kind, isNull);
       expect(event.type, 'astonished');
       expect(event['degree'], 11);
       expect(event['nested'], {
         'a': [1, 2],
       });
+    });
+
+    test('an event the router added later keeps its name as its kind', () {
+      final event = frame('{"type":"astonished"}');
+
+      expect(event.kind, const AgentEventKind('astonished'));
+    });
+
+    test('a tool call status the router added later keeps its name', () {
+      final call = frame(
+        '{"type":"tool_call.progress","tool_call_id":"c1","tool":"pay","status":"paused"}',
+      ).toolCallState!;
+
+      expect(call.status, const ToolCallStatus('paused'));
+    });
+
+    test('a tool call status the router added later is not finished', () {
+      final call = frame(
+        '{"type":"tool_call.progress","tool_call_id":"c1","tool":"pay","status":"paused"}',
+      ).toolCallState!;
+
+      expect(call.status.isFinished, isFalse);
     });
 
     test('reads a tool call duration no Duration holds as none', () {

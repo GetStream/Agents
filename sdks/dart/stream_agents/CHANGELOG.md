@@ -96,9 +96,24 @@
   speech-to-speech session, or the retry of a request id already taken), and it used to read
   every turn in the session as that one's. Read `items()` with no id for the whole session, or
   follow `session.events()`.
+- `AgentEventKind`, `ToolCallStatus`, `SessionState`, `SessionMode`, `SessionModality`,
+  `ResponseStatus`, `ItemKind`, `ScheduledTaskState`, `ScheduledTaskCreatedBy`,
+  `ScheduledTaskRunTrigger` and `ScheduledTaskRunState` are extension types over the router's
+  name for the value, `wire`, rather than enums. A value the router added after this SDK shipped
+  keeps its name, where it used to read as `unknown`. `unknown`, `values` and `name` are gone:
+  compare with the constants (`status == ResponseStatus.completed`), read `wire` for the name,
+  and give a `switch` over one a `default` case.
+- `AgentEvent.kind` is never null: an event with no constant has `AgentEventKind(type)`. Where
+  `kind == null` picked out events the SDK had no name for, compare `kind` with the kinds handled.
+- `ResponseItem.type` is removed: read `item.kind.wire`.
+- `AgentResponse.status`, `ResponseItem.kind`, `Session.modality`, `ScheduledTask.state` and
+  `createdBy`, and `ScheduledTaskRun.trigger` and `state` are required by their constructors,
+  which defaulted them to `unknown`. `Session.mode` defaults to `SessionMode('')`, none reported.
 
 🔄 Changed
 
+- `scheduledTasks.list` sends whatever state `ScheduledTaskQuery.state` names, one with no
+  constant included. It used to throw an `ArgumentError` for `ScheduledTaskState.unknown`.
 - `session.start()` - a socket the router refused leaves the session as it was: the conversation
   does not end, `connection` stays not started with no `failure`, `events()` listeners stay, and
   calling `start()` again tries again. `say`, `interrupt` and the other commands throw a
@@ -124,6 +139,14 @@
 
 ✅ Added
 
+- `AgentEventKind.said`, `speaking`, `modelCall`, `toolApprovalIgnored`, `toolResultIgnored`,
+  `connectorUnavailable`, `resumed` and `healthcheck` - name frames the router already sends,
+  which `kind` used to read as null.
+- `ResponseStatus.refused` - a turn the prompt injection screen refused, which used to read as
+  `unknown`.
+- `AgentEventKind(wire)` and the other open types' constructors - name a value with no constant,
+  such as `chat.on(const AgentEventKind('added_later'), handler)` or
+  `ScheduledTaskQuery(state: const ScheduledTaskState('snoozed'))`.
 - `FellBehindException` - what a listener of `session.events()` that fell 256 events behind
   gets after the events it held.
 - `StreamUser` - the user's id, name and image. Stream Chat and Stream Video show the name and
