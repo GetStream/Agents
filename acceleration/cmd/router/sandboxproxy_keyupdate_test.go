@@ -22,8 +22,7 @@ import (
 // TestATLSClientThatAsksForKeyUpdatesAndReadsNothingLosesItsConnection: a client with no credential completes the
 // handshake, then sends its first request's header a byte at a time with TLS 1.3 key updates that ask for one back
 // (RFC 8446 section 4.6.3), and reads nothing. The server answers each key update while it reads the header, so the
-// answers fill the buffers, and the write that waits stalledAnswerWait with no byte taken ends the connection. On base
-// 698f88fd0 and head fe50cf114 the server waited on that write with no limit.
+// answers fill the buffers, and the write that waits stalledAnswerWait with no byte taken ends the connection.
 func TestATLSClientThatAsksForKeyUpdatesAndReadsNothingLosesItsConnection(t *testing.T) {
 	dial, closed := serveBareProxyOnASocketFile(t, tlsPublicURL)
 	raw := dial()

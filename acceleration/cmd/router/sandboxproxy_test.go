@@ -1035,9 +1035,7 @@ func TestAClientThatReadsItsRefusalsSlowlyButSteadilyGetsThemAllAsOnBase(t *test
 // TestAConnectAfterRefusalsItsClientDoesNotReadDoesNotHoldItsConnection: a client sends GETs and HEADs, then a
 // CONNECT with its credential, and reads nothing. Some of the counts leave the buffers too full for the "200
 // Connection established", which then waits for the client. Every connection must end soon after the client starts
-// to read: its tunnel opened and has idled out, or its 200 waited stalledAnswerWait and the server closed it. On head
-// fe50cf114 the 200 waited for the client with no limit, so that tunnel opened only once the client read, and its
-// connection ended one keep-alive timeout later.
+// to read: its tunnel opened and has idled out, or its 200 waited stalledAnswerWait and the server closed it.
 func TestAConnectAfterRefusalsItsClientDoesNotReadDoesNotHoldItsConnection(t *testing.T) {
 	// keepAlive is the tunnel's idle limit, longer than read, so a tunnel that opens only once the client reads
 	// fails the test.
