@@ -1,6 +1,6 @@
 # internal/api/reqctx
 
-This package holds who a request is from. `internal/api` puts the customer (app), the organization, the request id, the kind of caller (`auth.Kind`), the server-side flag and the end user (`routing.Caller`) on the context. The auth middleware sets the identity (with `WithIdentity`) and the organization, `withRequestID` sets the request id, and a scheduled delivery sets the identity itself. A controller reads who the caller is through `Deps.Identity`, which calls `IdentityFrom`. Other code can read a single value with its `...From` function.
+This package holds who a request is from. `internal/api` puts the customer (app), the organization, the request id, the kind of caller (`auth.Kind`), the server-side flag and the end user (`routing.Caller`) on the context. The auth middleware sets the identity (with `WithIdentity`), `withRequestID` sets the request id, and a scheduled delivery sets the identity itself. A controller reads who the caller is through `Deps.Identity`, which calls `IdentityFrom`. Other code can read a single value with its `...From` function.
 
 Every command below runs from `acceleration/`.
 

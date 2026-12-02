@@ -93,10 +93,11 @@ func (s *ContainerSuite) TestContainerImportsOnlyCorePackages() {
 // A lost caller or kind would open a session nobody owns, and a lost app one that nobody pays for.
 func (s *ContainerSuite) TestIdentityIsTheAppTheCallerTheirKindAndWhetherTheyAreABackend() {
 	expected := reqctx.Identity{
-		AppID:      "app-1",
-		Caller:     routing.Caller{UserID: "anya", IP: "203.0.113.7"},
-		Kind:       auth.KindServer,
-		ServerSide: true,
+		OrganizationID: "org-1",
+		AppID:          "app-1",
+		Caller:         routing.Caller{UserID: "anya", IP: "203.0.113.7"},
+		Kind:           auth.KindServer,
+		ServerSide:     true,
 	}
 
 	identity, err := Container{}.Identity(reqctx.WithIdentity(s.T().Context(), expected))

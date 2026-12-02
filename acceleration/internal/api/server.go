@@ -1488,7 +1488,8 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 				}
 			}
 			ctx := reqctx.WithIdentity(r.Context(), reqctx.Identity{
-				AppID: principal.AppID,
+				OrganizationID: principal.OrganizationID,
+				AppID:          principal.AppID,
 				Caller: routing.Caller{
 					UserID:     principal.UserID,
 					IP:         s.callerIP(r, principal.UserID),
@@ -1499,7 +1500,6 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 				Kind:       principal.Kind,
 				ServerSide: principal.ServerSide,
 			})
-			ctx = reqctx.WithOrganization(ctx, principal.OrganizationID)
 			ctx = context.WithValue(ctx, requestKeyContextKey{}, s.vouchedKey(r, principal))
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
 			ctx = context.WithValue(ctx, actorContextKey{}, actorOf(r, principal.ServerSide))

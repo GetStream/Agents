@@ -25,12 +25,13 @@ type kindKey struct{}
 // requestIDKey holds the request's id, which the response header and the log lines name the request by.
 type requestIDKey struct{}
 
-// Identity is who made a request: the app, the end user and the sort of caller.
+// Identity is who made a request: the organization, the app, the end user and the sort of caller.
 type Identity struct {
-	AppID      string
-	Caller     routing.Caller
-	Kind       auth.Kind
-	ServerSide bool
+	OrganizationID string
+	AppID          string
+	Caller         routing.Caller
+	Kind           auth.Kind
+	ServerSide     bool
 }
 
 // WithCustomer sets the customer CustomerFrom reads.
@@ -61,6 +62,7 @@ func WithRequestID(ctx context.Context, id string) context.Context {
 // WithIdentity sets who made the request, which IdentityFrom and the individual
 // ...From functions read back.
 func WithIdentity(ctx context.Context, identity Identity) context.Context {
+	ctx = WithOrganization(ctx, identity.OrganizationID)
 	ctx = WithCustomer(ctx, identity.AppID)
 	ctx = routing.WithCaller(ctx, identity.Caller)
 	ctx = WithKind(ctx, identity.Kind)
@@ -116,9 +118,10 @@ func IdentityFrom(ctx context.Context) *Identity {
 		return nil
 	}
 	return &Identity{
-		AppID:      appID,
-		Caller:     CallerFrom(ctx),
-		Kind:       KindFrom(ctx),
-		ServerSide: ServerSideFrom(ctx),
+		OrganizationID: OrganizationFrom(ctx),
+		AppID:          appID,
+		Caller:         CallerFrom(ctx),
+		Kind:           KindFrom(ctx),
+		ServerSide:     ServerSideFrom(ctx),
 	}
 }

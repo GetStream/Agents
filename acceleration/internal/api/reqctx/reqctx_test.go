@@ -34,22 +34,30 @@ func (s *ReqCtxSuite) TestIdentityFromReadsAllRequestIdentityFields() {
 	ctx = WithKind(ctx, auth.KindGuest)
 	ctx = routing.WithCaller(ctx, caller)
 
-	s.Equal(&Identity{AppID: "acme", Caller: caller, Kind: auth.KindGuest, ServerSide: true}, IdentityFrom(ctx))
+	s.Equal(&Identity{
+		OrganizationID: "org-1",
+		AppID:          "acme",
+		Caller:         caller,
+		Kind:           auth.KindGuest,
+		ServerSide:     true,
+	}, IdentityFrom(ctx))
 }
 
 // It catches a field WithIdentity drops or writes under the wrong key, so callers reading either
 // IdentityFrom or an individual ...From function would miss it.
 func (s *ReqCtxSuite) TestWithIdentityRoundTripsThroughIdentityFromAndIndividualReaders() {
 	expected := Identity{
-		AppID:      "acme",
-		Caller:     routing.Caller{UserID: "jane", IP: "192.0.2.1", ServerSide: true, Verified: true, Guest: true},
-		Kind:       auth.KindGuest,
-		ServerSide: true,
+		OrganizationID: "org-1",
+		AppID:          "acme",
+		Caller:         routing.Caller{UserID: "jane", IP: "192.0.2.1", ServerSide: true, Verified: true, Guest: true},
+		Kind:           auth.KindGuest,
+		ServerSide:     true,
 	}
 
 	ctx := WithIdentity(s.T().Context(), expected)
 
 	s.Equal(&expected, IdentityFrom(ctx))
+	s.Equal(expected.OrganizationID, OrganizationFrom(ctx))
 	customer, ok := CustomerFrom(ctx)
 	s.True(ok)
 	s.Equal(expected.AppID, customer)
@@ -65,10 +73,11 @@ func (s *ReqCtxSuite) TestWithIdentityRoundTripsThroughIdentityFromAndIndividual
 // empty AppID surviving as a non-nil identity.
 func (s *ReqCtxSuite) TestWithIdentityOverwritesEveryFieldOfAParentIdentity() {
 	parent := WithIdentity(s.T().Context(), Identity{
-		AppID:      "old-app",
-		Caller:     routing.Caller{UserID: "jane", IP: "192.0.2.1", Verified: true},
-		Kind:       auth.KindGuest,
-		ServerSide: true,
+		OrganizationID: "old-org",
+		AppID:          "old-app",
+		Caller:         routing.Caller{UserID: "jane", IP: "192.0.2.1", Verified: true},
+		Kind:           auth.KindGuest,
+		ServerSide:     true,
 	})
 
 	replaced := WithIdentity(parent, Identity{AppID: "new-app"})
@@ -76,6 +85,7 @@ func (s *ReqCtxSuite) TestWithIdentityOverwritesEveryFieldOfAParentIdentity() {
 
 	cleared := WithIdentity(parent, Identity{})
 	s.Nil(IdentityFrom(cleared))
+	s.Empty(OrganizationFrom(cleared))
 	s.Zero(CallerFrom(cleared))
 	s.Empty(KindFrom(cleared))
 	s.False(ServerSideFrom(cleared))
