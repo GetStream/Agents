@@ -122,6 +122,15 @@ void main() {
       });
     });
 
+    test('reads the arguments of the agent\'s newest reply that shows the call', () {
+      final messages = [
+        reply('a1', arguments: '"arguments":{"amount":5},'),
+        reply('a1', id: 'm2', arguments: '"arguments":{"amount":7},'),
+      ];
+
+      expect(jsonDecode(session.shownToolCall(messages, 'c1')!.arguments!), {'amount': 7});
+    });
+
     test('finds nothing when only another member shows the call', () {
       expect(session.shownToolCall([reply('mallory')], 'c1'), isNull);
     });
