@@ -37,7 +37,7 @@ func (c Container) Identity(ctx context.Context) (reqctx.Identity, error) {
 	return *identity, nil
 }
 
-// ConfigFor finds the agent config the request names by id or by name, and nil when it names none.
+// ConfigFor returns the agent config the request names by id or by name, or nil when it names none.
 func (c Container) ConfigFor(ctx context.Context, appID string, configID, name *string) (*store.AgentConfig, error) {
 	return agentconfig.Resolve(ctx, c.Database, c.UserTeams, appID, configID, name)
 }

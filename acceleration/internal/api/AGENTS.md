@@ -136,7 +136,7 @@ extending for a new controller.
 
 ## Testing
 
-Never fake a `Deps` to unit-test `Handle`. Test a controller's behavior over HTTP through
+Never stub the `Deps` interface or a layer to unit-test `Handle`. Test a controller's behavior over HTTP through
 `RouterSuite` (`//go:build integration`, real Postgres and Redis), as `session_create_test.go`
 does; unit tests are for pure helpers, as in `session_create_unit_test.go`.
 

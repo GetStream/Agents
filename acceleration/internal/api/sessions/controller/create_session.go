@@ -110,7 +110,8 @@ func (c CreateSession) refuseCall(ctx context.Context, appID string, request pay
 	return callapp.RefuseOutside(ctx, c.Deps.Sessions(), c.Deps.Store(), c.Deps.Stream(), appID, request.Call.Type, request.Call.Id, acting)
 }
 
-// refuseFloorControl is the failure a new session is refused with for the floor control it sends, or nil.
+// refuseFloorControl returns the error that refuses a new session for the floor_control or end_of_turn it sent, or nil
+// when the request is fine.
 func (c CreateSession) refuseFloorControl(ctx context.Context, request payload.CreateSessionRequest) error {
 	failure, refused := agentconfig.SessionFloorRefusal(
 		ctx, c.Deps.AudioFloor(), c.Deps.Logger(), request.FloorControl, request.EndOfTurn,
