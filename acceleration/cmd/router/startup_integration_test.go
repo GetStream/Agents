@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -429,12 +431,198 @@ func (s *RouterStartSuite) TestADrainingRouterHandsItsMetricsOverOnlyWhenHandedA
 			}
 
 			stop, logs := s.startLogged(settings)
+			stopping := time.Now()
 			s.Require().NoError(stop())
 
+			// On base a router holding no session stopped here in under 100 ms, so 10 s leaves room
+			// for a loaded machine and still fails a router that lingers for metricsLinger (30 s).
+			s.Less(time.Since(stopping), 10*time.Second, "the router lingered though its metrics address is not its own")
 			s.Equal(handed, slices.Contains(logs.said(), "stopped serving metrics for the router taking over"))
 			s.False(servesMetrics(settings.MetricsAddr), "metrics outlived the router")
 		})
 	}
+}
+
+// Defect: a router told its metrics address is its own hands it over at its drain, or exits
+// the moment its last session ends, so a scrape never reads what its drain counted.
+func (s *RouterStartSuite) TestADrainingRouterWhoseMetricsAddressIsItsOwnServesItUntilItExits() {
+	settings := s.settings
+	settings.MetricsAddr = freeAddress(s.T())
+	settings.MetricsOwn = true
+	settings.Shutdown.Drain = time.Minute
+	_, settings.ListenFD = s.handedSocket()
+
+	stop, logs := s.startLogged(settings)
+	stopped := make(chan error, 1)
+	go func() { stopped <- stop() }()
+	s.Require().Eventually(func() bool {
+		return slices.Contains(logs.said(), "sessions ended, serving metrics a while longer before exiting")
+	},
+		10*time.Second, 10*time.Millisecond, "the router did not linger after its drain")
+	s.True(servesMetrics(settings.MetricsAddr), "metrics stopped being served before the router exited")
+	s.NotContains(logs.said(), "stopped serving metrics for the router taking over")
+
+	s.Require().NoError(syscall.Kill(os.Getpid(), syscall.SIGTERM))
+	s.Require().NoError(<-stopped)
+	s.False(servesMetrics(settings.MetricsAddr), "metrics outlived the router")
+}
+
+// Defect: a router whose metrics address is its own stops serving them before sessions.Shutdown
+// has ended the sessions its drain left, so no scrape reads those ends.
+func (s *RouterStartSuite) TestARouterWhoseMetricsAddressIsItsOwnServesTheEndsOfTheSessionsItsDrainLeft() {
+	settings := s.settings
+	settings.MetricsOwn = true
+	stop, logs, metrics, before := s.holdingASession(settings, "customer-"+uuid.NewString())
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- stop() }()
+	s.Require().Eventually(func() bool {
+		return slices.Contains(logs.said(), "sessions ended, serving metrics a while longer before exiting")
+	}, 20*time.Second, 10*time.Millisecond, "the router did not linger after its drain ran out")
+	s.Contains(logs.said(), "the drain ran out, ending the sessions still running")
+	after, served := shutdownEnds(scrape(metrics))
+	s.True(served, "metrics stopped before the router exited")
+	s.Equal(before+1, after, "the session the drain left was not counted on /metrics")
+
+	s.Require().NoError(syscall.Kill(os.Getpid(), syscall.SIGTERM))
+	s.Require().NoError(<-stopped)
+}
+
+// Defect: a router whose metrics address is its own lingers before its last writes (the usage
+// writer's drain, the activity record, the alert loops' last check), so they wait out the
+// linger, a kill during it loses what was still queued, and what they count is never scraped.
+func (s *RouterStartSuite) TestARouterWhoseMetricsAddressIsItsOwnLingersAfterItsLastWrites() {
+	settings := s.settings
+	settings.MetricsOwn = true
+	customer := "customer-" + uuid.NewString()
+	stop, logs, _, _ := s.holdingASession(settings, customer)
+	// The activity record writes the session's request only when it closes: its minute has not
+	// passed. The hook runs while the linger is logged, before the linger waits.
+	var lingered atomic.Bool
+	var written atomic.Int64
+	var read atomic.Pointer[error]
+	logs.when("sessions ended, serving metrics a while longer before exiting", func() {
+		requests, err := s.activity(customer)
+		written.Store(requests)
+		read.Store(&err)
+		lingered.Store(true)
+	})
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- stop() }()
+	s.Require().Eventually(lingered.Load, 20*time.Second, 10*time.Millisecond, "the router did not linger after its drain ran out")
+	s.Require().NoError(*read.Load())
+	s.Equal(int64(1), written.Load(), "the router lingered before its activity record wrote the session's request")
+
+	s.Require().NoError(syscall.Kill(os.Getpid(), syscall.SIGTERM))
+	s.Require().NoError(<-stopped)
+}
+
+// Defect: a router with no drain whose metrics address is its own lingers at every stop,
+// past what its supervisor waits for it.
+func (s *RouterStartSuite) TestARouterWhoseMetricsAddressIsItsOwnDoesNotLingerWithoutADrain() {
+	settings := s.settings
+	settings.MetricsAddr = freeAddress(s.T())
+	settings.MetricsOwn = true
+	settings.Shutdown.Drain = 0
+
+	stop, logs := s.startLogged(settings)
+	stopping := time.Now()
+	s.Require().NoError(stop())
+	// A router with no drain holding no session stops in under a second, so 10 s leaves room for
+	// a loaded machine and still fails a router that lingers for metricsLinger (30 s).
+	s.Less(time.Since(stopping), 10*time.Second, "the router lingered without a drain")
+	s.NotContains(logs.said(), "sessions ended, serving metrics a while longer before exiting")
+	s.False(servesMetrics(settings.MetricsAddr), "metrics outlived the router")
+}
+
+// The control: a router whose metrics address is not its own ends the session its drain left
+// and exits without a linger, its metrics stopped, as on base.
+func (s *RouterStartSuite) TestARouterWhoseMetricsAddressIsNotItsOwnExitsOnceItsDrainRunsOut() {
+	stop, logs, metrics, _ := s.holdingASession(s.settings, "customer-"+uuid.NewString())
+	// The activity record's write at exit comes after sessions.Shutdown and the usage writer's
+	// drain. Held on a lock here, it shows /metrics already closed then, as on base, where it
+	// closes before sessions.Shutdown.
+	lock, err := s.db.GlobalDB().BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	defer func() { _ = lock.Rollback() }()
+	_, err = lock.ExecContext(s.ctx, "LOCK TABLE customer_activity IN EXCLUSIVE MODE")
+	s.Require().NoError(err)
+
+	stopping := time.Now()
+	stopped := make(chan error, 1)
+	go func() { stopped <- stop() }()
+	s.Require().Eventually(s.activityWaits, 10*time.Second, 10*time.Millisecond, "the router never wrote its activity record")
+	s.False(servesMetrics(metrics), "metrics were still served at the router's last writes")
+	s.Require().NoError(lock.Rollback())
+	s.Require().NoError(<-stopped)
+	// The drain below is 1 s; 10 s leaves room for a loaded machine and still fails a router
+	// that lingers for metricsLinger (30 s).
+	s.Less(time.Since(stopping), 10*time.Second, "the router lingered though its metrics address is not its own")
+	s.Contains(logs.said(), "the drain ran out, ending the sessions still running")
+	s.NotContains(logs.said(), "sessions ended, serving metrics a while longer before exiting")
+	s.False(servesMetrics(metrics), "metrics outlived the router")
+}
+
+// activity is how many requests the activity record wrote for customer. It does not check the
+// error itself, so a hook on the router's goroutine can call it.
+func (s *RouterStartSuite) activity(customer string) (int64, error) {
+	var requests int64
+	err := s.db.GlobalDB().QueryRowContext(s.ctx,
+		"SELECT COALESCE(sum(requests), 0) FROM customer_activity WHERE app_id = ?", customer).Scan(&requests)
+	return requests, err
+}
+
+// activityWaits reports whether a write to customer_activity waits on a lock.
+func (s *RouterStartSuite) activityWaits() bool {
+	var waiting int
+	s.Require().NoError(s.db.GlobalDB().QueryRowContext(s.ctx,
+		"SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%customer_activity%'").Scan(&waiting))
+	return waiting > 0
+}
+
+// holdingASession starts a router that holds a written session of customer, with a drain that
+// runs out with it still held, and gives the count of shutdown session ends its metrics served
+// before.
+func (s *RouterStartSuite) holdingASession(settings config.Config, customer string) (stop func() error, logs *listenLog, metrics string, before float64) {
+	settings.Addr = freeAddress(s.T())
+	settings.MetricsAddr = freeAddress(s.T())
+	// The mock language model holds a written session without a provider key, and an incognito
+	// one needs no Stream Chat channel.
+	settings.MockProviders = true
+	// Runs out with the session still held: nothing here ends it.
+	settings.Shutdown.Drain = time.Second
+	stop, logs = s.startLogged(settings)
+	s.Require().Eventually(func() bool {
+		var served bool
+		before, served = shutdownEnds(scrape(settings.MetricsAddr))
+		return served
+	}, 10*time.Second, 10*time.Millisecond, "the router never served its session ends")
+
+	request, err := http.NewRequest(http.MethodPost, "http://"+settings.Addr+"/v1/agents/sessions",
+		strings.NewReader(`{"llm": "mock/mock-llm", "incognito": true}`))
+	s.Require().NoError(err)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Customer-Id", customer)
+	response, err := http.DefaultClient.Do(request)
+	s.Require().NoError(err)
+	body, _ := io.ReadAll(response.Body)
+	s.Require().NoError(response.Body.Close())
+	s.Require().Equal(http.StatusCreated, response.StatusCode, string(body))
+	return stop, logs, settings.MetricsAddr, before
+}
+
+// shutdownEnds is the count of sessions ended by a router's shutdown in what its /metrics served,
+// and whether the series was there.
+func shutdownEnds(served string) (float64, bool) {
+	for line := range strings.Lines(served) {
+		if !strings.HasPrefix(line, "router_session_ends_total{") || !strings.Contains(line, `reason="shutdown"`) {
+			continue
+		}
+		value, err := strconv.ParseFloat(strings.TrimSpace(line[strings.LastIndex(line, " ")+1:]), 64)
+		return value, err == nil
+	}
+	return 0, false
 }
 
 // The control: a router handed no socket takes its listen address, and an address the proxy
@@ -793,6 +981,18 @@ type listenLog struct {
 	mu        sync.Mutex
 	warnings  []string
 	messages  []string
+	hooks     map[string]func()
+}
+
+// when calls hook each time the router logs message, on the goroutine that logs it, so the hook
+// sees the router as it is at that line.
+func (l *listenLog) when(message string, hook func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.hooks == nil {
+		l.hooks = map[string]func(){}
+	}
+	l.hooks[message] = hook
 }
 
 // said is every message logged so far, at any level.
@@ -817,7 +1017,11 @@ func (l *listenLog) Handle(_ context.Context, record slog.Record) error {
 		l.warnings = append(l.warnings, record.Message)
 	}
 	l.messages = append(l.messages, record.Message)
+	hook := l.hooks[record.Message]
 	l.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	if record.Message == "listening" {
 		l.once.Do(func() { close(l.listening) })
 	}

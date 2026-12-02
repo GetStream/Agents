@@ -31,9 +31,9 @@ func TestContainerSuite(t *testing.T) {
 	suite.Run(t, new(ContainerSuite))
 }
 
-// A nil logger that got through would panic only on the rare path that logs.
-func (s *ContainerSuite) TestAMissingLoggerPanicsAndIsNamed() {
-	s.PanicsWithValue("deps: the logger is not wired: set Container.Log", func() { Container{}.Logger() })
+// A controller on a Container built without a logger must still log, not panic on the rare path that logs.
+func (s *ContainerSuite) TestAMissingLoggerFallsBackToTheDefault() {
+	s.Same(slog.Default(), Container{}.Logger())
 }
 
 // A deployment may run without sessions, a database, Stream or a task queue. A panic here would break operations that
@@ -47,17 +47,20 @@ func (s *ContainerSuite) TestALayerADeploymentMayLackIsNil() {
 
 // A getter that answered nothing would turn a feature off on a deployment that has it.
 func (s *ContainerSuite) TestALayerIsTheOneThatWasWired() {
+	sessions := new(session.Manager)
+	db := new(store.Store)
+	stream := new(streamapp.Clients)
 	tm := tasks.NewManager(taskstest.New(s.T()))
-	c := Container{
-		SessionManager: new(session.Manager), Database: new(store.Store), StreamClients: new(streamapp.Clients),
-		TaskManager: tm, Log: slog.New(slog.DiscardHandler),
-	}
+	logger := slog.New(slog.DiscardHandler)
+	c := New(Options{
+		Sessions: sessions, Store: db, Stream: stream, Tasks: tm, Logger: logger,
+	})
 
-	s.Same(c.SessionManager, c.Sessions())
-	s.Same(c.Database, c.Store())
-	s.Same(c.StreamClients, c.Stream())
+	s.Same(sessions, c.Sessions())
+	s.Same(db, c.Store())
+	s.Same(stream, c.Stream())
 	s.Equal(tm, c.Tasks())
-	s.Same(c.Log, c.Logger())
+	s.Same(logger, c.Logger())
 }
 
 // A feature-specific package imported here would grow Container into a god struct and pull every subsystem into
@@ -135,7 +138,7 @@ func (s *ContainerSuite) TestAnAgentIsLookedUpInTheWiredDatabase() {
 	id := "cfg_1"
 	device := routing.WithCaller(s.T().Context(), routing.Caller{UserID: "anya", Verified: true})
 
-	_, err := Container{Database: new(store.Store), UserTeams: new(userteams.Resolver)}.ConfigFor(device, "app-1", &id, nil)
+	_, err := New(Options{Store: new(store.Store), UserTeams: new(userteams.Resolver)}).ConfigFor(device, "app-1", &id, nil)
 
 	s.Equal(apierr.ErrTeamsUnreadable, err)
 }

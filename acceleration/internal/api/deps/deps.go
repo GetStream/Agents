@@ -15,17 +15,38 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
-// Container is what one process runs on. The fields have longer names than the getters, since a Go type cannot have a
-// field and a method with the same name.
+// Options wires the core process-wide layers into a Container.
+type Options struct {
+	Sessions  *session.Manager
+	Store     *store.Store
+	Stream    *streamapp.Clients
+	UserTeams *userteams.Resolver
+	Tasks     tasks.Manager
+	Logger    *slog.Logger
+}
+
+// Container is what one process runs on. Fields are unexported so callers always go through the getters and facades.
 //
-// A field may be nil when Container is built, because openapi.yaml is rendered from a server that has none of them.
+// A layer may be nil when Container is built, because openapi.yaml is rendered from a server that has none of them.
 type Container struct {
-	SessionManager *session.Manager
-	Database       *store.Store
-	StreamClients  *streamapp.Clients
-	UserTeams      *userteams.Resolver
-	TaskManager    tasks.Manager
-	Log            *slog.Logger
+	sessions  *session.Manager
+	store     *store.Store
+	stream    *streamapp.Clients
+	userTeams *userteams.Resolver
+	tasks     tasks.Manager
+	logger    *slog.Logger
+}
+
+// New builds a Container from the wired process layers.
+func New(opts Options) Container {
+	return Container{
+		sessions:  opts.Sessions,
+		store:     opts.Store,
+		stream:    opts.Stream,
+		userTeams: opts.UserTeams,
+		tasks:     opts.Tasks,
+		logger:    opts.Logger,
+	}
 }
 
 // Identity is who made the request. It fails with apierr.ErrMissingCustomer when the request has no customer.
@@ -39,33 +60,33 @@ func (c Container) Identity(ctx context.Context) (reqctx.Identity, error) {
 
 // ConfigFor returns the agent config the request names by id or by name, or nil when it names none.
 func (c Container) ConfigFor(ctx context.Context, appID string, configID, name *string) (*store.AgentConfig, error) {
-	return agentconfig.Resolve(ctx, c.Database, c.UserTeams, appID, configID, name)
+	return agentconfig.Resolve(ctx, c.store, c.userTeams, appID, configID, name)
 }
 
 // Sessions is the session manager, or nil on a deployment that runs no sessions.
 func (c Container) Sessions() *session.Manager {
-	return c.SessionManager
+	return c.sessions
 }
 
 // Store is the database, or nil on a deployment that has none.
 func (c Container) Store() *store.Store {
-	return c.Database
+	return c.store
 }
 
 // Stream is the Stream clients, or nil on a deployment that has none.
 func (c Container) Stream() *streamapp.Clients {
-	return c.StreamClients
+	return c.stream
 }
 
 // Tasks is the background task manager, or nil on a deployment that has no queue.
 func (c Container) Tasks() tasks.Manager {
-	return c.TaskManager
+	return c.tasks
 }
 
-// Logger is the process's logger. It panics when there is none.
+// Logger is the process's logger, or slog.Default() when none was wired, as NewServer does.
 func (c Container) Logger() *slog.Logger {
-	if c.Log == nil {
-		panic("deps: the logger is not wired: set Container.Log")
+	if c.logger == nil {
+		return slog.Default()
 	}
-	return c.Log
+	return c.logger
 }

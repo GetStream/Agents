@@ -35,7 +35,7 @@ func (s *DepsSuite) TestAnUnwiredRunnerIsNil() {
 func (s *DepsSuite) TestRunnerIsTheOneThatWasWired() {
 	runner := new(simulation.Runner)
 
-	s.Same(runner, Deps{SimulationRunner: runner}.Runner())
+	s.Same(runner, NewDeps(deps.Container{}, runner).Runner())
 }
 
 // A deployment with no database must refuse simulation routes before reaching a controller that dereferences Store.
@@ -63,7 +63,7 @@ func (s *DepsSuite) TestRoutesRefuseRequestsWhenDatabaseIsMissing() {
 
 // A deployment with a database but no runner must refuse run and cancel routes before reaching Runner.
 func (s *DepsSuite) TestRunRoutesRefuseRequestsWhenRunnerIsMissing() {
-	router := s.mount(Deps{Container: deps.Container{Database: new(store.Store)}})
+	router := s.mount(NewDeps(deps.New(deps.Options{Store: new(store.Store)}), nil))
 
 	for _, path := range []string{
 		"/v1/agents/simulations/sim-1/run",

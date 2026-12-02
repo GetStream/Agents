@@ -149,8 +149,8 @@ type leaves struct {
 	max    int
 	mu     sync.Mutex
 	byHost map[string]keptLeaf
-	// owned is how many certificates each sandbox keeps, by its proxy credential as
-	// sandboxTunnels counts it; "" is the listener's. A sandbox that keeps none is not in it.
+	// owned is how many certificates each sandbox keeps, keyed as sandboxTunnels keys its count
+	// (Record.owner). The key "" is the listener's. A sandbox that keeps none has no entry.
 	owned map[string]int
 }
 
@@ -159,7 +159,7 @@ type keptLeaf struct {
 	// renewAt is when the certificate is signed anew: leafValidity/2 after it was dated, so a
 	// client still has half of leafValidity left on it.
 	renewAt time.Time
-	// owner is the proxy credential of the sandbox whose handshake kept it.
+	// owner is the key (Record.owner) of the sandbox whose handshake kept this certificate.
 	owner string
 }
 
@@ -245,8 +245,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Every sandbox on the router shares its file descriptors, so each holds at most max tunnels:
-	// a CONNECT past it is refused before anything is dialed or taken over.
-	if !p.tunnels.hold(credential) {
+	// a CONNECT past it is refused before anything is dialed or taken over. The count is the
+	// sandbox's, so its runs share it: a tunnel an earlier run left open still counts.
+	owner := record.owner(credential)
+	if !p.tunnels.hold(owner) {
 		p.logger.Warn("the sandbox egress proxy refused a tunnel past the sandbox's limit", "session", record.Session,
 			"host", host, "limit", p.tunnels.max)
 		refuse(w, label, r.Method, decisionDeniedTunnels, http.StatusTooManyRequests,
@@ -254,32 +256,32 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !granted {
-		p.passthrough(w, r, credential, record.Session, host)
+		p.passthrough(w, r, owner, record.Session, host)
 		return
 	}
 	hijacked, buffered, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		p.tunnels.release(credential)
+		p.tunnels.release(owner)
 		refuse(w, label, r.Method, decisionError, http.StatusInternalServerError, "egress: the connection cannot be taken over")
 		return
 	}
-	conn := p.tunnels.held(hijacked, credential)
+	conn := p.tunnels.held(hijacked, owner)
 	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
 		_ = conn.Close()
 		return
 	}
 	early, _ := buffered.Reader.Peek(buffered.Reader.Buffered())
 	p.tunnel(&readFirst{Conn: conn, first: bytes.NewReader(early)},
-		tunnel{credential: credential, host: host, label: label, session: record.Session})
+		tunnel{credential: credential, owner: owner, host: host, label: label, session: record.Session})
 }
 
 // passthrough tunnels the sandbox's bytes to port 443 of host, an allowed domain, as they are:
 // no certificate of the router's, no token, nothing read or logged. A host that resolves to a
-// non-public address is not dialed (502). The tunnel is one of credential's, which ServeHTTP held.
-func (p *Proxy) passthrough(w http.ResponseWriter, r *http.Request, credential, session, host string) {
+// non-public address is not dialed (502). The tunnel is one of owner's, which ServeHTTP held.
+func (p *Proxy) passthrough(w http.ResponseWriter, r *http.Request, owner, session, host string) {
 	upstream, err := p.dial(r.Context(), "tcp", net.JoinHostPort(host, httpsPort))
 	if err != nil {
-		p.tunnels.release(credential)
+		p.tunnels.release(owner)
 		// A dial's error holds no byte the host sent.
 		p.logger.Warn("the sandbox egress proxy could not reach an allowed host", "session", session, "host", host, "error", err)
 		refuse(w, otherHost, http.MethodConnect, decisionBlind, http.StatusBadGateway, "egress: the host cannot be reached")
@@ -287,12 +289,12 @@ func (p *Proxy) passthrough(w http.ResponseWriter, r *http.Request, credential, 
 	}
 	hijacked, buffered, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		p.tunnels.release(credential)
+		p.tunnels.release(owner)
 		_ = upstream.Close()
 		refuse(w, otherHost, http.MethodConnect, decisionError, http.StatusInternalServerError, "egress: the connection cannot be taken over")
 		return
 	}
-	conn := p.tunnels.held(hijacked, credential)
+	conn := p.tunnels.held(hijacked, owner)
 	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
 		_ = conn.Close()
 		_ = upstream.Close()
@@ -371,16 +373,16 @@ func (c *watched) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// tunnel is one CONNECT: the sandbox's credential, the host it asked for, the host's label
-// in the metrics and the session its record names, for the log.
+// tunnel is one CONNECT: the run's credential, its Record's owner, the host it asked for, the
+// host's label in the metrics and the session its record names, for the log.
 type tunnel struct {
-	credential, host, label, session string
+	credential, owner, host, label, session string
 }
 
 // tunnel serves conn as host with a certificate the CA signs, and sends each request in it
 // on through the proxy's transport.
 func (p *Proxy) tunnel(conn net.Conn, t tunnel) {
-	leaf, err := p.leaf(t.host, t.credential)
+	leaf, err := p.leaf(t.host, t.owner)
 	if err != nil {
 		p.logger.Warn("the sandbox egress proxy could not sign a host's certificate", "host", t.host, "error", err)
 		_ = conn.Close()
@@ -880,8 +882,8 @@ func (p *Proxy) ListenerTLS(address string) *tls.Config {
 		}}
 }
 
-// leaf is host's certificate, signed by the CA, for a handshake of the sandbox whose proxy
-// credential is owner. host is a name, or the proxy's own IP address. The same one is returned
+// leaf is host's certificate, signed by the CA, for a handshake of the sandbox whose Record's
+// owner is owner. host is a name, or the proxy's own IP address. The same one is returned
 // until it is half of leafValidity old, whichever sandbox asks. The lock is not held while the
 // CA signs, so a flood of new hosts never holds up a host that has a certificate; two
 // handshakes for one host may both sign, and the first certificate stored is the one both return.
