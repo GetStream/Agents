@@ -237,11 +237,12 @@ def sync_detailed(
     (answered already, cancelled, timed out, naming another call, or a call of a durable command without
     its `request_id` and `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`,
     `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
-    bytes, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent both. A
-    result sent in the moment its call times out may be taken and lost without either. A result from a
-    watcher that does not run a call still waiting for it is dropped without a word, since the watcher
-    that runs it answers. Once the call waits no longer, a result from any watcher, running it or not,
-    is answered with `tool_result_ignored` like any other. An `id` that is not a string names no call.
+    bytes but a `tool_call_id` the session still waits on, which is sent whole, and `reason`, a sentence
+    saying why; the socket stays open. Every watcher is sent both. A result sent in the moment its call
+    times out may be taken and lost without either. A result from a watcher that does not run a call
+    still waiting for it is dropped without a word, since the watcher that runs it answers. Once the
+    call waits no longer, a result from any watcher, running it or not, is answered with
+    `tool_result_ignored` like any other. An `id` that is not a string names no call.
     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call
     going when the caller talks over the agent, which would otherwise cancel a call to an
     `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel`
@@ -272,11 +273,11 @@ def sync_detailed(
     It needs no `tool_result`. A `tool_approval` no call waits for (answered already, stopped, or naming
     another `request_id` or `turn_id`) is answered with `tool_approval_ignored`: the `tool_call_id`,
     `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
-    bytes, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent it. The
-    call of a durable command answered with its `request_id` and no `turn_id` is answered so too, under
-    the call's whole `tool_call_id`, its `reason` naming the missing `turn_id`. A call outside a durable
-    command waits for its `tool_result`, so an approval sent before it without a `request_id` gets no
-    answer.
+    bytes but a `tool_call_id` the session still waits on, which is sent whole, and `reason`, a sentence
+    saying why; the socket stays open. Every watcher is sent it. The call of a durable command answered
+    with its `request_id` and no `turn_id` is answered so too, its `reason` naming the missing
+    `turn_id`. A call outside a durable command waits for its `tool_result`, so an approval sent before
+    it without a `request_id` gets no answer.
     `tool_result.output` is a string, or an array of parts `[{type: text|image_url, ...}]`. An image has
     an `image_url` object containing `url` (HTTP(S) or data URI), optionally with `detail` of `auto`,
     `low` or `high`. One socket message is at most 5 MB.
@@ -495,11 +496,12 @@ def sync(
     (answered already, cancelled, timed out, naming another call, or a call of a durable command without
     its `request_id` and `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`,
     `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
-    bytes, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent both. A
-    result sent in the moment its call times out may be taken and lost without either. A result from a
-    watcher that does not run a call still waiting for it is dropped without a word, since the watcher
-    that runs it answers. Once the call waits no longer, a result from any watcher, running it or not,
-    is answered with `tool_result_ignored` like any other. An `id` that is not a string names no call.
+    bytes but a `tool_call_id` the session still waits on, which is sent whole, and `reason`, a sentence
+    saying why; the socket stays open. Every watcher is sent both. A result sent in the moment its call
+    times out may be taken and lost without either. A result from a watcher that does not run a call
+    still waiting for it is dropped without a word, since the watcher that runs it answers. Once the
+    call waits no longer, a result from any watcher, running it or not, is answered with
+    `tool_result_ignored` like any other. An `id` that is not a string names no call.
     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call
     going when the caller talks over the agent, which would otherwise cancel a call to an
     `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel`
@@ -530,11 +532,11 @@ def sync(
     It needs no `tool_result`. A `tool_approval` no call waits for (answered already, stopped, or naming
     another `request_id` or `turn_id`) is answered with `tool_approval_ignored`: the `tool_call_id`,
     `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
-    bytes, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent it. The
-    call of a durable command answered with its `request_id` and no `turn_id` is answered so too, under
-    the call's whole `tool_call_id`, its `reason` naming the missing `turn_id`. A call outside a durable
-    command waits for its `tool_result`, so an approval sent before it without a `request_id` gets no
-    answer.
+    bytes but a `tool_call_id` the session still waits on, which is sent whole, and `reason`, a sentence
+    saying why; the socket stays open. Every watcher is sent it. The call of a durable command answered
+    with its `request_id` and no `turn_id` is answered so too, its `reason` naming the missing
+    `turn_id`. A call outside a durable command waits for its `tool_result`, so an approval sent before
+    it without a `request_id` gets no answer.
     `tool_result.output` is a string, or an array of parts `[{type: text|image_url, ...}]`. An image has
     an `image_url` object containing `url` (HTTP(S) or data URI), optionally with `detail` of `auto`,
     `low` or `high`. One socket message is at most 5 MB.
@@ -748,11 +750,12 @@ async def asyncio_detailed(
     (answered already, cancelled, timed out, naming another call, or a call of a durable command without
     its `request_id` and `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`,
     `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
-    bytes, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent both. A
-    result sent in the moment its call times out may be taken and lost without either. A result from a
-    watcher that does not run a call still waiting for it is dropped without a word, since the watcher
-    that runs it answers. Once the call waits no longer, a result from any watcher, running it or not,
-    is answered with `tool_result_ignored` like any other. An `id` that is not a string names no call.
+    bytes but a `tool_call_id` the session still waits on, which is sent whole, and `reason`, a sentence
+    saying why; the socket stays open. Every watcher is sent both. A result sent in the moment its call
+    times out may be taken and lost without either. A result from a watcher that does not run a call
+    still waiting for it is dropped without a word, since the watcher that runs it answers. Once the
+    call waits no longer, a result from any watcher, running it or not, is answered with
+    `tool_result_ignored` like any other. An `id` that is not a string names no call.
     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call
     going when the caller talks over the agent, which would otherwise cancel a call to an
     `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel`
@@ -783,11 +786,11 @@ async def asyncio_detailed(
     It needs no `tool_result`. A `tool_approval` no call waits for (answered already, stopped, or naming
     another `request_id` or `turn_id`) is answered with `tool_approval_ignored`: the `tool_call_id`,
     `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
-    bytes, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent it. The
-    call of a durable command answered with its `request_id` and no `turn_id` is answered so too, under
-    the call's whole `tool_call_id`, its `reason` naming the missing `turn_id`. A call outside a durable
-    command waits for its `tool_result`, so an approval sent before it without a `request_id` gets no
-    answer.
+    bytes but a `tool_call_id` the session still waits on, which is sent whole, and `reason`, a sentence
+    saying why; the socket stays open. Every watcher is sent it. The call of a durable command answered
+    with its `request_id` and no `turn_id` is answered so too, its `reason` naming the missing
+    `turn_id`. A call outside a durable command waits for its `tool_result`, so an approval sent before
+    it without a `request_id` gets no answer.
     `tool_result.output` is a string, or an array of parts `[{type: text|image_url, ...}]`. An image has
     an `image_url` object containing `url` (HTTP(S) or data URI), optionally with `detail` of `auto`,
     `low` or `high`. One socket message is at most 5 MB.
@@ -1004,11 +1007,12 @@ async def asyncio(
     (answered already, cancelled, timed out, naming another call, or a call of a durable command without
     its `request_id` and `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`,
     `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
-    bytes, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent both. A
-    result sent in the moment its call times out may be taken and lost without either. A result from a
-    watcher that does not run a call still waiting for it is dropped without a word, since the watcher
-    that runs it answers. Once the call waits no longer, a result from any watcher, running it or not,
-    is answered with `tool_result_ignored` like any other. An `id` that is not a string names no call.
+    bytes but a `tool_call_id` the session still waits on, which is sent whole, and `reason`, a sentence
+    saying why; the socket stays open. Every watcher is sent both. A result sent in the moment its call
+    times out may be taken and lost without either. A result from a watcher that does not run a call
+    still waiting for it is dropped without a word, since the watcher that runs it answers. Once the
+    call waits no longer, a result from any watcher, running it or not, is answered with
+    `tool_result_ignored` like any other. An `id` that is not a string names no call.
     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call
     going when the caller talks over the agent, which would otherwise cancel a call to an
     `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel`
@@ -1039,11 +1043,11 @@ async def asyncio(
     It needs no `tool_result`. A `tool_approval` no call waits for (answered already, stopped, or naming
     another `request_id` or `turn_id`) is answered with `tool_approval_ignored`: the `tool_call_id`,
     `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
-    bytes, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent it. The
-    call of a durable command answered with its `request_id` and no `turn_id` is answered so too, under
-    the call's whole `tool_call_id`, its `reason` naming the missing `turn_id`. A call outside a durable
-    command waits for its `tool_result`, so an approval sent before it without a `request_id` gets no
-    answer.
+    bytes but a `tool_call_id` the session still waits on, which is sent whole, and `reason`, a sentence
+    saying why; the socket stays open. Every watcher is sent it. The call of a durable command answered
+    with its `request_id` and no `turn_id` is answered so too, its `reason` naming the missing
+    `turn_id`. A call outside a durable command waits for its `tool_result`, so an approval sent before
+    it without a `request_id` gets no answer.
     `tool_result.output` is a string, or an array of parts `[{type: text|image_url, ...}]`. An image has
     an `image_url` object containing `url` (HTTP(S) or data URI), optionally with `detail` of `auto`,
     `low` or `high`. One socket message is at most 5 MB.
