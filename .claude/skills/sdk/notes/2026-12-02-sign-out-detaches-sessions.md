@@ -10,6 +10,6 @@ Other SDKs need to update:
 
 - Kotlin: `Backend.clearUser` and `setUser` (`Backend.kt`) leave open `AgentSession`s running, and the README says signing out "forgets the user, so nothing more is done for them".
 - JavaScript: `clearUser()` and `setUser(other)` (`client.ts`) touch only the backend and the Stream peers.
-- Dart: check `clearUser` and `setUser` from #2750.
+- Dart: `clearUser` and `setUser` (`backend.dart`) disconnect the clients built for the last user (#2789) and leave open sessions running.
 
 The Go SDK holds no device session, so there is nothing to follow there.
