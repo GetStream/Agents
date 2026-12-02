@@ -569,10 +569,13 @@ public class Backend(
     /**
      * Drops the token held if it is [refused], the token a request was refused for, so the next
      * request asks the provider again; one fetched since is kept, and the retry goes with it. Null
-     * drops whatever is held. Reports whether there was a provider to ask, which is whether a retry
-     * could go any differently.
+     * drops whatever is held. Reports whether a retry could go any differently and should be sent:
+     * there is a provider to ask, and it is still for [sentFor], the id of the user the request was
+     * sent for. A request is written for whoever sent it, so once another user is set, or none, its
+     * 401 is final and nothing is dropped; the same user with a new token is still them.
      */
-    internal fun expireToken(refused: String? = null): Boolean {
+    internal fun expireToken(refused: String?, sentFor: String?): Boolean {
+        if (identity?.user?.id != sentFor) return false
         val held = refused?.removePrefix("Bearer ")
         synchronized(tokenHeld) {
             // A token fetched since the refused one went out is kept: it is what the refused

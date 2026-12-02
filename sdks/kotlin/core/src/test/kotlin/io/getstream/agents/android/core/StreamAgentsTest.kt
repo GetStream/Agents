@@ -244,6 +244,42 @@ class VisionAgentsTest {
     }
 
     @Test
+    fun `a request refused after another user signed in is not sent again as them`() = runTest {
+        val keyed = StreamAgents(url = router.url, apiKey = "key-1")
+        keyed.setUser(User("ada")) { "ada" }
+        router.answer = {
+            // Bob signs in while Ada's request is being refused.
+            keyed.setUser(User("bob")) { "bob" }
+            Reply(401, envelope("authentication", "unauthenticated", "expired"))
+        }
+
+        val refused = assertFailsWith<AgentsException.Http> { keyed.sessions.query() }
+
+        assertEquals(401, refused.status)
+        assertEquals(listOf("Bearer ada"), router.requests.map { it.header("Authorization") })
+        keyed.close()
+    }
+
+    @Test
+    fun `a request refused while its user is set again with a new token is retried with it`() = runTest {
+        val keyed = StreamAgents(url = router.url, apiKey = "key-1")
+        keyed.setUser(User("ada")) { "first" }
+        router.answer = {
+            if (it.header("Authorization") == "Bearer first") {
+                keyed.setUser(User("ada")) { "second" }
+                Reply(401, envelope("authentication", "unauthenticated", "expired"))
+            } else {
+                Reply(200, EMPTY_PAGE)
+            }
+        }
+
+        keyed.sessions.query()
+
+        assertEquals(listOf("Bearer first", "Bearer second"), router.requests.map { it.header("Authorization") })
+        keyed.close()
+    }
+
+    @Test
     fun `an api key with nobody to act for is refused before any request`() = runTest {
         val keyed = StreamAgents(url = router.url, apiKey = "key-1")
 

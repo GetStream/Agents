@@ -16,11 +16,13 @@ second line: `setUser` with another user already detaches the sessions opened as
 (`2026-12-02-sign-out-detaches-sessions.md`), which in its test ended the session before the
 refusal arrived.
 
-Kotlin and JavaScript retry as whoever is set now:
+Kotlin does the same: `Backend.send` in `Requests.kt` and `SessionSocket.open` read the user id
+before the token, and `Backend.expireToken(refused, sentFor)` answers false once the user set is
+another or none. The socket's check is tested on a `SessionSocket` alone, since a session
+following it would be detached by the sign-in first.
 
-* Kotlin: `Backend.send` in `Requests.kt` and `Backend.expireToken` in `Backend.kt`, which answers
-  `identity != null`. `SessionSocket` also calls `expireToken()` after a refused socket, which
-  would reconnect Ada's session socket with Bob's token; compare the user there too.
+JavaScript retries as whoever is set now:
+
 * JavaScript: the attempt loop in `Client.send` (`sdks/js/src/client.ts`, which records `sent`)
   and `Backend.expireToken` in `sdks/js/src/backend.ts`. Record the user id beside `sent` and have
   `expireToken` refuse a retry for another user. `Socket.connect` (`sdks/js/src/socket.ts`) also

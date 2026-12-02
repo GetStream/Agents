@@ -91,7 +91,7 @@ class StreamClientsTest {
         val chat = backend.streamCredentials().token
 
         // A router request was refused for it, and renewed it.
-        backend.expireToken("Bearer $chat")
+        backend.expireToken("Bearer $chat", "john")
         backend.headers()
 
         assertEquals("token-2", backend.refreshedStreamToken(refused = chat))

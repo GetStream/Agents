@@ -193,7 +193,9 @@ parsing a message. Every `failure` the SDK publishes is one: `AgentSession.failu
 `VoiceSession.failure` (Stream Video's and the device's errors as `Transport`, with them as the
 cause) and `Conversation.failure`, the router's `error` frame as `Reported`.
 `AgentsException.reporting` is how an error becomes one, and a cancellation becomes none. A 401
-with a `TokenProvider` refreshes once and retries once, single-flighted behind a `Mutex`.
+with a `TokenProvider` refreshes once and retries once, single-flighted behind a `Mutex`, and
+only while the user set is the one it was sent for (`expireToken(refused, sentFor)`, the user id
+read before the token): a body written for one user is never sent again as the next.
 
 `Http` is read by one function, `refusal` in `Requests.kt`, for a request and a refused socket
 handshake alike: `reason` is the envelope's `message`, beside `type`, `code` and `docUrl` as

@@ -1688,6 +1688,27 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a socket refused for its token after another user signed in is not dialled again as them`() = runBlocking {
+        val signedIn = StreamAgents(url = router.url, apiKey = "key")
+        signedIn.setUser(User("ada")) { "ada" }
+        val upgrade = CompletableDeferred<Unit>()
+        router.holdHandshake = upgrade
+        router.refuseHandshake = Reply(401, envelope("authentication", "unauthenticated", "token expired"))
+        router.refuseOnce = true
+        // The socket on its own, as no session follows it: one would be detached by the sign-in.
+        val socket = SessionSocket(signedIn.backend, "s1", emptyList())
+        val opening = async { runCatching { socket.open() } }
+        until { router.handshakes.isNotEmpty() }
+
+        signedIn.setUser(User("bob")) { "bob" }
+        upgrade.complete(Unit)
+
+        assertEquals(401, assertIs<AgentsException.Http>(opening.await().exceptionOrNull()).status)
+        assertEquals(listOf("Bearer ada"), router.handshakes.map { it.header("Authorization") })
+        socket.close()
+        signedIn.close()
+    }
+
     fun `a socket refused twice for its token says so rather than asking again`() = runBlocking {
         val asked = AtomicInteger()
         val signedIn = StreamAgents(url = router.url, apiKey = "key")

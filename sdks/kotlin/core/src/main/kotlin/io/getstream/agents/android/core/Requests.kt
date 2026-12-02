@@ -40,7 +40,9 @@ private const val MAX_ERROR_BODY = 512
  * Sends one request and reads its answer.
  *
  * A request refused with a 401 is sent once more with a fresh token, because the likeliest
- * reason is that the one held expired. A failure to reach the router is [AgentsException.Transport];
+ * reason is that the one held expired, but only while the user it was sent for is still the one
+ * set: its body was written for them, and sent again after another signed in it would act as
+ * that one. A failure to reach the router is [AgentsException.Transport];
  * an answer is [AgentsException.Http], whatever it says. One sent [anonymously] carries only the
  * app's key, and a 401 to it means the router admits no anonymous callers.
  *
@@ -61,11 +63,13 @@ internal suspend fun <T> Backend.send(
     once: Boolean = false,
     leaving: (Boolean) -> Unit = {},
 ): T? {
+    // Read before the token is, so a refusal is tried again only for whoever it was refused for.
+    val sentFor = user?.id
     var response = attempt(method, path, query, body, anonymously, once, leaving)
     if (anonymously && response.status.value == 401) {
         throw AgentsException.Configuration(ANONYMOUS_GUEST_REFUSED)
     }
-    if (response.status.value == 401 && expireToken(response.call.request.headers[HttpHeaders.Authorization].orEmpty())) {
+    if (response.status.value == 401 && expireToken(response.call.request.headers[HttpHeaders.Authorization].orEmpty(), sentFor)) {
         leaving(false)
         response = attempt(method, path, query, body, anonymously, once, leaving)
     }

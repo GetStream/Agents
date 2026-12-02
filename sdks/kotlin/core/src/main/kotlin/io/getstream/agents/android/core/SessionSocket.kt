@@ -110,14 +110,17 @@ internal class SessionSocket(
         if (!phase.compareAndSet(Phase.Idle, Phase.Connecting)) {
             throw AgentsException.Configuration("a session socket is opened once")
         }
+        // Read before the token is, so a refusal is dialled again only for whoever it was refused for.
+        val sentFor = backend.user?.id
         val ws = try {
             try {
                 connect(resuming)
             } catch (e: AgentsException.Http) {
                 // Refused for its token, the likeliest reason being that it expired: dialled once
                 // more with a fresh one, as a request is. A second refusal is not the token's age,
-                // and a socket closed meanwhile is not dialled again.
-                if (e.status != 401 || phase.get() == Phase.Closed || !backend.expireToken()) throw e
+                // a socket closed meanwhile is not dialled again, and nor is one whose user was
+                // replaced, which would follow their conversation as somebody else.
+                if (e.status != 401 || phase.get() == Phase.Closed || !backend.expireToken(null, sentFor)) throw e
                 connect(resuming)
             }
         } catch (e: Throwable) {
