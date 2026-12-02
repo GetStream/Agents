@@ -402,6 +402,45 @@ func (s *SchedulerSuite) TestAScheduleThatDoesNotReadFailsUnderItsReason() {
 	s.Equal(ReasonUnreadable, *runs[0].Error)
 }
 
+// A task stored before a new repeat's INTERVAL was capped at 1000 keeps running at the
+// interval it was given.
+func (s *SchedulerSuite) TestATaskStoredWithAnIntervalPastTheNewCapIsDeliveredAndMovesOn() {
+	deliver := &deliverer{}
+	due := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	task := s.task(due, func(task *store.ScheduledTask) { task.RRule = "FREQ=DAILY;INTERVAL=5000" })
+	s.started(deliver.deliver, nil)
+
+	s.Require().Eventually(func() bool {
+		read := s.read(task)
+		return read.NextRunAt != nil && read.NextRunAt.After(time.Now())
+	}, 10*time.Second, 10*time.Millisecond)
+	read := s.read(task)
+	s.Equal(store.ScheduledTaskActive, read.State)
+	s.Equal(due.AddDate(0, 0, 5000), *read.NextRunAt)
+	s.Len(deliver.callsFor(task.ID), 1)
+	runs := s.runs(task)
+	s.Require().Len(runs, 1)
+	s.Equal(store.ScheduledTaskRunDelivered, runs[0].State)
+}
+
+// An INTERVAL that would overflow rrule-go is refused as it is read, not left to
+// panic in the worker: the task is paused as unreadable, not failed.
+func (s *SchedulerSuite) TestATaskStoredWithAnIntervalThatWouldOverflowIsPausedAsUnreadable() {
+	deliver := &deliverer{}
+	task := s.task(time.Now().UTC().Add(-time.Minute).Truncate(time.Second), func(task *store.ScheduledTask) {
+		task.RRule = "FREQ=MONTHLY;INTERVAL=9223372036854775807"
+	})
+	s.started(deliver.deliver, nil)
+
+	s.Require().Eventually(func() bool {
+		return s.read(task).State == store.ScheduledTaskPaused
+	}, 10*time.Second, 10*time.Millisecond)
+	s.Empty(deliver.callsFor(task.ID))
+	runs := s.runs(task)
+	s.Require().Len(runs, 1)
+	s.Equal(ReasonUnreadable, *runs[0].Error)
+}
+
 // A panic is a failure like any other: the task goes on to its next occurrence rather than
 // pausing, so one panic in a delivery path every task shares does not stop them all.
 func (s *SchedulerSuite) TestARunThatPanicsFailsLikeAnyFailureAndTheWorkerDeliversTheOthers() {
