@@ -516,6 +516,20 @@ to say because a reply is written before it is spoken, and `responded` arrives b
 stops talking. An app that wants the words too renders `session.turns` with
 `StreamingMessageView`.
 
+What `Conversation` says of the agent follows JavaScript's state fold (#2824), in Swift's own
+observable object rather than a store. A `responded` with `pending_work` leaves
+its reply open (`Turn.isDone` false) and `state` `responding`, so an indicator stays on while
+its tools run or a call waits for the person. The reply ends when the turn that carries it on
+begins, or once every one of its calls was stopped (cancelled without `rejected_at`; a declined
+call is answered by the model). It also ends when the model fails writing it (an `error` in
+`llm`), since nothing more of it comes. `left` still ends the conversation: the router sends
+only the `left` of the agent the session is on, never that of one a switch of voice moved off
+(`session.go`, `consume`). Whether the agent is on the call is `isOnCall`. It starts from
+the session's `callID` and then follows `joined`'s `on_call`, sent each time voice starts or
+stops on any device, which an answer to a request sent before that `joined` does not undo.
+`session.callID` is only what this device last heard, and the socket's own decisions (a
+call's reconnects, staying open in the background) still read it.
+
 ## Tests
 
 Swift Testing, not XCTest. Never mock; assert on state and outputs, never on a call happening.

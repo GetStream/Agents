@@ -35,6 +35,9 @@ public final class AgentSession: ObservableObject {
 
     public var turns: [Turn] { conversation.turns }
     public var state: Conversation.State { conversation.state }
+    /// Whether the agent is on the session's call: voice started here or on another device, and
+    /// not stopped since. `session.callID` says only what this device last heard from a request.
+    public var isOnCall: Bool { conversation.isOnCall }
 
     /// This session's turns as the router wrote them down: asking, reading back, rewinding.
     ///
@@ -151,6 +154,7 @@ public final class AgentSession: ObservableObject {
                 query: ["decisions": "false"]),
             headers: [:],
             urlSession: backend.urlSession)
+        conversation.isOnCall = !session.callID.isEmpty
         // Opened as whoever the backend acts for now, so that their signing out detaches it.
         backend.identity.opened(self)
     }
@@ -513,16 +517,16 @@ public final class AgentSession: ObservableObject {
     /// on there. Starting voice that is already on does nothing.
     @discardableResult
     public func startVoice() async throws -> Session {
-        session = try await StreamAgents(backend: backend).sessions.startVoice(session.id)
-        return session
+        let reports = conversation.onCallReports
+        return took(try await StreamAgents(backend: backend).sessions.startVoice(session.id), askedAfter: reports)
     }
 
     /// Takes the agent off the call and carries the conversation on in writing. Stopping voice
     /// that is off does nothing.
     @discardableResult
     public func stopVoice() async throws -> Session {
-        session = try await StreamAgents(backend: backend).sessions.stopVoice(session.id)
-        return session
+        let reports = conversation.onCallReports
+        return took(try await StreamAgents(backend: backend).sessions.stopVoice(session.id), askedAfter: reports)
     }
 
     /// Renames, relabels, pins or unpins this conversation. Nil leaves a field as it is,
@@ -532,9 +536,23 @@ public final class AgentSession: ObservableObject {
         title: String? = nil, description: String? = nil, custom: [String: RawJSON]? = nil,
         pinned: Bool? = nil
     ) async throws -> Session {
-        session = try await StreamAgents(backend: backend).sessions.update(
-            session.id, title: title, description: description, custom: custom, pinned: pinned)
-        return session
+        let reports = conversation.onCallReports
+        return took(
+            try await StreamAgents(backend: backend).sessions.update(
+                session.id, title: title, description: description, custom: custom, pinned: pinned),
+            askedAfter: reports)
+    }
+
+    /// Holds `answer`, the session as the router answered a request sent when the socket had
+    /// said `reports` times whether the agent is on the call, and what it says of the call,
+    /// unless a `joined` read since says so more lately.
+    private func took(_ answer: Session, askedAfter reports: Int) -> Session {
+        session = answer
+        let onCall = conversation.isOnCall(answering: answer.callID, askedAfter: reports)
+        if conversation.isOnCall != onCall {
+            conversation.isOnCall = onCall
+        }
+        return answer
     }
 
     /// Pins this conversation, which `SessionSort.pinned` lists first. `session.pinnedAt` then
