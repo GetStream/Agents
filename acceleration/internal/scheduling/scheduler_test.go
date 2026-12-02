@@ -405,9 +405,11 @@ func (s *SchedulerSuite) TestAScheduleThatDoesNotReadFailsUnderItsReason() {
 func (s *SchedulerSuite) TestARunThatPanicsFailsAndPausesItsTaskAndTheWorkerDeliversTheOthers() {
 	deliver := &deliverer{}
 	due := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
-	panicking := s.task(due, nil)
-	other := s.task(due, nil)
-	s.started(func(ctx context.Context, claimed store.ClaimedScheduledTask) (string, string, error) {
+	panicking := s.task(due, func(task *store.ScheduledTask) {
+		task.RRule = "FREQ=DAILY"
+		task.ConsecutiveFailures = 2
+	})
+	scheduler := s.started(func(ctx context.Context, claimed store.ClaimedScheduledTask) (string, string, error) {
 		if claimed.Task.ID == panicking.ID {
 			panic("a delivery that could not go on")
 		}
@@ -421,9 +423,32 @@ func (s *SchedulerSuite) TestARunThatPanicsFailsAndPausesItsTaskAndTheWorkerDeli
 	s.Require().Len(runs, 1)
 	s.Equal(store.ScheduledTaskRunFailed, runs[0].State)
 	s.Equal(ReasonFailed, *runs[0].Error)
+	s.Equal(3, s.read(panicking).ConsecutiveFailures, "the panic counts as one more failure")
+
+	// Made only once the panic was recorded, so only a worker still claiming delivers it.
+	other := s.task(due, nil)
+	scheduler.Kick()
 	s.Require().Eventually(func() bool {
 		return s.read(other).State == store.ScheduledTaskCompleted
 	}, 10*time.Second, 10*time.Millisecond)
+	s.Equal(store.ScheduledTaskRunDelivered, s.runs(other)[0].State)
+}
+
+// Paused, a one-shot would wait forever: it has no later occurrence to resume to.
+func (s *SchedulerSuite) TestAOneShotWhoseRunPanicsFails() {
+	due := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	panicking := s.task(due, nil)
+	s.started(func(context.Context, store.ClaimedScheduledTask) (string, string, error) {
+		panic("a delivery that could not go on")
+	}, func(scheduler *Scheduler) { scheduler.SetFinishRetries(nil) })
+
+	s.Require().Eventually(func() bool {
+		return s.read(panicking).State == store.ScheduledTaskFailed
+	}, 10*time.Second, 10*time.Millisecond)
+	s.Equal(1, s.read(panicking).ConsecutiveFailures)
+	runs := s.runs(panicking)
+	s.Require().Len(runs, 1)
+	s.Equal(store.ScheduledTaskRunFailed, runs[0].State)
 }
 
 func (s *SchedulerSuite) TestAFifthFailureInARowFailsTheTask() {

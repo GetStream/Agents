@@ -13,9 +13,10 @@ import (
 )
 
 // Unrecovered, the panic would end the test binary as it ends the router. The store is
-// unreachable, so the failed run is only tried: SchedulerSuite checks what it records.
+// unreachable, so the failed run is only tried, which its log line shows: SchedulerSuite
+// checks what it records.
 func TestAPanicInARunIsLoggedUnderItsTaskAndDoesNotEndTheProcess(t *testing.T) {
-	broken, err := store.Open("postgres://router_app:hunter2@127.0.0.1:1/agents_prod?sslmode=disable")
+	broken, err := store.Open("postgres://nobody@127.0.0.1:1/unused?sslmode=disable")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = broken.Close() })
 	var logged bytes.Buffer
@@ -34,4 +35,5 @@ func TestAPanicInARunIsLoggedUnderItsTaskAndDoesNotEndTheProcess(t *testing.T) {
 	require.Contains(t, logged.String(), `"msg":"a scheduled task's run panicked"`)
 	require.Contains(t, logged.String(), `"task":"task-1"`)
 	require.Contains(t, logged.String(), `"panic":"a delivery that could not go on"`)
+	require.Contains(t, logged.String(), `"msg":"could not record a scheduled task run"`, "the run was not recorded failed")
 }

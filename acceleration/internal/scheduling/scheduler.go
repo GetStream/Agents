@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/getsentry/sentry-go"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -372,9 +374,12 @@ func (s *Scheduler) runDue(ctx context.Context) (time.Duration, bool) {
 // it under the claim, so an update or pause that landed meanwhile wins.
 func (s *Scheduler) run(draining context.Context, claim store.ClaimedScheduledTask) {
 	task := claim.Task
+	// delivered is the occurrence once it landed, so a panic working out the next one does not
+	// record a delivery as failed.
+	var delivered *store.ScheduledTaskOutcome
 	defer func() {
 		// Unrecovered, a panic ends the process, and each router that claims
-		// the occurrence after it: fail the occurrence and pause the task.
+		// the occurrence after it: record the occurrence and stop the task.
 		recovered := recover()
 		if recovered == nil {
 			return
@@ -382,11 +387,21 @@ func (s *Scheduler) run(draining context.Context, claim store.ClaimedScheduledTa
 		s.logger.Error("a scheduled task's run panicked",
 			"task", task.ID, "run", claim.Run.ID, "app_id", task.CustomerID,
 			"panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
-		s.finish(claim, store.ScheduledTaskOutcome{
-			RunState: store.ScheduledTaskRunFailed,
-			Error:    ReasonFailed,
-			State:    store.ScheduledTaskPaused,
-		})
+		sentry.CurrentHub().Recover(recovered)
+		outcome := store.ScheduledTaskOutcome{
+			RunState:            store.ScheduledTaskRunFailed,
+			Error:               ReasonFailed,
+			ConsecutiveFailures: task.ConsecutiveFailures + 1,
+		}
+		if delivered != nil {
+			outcome = *delivered
+		}
+		// A one-shot has no later occurrence to resume to: paused, it would wait forever.
+		outcome.State = store.ScheduledTaskPaused
+		if task.RRule == "" {
+			outcome.State = store.ScheduledTaskFailed
+		}
+		s.finish(claim, outcome)
 	}()
 	schedule, err := FromStored(task)
 	if err != nil {
@@ -435,6 +450,9 @@ func (s *Scheduler) run(draining context.Context, claim store.ClaimedScheduledTa
 			"task", task.ID, "run", claim.Run.ID, "app_id", task.CustomerID, "error", failure)
 		s.finish(claim, s.missedOutcome(claim, schedule))
 	case failure == nil:
+		delivered = &store.ScheduledTaskOutcome{
+			RunState: store.ScheduledTaskRunDelivered, DeliveredTo: deliveredTo, SessionID: sessionID,
+		}
 		next, state := s.after(schedule, claim.Run.ScheduledFor, false, 0)
 		s.finish(claim, store.ScheduledTaskOutcome{
 			RunState: store.ScheduledTaskRunDelivered, DeliveredTo: deliveredTo,

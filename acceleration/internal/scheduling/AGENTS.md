@@ -137,6 +137,12 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   `TestSchedulerSuite/TestARunWhoseCallMayHaveCarriedItOutKeepsTheFailureStreak`,
   `TestSchedulerSuite/TestAOneShotWhoseCallMayHaveCarriedItOutIsCompletedNotFailed`,
   `TestSchedulerSuite/TestAnOccurrenceSettledAsCalledAlreadyBeforeItsAdvanceKeepsTheFailureStreak`.
+- **A run that panics is recorded, and the worker goes on.** The occurrence is failed (delivered,
+  when it landed before the panic) and its task paused, or failed when it is a one-shot; the
+  panic counts as one more failure. A run by hand that panics is recorded failed.
+  `TestAPanicInARunIsLoggedUnderItsTaskAndDoesNotEndTheProcess` (unit),
+  `TestSchedulerSuite/TestARunThatPanicsFailsAndPausesItsTaskAndTheWorkerDeliversTheOthers`,
+  `TestSchedulerSuite/TestAOneShotWhoseRunPanicsFails`.
 - **A final failure is not retried.** `TestSchedulerSuite/TestAFinalFailureIsNotRetried`,
   `TestScheduledTasksSuite/TestAnOccurrenceIsFinalOnlyWhenEveryChannelsFailureIs`.
 - **Quiet hours hold, never fail, and age counts from the hold's end.** A run made by hand is
