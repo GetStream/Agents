@@ -26,7 +26,9 @@ type sendDeadline struct {
 	// set is the write deadline the server gave the connection, such as the handshake's; zero is none. A write waits
 	// for the earlier of it and timeout from now.
 	set time.Time
-	// off is whether the deadline was switched off (untime): writes then wait for set alone.
+	// off is whether the deadline was switched off (untime): Write then sets none, so the connection keeps the last
+	// write deadline it was given until a tunnel sets its own through SetWriteDeadline or SetDeadline. No path writes
+	// to it in between.
 	off bool
 }
 
