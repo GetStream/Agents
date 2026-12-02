@@ -334,49 +334,127 @@ void main() {
   });
 
   group('LiveUI', () {
-    test('overlays streaming socket UI and yields to settled Stream Chat ai_ui', () {
+    const streamed = {
+      'v': 1,
+      'format': 'openui',
+      'status': 'streaming',
+      'content': 'root = Card([hdr])\nhdr = CardHeader("Kaneo")',
+    };
+    Conversation streaming() => const Conversation()
+        .apply(AgentEvent.tryParse('{"type":"responding","turn_id":"t1"}')!)
+        .apply(
+          AgentEvent.tryParse(
+            '{"type":"ui_delta","turn_id":"t1","format":"openui",'
+            r'"delta":"root = Card([hdr])\nhdr = CardHeader(\"Kaneo\")\n"}',
+          )!,
+        );
+
+    test('observing the same conversation again reports no change', () {
       final liveUI = LiveUI();
-      final conversation = const Conversation()
-          .apply(AgentEvent.tryParse('{"type":"responding","turn_id":"t1"}')!)
-          .apply(
-            AgentEvent.tryParse(
-              '{"type":"ui_delta","turn_id":"t1","format":"openui",'
-              r'"delta":"root = Card([hdr])\nhdr = CardHeader(\"Kaneo\")\n"}',
-            )!,
-          );
 
-      expect(liveUI.observe(conversation), isTrue);
-      expect(liveUI.observe(conversation), isFalse);
+      expect(liveUI.observe(streaming()), isTrue);
+      expect(liveUI.observe(streaming()), isFalse);
+    });
 
+    test('a reply being written shows the socket\'s UI for its turn', () {
+      final liveUI = LiveUI()..observe(streaming());
       final inFlight = stream.Message(
         id: 'm1',
         text: '',
-        extraData: const {'ai_generated': true, 'generating': true},
+        extraData: const {'ai_generated': true, 'generating': true, 'turn_id': 't1'},
       );
-      final overlaid = liveUI.overlay([inFlight]);
-      expect(overlaid.single.extraData['ai_ui'], {
-        'v': 1,
-        'format': 'openui',
-        'status': 'streaming',
-        'content': 'root = Card([hdr])\nhdr = CardHeader("Kaneo")',
-      });
-      expect(identical(liveUI.overlay([inFlight]).single, overlaid.single), isTrue);
 
+      expect(liveUI.overlay([inFlight]), {
+        'm1': {'ai_generated': true, 'generating': true, 'turn_id': 't1', 'ai_ui': streamed},
+      });
+    });
+
+    test('an unchanged reply gets the same custom data', () {
+      final liveUI = LiveUI()..observe(streaming());
+      final inFlight = stream.Message(
+        id: 'm1',
+        text: '',
+        extraData: const {'ai_generated': true, 'generating': true, 'turn_id': 't1'},
+      );
+
+      final first = liveUI.overlay([inFlight])['m1'];
+
+      expect(identical(liveUI.overlay([inFlight])['m1'], first), isTrue);
+    });
+
+    test('a reply Chat has not changed shows each statement its turn\'s UI finishes', () {
+      final liveUI = LiveUI()..observe(streaming());
+      final inFlight = stream.Message(
+        id: 'm1',
+        text: '',
+        extraData: const {'ai_generated': true, 'generating': true, 'turn_id': 't1'},
+      );
+      liveUI.overlay([inFlight]);
+
+      liveUI.observe(
+        streaming().apply(
+          AgentEvent.tryParse(
+            '{"type":"ui_delta","turn_id":"t1","format":"openui",'
+            r'"delta":"tip = Callout(\"info\", \"Book\", \"Terrace\")\n"}',
+          )!,
+        ),
+      );
+
+      expect(
+        (liveUI.overlay([inFlight])['m1']?['ai_ui'] as Map<Object?, Object?>?)?['content'],
+        endsWith('tip = Callout("info", "Book", "Terrace")'),
+      );
+    });
+
+    test('the person\'s messages are left alone', () {
+      final liveUI = LiveUI()..observe(streaming());
+      final question = stream.Message(
+        id: 'q1',
+        text: 'Find me dinner',
+        extraData: const {'generating': true, 'turn_id': 't1'},
+      );
+
+      expect(liveUI.overlay([question]), isEmpty);
+    });
+
+    test('a reply whose own UI is complete shows its own', () {
+      final liveUI = LiveUI()..observe(streaming());
       final settled = stream.Message(
         id: 'm1',
         text: 'Here is Kaneo.',
-        extraData: const {
+        extraData: {
           'ai_generated': true,
-          'generating': false,
-          'ai_ui': {
-            'v': 1,
-            'format': 'openui',
-            'status': 'complete',
-            'content': 'root = Card([hdr])\nhdr = CardHeader("Kaneo")',
-          },
+          'generating': true,
+          'turn_id': 't1',
+          'ai_ui': {...streamed, 'status': 'complete'},
         },
       );
-      expect(identical(liveUI.overlay([settled]).single, settled), isTrue);
+
+      expect(liveUI.overlay([settled]), isEmpty);
+    });
+
+    test('a turn whose UI has no content leaves the reply its text', () {
+      final liveUI = LiveUI()
+        ..observe(
+          const Conversation()
+              .apply(AgentEvent.tryParse('{"type":"responding","turn_id":"t1"}')!)
+              .apply(
+                AgentEvent.tryParse('{"type":"ui_completed","turn_id":"t1","format":"a2ui"}')!,
+              ),
+        );
+      final named = stream.Message(
+        id: 'm1',
+        text: 'Here you go',
+        extraData: const {'ai_generated': true, 'generating': true, 'turn_id': 't1'},
+      );
+      final unnamed = stream.Message(
+        id: 'm1',
+        text: 'Here you go',
+        extraData: const {'ai_generated': true, 'generating': true},
+      );
+
+      expect(liveUI.overlay([named]), isEmpty);
+      expect(liveUI.overlay([unnamed]), isEmpty);
     });
 
     const card = r'root = Card([hdr])\nhdr = CardHeader(\"Kaneo\")';
@@ -403,17 +481,17 @@ void main() {
       conversation = conversation.said('Reserve table T2 (Window for 2)');
       liveUI.observe(conversation);
       final waiting = reply('r2', {'generating': true});
-      expect(identical(liveUI.overlay([first, waiting])[1], waiting), isTrue);
+      expect(liveUI.overlay([first, waiting]), isEmpty);
 
       // The agent starts, and its reply names its turn, which has no UI yet.
       conversation = conversation.apply(event('{"type":"responding","turn_id":"t2"}'));
       liveUI.observe(conversation);
-      expect(identical(liveUI.overlay([first, waiting])[1], waiting), isTrue);
+      expect(liveUI.overlay([first, waiting]), isEmpty);
       final writing = reply('r2', {
         'generating': true,
         'support_runtime': {'role': 'assistant', 'turn_id': 't2'},
       });
-      expect(identical(liveUI.overlay([first, writing])[1], writing), isTrue);
+      expect(liveUI.overlay([first, writing]), isEmpty);
 
       // Its own UI streams in, with or without its turn id in Chat yet.
       conversation = conversation.apply(
@@ -424,9 +502,8 @@ void main() {
       );
       liveUI.observe(conversation);
       for (final message in [waiting, writing]) {
-        final shown =
-            liveUI.overlay([first, message])[1].extraData['ai_ui'] as Map<Object?, Object?>;
-        expect(shown['content'], contains('Booked'));
+        final shown = liveUI.overlay([first, message])['r2']?['ai_ui'] as Map<Object?, Object?>?;
+        expect(shown?['content'], contains('Booked'));
       }
     });
 
@@ -440,14 +517,14 @@ void main() {
       const turn = {'role': 'assistant', 'turn_id': 't1'};
       final writing = reply('r1', {'generating': true, 'support_runtime': turn});
       expect(
-        (liveUI.overlay([writing]).single.extraData['ai_ui'] as Map<Object?, Object?>)['status'],
+        (liveUI.overlay([writing])['r1']?['ai_ui'] as Map<Object?, Object?>?)?['status'],
         'streaming',
       );
 
       // Refused, or interrupted: the socket never completes the UI, and Chat keeps the reply
       // without it.
       final refused = reply('r1', {'generating': false, 'support_runtime': turn});
-      expect(identical(liveUI.overlay([refused]).single, refused), isTrue);
+      expect(liveUI.overlay([refused]), isEmpty);
     });
 
     test('leaves a reply its text while none of its UI\'s statements is finished', () {
@@ -464,8 +541,8 @@ void main() {
         'support_runtime': {'role': 'assistant', 'turn_id': 't1'},
       });
       final unnamed = reply('r1', {'generating': true});
-      expect(identical(liveUI.overlay([named]).single, named), isTrue);
-      expect(identical(liveUI.overlay([unnamed]).single, unnamed), isTrue);
+      expect(liveUI.overlay([named]), isEmpty);
+      expect(liveUI.overlay([unnamed]), isEmpty);
     });
 
     test('a turn whose UI is taken back shows none of it', () {
@@ -486,7 +563,7 @@ void main() {
           );
       liveUI.observe(conversation);
       final inFlight = reply('m3', {'generating': true, 'turn_id': 't3'});
-      expect(liveUI.overlay([inFlight]).single.extraData['ai_ui'], isNotNull);
+      expect(liveUI.overlay([inFlight]), contains('m3'));
 
       conversation = conversation
           .apply(
@@ -504,7 +581,7 @@ void main() {
 
       expect(liveUI.observe(conversation), isTrue);
       expect(liveUI['t3'], isNull);
-      expect(identical(liveUI.overlay([inFlight]).single, inFlight), isTrue);
+      expect(liveUI.overlay([inFlight]), isEmpty);
     });
 
     test('reports a turn whose UI is taken back as a change when it is not the newest', () {
@@ -525,7 +602,7 @@ void main() {
           .apply(event('{"type":"responding","turn_id":"t4"}'));
       liveUI.observe(conversation);
       final inFlight = reply('m3', {'generating': true, 'turn_id': 't3'});
-      expect(liveUI.overlay([inFlight]).single.extraData['ai_ui'], isNotNull);
+      expect(liveUI.overlay([inFlight]), contains('m3'));
 
       // The card before the patch turns out to be A2UI; the patch has not settled yet.
       conversation = conversation.apply(
@@ -543,7 +620,7 @@ void main() {
       );
 
       expect(liveUI.observe(conversation), isTrue);
-      expect(identical(liveUI.overlay([inFlight]).single, inFlight), isTrue);
+      expect(liveUI.overlay([inFlight]), isEmpty);
     });
 
     test('reports no change for a delta that finishes no statement', () {

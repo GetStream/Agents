@@ -178,16 +178,23 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   /// answer, and stop waiting for the real one.
   bool get takesQuestions => !_closed && (sessionId == null || _session != null);
 
-  /// The messages as Stream's AI components show them.
-  List<AgentMessage> get listMessages =>
-      listed(liveUI.overlay(_channel?.state?.messages ?? const []), reasoning, shown: _shown);
+  /// The messages as Stream's AI components show them, each reply with the UI the socket
+  /// streamed for it while it is written.
+  List<AgentMessage> get listMessages {
+    final messages = _channel?.state?.messages ?? const <stream.Message>[];
+    return listed(messages, reasoning, live: liveUI.overlay(messages), shown: _shown);
+  }
 
-  /// Each message as it was last shown. A changed message is a new one, so one that did not
-  /// change is not parsed again as every streamed word arrives.
+  /// Each message as it was last shown. A changed message, or a reply whose streamed UI
+  /// changed, is a new one, so one that did not change is not parsed again as every streamed
+  /// word arrives.
   final _shown = Expando<AgentMessage>();
 
   /// The [messages] as Stream's AI components show them, oldest first, without those deleted
   /// and without the replies that ended with nothing to show, reusing those in [shown].
+  ///
+  /// A reply in [live] shows that custom data in place of its own: the UI the socket streamed
+  /// for it while it is written.
   ///
   /// The router opens a reply, empty, as it takes a question, and ends it as it is when the
   /// reply fails or is stopped. The conversation would take that for the agent's answer, and
@@ -195,13 +202,20 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   static List<AgentMessage> listed(
     List<stream.Message> messages,
     LiveReasoning reasoning, {
+    Map<String, Map<String, Object?>> live = const {},
     Expando<AgentMessage>? shown,
   }) {
     final known = shown ?? Expando<AgentMessage>();
+    AgentMessage show(stream.Message message) {
+      final customData = live[message.id];
+      final last = known[message];
+      if (last != null && identical(last.customData, customData)) return last;
+      return known[message] = AgentMessage(message, reasoning, customData: customData);
+    }
+
     return [
       for (final message in messages)
-        if (message.deletedAt == null && !message.isUnwrittenReply)
-          known[message] ??= AgentMessage(message, reasoning),
+        if (message.deletedAt == null && !message.isUnwrittenReply) show(message),
     ];
   }
 
@@ -746,10 +760,15 @@ extension AgentReply on stream.Message {
 
 /// A message of the conversation as Stream's AI components show it.
 class AgentMessage with AIMessage {
-  AgentMessage(this.message, this._reasoning) : parts = message.steps;
+  /// One of the channel's messages, with the UI the socket streamed for it while it is written
+  /// in [customData].
+  AgentMessage(this.message, this._reasoning, {this.customData}) : parts = message.steps;
 
   final stream.Message message;
   final LiveReasoning _reasoning;
+
+  /// The custom data to show in place of the message's own, or null to show its own.
+  final Map<String, Object?>? customData;
 
   @override
   final List<AIMessagePart> parts;
@@ -768,7 +787,9 @@ class AgentMessage with AIMessage {
 
   /// The UI the agent wrote for the reply, which shows in place of its text.
   @override
-  late final AIUIDocument? uiDocument = AIUIDocument.fromCustomData(message.extraData);
+  late final AIUIDocument? uiDocument = AIUIDocument.fromCustomData(
+    customData ?? message.extraData,
+  );
 
   @override
   late final List<AIMessageAttachment> attachments = [

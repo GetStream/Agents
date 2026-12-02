@@ -96,6 +96,11 @@
   speech-to-speech session, or the retry of a request id already taken), and it used to read
   every turn in the session as that one's. Read `items()` with no id for the whole session, or
   follow `session.events()`.
+- `LiveUI.overlay` returns the custom data of each reply that shows the socket's UI, by message
+  id (`Map<String, Map<String, Object?>>`), rather than the messages with `ai_ui` copied in. A
+  message missing from it shows its own. Show each message as
+  `message.copyWith(extraData: live[message.id] ?? message.extraData)`, where
+  `live = liveUI.overlay(messages)`.
 
 🔄 Changed
 
@@ -186,6 +191,9 @@
 - Once the token expired, the Stream Chat and Video clients the SDK built each renewed it, the
   second throwing away the token the first had just been handed. The second now takes it, so an
   expiry costs one renewal (for a guest, one refresh secret) rather than two.
+- `LiveUI.overlay` showed a turn's UI that had no content, such as one whose `ui_completed`
+  carried none, blanking the card of a reply still being written. A reply now keeps its own
+  text and UI until its turn's UI has content.
 
 ## 0.7.0
 
