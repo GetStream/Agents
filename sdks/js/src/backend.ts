@@ -547,10 +547,18 @@ export class Backend {
    * reached by customer id is never shown it, and a backend holding the secret mints its
    * own. The client calls this when the router answers 401, and retries once if it says so.
    *
+   * `sentFor` is the id of the user the refused request was sent for, read before its token
+   * was. A request is written for whoever sent it, so once another user is set, or none, its
+   * 401 is final and nothing is dropped: sent again, it would go out as somebody else. The
+   * same user set again with a new token is still them.
+   *
    * @internal
    */
-  expireToken(refused?: string): boolean {
+  expireToken(refused?: string, sentFor?: string): boolean {
     if (typeof this.token !== "function" || !this.presentsUserToken) {
+      return false;
+    }
+    if (sentFor !== undefined && sentFor !== this.userIdValue) {
       return false;
     }
     const newer =

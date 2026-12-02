@@ -194,9 +194,11 @@ async function obtain(
         ...(options.custom ? { custom: options.custom } : {}),
       },
     });
-    if (renewing && read(store)?.id !== renewing.id) {
-      // Signed out while this was asked: the guest stays forgotten, and nothing goes on as them.
-      throw forgotten(renewing);
+    // Signed out while this was asked: the guest stays forgotten, and nothing goes on as them.
+    // Read again rather than counted, since a sign-out clears through a store of its own.
+    const returning = renewing ?? comingBack;
+    if (returning && read(store)?.id !== returning.id) {
+      throw forgotten(returning);
     }
     try {
       store?.write(JSON.stringify(minted));
@@ -310,7 +312,7 @@ function read(store: GuestStore | undefined): Guest | undefined {
   }
 }
 
-function forgotten(renewing: Renewing): ConfigurationError {
+function forgotten(renewing: { readonly id: string }): ConfigurationError {
   return new ConfigurationError(`${renewing.id} was forgotten while their token was renewed, so nothing goes on as them`);
 }
 

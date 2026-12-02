@@ -348,8 +348,13 @@ export class Session {
    * The router takes one answer per call, so one that did arrive is ignored.
    */
   private readonly answers = new Map<string, { frames: Frame[]; sentOn: Socket | undefined }>();
-  /** The Stream Chat channel and the video call, each opened on first use. */
+  /**
+   * The Stream Chat channel and the video call, each opened on first use, and the peers'
+   * generation each was opened in: once the client lets its Stream clients go, they open again.
+   */
   private chatPeer: Promise<SessionChat> | undefined;
+  private chatPeerAt = 0;
+  private videoPeerAt = 0;
   /**
    * Who was signed in on the client when the session opened, or the empty string for a client
    * that named nobody, such as a backend's. Their signing out lets go of the session.
@@ -479,8 +484,10 @@ export class Session {
       Boolean(created.call_id),
     );
     this.openedAs = client.backend.userId;
-    // Only a session opened as somebody has anybody to sign out, and the client holds it weakly.
-    this.unfollowUser = this.openedAs ? client.onUser(this.userFollower) : () => undefined;
+    // Opened as nobody, as a local router allows, it is let go of once somebody signs in: they
+    // do not inherit it. A backend never calls setUser, so its sessions are never let go of this
+    // way. The client holds it weakly.
+    this.unfollowUser = client.onUser(this.userFollower);
     this.finished = socket ? this.watch() : Promise.resolve();
   }
 
@@ -1062,9 +1069,11 @@ export class Session {
     if (this.notTheirs()) {
       return Promise.reject(this.noLongerTheirs());
     }
-    if (!this.chatPeer) {
+    const { generation } = this.client.peers;
+    if (!this.chatPeer || this.chatPeerAt !== generation) {
       const opening = this.openChat();
       this.chatPeer = opening;
+      this.chatPeerAt = generation;
       // A failure is not kept: the next call tries again, since what failed may have been the
       // network, or a `setUser` that had not happened yet.
       opening.catch(() => {
@@ -1088,9 +1097,11 @@ export class Session {
     if (this.notTheirs()) {
       return Promise.reject(this.noLongerTheirs());
     }
-    if (!this.videoPeer) {
+    const { generation } = this.client.peers;
+    if (!this.videoPeer || this.videoPeerAt !== generation) {
       const opening = this.openVideo();
       this.videoPeer = opening;
+      this.videoPeerAt = generation;
       // Not kept when it fails, for the same reason as chat's, and so a failed join can be tried again.
       opening.catch(() => {
         if (this.videoPeer === opening) {
@@ -1182,6 +1193,12 @@ export class Session {
   }
 
   private noLongerTheirs(): ConfigurationError {
+    if (this.openedAs === "") {
+      return new ConfigurationError(
+        "this session was opened before anybody signed in: carry the conversation on with " +
+          "sessions.resume(id) as whoever is signed in now",
+      );
+    }
     return new ConfigurationError(
       `this session was opened as ${this.openedAs}, who has since signed out: carry the ` +
         "conversation on with sessions.resume(id) as whoever is signed in now",

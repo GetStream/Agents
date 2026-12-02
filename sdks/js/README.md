@@ -105,7 +105,9 @@ and `setUser` with somebody else does the same for the last user's. The next use
 those have gone, so two are never connected at once, waiting no longer than `timeoutMs` for one
 that is still opening. A session asked for `chat()` or `video()` again opens them on the new
 clients. A new token for the same user keeps them, and the clients handed over with `api.use()`
-are the app's, so they stay connected.
+are the app's, so they stay connected. Once the user signed out and nobody else signed in, a
+handed-over client still connected as them is refused rather than used: disconnect it on
+sign-out, or call `setUser` first.
 
 A secret belongs on a server. A browser holding one could rewrite every agent in the app,
 which is why the browser passes a token instead — and why the operations that configure an

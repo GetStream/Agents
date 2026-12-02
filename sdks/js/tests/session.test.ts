@@ -2555,6 +2555,92 @@ describe("Session", () => {
     await assert.rejects(session.video(), /opened as john, who has since signed out/);
   });
 
+  // Opened before anybody signed in, as a local router allows, the session is nobody's: whoever
+  // signs in first does not inherit it.
+  it("lets go of a session opened before anybody signed in once somebody does", async () => {
+    const page = new Client({ url: router.url, customerId: "local", apiKey: "vak_live_x" });
+    router.serve("POST", "/v1/agents/sessions", {
+      status: 201,
+      body: {
+        id: "sess_1",
+        conversation_id: "agent:support-1",
+        user_id: "",
+        agent_id: "john",
+        state: "live",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    const opening = Session.open(page, {});
+    await router.socket();
+    const session = await opening;
+
+    await page.setUser({ id: "jane" }, "token-for-jane");
+    await session.wait();
+
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "signed_out" });
+    await assert.rejects(session.chat(), /opened before anybody signed in/);
+  });
+
+  // `client.disconnect()` lets the clients go and keeps the user: the session goes on, and its
+  // channel and call are opened again on clients that are connected.
+  it("opens its channel and call again on connected clients after the client disconnected", async () => {
+    class Chat {
+      userID?: string;
+      disconnected = false;
+      channel(type: string, id: string): unknown {
+        return { type, id };
+      }
+      async connectUser(user: { id: string }): Promise<void> {
+        this.userID = user.id;
+      }
+      async disconnectUser(): Promise<void> {
+        this.disconnected = true;
+      }
+    }
+    class Video {
+      readonly streamClient: { userID?: string };
+      disconnected = false;
+      constructor(options: { user: { id: string } }) {
+        this.streamClient = { userID: options.user.id };
+      }
+      call(type: string, id: string): unknown {
+        return { type, id };
+      }
+      async disconnectUser(): Promise<void> {
+        this.disconnected = true;
+      }
+    }
+    registerChat(Chat);
+    registerVideo(Video as VideoConstructor);
+    const page = new Client({ url: router.url, customerId: "local", apiKey: "vak_live_x" });
+    await page.setUser({ id: "john" }, "token-for-john");
+    router.serve("POST", "/v1/agents/sessions", {
+      status: 201,
+      body: {
+        id: "sess_1",
+        call_id: "sess_1",
+        conversation_id: "agent:support-1",
+        user_id: "john",
+        agent_id: "john",
+        state: "live",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    const opening = Session.open(page, { start_voice: true });
+    await router.socket();
+    const session = await opening;
+    const before = { chat: (await session.chat()).client as Chat, video: (await session.video()).client as Video };
+
+    await page.disconnect();
+    const after = { chat: (await session.chat()).client as Chat, video: (await session.video()).client as Video };
+
+    assert.ok(before.chat.disconnected && before.video.disconnected);
+    assert.notEqual(after.chat, before.chat, "the disconnected chat client was handed out again");
+    assert.notEqual(after.video, before.video, "the disconnected video client was handed out again");
+    assert.equal(after.chat.disconnected || after.video.disconnected, false);
+    await session.close();
+  });
+
   it("tries the call again after opening it failed, so a failed join can be retried", async () => {
     const page = new Client({ url: router.url, customerId: "local", apiKey: "vak_live_x" });
     router.serve("POST", "/v1/agents/sessions", {
