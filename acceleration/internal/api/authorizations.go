@@ -22,6 +22,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -231,7 +232,8 @@ func (s *Server) createAuthorization(ctx context.Context, request *createAuthori
 		return nil, err
 	}
 	if s.connectorSecrets == nil || s.credentials == nil {
-		return nil, notConfigured("consents cannot be started: connectors are not enabled on this deployment")
+		return nil, notConfigured("consents cannot be started: connectors are not enabled on this deployment").
+			Because("connectors are not enabled on this deployment")
 	}
 	var returnURL string
 	if request.Body != nil {
@@ -239,7 +241,7 @@ func (s *Server) createAuthorization(ctx context.Context, request *createAuthori
 	}
 	if returnURL != "" {
 		if err := checkReturnURL(returnURL); err != nil {
-			return nil, invalidRequest("return_url: " + err.Error())
+			return nil, invalidRequest("return_url: " + err.Error()).Because("the return_url is not one a consent may return to")
 		}
 	}
 	begun, err := s.consents().begin(ctx, connection, nil, returnURL)
@@ -393,11 +395,12 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	// otherwise be found out only after the user approved it.
 	public := strings.TrimRight(c.publicURL, "/")
 	if public == "" {
-		return Authorization{}, notConfigured("this deployment is not set up to start consents")
+		return Authorization{}, notConfigured("this deployment is not set up to start consents").Because("the deployment has no public URL for consents")
 	}
 	scheme, found := c.registry.Schemes[connection.AuthScheme]
 	if !found {
-		return Authorization{}, invalidRequest(fmt.Sprintf("auth_scheme %q is not one this deployment has", connection.AuthScheme))
+		return Authorization{}, invalidRequest(fmt.Sprintf("auth_scheme %q is not one this deployment has", connection.AuthScheme)).
+			Because("this deployment does not have the auth_scheme")
 	}
 	// Every consent runs on the connector's latest revision, whatever the connection reads
 	// now: a pending one made before a fix, or one connected on a revision marked broken
@@ -431,19 +434,21 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	if (errors.Is(err, oauth2code.ErrNoClient) || errors.Is(err, oauth2code.ErrRegistration)) && !unreached {
 		if failure, ok := missingOAuthClient(err, manifest, connection.ConnectorID, connectorCallbackURL(c.publicURL),
 			c.providerApps && whyNotManaged(latest.Manifest) == nil); ok {
-			return Authorization{}, failure
+			return Authorization{}, failure.Because(loggedClientRefusal(err))
 		}
 		// The scheme wrote these for the backend to fix, and quotes the provider's refusal.
-		return Authorization{}, invalidRequest("the provider's consent could not be started: " + err.Error())
+		return Authorization{}, invalidRequest("the provider's consent could not be started: " + err.Error()).Because(loggedClientRefusal(err))
 	}
 	if refused, ok := errors.AsType[*oauth2code.ManifestError](err); ok {
-		return Authorization{}, invalidRequest("the provider's consent could not be started: " + refused.Reason)
+		return Authorization{}, invalidRequest("the provider's consent could not be started: " + refused.Reason).
+			Because("the connector's endpoints or its authorization server cannot start a consent")
 	}
 	if err != nil {
 		return Authorization{}, err
 	}
 	if begun.Done {
-		return Authorization{}, invalidRequest(fmt.Sprintf("auth_scheme %q needs no consent", connection.AuthScheme))
+		return Authorization{}, invalidRequest(fmt.Sprintf("auth_scheme %q needs no consent", connection.AuthScheme)).
+			Because("the auth_scheme needs no consent")
 	}
 	state, err := authorizeState(begun.AuthorizeURL)
 	if err != nil {
@@ -1097,6 +1102,15 @@ func (s *Server) attemptCookie(id, value string, expires time.Time) *http.Cookie
 		cookie.MaxAge = max(int(time.Until(expires).Seconds()), 1)
 	}
 	return cookie
+}
+
+// loggedClientRefusal is why a consent got no OAuth client, for the access line. The text of err
+// is not logged because a refused registration quotes the provider.
+func loggedClientRefusal(err error) apierr.LoggedReason {
+	if errors.Is(err, oauth2code.ErrRegistration) {
+		return "the provider did not register an OAuth client"
+	}
+	return "no OAuth client is set for the connector"
 }
 
 // missingOAuthClient answers a consent that found no OAuth client (oauth2code.ErrNoClient), or

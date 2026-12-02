@@ -7,12 +7,13 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
 var (
-	errNoMemory = notConfigured("memory is not available: no memory provider configured")
+	errNoMemory = apierr.ErrNoMemory
 	// errMemoryUnavailable names no vendor: which store a deployment uses, and what it said,
 	// are for the log.
 	errMemoryUnavailable = APIError{Type: ErrorTypeUnavailable, Code: codeMemoryUnavailable,

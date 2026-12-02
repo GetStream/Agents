@@ -137,14 +137,21 @@ final class AgentChat: AIConversationTransport {
     /// app restarted, name a call this session's socket was never asked, so the answer carries
     /// what the reply shows of it, and the request and turn the reply was written for. Only a
     /// call whose step still waits for the person is answered: one answered elsewhere is not
-    /// run here. Throws when no loaded reply shows the call waiting and the session holds none
-    /// by its id, so the card can be answered again.
+    /// run here. Only the agent's own reply is read, and the call as that reply shows it: anybody
+    /// else in the channel can post a step under a real call's id, with arguments they chose.
+    /// Throws when no reply of the agent's shows the call waiting and the session holds none by
+    /// its id, so the card can be answered again.
     private func decide(_ call: AIToolCallPart, allowed: Bool) async throws {
         let session = try await open()
-        let reply = channel?.messages.first { message in
-            message.parts.contains { $0.toolCall?.id == call.id && $0.toolCall?.status == .awaitingApproval }
-        }
-        guard let reply else {
+        let agentID = session.session.agentID
+        let shown = channel?.messages.lazy.compactMap { message -> (reply: ChatMessage, step: AIToolCallPart)? in
+            guard message.author.id == agentID,
+                let step = message.parts.lazy.compactMap(\.toolCall)
+                    .first(where: { $0.id == call.id && $0.status == .awaitingApproval })
+            else { return nil }
+            return (message, step)
+        }.first
+        guard let (reply, step) = shown else {
             guard session.approvals.contains(where: { $0.id == call.id }) else {
                 throw ToolFailure("No reply shows the tool call \(call.id) waiting.")
             }
@@ -153,8 +160,9 @@ final class AgentChat: AIConversationTransport {
         let runtime = reply.extraData["support_runtime"]?.dictionaryValue
         try await session.decide(
             ShownToolCall(
-                id: call.id, name: call.name,
-                arguments: call.arguments.map { String(decoding: $0, as: UTF8.self) },
+                id: step.id, name: step.name,
+                arguments: step.arguments.map { String(decoding: $0, as: UTF8.self) },
+                writtenBy: reply.author.id, targetUserID: step.targetUserID ?? "",
                 requestID: runtime?["command_id"]?.stringValue ?? "",
                 turnID: runtime?["turn_id"]?.stringValue ?? ""),
             allowed: allowed)

@@ -24,6 +24,16 @@ type Option func(*huma.Operation)
 // answered with, or nil. The input is a pointer to the request.
 type ValidateFunc func(ctx context.Context, input any) error
 
+// Require refuses every request with err when ok is false.
+func Require(ok bool, err error) ValidateFunc {
+	return func(context.Context, any) error {
+		if !ok {
+			return err
+		}
+		return nil
+	}
+}
+
 // Validators is a list of checks that run in order before a handler. The first error stops the
 // rest and is the answer to the request.
 type Validators []ValidateFunc
@@ -44,16 +54,21 @@ type API struct {
 	validators Validators
 }
 
-// New is delegate with no validators.
-func New(delegate huma.API) *API {
+// New wraps delegate with validators that run in order before every controller registered on it.
+func New(delegate huma.API, validators ...ValidateFunc) *API {
 	return &API{
-		API: delegate,
+		API:        delegate,
+		validators: slices.Clone(validators),
 	}
 }
 
-// UseValidator adds validators, which run in order before every controller registered after it.
-func (a *API) UseValidator(validators ...ValidateFunc) {
-	a.validators = append(a.validators, validators...)
+// With returns a copy of the API whose controllers also run validators, after the ones the API already has. The API
+// itself does not change.
+func (a *API) With(validators ...ValidateFunc) *API {
+	return &API{
+		API:        a.API,
+		validators: slices.Concat(a.validators, validators),
+	}
 }
 
 // RegisterOperation registers handler on api. The validators run in order before it, and the

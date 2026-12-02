@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
@@ -38,9 +40,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-// errNoConfigs is what the config and skill paths say on a deployment without a database.
-// They are stored rather than computed, so there is nothing to serve without one.
-var errNoConfigs = notConfigured("agent configs are not available: no database configured")
+var errNoConfigs = apierr.ErrNoConfigs
 
 // errPluginsRetired, errPluginEventsRetired and errMCPServersRetired refuse a save that still
 // names what connectors replaced. A request's unknown fields are ignored (openapi.go), so
@@ -598,11 +598,8 @@ func (s *Server) deleteSkill(ctx context.Context, request *deleteSkillRequest) (
 // errUnknownConfig and errUnknownSkill are what a caller is told about a resource that is not
 // theirs, which is the same thing they are told about one that never existed.
 var (
-	errUnknownConfig = APIError{
-		Type: ErrorTypeNotFound, Code: codeAgentConfigNotFound,
-		Message: "no such agent config",
-	}
-	errUnknownSkill = APIError{Type: ErrorTypeNotFound, Code: codeSkillNotFound, Message: "no such skill"}
+	errUnknownConfig = apierr.ErrUnknownConfig
+	errUnknownSkill  = APIError{Type: ErrorTypeNotFound, Code: codeSkillNotFound, Message: "no such skill"}
 )
 
 // errAgentNameTaken and errSkillNameTaken are a create or a rename to a name that another
@@ -1631,13 +1628,7 @@ func storedConfig(request AgentConfigRequest, customerID string) store.AgentConf
 
 // greetingOf is the text and mode a greeting is stored as. Left out, there is none.
 func greetingOf(greeting *Greeting) (string, string) {
-	if greeting == nil {
-		return "", store.GreetingExact
-	}
-	if greeting.Mode == nil || *greeting.Mode == "" {
-		return greeting.Text, store.GreetingExact
-	}
-	return greeting.Text, string(*greeting.Mode)
+	return agentconfig.GreetingOf(greeting)
 }
 
 // greetingFrom renders a stored greeting for the wire, nil when the agent has none.
@@ -1804,10 +1795,7 @@ func skillOf(skill store.Skill) Skill {
 // optional carries a string only when there is one, which is how an unset field stays
 // unset on the way back out.
 func optional(text string) *string {
-	if text == "" {
-		return nil
-	}
-	return &text
+	return schema.Optional(text)
 }
 
 // registerConfigs declares the operations served in configs.go.
@@ -2261,15 +2249,7 @@ func setEpisodeCards(config *store.AgentConfig, mode EpisodeCardsMode) {
 // resumeHistoryOr writes the fields a caller sent over stored: a field left out keeps
 // what is stored.
 func resumeHistoryOr(stored store.ResumeHistory, sent *ResumeHistory) store.ResumeHistory {
-	if sent == nil {
-		return stored
-	}
-	if sent.IncludeTools != nil {
-		stored.IncludeTools = sent.IncludeTools
-	}
-	stored.MaxMessages = override(stored.MaxMessages, sent.MaxMessages)
-	stored.MaxCharacters = override(stored.MaxCharacters, sent.MaxCharacters)
-	return stored
+	return agentconfig.ResumeHistoryOr(stored, sent)
 }
 
 // renderedResumeHistory renders stored settings for the wire, and nothing for the default.

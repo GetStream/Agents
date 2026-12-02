@@ -4,6 +4,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -17,9 +19,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -42,6 +47,33 @@ func (s *SessionCreateSuite) TestASessionIsHeldByTheIdTheDeviceChose() {
 	s.Equal(id, s.client.getSession(id).Id)
 }
 
+// A router that only routes models would answer with its own failure, since it has no session manager to ask.
+func (s *SessionCreateSuite) TestARouterThatRunsNoSessionsSaysSo() {
+	modelsOnly, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.Sessions = nil })
+
+	for _, caller := range []*testClient{s.client, s.serverClient} {
+		status, body := caller.on(modelsOnly).call(http.MethodPost, "/v1/agents/sessions", textSession(nil))
+
+		s.Equal(http.StatusBadRequest, status)
+		var answer ErrorResponse
+		s.Require().NoError(json.Unmarshal(body, &answer))
+		s.Equal(ErrorDetail{Message: "this deployment does not run sessions", Type: "invalid_request", Code: "not_configured",
+			DocURL: "https://getstream.io/agents/docs/api/errors/#not_configured"}, answer.Error)
+	}
+}
+
+// A log line that names no app would leave nobody able to tell whose session lacks a setting.
+func (s *SessionCreateSuite) TestAMissingSettingIsLoggedWithTheAppThatAsked() {
+	logged := &lockedLog{}
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.NewTextHandler(logged, nil)))
+
+	status, body := s.serverClient.on(node).call(http.MethodPost, "/v1/agents/sessions",
+		CreateSessionRequest{StartVoice: pointerTo(true), Phone: &SessionPhone{Number: "+15550100"}})
+
+	s.Equal(http.StatusBadRequest, status, "%s", body)
+	s.Contains(logged.String(), `msg="a session lacks a setting of this deployment" app_id=`+s.customerID()+" ")
+}
+
 // A database that fails is the router's failure, and its text names the database's address.
 func (s *SessionCreateSuite) TestASessionTheDatabaseCannotCheckIsAFailureWithNoDatabaseText() {
 	id := s.utils.uuid()
@@ -53,11 +85,52 @@ func (s *SessionCreateSuite) TestASessionTheDatabaseCannotCheckIsAFailureWithNoD
 	s.NotContains(string(body), "store:")
 }
 
+// A typo in the agent's name would be answered as the router's failure, or start a session that knows nothing.
+func (s *SessionCreateSuite) TestASessionNamingAnAgentTheAppDoesNotHaveIsAnsweredAsNotFound() {
+	name := "typo-" + s.utils.uuid()
+
+	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{Agent: &name})
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal("there is no agent called "+name, message)
+}
+
+// A read of the config that fails would start a session with no instructions.
+func (s *SessionCreateSuite) TestASessionWhoseNamedAgentTheDatabaseCannotReadIsAFailure() {
+	name := s.utils.uuid()
+	s.failQueries(name)
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{Agent: &name})
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.NotContains(string(body), "store:")
+}
+
 func (s *SessionCreateSuite) TestASessionIsHeldByTheIdTheBackendChose() {
 	id := s.utils.uuid()
 
 	s.Equal(id, s.serverClient.createSession(textSession(&id)).Id)
 	s.Equal(id, s.serverClient.getSession(id).Id)
+}
+
+// A device that chose the agent id of its voice session by choosing the session's id could write as another agent.
+func (s *SessionCreateSuite) TestADevicesVoiceSessionIsNotKeyedUnderTheIdItChose() {
+	id := s.utils.uuid()
+
+	opened := s.client.createSession(CreateSessionRequest{Id: &id, StartVoice: pointerTo(true)})
+
+	s.Equal(id, opened.Id)
+	s.NotEmpty(opened.AgentId)
+	s.NotEqual(id, opened.AgentId)
+}
+
+// A backend that is given a fresh agent id instead would not find its session's conversation under the id it chose.
+func (s *SessionCreateSuite) TestABackendsVoiceSessionIsKeyedUnderTheIdItChose() {
+	id := s.utils.uuid()
+
+	opened := s.serverClient.createSession(CreateSessionRequest{Id: &id, StartVoice: pointerTo(true)})
+
+	s.Equal(id, opened.AgentId)
 }
 
 func (s *SessionCreateSuite) TestASessionWithoutAnIdIsGivenAUUIDv7() {
@@ -168,6 +241,29 @@ func (s *SessionCreateSuite) TestAGuestsAndABackendsTimezoneIsRemembered() {
 		zone, err := s.store.Users.GetTimezone(context.Background(), s.customerID(), named.user.userID)
 		s.Require().NoError(err)
 		s.Equal("Asia/Tokyo", zone, string(named.caller.kind))
+	}
+}
+
+// A user whose first row is the one that keeps their zone has the kind their credential proved. Only a guest may be
+// claimed, so a wrong kind would let somebody claim a signed-in user.
+func (s *SessionCreateSuite) TestAUserFirstKnownByTheirTimezoneIsOfTheKindTheirCredentialProved() {
+	for _, row := range []struct {
+		kind   auth.Kind
+		stored string
+	}{
+		{auth.KindGuest, store.UserKindGuest},
+		{auth.KindAuthenticated, store.UserKindAuthenticated},
+		{auth.KindServer, store.UserKindAuthenticated},
+	} {
+		userID := s.utils.uuid()
+		ctx := reqctx.WithKind(routing.WithCaller(context.Background(), routing.Caller{UserID: userID}), row.kind)
+
+		s.router.rememberTimezone(ctx, s.customerID(), session.Spec{Timezone: "Asia/Tokyo"})
+
+		var known string
+		s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+			"SELECT kind FROM users WHERE customer_id = ? AND id = ?", s.customerID(), userID).Scan(&known))
+		s.Equal(row.stored, known, string(row.kind))
 	}
 }
 
@@ -1039,4 +1135,50 @@ func (s *SessionCreateSuite) TestASpokenLineWrittenAsTheSessionsUserIsTheAgents(
 	s.Require().NoError(err)
 	agentLines := transcript()
 	s.True(agentLines[writer+": "+spoken], "a spoken line written as the session's user_id is the agent's: %v", agentLines)
+}
+
+// Finding a config without its app would open another app's agent, and an answer of its own would tell which ids and
+// names other apps hold.
+func (s *SessionCreateSuite) TestAnotherAppsConfigIsAnsweredAsOneThatDoesNotExist() {
+	config := s.data.createAgentConfig()
+	stranger := s.data.backendOfAnotherApp()
+	missingID, missingName := s.utils.uuid(), "nope-"+s.utils.uuid()
+
+	status, theirs := stranger.call(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{ConfigId: &config.Id})
+	missingStatus, missing := stranger.call(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{ConfigId: &missingID})
+	s.Equal(http.StatusNotFound, status)
+	s.Equal(missingStatus, status)
+	var refused, unknown ErrorResponse
+	s.Require().NoError(json.Unmarshal(theirs, &refused))
+	s.Require().NoError(json.Unmarshal(missing, &unknown))
+	s.Equal(unknown, refused)
+
+	for _, name := range []string{config.Name, missingName} {
+		status, message := stranger.failure(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{Agent: &name})
+		s.Equal(http.StatusNotFound, status, name)
+		s.Equal("there is no agent called "+name, message)
+	}
+}
+
+// A dashboard reads from these which kind of session it is looking at. A mode or a model read from the wrong place
+// would show a chat as a call.
+func (s *SessionCreateSuite) TestASessionReadsBackTheModeItRunsIn() {
+	written := s.serverClient.createSession(CreateSessionRequest{})
+	s.Equal(SessionModalityText, written.Modality)
+	s.Equal(new(SessionModeText), written.Mode)
+	s.Equal(new(true), written.Text)
+	s.Equal(new(false), written.ContextTruncated)
+	s.Nil(written.Voice)
+	s.Nil(written.Stt)
+	s.Nil(written.Tts)
+	s.Nil(written.Subagent)
+	s.Nil(written.Video)
+	s.Nil(written.Instructions)
+
+	spoken := s.serverClient.createSession(CreateSessionRequest{StartVoice: pointerTo(true), Voice: new("ada")})
+	s.Equal(SessionModalityVoice, spoken.Modality)
+	s.Equal(new(SessionModeCascade), spoken.Mode)
+	s.Nil(spoken.Text)
+	s.Equal(new("ada"), spoken.Voice)
+	s.Nil(spoken.Sts)
 }

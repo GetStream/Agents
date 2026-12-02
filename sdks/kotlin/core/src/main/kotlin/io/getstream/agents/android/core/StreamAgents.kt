@@ -1,8 +1,6 @@
 package io.getstream.agents.android.core
 
 import android.content.Context
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
 /**
@@ -122,35 +120,6 @@ public class StreamAgents(
      */
     public suspend fun voice(options: SessionOptions = SessionOptions()): AgentSession =
         sessions.create(options.copy(startVoice = true, watch = true))
-
-    /**
-     * Follows a session this caller already has open, without creating one.
-     *
-     * Use this after a relaunch, on another screen, or for a fork: it is how a conversation is
-     * carried on. A session opened by somebody else is not found, because reading one is
-     * reading a conversation. One whose socket cannot open throws why, and is left running.
-     *
-     * With [start] false it comes back before its socket opens, which can take seconds while the
-     * router carries an ended conversation on, so a screen can show the conversation's history
-     * meanwhile. [AgentSession.start] then follows it.
-     */
-    public suspend fun attach(
-        sessionId: String,
-        tools: List<AgentTool> = emptyList(),
-        start: Boolean = true,
-    ): AgentSession {
-        val attached = AgentSession(backend, sessions.get(sessionId), tools)
-        if (!start) return attached
-        try {
-            attached.start()
-        } catch (e: Throwable) {
-            // Nothing here follows it, but the session is the caller's to end, so it is let go of
-            // rather than stopped, even when the caller was cancelled.
-            withContext(NonCancellable) { attached.detach() }
-            throw e
-        }
-        return attached
-    }
 
     /**
      * Gets or creates a guest, so somebody can talk to an agent before they sign up.

@@ -475,7 +475,7 @@ func auditedKnowledgeOf(document store.KnowledgeDocument) map[string]any {
 // the name is the link; a base filled under a name no agent goes by belongs to none, and
 // the change is recorded against the app instead.
 func (s *Server) agentOfKnowledge(ctx context.Context, customerID, namespace string) string {
-	if s.configs == nil || namespace == "" {
+	if s.store == nil || namespace == "" {
 		return ""
 	}
 	config, err := s.store.AgentConfigs.GetByName(ctx, customerID, namespace)

@@ -14,6 +14,7 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
@@ -444,8 +445,8 @@ func (s *Server) countLateRefusal(appID, code string) {
 // a session request refused for the same error is answered with, so a failure of our own, such
 // as a database that did not answer, counts as an internal error rather than with no code.
 func refusedCallCode(err error) string {
-	if failure, ok := refusedRequest(err).(interface{ apiError() APIError }); ok {
-		return failure.apiError().Code
+	if failure, ok := apierr.Of(refusedRequest(err)); ok {
+		return failure.Code
 	}
 	return internalError().Code
 }

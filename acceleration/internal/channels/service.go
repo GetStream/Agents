@@ -683,12 +683,9 @@ func (s *Service) answer(parent context.Context, account store.ChannelAccount, l
 		UserID: identity.UserID, CallerKind: routing.CallerUser}
 	// The conversation is kept in Stream Chat like any other, and this is what says it was
 	// held over a channel, so a dashboard or an inbox can tell it from one typed in an app.
-	if spec.Custom == nil {
-		spec.Custom = map[string]any{}
-	}
-	spec.Custom["channel"] = account.Kind
-	spec.Custom["channel_number"] = account.E164
-	spec.Custom["channel_from"] = message.From
+	spec.SetCustom("channel", account.Kind)
+	spec.SetCustom("channel_number", account.E164)
+	spec.SetCustom("channel_from", message.From)
 
 	created, err := s.sessions.Create(ctx, spec)
 	if err == nil && identity.ConversationID == "" {
