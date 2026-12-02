@@ -51,8 +51,10 @@ type speculation struct {
 	// was asked.
 	unified bool
 	// preEOT says the reply started before the official end-of-turn bar confirmed, on a
-	// pause check that reached the soft p_eot bar with words in hand.
-	preEOT bool
+	// pause check that reached the soft p_eot bar with words in hand. adoptedID is the
+	// settled candidate ID assigned on adoption before release is sent.
+	preEOT    bool
+	adoptedID string
 	// opinion says the reply rules on words chorus-asr ignored, and where they were said.
 	opinion opinion
 }
@@ -133,12 +135,14 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 	}
 	if a.options.Text || a.options.Guardrail != nil || speaking || (anotherVoice && !unified) ||
 		ready.Unfinished || strings.TrimSpace(ready.Text) == "" {
+		a.cancelPreSpeculation(ready.Participant.ID)
 		return false
 	}
 
 	a.mu.Lock()
 	if a.closed || a.harness != current || a.replies == nil || a.generating || a.switching.Load() {
 		a.mu.Unlock()
+		a.cancelPreSpeculation(ready.Participant.ID)
 		return false
 	}
 	note := a.duplex.Note(ready.Confidence)
@@ -257,7 +261,13 @@ func (a *Agent) runSpeculation(spec *speculation) {
 		return
 	}
 
-	turnID := spec.turn.ID
+	turnID := spec.adoptedID
+	if turnID == "" {
+		turnID = spec.turn.ID
+	}
+	if turnID != spec.turn.ID {
+		spec.harness.Rekey(spec.turn.ID, turnID)
+	}
 	defer a.finishGenerate(turnID)
 	if err != nil {
 		if spec.ctx.Err() != nil {
@@ -287,10 +297,12 @@ func (a *Agent) runSpeculation(spec *speculation) {
 			if err := spec.ctx.Err(); err != nil {
 				return nil, err
 			}
-			return spec.harness.Respond(spec.ctx, spec.turn)
+			turn := spec.turn
+			turn.ID = turnID
+			return spec.harness.Respond(spec.ctx, turn)
 		}
 	}
-	a.pump(turnID, stream, again)
+	a.pumpAs(spec.turn.ID, turnID, stream, again)
 }
 
 // adoptSpeculation answers a turn with the reply already started for it, and reports
@@ -323,13 +335,15 @@ func (a *Agent) adoptSpeculation(ready candidate, note string) (adopted bool, sp
 		spec.drop()
 		return false, spec.id
 	}
-	turnID := spec.turn.ID
 	a.heardLocked(drained)
 	a.keepTurnLocked(ready.Participant, ready.Said(), 0, nil, false)
-	if turnID != ready.ID && a.unheard.turnID == ready.ID {
-		a.unheard.turnID = turnID
+	if spec.turn.ID != ready.ID {
+		if told, ok := a.telling[spec.turn.ID]; ok {
+			delete(a.telling, spec.turn.ID)
+			a.telling[ready.ID] = told
+		}
 	}
-	a.speakingTurn = turnID
+	a.speakingTurn = ready.ID
 	a.generating = true
 	a.toolRounds = 0
 	a.toolReply = false
@@ -339,21 +353,19 @@ func (a *Agent) adoptSpeculation(ready candidate, note string) (adopted bool, sp
 	a.lastParticipant = ready.Participant
 	a.lastWriter = writer{}
 	a.heardCaller = true
-	a.generatingCancel[turnID] = spec.cancel
+	a.generatingCancel[ready.ID] = spec.cancel
 	a.mu.Unlock()
 
-	if turnID != ready.ID {
-		a.audioFloor.rekey(ready.ID, turnID)
-	}
 	// The model is counted as starting now, when the ruling came back, so the decision is
 	// still measured in full and the head start shows up as a shorter wait for the model.
 	at := time.Now()
-	a.turns.started(turnID, kindCaller)
-	a.turns.begin(turnID, ready.Participant, ready.ReadyAt, ready.RevisedAt, ready.STTLatencyMs)
-	a.turns.modelStarted(turnID, at)
-	a.emitter.Send(Responding{TurnID: turnID, Participant: ready.Participant, Prompt: ready.Said()})
+	a.turns.started(ready.ID, kindCaller)
+	a.turns.begin(ready.ID, ready.Participant, ready.ReadyAt, ready.RevisedAt, ready.STTLatencyMs)
+	a.turns.modelStarted(ready.ID, at)
+	a.emitter.Send(Responding{TurnID: ready.ID, Participant: ready.Participant, Prompt: ready.Said()})
 	a.logger.Debug("answering with a reply started before the ruling",
-		"turn", turnID, "head_start_ms", at.Sub(spec.startedAt).Milliseconds())
+		"turn", ready.ID, "head_start_ms", at.Sub(spec.startedAt).Milliseconds())
+	spec.adoptedID = ready.ID
 	spec.kept.Store(true)
 	spec.release <- true
 	return true, ""

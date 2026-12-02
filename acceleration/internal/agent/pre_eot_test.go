@@ -24,12 +24,48 @@ func (s *AgentSuite) TestPreEOTSpeculationStartsEarlyAndIsAdoptedOnFinalWithSame
 	s.Zero(countOf[Responding](s.reported()))
 
 	// Official final lands with the same text: the held speculation is adopted with no
-	// second LLM request.
+	// second LLM request, and Responding/Responded keep the settled candidate's turn ID.
 	s.says(participant, "where is my order")
 	s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 },
 		"the adopted pre-EOT reply never finished")
 	s.Len(s.model.requests(), 1, "adopting a matching pre-EOT speculation must not start a second LLM request")
 	s.NotEmpty(s.edge.heard(), "the adopted reply must be spoken")
+	responding, ok := firstOf[Responding](s.reported())
+	s.Require().True(ok)
+	responded, ok := firstOf[Responded](s.reported())
+	s.Require().True(ok)
+	s.Equal(responding.TurnID, responded.TurnID, "adopted reply must keep the settled candidate turn ID end-to-end")
+	s.Contains(responding.TurnID, "turn-", "adopted reply must use the candidate's turn ID rather than the pre-EOT UUID")
+}
+
+func (s *AgentSuite) TestPreEOTSpeculationIsCancelledWhenFinalSkipsSpeculate() {
+	s.speculates = true
+	s.join(true)
+
+	participant := stt.Participant{ID: "caller", Name: "Caller"}
+	s.speak(participant)
+
+	pauseAsker{s.agent}.PreSpeculate(participant, "where is my order")
+	s.eventually(func() bool { return len(s.model.requests()) == 1 },
+		"pre-EOT speculation should start the reply LLM")
+
+	// A final turn that returns early from speculate (e.g. unfinished) must cancel the
+	// pending pre-EOT speculation rather than leaving it orphaned.
+	s.agent.speculate(s.agent.harness, candidate{
+		ID:          "turn-skip",
+		Participant: participant,
+		Text:        "where is my order",
+		Unfinished:  true,
+	}, false, false, noOpinion)
+
+	s.agent.mu.Lock()
+	remaining := len(s.agent.speculations)
+	s.agent.mu.Unlock()
+	s.Zero(remaining, "early return from speculate must cancel the participant's pre-EOT speculation")
+
+	edge := s.edge
+	s.Never(func() bool { return len(edge.heard()) > 0 }, 150*time.Millisecond, 10*time.Millisecond,
+		"a cancelled pre-EOT speculation must never be spoken")
 }
 
 func (s *AgentSuite) TestPreEOTSpeculationCancelsWhenCallerResumes() {

@@ -952,19 +952,32 @@ func (s *ElevenLabsSuite) TestAlignmentEmitsWordTimings() {
 	defer cancel()
 	s.Require().NoError(provider.Start(ctx))
 	conn := fake.accept()
-	<-fake.url
+	dialled := <-fake.url
+	s.Contains(dialled, "sync_alignment=true", "must ask ElevenLabs for alignment frames")
 	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
 
-	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hi all", Final: true}))
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hi all there", Final: true}))
 	s.clientMessages(conn, 3)
 
+	// 400 ms of mono PCM at DefaultSampleRate.
+	chunk400ms := audio.PcmData{Samples: make([]int16, DefaultSampleRate*400/1000), SampleRate: DefaultSampleRate, Channels: 1}.Bytes()
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"audio":     base64.StdEncoding.EncodeToString(chunk400ms),
+		"alignment": map[string]any{
+			"chars":            []string{"H", "i", " ", "a", "l", "l"},
+			"charStartTimesMs": []float64{0, 50, 120, 180, 230, 290},
+			"charsDurationsMs": []float64{50, 70, 60, 50, 60, 80},
+		},
+	}))
+	// Second chunk resets charStartTimesMs to 0 (chunk-relative): must be shifted by prior audio (400 ms).
 	s.Require().NoError(conn.WriteJSON(map[string]any{
 		"contextId": "u1",
 		"audio":     base64.StdEncoding.EncodeToString(audio.PcmData{Samples: []int16{100, 200}, SampleRate: 16_000, Channels: 1}.Bytes()),
 		"alignment": map[string]any{
-			"chars":            []string{"H", "i", " ", "a", "l", "l"},
-			"charStartTimesMs": []float64{0, 50, 120, 180, 230, 290},
-			"charDurationsMs":  []float64{50, 70, 60, 50, 60, 80},
+			"chars":            []string{"t", "h", "e", "r", "e"},
+			"charStartTimesMs": []float64{0, 40, 80, 120, 160},
+			"charsDurationsMs": []float64{40, 40, 40, 40, 60},
 		},
 	}))
 	s.Require().NoError(finish(conn, "u1"))
@@ -983,6 +996,7 @@ func (s *ElevenLabsSuite) TestAlignmentEmitsWordTimings() {
 	s.Require().Equal([]tts.WordTiming{
 		{Word: "Hi", StartMs: 0, EndMs: 120},
 		{Word: "all", StartMs: 180, EndMs: 370},
+		{Word: "there", StartMs: 400, EndMs: 620},
 	}, got)
 }
 
@@ -1369,10 +1383,11 @@ func (s *ElevenLabsSuite) TestTheQueryIsEncodedValueByValue() {
 	endpoint := s.endpoint(Options{Model: "eleven_multilingual_v2", Language: "ES&voice_id=x#y"})
 
 	s.Equal(url.Values{
-		"model_id":      {"eleven_multilingual_v2"},
-		"output_format": {"pcm_" + strconv.Itoa(DefaultSampleRate)},
-		"auto_mode":     {"true"},
-		"language_code": {"es&voice_id=x#y"},
+		"model_id":       {"eleven_multilingual_v2"},
+		"output_format":  {"pcm_" + strconv.Itoa(DefaultSampleRate)},
+		"auto_mode":      {"true"},
+		"sync_alignment": {"true"},
+		"language_code":  {"es&voice_id=x#y"},
 	}, endpoint.Query())
 	s.Empty(endpoint.Fragment)
 }

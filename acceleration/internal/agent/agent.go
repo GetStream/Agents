@@ -3607,11 +3607,15 @@ func (a *Agent) finishGenerate(turnID string) {
 // calls was sent on: the caller has seen nothing of it, so asking again cannot repeat
 // anything. A reply that failed part way through is reported as it failed.
 func (a *Agent) pump(turnID string, stream *llm.Stream, again func() (*llm.Stream, error)) {
+	a.pumpAs(turnID, turnID, stream, again)
+}
+
+func (a *Agent) pumpAs(fromID, turnID string, stream *llm.Stream, again func() (*llm.Stream, error)) {
 	a.mu.Lock()
 	replies := a.replies
 	a.mu.Unlock()
 	for {
-		held := a.forward(stream, replies, again != nil)
+		held := a.forward(stream, replies, again != nil, fromID, turnID)
 		if len(held) == 0 {
 			break
 		}
@@ -3628,6 +3632,7 @@ func (a *Agent) pump(turnID string, stream *llm.Stream, again func() (*llm.Strea
 			"turn", turnID, "provider", failed.Provider, "model", failed.Model, "error", failed.Err)
 		next, err := again()
 		again = nil
+		fromID = turnID
 		if err != nil {
 			failed.Err = errors.Join(failed.Err, err)
 			held[0] = failed
@@ -3652,8 +3657,9 @@ func (a *Agent) pump(turnID string, stream *llm.Stream, again func() (*llm.Strea
 
 // forward drains stream into replies. With hold set, a failure that may pass arriving before
 // anything but the response's opening was sent on is not forwarded: it and the rest of the
-// stream are returned instead, the failure first.
-func (a *Agent) forward(stream *llm.Stream, replies chan<- llm.Event, hold bool) []llm.Event {
+// stream are returned instead, the failure first. When fromID differs from toID (an adopted
+// pre-EOT speculation), each event's response ID is rewritten to toID.
+func (a *Agent) forward(stream *llm.Stream, replies chan<- llm.Event, hold bool, fromID, toID string) []llm.Event {
 	defer stream.Close()
 
 	if a.options.UnifiedReplies {
@@ -3662,7 +3668,7 @@ func (a *Agent) forward(stream *llm.Stream, replies chan<- llm.Event, hold bool)
 	}
 	var held []llm.Event
 	for stream.Next() {
-		event := stream.Current()
+		event := rekeyLLMEvent(stream.Current(), fromID, toID)
 		if failed, ok := event.(llm.ResponseFailed); ok && hold && llm.Transient(failed.Err) &&
 			!errors.Is(failed.Err, policy.ErrPromptInjection) {
 			held = append(held, event)
@@ -3678,6 +3684,50 @@ func (a *Agent) forward(stream *llm.Stream, replies chan<- llm.Event, hold bool)
 		replies <- event
 	}
 	return held
+}
+
+func rekeyLLMEvent(event llm.Event, from, to string) llm.Event {
+	if from == to {
+		return event
+	}
+	switch typed := event.(type) {
+	case llm.ResponseCreated:
+		if typed.ResponseID == from {
+			typed.ResponseID = to
+		}
+		return typed
+	case llm.OutputTextDelta:
+		if typed.ResponseID == from {
+			typed.ResponseID = to
+		}
+		return typed
+	case llm.ReasoningTextDelta:
+		if typed.ResponseID == from {
+			typed.ResponseID = to
+		}
+		return typed
+	case llm.ReasoningBlockDone:
+		if typed.ResponseID == from {
+			typed.ResponseID = to
+		}
+		return typed
+	case llm.FunctionCallArgumentsDelta:
+		if typed.ResponseID == from {
+			typed.ResponseID = to
+		}
+		return typed
+	case llm.ResponseFailed:
+		if typed.ResponseID == from {
+			typed.ResponseID = to
+		}
+		return typed
+	case llm.ResponseCompleted:
+		if typed.Response.ID == from {
+			typed.Response.ID = to
+		}
+		return typed
+	}
+	return event
 }
 
 // sendAll puts events into replies in order.

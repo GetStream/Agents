@@ -191,21 +191,6 @@ func (v *audioFloor) take(turn string) []store.FloorCheck {
 	return out
 }
 
-// rekey moves floor checks kept under from to to, used when a pre-EOT speculative reply
-// whose harness turn ID differs from the settled candidate ID is adopted.
-func (v *audioFloor) rekey(from, to string) {
-	if v == nil || from == "" || to == "" || from == to {
-		return
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	for i := range v.recent {
-		if v.recent[i].turn == from {
-			v.recent[i].turn = to
-		}
-	}
-}
-
 // latestByAsked keeps the latest keep of checks by when they were asked, oldest first, those
 // asked alike in the order they came: a check over the agent is reported once its words are
 // in, after checks asked since.

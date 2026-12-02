@@ -197,9 +197,10 @@ type serverMessage struct {
 
 // alignment is the per-character timing ElevenLabs sends alongside audio chunks.
 type alignment struct {
-	Chars           []string  `json:"chars"`
-	CharStartTimes  []float64 `json:"charStartTimesMs"`
-	CharDurationsMs []float64 `json:"charDurationsMs"`
+	Chars            []string  `json:"chars"`
+	CharStartTimes   []float64 `json:"charStartTimesMs"`
+	CharsDurationsMs []float64 `json:"charsDurationsMs"`
+	CharDurationsMs  []float64 `json:"charDurationsMs"`
 }
 
 // maxTerminalIDs bounds the set of recently interrupted or disconnected utterance IDs
@@ -231,6 +232,10 @@ type utterance struct {
 	socket    *socket
 	announced chan struct{}
 	state     utteranceState
+	// audioMs and alignedEndMs are owned by the socket's readLoop goroutine to shift
+	// chunk-relative charStartTimesMs onto the synthesis timeline when a model resets them.
+	audioMs      float64
+	alignedEndMs float64
 }
 
 // socket owns one physical WebSocket generation. A reader and every utterance stay
@@ -715,6 +720,7 @@ func (t *TTS) url() string {
 	// auto_mode lets the server decide when it has enough text, which is what keeps
 	// time-to-first-audio low without the caller tuning anything.
 	query.Set("auto_mode", "true")
+	query.Set("sync_alignment", "true")
 	if t.options.Language != "" && slices.Contains(multilingualModels, t.options.Model) {
 		query.Set("language_code", strings.ToLower(t.options.Language))
 	}
@@ -969,12 +975,21 @@ func (t *TTS) handleMessage(sock *socket, message serverMessage) {
 		return
 	}
 
+	var beforeAudioMs float64
 	if message.Audio != "" {
-		t.handleAudio(sock, message)
+		beforeAudioMs = t.handleAudio(sock, message)
 	}
 	if align := alignmentOf(message); align != nil {
 		if current, ok := t.lookup(sock, message.ContextID); ok {
 			if words := wordsFromAlignment(align); len(words) > 0 {
+				if current.alignedEndMs > 0 && words[0].StartMs < current.alignedEndMs {
+					offset := max(beforeAudioMs, current.alignedEndMs)
+					for i := range words {
+						words[i].StartMs += offset
+						words[i].EndMs += offset
+					}
+				}
+				current.alignedEndMs = words[len(words)-1].EndMs
 				t.emitter.Send(tts.WordTimings{SynthesisID: current.tracker.ID, Words: words})
 			}
 		}
@@ -993,7 +1008,11 @@ func alignmentOf(message serverMessage) *alignment {
 
 // wordsFromAlignment groups character timings into word timings delimited by whitespace.
 func wordsFromAlignment(a *alignment) []tts.WordTiming {
-	n := min(len(a.Chars), len(a.CharStartTimes), len(a.CharDurationsMs))
+	durations := a.CharsDurationsMs
+	if len(durations) == 0 {
+		durations = a.CharDurationsMs
+	}
+	n := min(len(a.Chars), len(a.CharStartTimes), len(durations))
 	if n == 0 {
 		return nil
 	}
@@ -1016,7 +1035,7 @@ func wordsFromAlignment(a *alignment) []tts.WordTiming {
 			startMs = a.CharStartTimes[i]
 		}
 		word.WriteString(ch)
-		endMs = a.CharStartTimes[i] + a.CharDurationsMs[i]
+		endMs = a.CharStartTimes[i] + durations[i]
 	}
 	if word.Len() > 0 {
 		words = append(words, tts.WordTiming{Word: word.String(), StartMs: startMs, EndMs: endMs})
@@ -1024,7 +1043,7 @@ func wordsFromAlignment(a *alignment) []tts.WordTiming {
 	return words
 }
 
-func (t *TTS) handleAudio(sock *socket, message serverMessage) {
+func (t *TTS) handleAudio(sock *socket, message serverMessage) float64 {
 	raw, err := base64.StdEncoding.DecodeString(message.Audio)
 	if err != nil {
 		t.emitter.Send(tts.Error{
@@ -1034,15 +1053,19 @@ func (t *TTS) handleAudio(sock *socket, message serverMessage) {
 			Err:         fmt.Errorf("decode audio: %w", err),
 			Context:     "audio",
 		})
-		return
+		return 0
 	}
 
 	current, ok := t.lookup(sock, message.ContextID)
 	if !ok {
 		// The utterance was interrupted or already settled, so this audio is stale.
-		return
+		return 0
 	}
-	t.emitter.Send(current.tracker.Chunk(audio.FromBytes(raw, t.options.SampleRate, 1)))
+	pcm := audio.FromBytes(raw, t.options.SampleRate, 1)
+	before := current.audioMs
+	current.audioMs += pcm.DurationMs()
+	t.emitter.Send(current.tracker.Chunk(pcm))
+	return before
 }
 
 // complete settles an utterance and emits its summary. It is a no-op for one that has
