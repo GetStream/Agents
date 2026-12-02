@@ -1218,7 +1218,7 @@ void main() {
         throwsA(
           isA<RouterException>()
               .having((e) => e.status, 'status', 500)
-              .having((e) => e.type, 'type', RouterErrorType.internal)
+              .having((e) => e.type, 'type', 'internal')
               .having((e) => e.code, 'code', 'internal_error')
               .having((e) => e.reason, 'reason', 'something went wrong')
               .having(
@@ -1261,7 +1261,7 @@ void main() {
         agents.sessions.get('s1'),
         throwsA(
           isA<RouterException>()
-              .having((e) => e.type, 'type', RouterErrorType.unknown)
+              .having((e) => e.type, 'type', 'teapot')
               .having((e) => e.code, 'code', 'brewing')
               .having((e) => e.reason, 'reason', 'short and stout'),
         ),
@@ -1295,7 +1295,7 @@ void main() {
         throwsA(
           isA<RouterException>()
               .having((e) => e.isServerSideOnly, 'isServerSideOnly', true)
-              .having((e) => e.type, 'type', RouterErrorType.permission)
+              .having((e) => e.type, 'type', 'permission')
               .having((e) => e.code, 'code', 'server_side_only'),
         ),
       );

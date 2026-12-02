@@ -27,51 +27,6 @@ sealed class AgentsException implements Exception {
       error is AgentsException ? error : TransportException(error);
 }
 
-/// The kind of failure the router named, which decides the status it answered with.
-enum RouterErrorType {
-  /// 400.
-  invalidRequest,
-
-  /// 401.
-  authentication,
-
-  /// 403.
-  permission,
-
-  /// 404.
-  notFound,
-
-  /// 405.
-  methodNotAllowed,
-
-  /// 406.
-  notAcceptable,
-
-  /// 409.
-  conflict,
-
-  /// 410.
-  gone,
-
-  /// 413.
-  payloadTooLarge,
-
-  /// 415.
-  unsupportedMediaType,
-
-  /// 429.
-  rateLimited,
-
-  /// 500, which says only "something went wrong": quote [RouterException.requestId].
-  internal,
-
-  /// 503.
-  unavailable,
-
-  /// A type this SDK has never heard of.
-  unknown,
-}
-
 /// The router answered, and refused.
 final class RouterException extends AgentsException {
   const RouterException(
@@ -102,8 +57,11 @@ final class RouterException extends AgentsException {
   /// The operation id the request was for, empty when it was not one.
   final String operation;
 
-  /// The kind of failure. Null when the body was not the router's.
-  final RouterErrorType? type;
+  /// The kind of failure, which decides the status: `invalid_request`, `authentication`,
+  /// `permission`, `not_found`, `conflict`, `rate_limited`, `internal`, `unavailable` and a few
+  /// more. A string, so a kind the router adds later still reads. Null when the body was not the
+  /// router's.
+  final String? type;
 
   /// What went wrong, for a program to branch on: `not_configured`, `validation_failed`,
   /// `session_not_found` and more as the router adds them, so expect one this SDK does not

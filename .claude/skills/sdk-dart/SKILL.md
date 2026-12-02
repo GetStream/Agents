@@ -219,7 +219,7 @@ mistakes included; Dart keeps `ArgumentError` and `StateError` for those, and ke
 Dart's chat connect throws rather than answering a `Result`.
 
 `RouterException` also carries the envelope `{"error": {"message", "type", "code", "doc_url"}}`
-as `type` (a `RouterErrorType`, `unknown` for one newer than the SDK), `code` (an open string
+as `type` (the router's string, such as `rate_limited`, so a kind added later still reads), `code` (an open string
 to branch on), `docUrl` (the router's string, null when the body was not the router's) and `requestId` (the `X-Request-Id` header, what a 500 is quoted by),
 and `retryAfterSeconds`, the `Retry-After` header as whole seconds (null for a date).
 `_refusalOf` in `wire.dart` reads it by hand, since the generator only reaches request and

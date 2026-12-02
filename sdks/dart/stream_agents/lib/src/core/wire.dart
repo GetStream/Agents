@@ -247,10 +247,7 @@ RouterException _refusalOf(http.Response response, String operation) {
       response.statusCode,
       error['message'] as String,
       operation: operation,
-      type: switch (_text(error['type'])) {
-        null => null,
-        final String type => _errorTypeOf(type),
-      },
+      type: _text(error['type']),
       code: _text(error['code']),
       docUrl: _text(error['doc_url']),
       requestId: requestId,
@@ -282,23 +279,6 @@ Map<String, Object?>? _envelopeOf(String text) {
   }
   return null;
 }
-
-RouterErrorType _errorTypeOf(String wire) => switch (wire) {
-  'invalid_request' => RouterErrorType.invalidRequest,
-  'authentication' => RouterErrorType.authentication,
-  'permission' => RouterErrorType.permission,
-  'not_found' => RouterErrorType.notFound,
-  'method_not_allowed' => RouterErrorType.methodNotAllowed,
-  'not_acceptable' => RouterErrorType.notAcceptable,
-  'conflict' => RouterErrorType.conflict,
-  'gone' => RouterErrorType.gone,
-  'payload_too_large' => RouterErrorType.payloadTooLarge,
-  'unsupported_media_type' => RouterErrorType.unsupportedMediaType,
-  'rate_limited' => RouterErrorType.rateLimited,
-  'internal' => RouterErrorType.internal,
-  'unavailable' => RouterErrorType.unavailable,
-  _ => RouterErrorType.unknown,
-};
 
 /// A string with something in it, or null.
 String? _text(Object? value) => value is String && value.isNotEmpty ? value : null;

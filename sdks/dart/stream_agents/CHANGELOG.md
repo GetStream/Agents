@@ -109,6 +109,9 @@
   join or change, with what it said as `message`.
 - `SocketClosedException.code` is an `int` rather than an `int?`: 0 when the socket ended
   without a close code, where it was null.
+- `RouterErrorType` is removed, and `RouterException.type` is the `String?` the router wrote, so
+  a kind it adds later still reads: compare strings, `e.type == 'rate_limited'` where it was
+  `e.type == RouterErrorType.rateLimited`, and `'not_found'`, `'invalid_request'` and so on.
 - `RouterException.docUrl` is the `String?` the router wrote rather than a parsed `Uri?`: call
   `Uri.parse(docUrl)` where a `Uri` is needed.
 - `AgentsException` has three more cases, `ReportedException`, `CallFailedException` and
