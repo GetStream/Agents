@@ -1563,7 +1563,7 @@ private final class HeldServer: Sendable {
       queue.asyncAfter(deadline: .now() + 30) { connection.cancel() }
     }
     queue.asyncAfter(deadline: .now() + 30) {
-      address.finish(throwing: AgentsError.unreadable("test server timed out"))
+      address.finish(throwing: AgentsError.unreadable("test server timed out after 30 s waiting to start listening"))
     }
     listener.start(queue: queue)
   }

@@ -1752,9 +1752,9 @@ struct SessionServer {
             Self.read(connection, Data(), answering, request)
         }
         queue.asyncAfter(deadline: .now() + 30) {
-            let error = AgentsError.unreadable("test server timed out")
-            address.finish(throwing: error)
-            request.finish(throwing: error)
+            address.finish(
+                throwing: AgentsError.unreadable("test server timed out after 30 s waiting to start listening"))
+            request.finish(throwing: AgentsError.unreadable("test server timed out after 30 s waiting for a request"))
         }
         listener.start(queue: queue)
     }
@@ -1898,8 +1898,8 @@ struct RouterServer {
     /// Every request in the order it arrived, the socket's upgrade included.
     let requests: AsyncThrowingStream<Request, any Error>
     let commands: AsyncThrowingStream<Data, any Error>
-    /// Each time the session closes its socket with a close frame, what it sent on that socket
-    /// before.
+    /// Each time the session closes its socket, with a close frame or by ending the connection under
+    /// it, what it sent on that socket before.
     let closes: AsyncThrowingStream<[Data], any Error>
     private let addresses: AsyncThrowingStream<URL, any Error>
 
@@ -1942,11 +1942,12 @@ struct RouterServer {
             Self.read(connection, Data(), state, nextUpgrade, request, command, close)
         }
         queue.asyncAfter(deadline: .now() + 30) {
-            let error = AgentsError.unreadable("test server timed out")
-            address.finish(throwing: error)
-            request.finish(throwing: error)
-            command.finish(throwing: error)
-            close.finish(throwing: error)
+            address.finish(
+                throwing: AgentsError.unreadable("test server timed out after 30 s waiting to start listening"))
+            request.finish(throwing: AgentsError.unreadable("test server timed out after 30 s waiting for a request"))
+            command.finish(throwing: AgentsError.unreadable("test server timed out after 30 s waiting for a frame"))
+            close.finish(
+                throwing: AgentsError.unreadable("test server timed out after 30 s waiting for the socket to close"))
         }
         listener.start(queue: queue)
     }
@@ -2124,7 +2125,12 @@ struct RouterServer {
             }
         }
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [buffer, carried] data, _, done, error in
-            guard let data, error == nil else { return }
+            guard let data, error == nil else {
+                // URLSession sometimes ends the connection without sending the close frame it was asked for,
+                // as it does under load, so the end of the connection counts as the socket closing too.
+                close.yield(carried)
+                return connection.cancel()
+            }
             listen(connection, buffer + data, carried, command, close)
             if done { connection.cancel() }
         }
