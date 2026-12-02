@@ -660,19 +660,23 @@ func (a *Agent) clearPlayoutPauseLocked(now time.Time) (paused bool, pausedFrom 
 	}
 	paused, pausedFrom = true, a.playoutPausedFrom
 	if now.After(pausedFrom) {
-		a.pausedTotal.Add(int64(now.Sub(pausedFrom)))
+		a.pausedTotal += now.Sub(pausedFrom)
 	}
 	a.playoutPaused = false
 	a.playoutPausedFrom = time.Time{}
 	return paused, pausedFrom
 }
 
-func (a *Agent) pausedSinceLocked(pausedAtStart time.Duration, now time.Time) time.Duration {
-	paused := time.Duration(a.pausedTotal.Load())
+func (a *Agent) pausedTotalAtLocked(now time.Time) time.Duration {
+	paused := a.pausedTotal
 	if a.playoutPaused && !a.playoutPausedFrom.IsZero() && now.After(a.playoutPausedFrom) {
 		paused += now.Sub(a.playoutPausedFrom)
 	}
-	return max(0, paused-pausedAtStart)
+	return paused
+}
+
+func (a *Agent) pausedSinceLocked(pausedAtStart time.Duration, now time.Time) time.Duration {
+	return max(0, a.pausedTotalAtLocked(now)-pausedAtStart)
 }
 
 // GivenWay says the agent has given the floor up to the caller over the turn it is on: it

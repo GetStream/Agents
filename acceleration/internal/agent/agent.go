@@ -645,7 +645,7 @@ type Agent struct {
 	playoutPaused     bool
 	playoutPausedTurn string
 	playoutPausedFrom time.Time
-	pausedTotal       atomic.Int64
+	pausedTotal       time.Duration
 	voicedPausedAt    time.Duration
 	playoutPauseTimer *time.Timer
 	// The native agent's own state. A speech-to-speech model takes one stream, so bound
@@ -5266,7 +5266,8 @@ func (a *Agent) publishing(turnID, synthesisID string, lookup bool) (publish, fi
 	if a.voiced == turnID {
 		return true, false, heard
 	}
-	a.voiced, a.voicedAt, a.voicedPausedAt = turnID, time.Now(), time.Duration(a.pausedTotal.Load())
+	now := time.Now()
+	a.voiced, a.voicedAt, a.voicedPausedAt = turnID, now, a.pausedTotalAtLocked(now)
 	return true, true, heard
 }
 

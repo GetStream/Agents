@@ -759,4 +759,31 @@ func TestReplyHeardAndCutShortExcludeMutedPauseDuration(t *testing.T) {
 	heard, ok = a.replyHeardLocked(reply+" Clear skies follow.", s2InterruptedAt)
 	require.True(t, ok)
 	require.Equal(t, reply+" Clear skies", heard)
+
+	// Regression: snapshots taken mid-pause include the in-flight pause duration in both publishing and FirstAudiblePulled.
+	a.abandoned = map[string]struct{}{}
+	pausedFrom := time.Now().Add(-300 * time.Millisecond)
+	a.playoutPaused = true
+	a.playoutPausedFrom = pausedFrom
+	pub, first, _ := a.publishing("turn-2", "turn-2-1", false)
+	require.True(t, pub && first)
+	a.mu.Lock()
+	pausedTotal := a.pausedTotal
+	voicedPaused := a.voicedPausedAt
+	delete(a.heard, s2.synthesisID)
+	s3 := &utterance{agent: a, turnID: "turn-2", synthesisID: "turn-2-1", text: "Hello."}
+	s3.published.Store(true)
+	s3.publishedUs.Store(2_000_000)
+	a.heard[s3.synthesisID] = s3
+	s3Pulled := pausedFrom.Add(200 * time.Millisecond)
+	a.mu.Unlock()
+	require.GreaterOrEqual(t, voicedPaused, pausedTotal+250*time.Millisecond)
+
+	s3.FirstAudiblePulled(s3Pulled)
+	a.mu.Lock()
+	a.clearPlayoutPauseLocked(pausedFrom.Add(250 * time.Millisecond))
+	s3Cut := a.cutShortLocked("turn-2", pausedFrom.Add(350*time.Millisecond))
+	a.mu.Unlock()
+	require.Equal(t, pausedTotal+200*time.Millisecond, s3.pausedAtStart)
+	require.InDelta(t, 100.0, s3Cut.heardMs, 0.01)
 }
