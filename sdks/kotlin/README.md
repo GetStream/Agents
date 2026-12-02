@@ -153,8 +153,8 @@ chat.turnMessages.collect { messages ->
 `chat.conversation`'s turns hold the same as `Turn.steps` (`TurnStep.Reasoning`,
 `TurnStep.ToolCall`) and `Turn.isDone`, folded from the socket's `reasoning_delta` and
 `tool_call.*` frames. A `TurnStep.ToolCall` holds its call's latest `ToolCallState`: running,
-waiting for the person or how it ended, with its title, progress and custom data, which is
-where a turn's calls are read. A round of thinking is timed from when the model was asked or
+waiting for the person or how it ended, with its title, progress and custom data.
+`turn.toolCalls` is a turn's calls in the order the agent made them, for a view under a reply. A round of thinking is timed from when the model was asked or
 went on after writing, not from its first words.
 
 `say(text)` has the agent speak words as written, without the model; `say(text, interrupt = true)`

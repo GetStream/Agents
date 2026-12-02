@@ -923,6 +923,29 @@ class ConversationTest {
     }
 
     @Test
+    fun `a turn's tool calls are its tool steps in the order called, each as last reported`() {
+        val conversation = Conversation().after(
+            """{"type":"heard","turn_id":"p1","text":"Lisbon?"}""",
+            """{"type":"responding","turn_id":"t1","prompt":"Lisbon?"}""",
+            """{"type":"reasoning_delta","turn_id":"t1","text":"The weather tool knows."}""",
+            """{"type":"tool_call.started","tool_call_id":"call_1","tool":"weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0}""",
+            """{"type":"tool_call.started","tool_call_id":"call_2","tool":"calendar","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:05Z","duration_ms":0}""",
+            """{"type":"tool_call.finished","tool_call_id":"call_1","tool":"weather","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":3000}""",
+            """{"type":"responding","turn_id":"t2","prompt":"And tomorrow?"}""",
+            """{"type":"reasoning_delta","turn_id":"t2","text":"Same again."}""",
+        )
+
+        val (person, first, second) = conversation.turns
+        assertEquals(listOf("call_1", "call_2"), first.toolCalls.map { it.id })
+        assertEquals(
+            listOf(AgentEvent.ToolCallState.Status.Success, AgentEvent.ToolCallState.Status.InProgress),
+            first.toolCalls.map { it.status },
+        )
+        assertEquals(emptyList(), second.toolCalls)
+        assertEquals(emptyList(), person.toolCalls)
+    }
+
+    @Test
     fun `a written reply's thinking and tool calls are its steps, in the order they happened`() {
         val start = Instant.fromEpochSeconds(1_000)
         fun at(seconds: Double) = start + (seconds * 1000).toLong().milliseconds

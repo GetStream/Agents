@@ -47,6 +47,14 @@ public data class Turn(
     public val isAgent: Boolean get() = speaker == Speaker.Agent
 
     /**
+     * The tools the agent called in this turn, in the order it called them: the
+     * [TurnStep.ToolCall] steps of [steps], each as the router last reported it. Empty on a
+     * participant's turn.
+     */
+    public val toolCalls: List<AgentEvent.ToolCallState>
+        get() = steps.mapNotNull { (it as? TurnStep.ToolCall)?.call }
+
+    /**
      * This turn with [delta] added to the round of thinking under way, or to a new one when the
      * model did something else since: every round is numbered from `r1`, as a kept reply's steps
      * are.
