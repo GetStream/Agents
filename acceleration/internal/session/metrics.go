@@ -139,6 +139,8 @@ func createFailure(err error) EndReason {
 		return EndCreateConfigRefused
 	case FaultVendor:
 		return EndCreateVendorFailed
+	case FaultRouter:
+		return EndCreateFailed
 	}
 	// The API answers these with a 400 the caller corrects, so the router did nothing wrong.
 	if CallerMistake(err) {

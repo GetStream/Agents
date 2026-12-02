@@ -93,6 +93,10 @@ func (s *SessionSuite) TestACreateThatFailedForTheRoutersReasonsIsStillACreateFa
 		"spend not shared": fmt.Errorf("policy: %w", policy.ErrSpendCheckUnavailable),
 		"an unnamed error": errors.New("connection reset by peer"),
 		"playback full":    agent.ErrPlaybackFull,
+		// A failure that is the router's stays its own even when the error also wraps a caller's mistake.
+		"spend check beside a mistake":           errors.Join(fmt.Errorf("x: %w", ErrInvalid), fmt.Errorf("policy: %w", policy.ErrSpendCheckUnavailable)),
+		"playback full beside a refused model":   errors.Join(routing.Refused(errors.New("unknown voice")), agent.ErrPlaybackFull),
+		"spend check beside a model not allowed": fmt.Errorf("%w: %w", routing.ErrModelNotAllowed, policy.ErrSpendCheckUnavailable),
 	} {
 		s.Equal(EndCreateFailed, createFailure(failure), name)
 	}
