@@ -424,7 +424,10 @@ kept across `setUser` and never disconnected here; one connected as another user
 closes nothing. Signing out (`clearUser`, `forgetGuest`) and `setUser` with another user
 disconnect what was built for the last user, since it would go on receiving what was theirs, and
 a client built next waits for that, so two of a kind are never connected at once; the same user
-with a new token keeps them. A client is built only when a session first asks for one.
+with a new token keeps them. They also detach every `AgentSession` opened as the last user
+(`Identity.opened`, held weakly), leaving it running on the router: its socket was opened with
+their token and would go on carrying their conversation and running their tools here. A client
+is built only when a session first asks for one.
 
 **Guests.** `agents.guestUser(_:store:)` mints a guest (`createGuestUser`), or hands back the
 one a `GuestStore` remembers; one whose token has expired is asked for again with its id and

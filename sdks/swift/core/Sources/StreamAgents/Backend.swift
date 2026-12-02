@@ -133,7 +133,8 @@ public struct Backend: Sendable {
     ///
     /// On a local router the token is not read, and the user id is what names the end user.
     /// Another user than the one set disconnects the Stream Chat and Video clients built for the
-    /// last one; the same user with a new token keeps them.
+    /// last one and detaches the sessions opened as them, as `clearUser` does; the same user with
+    /// a new token keeps both.
     public func setUser(_ user: User, token: @escaping TokenProvider) {
         identity.set(user, token: { try await Self.ask(token) })
     }
@@ -164,6 +165,10 @@ public struct Backend: Sendable {
 
     /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
     /// clients built for them. The ones the app gave with `use` stay connected.
+    ///
+    /// Every session opened as them is detached, as `AgentSession.detach()` detaches it: its socket
+    /// would go on carrying their conversation and running their tools here. The router keeps each
+    /// running, for them to attach to again once they are back.
     public func clearUser() {
         identity.clear()
     }
@@ -283,8 +288,8 @@ public struct Backend: Sendable {
     }
 }
 
-/// The user a backend acts for, their token and the Stream clients connected as them, shared
-/// by every copy of that backend.
+/// The user a backend acts for, their token, the Stream clients connected as them and the
+/// sessions opened as them, shared by every copy of that backend.
 ///
 /// A token is fetched once however many requests are waiting for it, and kept until a 401
 /// says it expired. A 401 for a token fetched before it says nothing about it.
@@ -303,6 +308,15 @@ final class Identity: Sendable {
         /// Disconnecting the clients built for whoever signed out or was replaced, which a client
         /// built next waits for, so two of a kind are never connected at once.
         var leaving: Task<Void, Never>?
+        /// The sessions opened here, which whoever they were opened as signing out or being
+        /// replaced detaches.
+        var sessions: [ObjectIdentifier: Opened] = [:]
+    }
+
+    /// A session, held weakly, and the user it was opened as: empty for nobody.
+    private struct Opened {
+        let user: String
+        weak var session: AgentSession?
     }
 
     private struct Built {
@@ -316,20 +330,44 @@ final class Identity: Sendable {
 
     var user: User? { state.withLock { $0.user } }
 
-    /// Acts for `user` from here on. The clients built for anybody else are disconnected: they
-    /// would go on receiving what was theirs.
+    /// Acts for `user` from here on. The clients built for anybody else are disconnected and the
+    /// sessions opened as anybody else detached: they would go on receiving what was theirs.
     func set(_ user: User, token: @escaping FetchToken) {
-        state.withLock {
+        let detached = state.withLock {
             let left = $0.built.values.filter { $0.user != user.id }
+            let detached = $0.sessions.values.filter { $0.user != user.id }.compactMap(\.session)
             $0 = State(
                 user: user, provider: token, given: $0.given, built: $0.built.filter { $0.value.user == user.id },
-                leaving: Self.disconnecting(left, after: $0.leaving))
+                leaving: Self.disconnecting(left, after: $0.leaving),
+                sessions: $0.sessions.filter { $0.value.user == user.id })
+            return detached
         }
+        Self.detach(detached)
     }
 
     func clear() {
-        state.withLock {
+        let detached = state.withLock {
+            let detached = $0.sessions.values.compactMap(\.session)
             $0 = State(given: $0.given, leaving: Self.disconnecting(Array($0.built.values), after: $0.leaving))
+            return detached
+        }
+        Self.detach(detached)
+    }
+
+    /// Remembers `session`, opened as whoever this acts for now, so that their signing out or
+    /// being replaced detaches it.
+    func opened(_ session: AgentSession) {
+        state.withLock {
+            $0.sessions = $0.sessions.filter { $0.value.session != nil }
+            $0.sessions[ObjectIdentifier(session)] = Opened(user: $0.user?.id ?? "", session: session)
+        }
+    }
+
+    /// Detaches each of `sessions`, at once and each on its own, as `detach()` does: what is still
+    /// running is stopped and the socket closed, and the session left running on the router.
+    private static func detach(_ sessions: [AgentSession]) {
+        for session in sessions {
+            Task { @MainActor in await session.detach() }
         }
     }
 

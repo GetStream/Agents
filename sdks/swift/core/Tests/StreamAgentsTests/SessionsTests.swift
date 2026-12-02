@@ -856,9 +856,10 @@ import os
         #expect(session.state != .ended)
     }
 
-    /// Signed out while the socket is away, there is nobody to open it again for: following stops,
-    /// saying so, rather than trying for good. A call looks itself up before each attempt, which
-    /// needs somebody to act for as much as opening the socket does.
+    /// Signed out while the socket is away, there is nobody to open it again for: signing out
+    /// detaches the session, so following stops at once rather than trying for good. Signing out
+    /// is the app's doing, not a failure, so none is reported, a call's included, which would look
+    /// itself up before each attempt.
     @MainActor
     @Test(.timeLimit(.minutes(1)), arguments: [false, true])
     func aSessionSignedOutWhileItsSocketIsAwayStopsTrying(onCall: Bool) async throws {
@@ -875,10 +876,7 @@ import os
         backend.clearUser()
 
         try await waitUntil { session.state == .ended }
-        guard case .configuration? = session.failure else {
-            Issue.record("\(String(describing: session.failure)) does not say there is nobody to act for")
-            return
-        }
+        #expect(session.failure == nil, "signing out is no failure")
     }
 
     /// A call that ended while its socket was away, as when the agent left it, is not opened
@@ -1649,6 +1647,57 @@ import os
         let next = try #require(try await requests.next())
         #expect(next.method == "GET", "the session is not stopped")
         #expect(next.path == "/v1/agents/sessions/s1")
+    }
+
+    /// Signing out detaches every session opened as the user who signed out: its socket would go
+    /// on carrying their conversation and running their tools here. The session is left running
+    /// for them, so nothing stops it.
+    @MainActor
+    @Test func signingOutDetachesTheSessionsOpenedAsThem() async throws {
+        let server = try RouterServer()
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        agents.setUser(User(id: "ada"), token: "")
+        let session = try await agents.sessions.create()
+        #expect(session.isConnected)
+
+        agents.clearUser()
+
+        let carried = try #require(try await server.closes.first { @Sendable _ in true }, "the socket is closed")
+        #expect(carried.isEmpty, "nothing, such as a close command, is sent to end the session")
+        #expect(!session.isConnected)
+        #expect(session.state == .ended)
+        _ = try await agents.sessions.get("s1")
+        var requests = server.requests.makeAsyncIterator()
+        #expect(try await requests.next()?.path == "/v1/agents/sessions")
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
+        let next = try #require(try await requests.next())
+        #expect(next.method == "GET", "the session is not stopped")
+        #expect(next.path == "/v1/agents/sessions/s1")
+    }
+
+    /// Another user detaches the sessions opened as the last one, as signing out does. The same
+    /// user with a new token keeps theirs.
+    @MainActor
+    @Test func anotherUserDetachesTheLastUsersSessionsAndANewTokenKeepsThem() async throws {
+        let server = try RouterServer()
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        agents.setUser(User(id: "ada"), token: "first")
+        let session = try await agents.sessions.create()
+        defer { Task { await session.close() } }
+
+        agents.setUser(User(id: "ada"), token: "second")
+        // A detach the change started would have begun by now: both run on the main actor, in order.
+        await Task { @MainActor in }.value
+        #expect(session.isConnected, "the same user with a new token keeps their session")
+
+        agents.setUser(User(id: "bob"), token: "")
+
+        let carried = try #require(try await server.closes.first { @Sendable _ in true }, "the socket is closed")
+        #expect(carried.isEmpty, "nothing is sent to end the session")
+        #expect(!session.isConnected)
+        #expect(session.state == .ended)
     }
 
     /// A session released without `close()` or `detach()` closes its socket, rather than keeping

@@ -138,7 +138,7 @@ public struct StreamAgents: Sendable {
     /// Says who this device is acting for, and how to prove it, with Stream Chat's
     /// `TokenProvider`: the closure an app hands `ChatClient.connectUser` works here too. See
     /// `Backend.setUser`: another user than the one set disconnects the Stream clients built for
-    /// the last one.
+    /// the last one and detaches the sessions opened as them.
     public func setUser(_ user: User, token: @escaping TokenProvider) {
         backend.setUser(user, token: token)
     }
@@ -156,7 +156,8 @@ public struct StreamAgents: Sendable {
     }
 
     /// Forgets the user, which is what signing out is, and disconnects the Stream Chat and Video
-    /// clients built for them. The ones the app gave with `use` stay connected.
+    /// clients built for them. The ones the app gave with `use` stay connected. Every session
+    /// opened as them is detached, and left running on the router for them to attach to again.
     public func clearUser() {
         backend.clearUser()
     }
@@ -180,7 +181,8 @@ public struct StreamAgents: Sendable {
     }
 
     /// Forgets the remembered guest without minting another, which is what signing out is, and
-    /// disconnects the Stream clients built for them, as `clearUser` does.
+    /// disconnects the Stream clients built for them and detaches their sessions, as `clearUser`
+    /// does.
     public func forgetGuest(store: any GuestStore) throws {
         try store.clear()
         backend.clearUser()

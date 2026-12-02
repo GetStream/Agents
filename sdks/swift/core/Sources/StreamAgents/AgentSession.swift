@@ -151,6 +151,8 @@ public final class AgentSession: ObservableObject {
                 query: ["decisions": "false"]),
             headers: [:],
             urlSession: backend.urlSession)
+        // Opened as whoever the backend acts for now, so that their signing out detaches it.
+        backend.identity.opened(self)
     }
 
     /// Nobody holds the session any more, so nothing else would close its socket, stop its tools
