@@ -393,7 +393,7 @@ type assemblyaiSettings struct {
 	MaxTurnSilenceMs int    `json:"max_turn_silence"`
 }
 
-// fishSettings are transcribe-stream-1's turn detection. vad is the mode only an overwrite
+// fishSettings are the Fish transcribers' turn detection. vad is the mode only an overwrite
 // asks for: it ends every turn on a fixed silence, and gives up the server's telling the
 // caller's turns from other sounds.
 type fishSettings struct {
