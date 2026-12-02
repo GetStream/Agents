@@ -19,10 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestATLSClientThatAsksForKeyUpdatesAndReadsNothingLosesItsConnection: a client with no credential completes the
-// handshake, then sends its first request's header a byte at a time with TLS 1.3 key updates that ask for one back
-// (RFC 8446 section 4.6.3), and reads nothing. The server answers each key update while it reads the header, so the
-// answers fill the buffers, and the write that waits stalledAnswerWait with no byte taken ends the connection.
+// TestATLSClientThatAsksForKeyUpdatesAndReadsNothingLosesItsConnection: a TLS client with no credential that stops
+// reading loses its connection after the send timeout, as one that stops reading a refusal does.
 func TestATLSClientThatAsksForKeyUpdatesAndReadsNothingLosesItsConnection(t *testing.T) {
 	dial, closed := serveBareProxyOnASocketFile(t, tlsPublicURL)
 	raw := dial()
@@ -31,10 +29,7 @@ func TestATLSClientThatAsksForKeyUpdatesAndReadsNothingLosesItsConnection(t *tes
 	require.NoError(t, raw.SetDeadline(time.Now().Add(10*time.Second)))
 	require.NoError(t, client.Handshake())
 	sender := newRecordSender(t, raw, client.ConnectionState().CipherSuite, keys.String())
-	// crypto/tls ends a connection after 16 records in a row that carry no data, so each byte of the header follows 15
-	// key updates.
 	header := "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nX-Pad: " + strings.Repeat("a", 4000)
-	// The writes block once the server stops reading, and fail once it closes the connection.
 	go func() {
 		for i := range len(header) {
 			for range 15 {
@@ -55,14 +50,13 @@ func TestATLSClientThatAsksForKeyUpdatesAndReadsNothingLosesItsConnection(t *tes
 	}
 }
 
-// TLS 1.3 record content types (RFC 8446 section 5.1).
+// TLS 1.3 record content types.
 const (
 	recordHandshake       = 22
 	recordApplicationData = 23
 )
 
-// recordSender writes TLS 1.3 records with the client's application traffic keys, beside crypto/tls, which sends no
-// key update a test can ask for. Only the AES-GCM suites are supported.
+// recordSender writes the TLS 1.3 records a test client sends. Only the AES-GCM suites are supported.
 type recordSender struct {
 	conn   net.Conn
 	hash   func() hash.Hash
@@ -73,7 +67,7 @@ type recordSender struct {
 	seq    uint64
 }
 
-// newRecordSender takes the client's first application traffic secret from keyLog, in the NSS key log format.
+// newRecordSender reads the client's traffic secret from keyLog.
 func newRecordSender(t *testing.T, conn net.Conn, suite uint16, keyLog string) *recordSender {
 	t.Helper()
 	sender := &recordSender{conn: conn}
@@ -97,7 +91,7 @@ func newRecordSender(t *testing.T, conn net.Conn, suite uint16, keyLog string) *
 	return sender
 }
 
-// expandLabel is HKDF-Expand-Label (RFC 8446 section 7.1) with an empty context.
+// expandLabel is HKDF-Expand-Label (RFC 8446 section 7.1).
 func (s *recordSender) expandLabel(secret []byte, label string, length int) []byte {
 	full := "tls13 " + label
 	info := append([]byte{byte(length >> 8), byte(length), byte(len(full))}, full...)
@@ -108,7 +102,7 @@ func (s *recordSender) expandLabel(secret []byte, label string, length int) []by
 	return out
 }
 
-// rekey derives the write key and IV from the traffic secret (RFC 8446 section 7.3).
+// rekey derives the write key and IV from the traffic secret.
 func (s *recordSender) rekey() {
 	block, err := aes.NewCipher(s.expandLabel(s.secret, "key", s.keyLen))
 	if err != nil {
@@ -121,7 +115,7 @@ func (s *recordSender) rekey() {
 	s.iv, s.seq = s.expandLabel(s.secret, "iv", 12), 0
 }
 
-// send writes content as one record of contentType (RFC 8446 section 5.2).
+// send writes content as one record of contentType.
 func (s *recordSender) send(content []byte, contentType byte) error {
 	inner := append(bytes.Clone(content), contentType)
 	length := len(inner) + s.aead.Overhead()
@@ -137,9 +131,8 @@ func (s *recordSender) send(content []byte, contentType byte) error {
 	return err
 }
 
-// keyUpdate sends a KeyUpdate that asks for one back, and moves to the next traffic secret (RFC 8446 section 7.2).
+// keyUpdate sends a key update message and moves to the next traffic secret.
 func (s *recordSender) keyUpdate() error {
-	// KeyUpdate is handshake message type 24, its body one byte: 1, update_requested.
 	if err := s.send([]byte{24, 0, 0, 1, 1}, recordHandshake); err != nil {
 		return err
 	}
