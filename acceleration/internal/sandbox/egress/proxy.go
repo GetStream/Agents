@@ -321,6 +321,12 @@ func (p *Proxy) KeepAliveTimeout() time.Duration {
 	return p.keepAliveTimeout
 }
 
+// BodyTimeout is how long a request body may take to arrive before the proxy stops waiting for it. A
+// grant's tunnel gets the same limit, and so does the router's listener for a request it refuses.
+func (p *Proxy) BodyTimeout() time.Duration {
+	return p.bodyTimeout
+}
+
 // idleTunnel is the idle deadline of a blind tunnel's two ends. Each byte either end sends moves
 // the deadline of both, so a tunnel with a transfer in one direction and silence in the other
 // lives on, and a copy stuck writing to a peer that reads nothing fails at the deadline too.
