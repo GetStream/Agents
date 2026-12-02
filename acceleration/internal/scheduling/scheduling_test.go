@@ -1,6 +1,8 @@
 package scheduling
 
 import (
+	"math"
+	"strconv"
 	"testing"
 	"time"
 
@@ -129,11 +131,13 @@ func TestUntilInsideTheRepeatIsRefused(t *testing.T) {
 	}))
 }
 
-func TestAnIntervalOfAThousandIsTheMost(t *testing.T) {
+func TestAnIntervalOfAThousandIsTheMostANewRepeatTakes(t *testing.T) {
 	parse(t, Input{At: "2026-10-20T09:00", Repeat: "FREQ=DAILY;INTERVAL=1000", Timezone: "UTC"})
-	require.Equal(t, CodeInvalidRepeat, codeOf(t, Input{
-		At: "2026-10-20T09:00", Repeat: "FREQ=DAILY;INTERVAL=1001", Timezone: "UTC",
-	}))
+	for _, interval := range []string{"1001", "5000"} {
+		require.Equal(t, CodeInvalidRepeat, codeOf(t, Input{
+			At: "2026-10-20T09:00", Repeat: "FREQ=DAILY;INTERVAL=" + interval, Timezone: "UTC",
+		}), interval)
+	}
 }
 
 // rrule-go's month arithmetic overflows on an interval this large, and its
@@ -144,11 +148,54 @@ func TestAMonthlyIntervalNearTheIntegerLimitIsRefused(t *testing.T) {
 	}))
 }
 
-func TestAStoredRepeatWithAnIntervalPastTheMostDoesNotRead(t *testing.T) {
+// A task may have been stored before a new repeat's INTERVAL was capped: it
+// keeps running at the interval it was given.
+func TestAStoredRepeatWithAnIntervalPastTheNewCapStillRuns(t *testing.T) {
 	start := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
-	_, err := FromStored(store.ScheduledTask{StartLocal: start, Timezone: "UTC", RRule: "FREQ=MONTHLY;INTERVAL=9223372036854775807"})
-	require.Error(t, err)
-	require.Equal(t, CodeInvalidRepeat, err.(*Error).Code)
+	schedule, err := FromStored(store.ScheduledTask{StartLocal: start, Timezone: "UTC", RRule: "FREQ=DAILY;INTERVAL=5000"})
+	require.NoError(t, err)
+	next, ok := schedule.Next(start)
+	require.True(t, ok)
+	require.Equal(t, start.AddDate(0, 0, 5000), next)
+	require.Equal(t, "FREQ=DAILY;INTERVAL=5000", schedule.Repeat)
+}
+
+// Up to maxStoredInterval every frequency expands without overflowing, so a
+// stored task reads whatever INTERVAL it was given within it.
+func TestAStoredIntervalUpToTheMostExpandsForEveryFrequency(t *testing.T) {
+	interval := strconv.Itoa(maxStoredInterval)
+	for _, year := range []int{2026, 9998} {
+		start := time.Date(year, 1, 31, 9, 0, 0, 0, time.UTC)
+		for _, rule := range []string{
+			"FREQ=DAILY", "FREQ=DAILY;BYDAY=MO", "FREQ=WEEKLY", "FREQ=WEEKLY;BYDAY=MO,FR",
+			"FREQ=MONTHLY", "FREQ=MONTHLY;BYMONTHDAY=-1", "FREQ=MONTHLY;BYDAY=-1FR",
+			"FREQ=YEARLY", "FREQ=YEARLY;BYDAY=1MO",
+		} {
+			rule += ";INTERVAL=" + interval
+			schedule, err := FromStored(store.ScheduledTask{StartLocal: start, Timezone: "UTC", RRule: rule})
+			require.NoError(t, err, rule)
+			require.NotPanics(t, func() { schedule.Upcoming(start.Add(-time.Hour), 3) }, rule)
+			next, ok := schedule.Next(start)
+			require.False(t, ok, "%s: the next occurrence is past rrule-go's last year, not %s", rule, next)
+		}
+	}
+}
+
+// Past a seventh of the integer limit rrule-go's weekly step wraps round to a
+// week, and at the limit its month sum overflows and panics.
+func TestAStoredIntervalThatWouldOverflowDoesNotRead(t *testing.T) {
+	start := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+	for _, freq := range []string{"DAILY", "WEEKLY", "MONTHLY", "YEARLY"} {
+		for _, interval := range []string{strconv.Itoa(maxStoredInterval + 1), strconv.Itoa(math.MaxInt/7 + 1), strconv.Itoa(math.MaxInt)} {
+			rule := "FREQ=" + freq + ";INTERVAL=" + interval
+			var err error
+			require.NotPanics(t, func() {
+				_, err = FromStored(store.ScheduledTask{StartLocal: start, Timezone: "UTC", RRule: rule})
+			}, rule)
+			require.Error(t, err, rule)
+			require.Equal(t, CodeInvalidRepeat, err.(*Error).Code, rule)
+		}
+	}
 }
 
 func TestAnUnsupportedRepeatPartIsRefused(t *testing.T) {

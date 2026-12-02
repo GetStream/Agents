@@ -6,6 +6,7 @@ package scheduling
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -107,9 +108,19 @@ const MaxActivePerUser = store.DefaultMaxActiveTasks
 
 const (
 	maxCount = 1000
-	// maxInterval is far past any useful gap (1000 months is 83 years) and far
-	// below where rrule-go's month arithmetic overflows and panics.
+	// maxInterval is far past any useful gap (1000 months is 83 years). It holds
+	// a repeat being created or updated, not one read back from the store.
 	maxInterval = 1000
+	// maxStoredInterval is the most a stored repeat's INTERVAL may be, so a task
+	// written before maxInterval keeps running. rrule-go steps a WEEKLY repeat by
+	// INTERVAL*7 days and a MONTHLY one by adding INTERVAL to the month, which it
+	// then divides through a float64: near the integer limit the month sum
+	// overflows and indexes its month tables out of range (a panic), and past a
+	// seventh of it the weekly step wraps round to a week. Up to MaxInt32 every
+	// such sum stays exact, and no more is needed: rrule-go ends at the year
+	// 9999, under 3.7 million days from any start, so a larger INTERVAL would
+	// name no further occurrence anyway.
+	maxStoredInterval = math.MaxInt32
 	// maxInHours is a leap year: the most a year ahead can be.
 	maxInHours = 366 * 24
 	maxSteps   = 20000
@@ -217,7 +228,7 @@ func Parse(input Input, now time.Time) (*Schedule, error) {
 		return nil, fail(CodeInvalidSchedule, "give exactly one of at (a local date and time) and in (how long from now)")
 	}
 
-	rule, err := parseRepeat(input.Repeat)
+	rule, err := parseRepeat(input.Repeat, maxInterval)
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +323,7 @@ func FromStored(task store.ScheduledTask) (*Schedule, error) {
 		schedule.start = task.NextRunAt.UTC()
 	}
 	if strings.TrimSpace(task.RRule) != "" {
-		rule, err := parseRepeat(task.RRule)
+		rule, err := parseRepeat(task.RRule, maxStoredInterval)
 		if err != nil {
 			return nil, err
 		}
@@ -555,7 +566,9 @@ func parseDuration(in string) (int, time.Duration, error) {
 	return days, clock, nil
 }
 
-func parseRepeat(repeat string) (*repeatRule, error) {
+// parseRepeat reads an RRULE whose INTERVAL is at most mostInterval: maxInterval
+// for a repeat being written, maxStoredInterval for one read back.
+func parseRepeat(repeat string, mostInterval int) (*repeatRule, error) {
 	repeat = strings.TrimSpace(repeat)
 	if repeat == "" {
 		return nil, nil
@@ -583,8 +596,8 @@ func parseRepeat(repeat string) (*repeatRule, error) {
 			}
 		case "INTERVAL":
 			interval, err := strconv.Atoi(value)
-			if err != nil || interval < 1 || interval > maxInterval {
-				return nil, fail(CodeInvalidRepeat, "INTERVAL=%s is not a whole number from 1 to %d", value, maxInterval)
+			if err != nil || interval < 1 || interval > mostInterval {
+				return nil, fail(CodeInvalidRepeat, "INTERVAL=%s is not a whole number from 1 to %d", value, mostInterval)
 			}
 			rule.interval = interval
 		case "COUNT":
