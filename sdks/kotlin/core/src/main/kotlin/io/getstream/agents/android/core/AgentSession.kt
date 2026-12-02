@@ -541,9 +541,11 @@ public class AgentSession internal constructor(
      * model is offered the tools from the next turn. So never call this from inside one of this
      * session's tools: it waits for that call. A tool named as one this session already has is
      * refused with a 409: to change one, [removeTool] it first, so that no call of it runs half
-     * under each. Only the kind of caller that opened the session may change its tools (403
-     * otherwise), a name the agent has of its own, such as a connector's tool, is a 409, and a
-     * speech-to-speech model whose tools are fixed when it opens is a 400.
+     * under each. A name the router holds for this caller that this session did not add, as one a
+     * session of this conversation added before the app was restarted, is taken over: withdrawn
+     * and added again. Only the kind of caller that opened the session may change its tools (403
+     * otherwise), a name the agent has of its own, such as a connector's tool, is still a 409, and
+     * a speech-to-speech model whose tools are fixed when it opens is a 400.
      *
      * Only a 4xx is the router refusing them. A request that gets no answer, or any other status,
      * such as a gateway's 502 after the router added them, may or may not have added them, so
@@ -563,29 +565,77 @@ public class AgentSession internal constructor(
             // while that answer is still on its way here. A name already answered here keeps
             // its handler, since the router refuses to add it again.
             val added = tools.filter { this.tools.putIfAbsent(it.name, it) == null }
+            // Names taken over and given back after the batch was refused, which stay answered.
+            val kept = mutableSetOf<String>()
             try {
-                backend.send<Unit>(
-                    HttpMethod.Post,
-                    listOf("v1", "agents", "sessions", id, "tools"),
-                    answer = null,
-                    body = wire.encodeToString(AddSessionToolsRequest.serializer(), AddSessionToolsRequest(tools.map { it.schema })),
-                    once = true,
-                )
+                try {
+                    offer(tools)
+                } catch (e: Throwable) {
+                    // The router holds a name this session never added: one an earlier session of
+                    // the same caller on this conversation added and never gave back, as an app
+                    // restarted with a card open does. Its calls would go to a session that no
+                    // longer answers it, so it is taken over: withdrawn and added once more. A name
+                    // the caller cannot withdraw, such as a connector's, stays, and is still a 409.
+                    if (e !is AgentsException.Http || e.status != 409 || added.isEmpty()) throw e
+                    val withdrawn = added.filter { takeBack(it.name) }
+                    try {
+                        offer(tools)
+                    } catch (again: Throwable) {
+                        // Refused still, for a name that is not the caller's: what was withdrawn
+                        // for it is given back, so a refused batch leaves the conversation the
+                        // tools it had, and they are answered here from now on.
+                        if (withdrawn.isNotEmpty()) {
+                            try {
+                                offer(withdrawn)
+                                kept += withdrawn.map { it.name }
+                            } catch (lost: Throwable) {
+                                unsettled += withdrawn.map { it.name }
+                                if (lost is CancellationException) throw lost
+                            }
+                        }
+                        throw again
+                    }
+                }
             } catch (e: Throwable) {
+                val gone = added.filter { it.name !in kept }
                 if (e is AgentsException.Http && e.status in 400..499) {
                     // Refused, so the router offers none of them.
-                    added.forEach { this.tools.remove(it.name) }
+                    gone.forEach { this.tools.remove(it.name) }
                 } else {
                     // No answer, cancelled waiting for one included, or another status, such as a
                     // gateway's 502 after the router added them: whether the router offers them
                     // is unknown, so they stay answered until a later add or remove of the name
                     // settles it.
-                    unsettled += added.map { it.name }
+                    unsettled += gone.map { it.name }
                 }
                 throw e
             }
         }
     }
+
+    /** Asks the router to offer [tools] to the model. */
+    private suspend fun offer(tools: List<AgentTool>) {
+        backend.send<Unit>(
+            HttpMethod.Post,
+            listOf("v1", "agents", "sessions", id, "tools"),
+            answer = null,
+            body = wire.encodeToString(AddSessionToolsRequest.serializer(), AddSessionToolsRequest(tools.map { it.schema })),
+            once = true,
+        )
+    }
+
+    /**
+     * Asks the router to withdraw a tool by [name] that this caller holds, keeping its handler
+     * here: whether it held one, a 404 being that it did not.
+     */
+    private suspend fun takeBack(name: String): Boolean =
+        try {
+            backend.send<Unit>(HttpMethod.Delete, listOf("v1", "agents", "sessions", id, "tools", name), answer = null, once = true)
+            true
+        } catch (e: AgentsException.Http) {
+            if (e.status != 404) throw e
+            false
+        }
 
     /**
      * Withdraws one of your tools, one the session was opened with or one [addTools] gave it.

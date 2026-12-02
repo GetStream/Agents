@@ -267,8 +267,10 @@ chat.removeTool("reserve_table")
 The router waits for the reply in progress and every call it made to finish, and the model is
 offered the change from the next turn, so never call either from inside one of the session's own
 tools. A name the session already has is refused with a 409: to change a tool, remove it and add
-it again. The tools added are that session's alone, and only a session this device opened takes
-them.
+it again. A name an earlier session of yours on the conversation left behind, as after the app
+restarted with a card open, is taken over; one the agent has of its own, such as a connector's,
+is still a 409. The tools added are that session's alone, and only a session this device opened
+takes them.
 
 ### A tool that shows the model a picture
 

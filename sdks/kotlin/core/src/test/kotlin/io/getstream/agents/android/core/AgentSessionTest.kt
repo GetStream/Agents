@@ -3,6 +3,7 @@ package io.getstream.agents.android.core
 import android.content.ContextWrapper
 import android.util.Log
 import io.ktor.websocket.CloseReason
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -1381,6 +1382,98 @@ class AgentSessionTest {
             chat.toolRequests(),
         )
         assertEquals("Reserve at the Ritz?", heldFor(chat, id = "c2"))
+        chat.close()
+    }
+
+    /**
+     * The router still holds a tool an earlier session of this caller added, as after the app
+     * restarted with a card open: its calls would go to a session nobody answers in, so it is
+     * withdrawn and added once more, and its calls are answered here.
+     */
+    @Test
+    fun `a tool an earlier session of this caller left behind is taken over`() = runBlocking {
+        val chat = agents.chat()
+        router.answer = offering(offered = true, losing = "PUT")
+
+        chat.addTools(listOf(reserve("Reserve at Chez Nous?")))
+
+        assertEquals(
+            listOf(
+                "POST /v1/agents/sessions/s1/tools",
+                "DELETE /v1/agents/sessions/s1/tools/reserve_table",
+                "POST /v1/agents/sessions/s1/tools",
+            ),
+            chat.toolRequests(),
+        )
+        assertEquals("Reserve at Chez Nous?", heldFor(chat))
+        chat.close()
+    }
+
+    /** A name the caller cannot withdraw, such as a connector's, is still refused. */
+    @Test
+    fun `a name that is not the caller's is still refused after trying to take it over`() = runBlocking {
+        val chat = agents.chat()
+        router.answer = {
+            if (it.method == "DELETE") {
+                Reply(404, envelope("not_found", "not_found", "the session's caller has no tool by that name"))
+            } else {
+                Reply(409, envelope("conflict", "conflict", "the session has a tool named reserve_table"))
+            }
+        }
+
+        val refused = assertFailsWith<AgentsException.Http> { chat.addTools(listOf(reserve("Reserve at Chez Nous?"))) }
+
+        assertEquals(409, refused.status)
+        assertEquals(
+            listOf(
+                "POST /v1/agents/sessions/s1/tools",
+                "DELETE /v1/agents/sessions/s1/tools/reserve_table",
+                "POST /v1/agents/sessions/s1/tools",
+            ),
+            chat.toolRequests(),
+        )
+        assertNull(heldFor(chat))
+        chat.close()
+    }
+
+    /**
+     * A batch refused still for a name that is not the caller's gives back what was withdrawn for
+     * it, so the conversation keeps the tools it had, now answered here.
+     */
+    @Test
+    fun `a batch refused for a name that is not the caller's gives back the one taken over`() = runBlocking {
+        val chat = agents.chat()
+        val held = ConcurrentHashMap.newKeySet<String>().apply { add("reserve_table") }
+        router.answer = { arrived ->
+            if (arrived.method == "DELETE") {
+                if (held.remove(arrived.path.substringAfterLast('/'))) Reply(204) else Reply(404, envelope("not_found", "not_found", "no tool by that name"))
+            } else {
+                val names = Json.parseToJsonElement(arrived.body).jsonObject["tools"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
+                if (names.any { it in held || it == "search" }) {
+                    Reply(409, envelope("conflict", "conflict", "the session has a tool by that name"))
+                } else {
+                    held += names
+                    Reply(204)
+                }
+            }
+        }
+        val search = AgentTool("search", "Searches the web.") { "Nothing." }
+
+        val refused = assertFailsWith<AgentsException.Http> { chat.addTools(listOf(reserve("Reserve at Chez Nous?"), search)) }
+
+        assertEquals(409, refused.status)
+        assertEquals(
+            listOf(
+                "POST /v1/agents/sessions/s1/tools",
+                "DELETE /v1/agents/sessions/s1/tools/reserve_table",
+                "DELETE /v1/agents/sessions/s1/tools/search",
+                "POST /v1/agents/sessions/s1/tools",
+                "POST /v1/agents/sessions/s1/tools",
+            ),
+            chat.toolRequests(),
+        )
+        assertEquals(setOf("reserve_table"), held)
+        assertEquals("Reserve at Chez Nous?", heldFor(chat))
         chat.close()
     }
 
