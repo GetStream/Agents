@@ -1,9 +1,9 @@
 import { StateStore } from "@stream-io/state-store";
-import type { Schemas, Session, SessionState, Tools } from "@stream-io/stream-agents";
+import type { Schemas, Session, SessionState, Tools, Turn } from "@stream-io/stream-agents";
 import type { VoiceSession } from "@stream-io/stream-agents/video";
 import { describe, expect, it } from "vitest";
 
-import { ChatScreen, THINK_HARDER_ID, type ChatScreenDeps } from "../src/chatScreen";
+import { ChatScreen, latestCallUITurn, THINK_HARDER_ID, type ChatScreenDeps } from "../src/chatScreen";
 import { offerOf, RESERVE_TABLE, reserveTable, type DiningTable } from "../src/reserveTable";
 
 type Message = { id: string; text: string; custom: Record<string, unknown> };
@@ -355,6 +355,31 @@ describe("ChatScreen", () => {
     await screen.talk();
 
     expect(screen.get().isVoiceShown).toBe(false);
+  });
+
+  it("shows over the call only the UI the agent made on it, not the chat's from before", async () => {
+    const { deps, sessions, open } = router();
+    const screen = new ChatScreen(undefined, deps, () => undefined);
+    open();
+    await screen.chat.prepare();
+    const session = sessions[0]!;
+    const card = (id: string): Turn => ({
+      id,
+      speaker: "agent",
+      text: "",
+      ui: { format: "a2ui", status: "complete", content: "{}" },
+      at: 0,
+    });
+    // A plan the chat wrote, with its card, before voice mode opened.
+    session.state.partialNext({ turns: [card("chat-plan")] });
+    const shown = () => latestCallUITurn(session.state.getLatestValue().turns, screen.get().turnsBeforeCall)?.id;
+    expect(shown()).toBeUndefined();
+
+    await screen.talk();
+    expect(shown()).toBeUndefined();
+
+    session.state.partialNext({ turns: [card("chat-plan"), card("call-card")] });
+    expect(shown()).toBe("call-card");
   });
 
   it("closes voice mode when the agent leaves the call, which the session's socket does not say", async () => {

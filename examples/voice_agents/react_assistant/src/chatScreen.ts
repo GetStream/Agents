@@ -1,4 +1,4 @@
-import type { Session, SessionState, Tools } from "@stream-io/stream-agents";
+import type { Session, SessionState, Tools, Turn } from "@stream-io/stream-agents";
 import { AgentChat, agentChatTransport } from "@stream-io/stream-agents/chat";
 import type { VoiceSession } from "@stream-io/stream-agents/video";
 import type { LocalMessage } from "stream-chat";
@@ -48,6 +48,11 @@ export interface ChatScreenSnapshot {
   readonly voiceFailure: string | undefined;
   /** When voice mode opened, in milliseconds since the epoch: what the agent failed at before is the chat's. */
   readonly voiceOpenedAt: number;
+  /**
+   * The conversation's turns when voice started, whose UI the chat showed already, or undefined
+   * until voice has started. The call shows only the UI of what is said on it.
+   */
+  readonly turnsBeforeCall: ReadonlySet<string> | undefined;
   /** The conversation's session, once it is open. */
   readonly session: Session | undefined;
   /** The tables the seat selectors' tool reserved in this conversation, in the order they were. */
@@ -96,6 +101,7 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
       voice: undefined,
       voiceFailure: undefined,
       voiceOpenedAt: 0,
+      turnsBeforeCall: undefined,
       session: undefined,
       reservations: [],
     });
@@ -195,7 +201,11 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
       const session = await this.chat.use();
       await session.voice.start();
       const voice = this.deps.voiceOf(session);
-      this.update({ voice });
+      // By id, not by time: a turn's time is when this page first saw it, so a reopened
+      // conversation's earlier turns would pass for the call's. Taken once voice has started, as
+      // the Swift sample does, which gives those turns time to arrive.
+      const turnsBeforeCall = new Set(session.state.getLatestValue().turns.map((turn) => turn.id));
+      this.update({ voice, turnsBeforeCall });
       const stops: (() => void)[] = [];
       this.stopVoice = () => {
         for (const stop of stops.splice(0)) stop();
@@ -255,7 +265,7 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
     const { voice, session, isVoiceShown } = this.get();
     this.stopVoice?.();
     this.stopVoice = undefined;
-    this.update({ isVoiceShown: false, voice: undefined, voiceFailure: undefined });
+    this.update({ isVoiceShown: false, voice: undefined, voiceFailure: undefined, turnsBeforeCall: undefined });
     if (!isVoiceShown) return;
     void (async () => {
       await voice?.leave().catch(() => undefined);
@@ -313,6 +323,23 @@ function isDenied(cause: unknown): boolean {
     return true;
   }
   return cause instanceof Error && /permission|not allowed|denied/i.test(cause.message);
+}
+
+/**
+ * The newest of the agent's turns said on the call that has UI: none from `before`, the turns
+ * there were when voice started, and none at all before it has (`before` undefined).
+ */
+export function latestCallUITurn(
+  turns: readonly Turn[],
+  before: ReadonlySet<string> | undefined,
+): (Turn & { readonly ui: NonNullable<Turn["ui"]> }) | undefined {
+  if (!before) return undefined;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i]!;
+    if (before.has(turn.id)) return undefined;
+    if (turn.speaker === "agent" && turn.ui) return turn as Turn & { readonly ui: NonNullable<Turn["ui"]> };
+  }
+  return undefined;
 }
 
 /** Where a session's socket is, and whether the agent is on its call, for a selector. */
