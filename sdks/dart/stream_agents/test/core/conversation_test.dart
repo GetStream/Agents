@@ -269,6 +269,25 @@ void main() {
       expect(typedOrHeard(conversation), ['sounds good', 'sounds good']);
     });
 
+    test('a question with a blank line in it is not taken for an earlier one and a note', () {
+      final conversation = const Conversation()
+          .said('book')
+          .said('book\n\nfor two')
+          .apply(heardTyped('book\n\nfor two'))
+          .apply(heardTyped('book'));
+
+      expect(typedOrHeard(conversation), ['book', 'book\n\nfor two']);
+    });
+
+    test('a card note sent with no words typed is not shown as a line', () {
+      final conversation = const Conversation()
+          .said('')
+          .apply(heardTyped(cardNote('')))
+          .apply(respondingTo(cardNote(''), turn: 't1'));
+
+      expect(typedOrHeard(conversation), ['']);
+    });
+
     test('words that only begin like a typed question are a line of their own', () {
       final conversation = const Conversation()
           .said('book')

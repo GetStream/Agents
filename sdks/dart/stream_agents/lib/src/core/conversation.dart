@@ -702,16 +702,24 @@ final class Conversation {
   ///
   /// Not only the last turn: a second question can be typed, or a reply begun, before the first
   /// is heard back. The router hears back and answers a question as typed, but for a note it adds
-  /// after a blank line, such as what the person did in a card. What was typed is shown trimmed
-  /// but sent as typed, so [text] is compared trimmed, and space typed before the note is skipped.
+  /// after a blank line, such as what the person did in a card. A question of exactly these words
+  /// comes first, since a question typed with a blank line in it reads like an earlier one with a
+  /// note. What was typed is shown trimmed but sent as typed, so [text] is compared trimmed, and
+  /// space typed around the question is skipped before the note.
   String? _typedAndUnheard(String text) {
     final words = text.trim();
-    for (final turn in turns) {
-      if (!turn.speaker.isAgent &&
-          _unheard.contains(turn.id) &&
-          (words == turn.text ||
-              words.startsWith(turn.text) &&
-                  _noteAfter.hasMatch(words.substring(turn.text.length)))) {
+    final waiting = [
+      for (final turn in turns)
+        if (!turn.speaker.isAgent && _unheard.contains(turn.id)) turn,
+    ];
+    for (final turn in waiting) {
+      if (turn.text == words) {
+        return turn.id;
+      }
+    }
+    for (final turn in waiting) {
+      final from = turn.text.isEmpty ? text : text.trimLeft();
+      if (from.startsWith(turn.text) && _noteAfter.hasMatch(from.substring(turn.text.length))) {
         return turn.id;
       }
     }
