@@ -1,4 +1,3 @@
-import type { StateStore } from '@stream-io/state-store';
 import type { AgentChat, AgentChatState } from '@stream-io/stream-agents/chat';
 import type { LocalMessage } from 'stream-chat';
 
@@ -6,9 +5,6 @@ import type { LocalMessage } from 'stream-chat';
 export type Chat = AgentChat<LocalMessage>;
 
 export type ChatState = AgentChatState<LocalMessage>;
-
-/** The chat's state for `useStateStore`: a `StateStore` from `@stream-io/state-store`, as the AI components' is. */
-export const chatStore = (chat: Chat): StateStore<ChatState> => chat.state;
 
 let keys = 0;
 const chatKeys = new WeakMap<Chat, string>();
