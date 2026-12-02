@@ -101,7 +101,8 @@
   `AgentSession.close()` still closes one held here.
 - `AgentSession.fork` returns the new `Session` rather than an unstarted `AgentSession`, and
   no longer waits for a change of tools under way. Follow the fork with
-  `agents.sessions.attach(fork.id, tools:)`: this session's tools are not carried over.
+  `agents.sessions.attach(fork.id, tools:)`, passing this session's tools to answer their
+  calls.
 - `Sessions.query` and `search` take a `SessionFilter` rather than a map:
   `filter: SessionFilter.or([SessionFilter.projectId('a'), SessionFilter.projectId('b')])`.
   `SessionFilter` has `projectId`, `projectIdIn`, `agent`, `and` and `or`. Search words with

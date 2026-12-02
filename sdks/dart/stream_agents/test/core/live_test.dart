@@ -119,6 +119,7 @@ void main() {
         expect(fork.id, isNot(session.id));
         expect((await agents.sessions.get(fork.id)).forkedFrom, session.id);
         expect((await session.responses.list()).items, hasLength(2));
+        await agents.sessions.close(fork.id);
       });
 
       test('a response created over HTTP is read back item by item', () async {

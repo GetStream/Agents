@@ -530,8 +530,8 @@ final class AgentSession {
 
   /// Continues this conversation as a new session held in writing, leaving this one as it was.
   ///
-  /// Follow the fork with [Sessions.attach], passing the tools it should answer: this session's
-  /// tools are not carried over. Forking an incognito session is refused, since nothing was
+  /// The router offers the fork the tools this session has now, but nothing here answers their
+  /// calls until the fork is followed with [Sessions.attach], passing those tools. Forking an incognito session is refused, since nothing was
   /// recorded to fork from.
   Future<Session> fork([ForkOptions options = const ForkOptions()]) => _sessions.fork(id, options);
 
