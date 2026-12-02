@@ -1154,6 +1154,36 @@ import os
         #expect(try await requests.next()?.query["cursor"] == cursor)
     }
 
+    /// An answer that cannot be sent, as its socket was lost, puts its call back to be answered
+    /// again, unless the session closed meanwhile.
+    @available(iOS 26, *)
+    @MainActor
+    @Test(arguments: [true, false])
+    func aCallWhoseAnswerCouldNotBeSentWaitsAgainUnlessTheSessionClosed(closes: Bool) async throws {
+        let server = try RouterServer(upgrades: [
+            .frames(
+                [#"{"type":"tool_call","id":"c7","name":"issue_refund","arguments":"{}","request_id":"m1","turn_id":"t1"}"#],
+                then: .drop)
+        ])
+        defer { server.listener.cancel() }
+        let refund = AgentTool(
+            name: "issue_refund", description: "Refund an order", approval: .init(title: "Refund the order?")
+        ) { (_: [String: RawJSON]) -> String in "Refunded" }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [refund])
+        // The socket is lost and not opened again within the test, so the answer cannot be sent.
+        session.reconnection.retries = { Waits([3600]) }
+        await session.start()
+        try await waitUntil { session.approvals.count == 1 && !session.isConnected }
+
+        let deciding = Task.immediate { try await session.decide("c7", allowed: true) }
+        if closes { await session.close() }
+        await #expect(throws: AgentsError.self) { try await deciding.value }
+
+        #expect(session.approvals.map(\.id) == (closes ? [] : ["c7"]))
+        await session.close()
+    }
+
     /// An answer cut off by the router ending the session does not put its call back: the ended
     /// session emptied `approvals`, and nothing could answer the call there.
     @available(iOS 26, *)
