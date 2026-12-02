@@ -1384,6 +1384,7 @@ public final class io/getstream/agents/android/core/Turn {
 	public final fun getSpeaker ()Lio/getstream/agents/android/core/Turn$Speaker;
 	public final fun getSteps ()Ljava/util/List;
 	public final fun getText ()Ljava/lang/String;
+	public final fun getToolCalls ()Ljava/util/List;
 	public final fun getUi ()Lio/getstream/agents/android/core/TurnUI;
 	public fun hashCode ()I
 	public final fun isAgent ()Z
