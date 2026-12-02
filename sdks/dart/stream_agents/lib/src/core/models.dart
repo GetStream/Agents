@@ -202,17 +202,17 @@ final class Session {
 ///
 /// A status the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const ResponseStatus(String _) implements String {
-  static const running = ResponseStatus('running');
-  static const completed = ResponseStatus('completed');
-  static const failed = ResponseStatus('failed');
+extension type const AgentResponseStatus(String _) implements String {
+  static const running = AgentResponseStatus('running');
+  static const completed = AgentResponseStatus('completed');
+  static const failed = AgentResponseStatus('failed');
 
   /// Interrupted by the caller, which is not a failure: what was said still counts.
-  static const cancelled = ResponseStatus('cancelled');
+  static const cancelled = AgentResponseStatus('cancelled');
 
   /// Refused by the prompt injection screen. A rewind or a fork carries what it asked forward
   /// as withheld.
-  static const refused = ResponseStatus('refused');
+  static const refused = AgentResponseStatus('refused');
 }
 
 /// One turn of a session as the router wrote it down: what was asked, and how answering it
@@ -235,7 +235,7 @@ final class AgentResponse {
 
   /// What the person asked. Empty for a turn the agent started on its own, like a greeting.
   final String said;
-  final ResponseStatus status;
+  final AgentResponseStatus status;
 
   /// What went wrong, for a failed turn.
   final String error;
@@ -264,14 +264,14 @@ final class AgentResponse {
 ///
 /// A kind the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const ItemKind(String _) implements String {
-  static const said = ItemKind('said');
-  static const thought = ItemKind('thought');
-  static const toolCall = ItemKind('tool_call');
-  static const toolResult = ItemKind('tool_result');
-  static const answer = ItemKind('answer');
-  static const blocked = ItemKind('blocked');
-  static const error = ItemKind('error');
+extension type const ResponseItemKind(String _) implements String {
+  static const said = ResponseItemKind('said');
+  static const thought = ResponseItemKind('thought');
+  static const toolCall = ResponseItemKind('tool_call');
+  static const toolResult = ResponseItemKind('tool_result');
+  static const answer = ResponseItemKind('answer');
+  static const blocked = ResponseItemKind('blocked');
+  static const error = ResponseItemKind('error');
 }
 
 /// One thing that happened inside a turn, in the order it happened.
@@ -293,7 +293,7 @@ final class ResponseItem {
 
   /// The position within the response.
   final int ordinal;
-  final ItemKind kind;
+  final ResponseItemKind kind;
   final String text;
   final String toolName;
 

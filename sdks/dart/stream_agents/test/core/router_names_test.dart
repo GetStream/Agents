@@ -130,32 +130,32 @@ void main() {
     });
   });
 
-  group('ResponseStatus', () {
+  group('AgentResponseStatus', () {
     test('every status the spec documents is a constant spelled as it is', () {
       expect(_documented('AgentResponse', 'status'), {
         for (final status in const [
-          ResponseStatus.running,
-          ResponseStatus.completed,
-          ResponseStatus.failed,
-          ResponseStatus.cancelled,
-          ResponseStatus.refused,
+          AgentResponseStatus.running,
+          AgentResponseStatus.completed,
+          AgentResponseStatus.failed,
+          AgentResponseStatus.cancelled,
+          AgentResponseStatus.refused,
         ])
           status,
       });
     });
   });
 
-  group('ItemKind', () {
+  group('ResponseItemKind', () {
     test('every kind the spec documents is a constant spelled as it is', () {
       expect(_documented('AgentResponseItem', 'kind'), {
         for (final kind in const [
-          ItemKind.said,
-          ItemKind.thought,
-          ItemKind.toolCall,
-          ItemKind.toolResult,
-          ItemKind.answer,
-          ItemKind.blocked,
-          ItemKind.error,
+          ResponseItemKind.said,
+          ResponseItemKind.thought,
+          ResponseItemKind.toolCall,
+          ResponseItemKind.toolResult,
+          ResponseItemKind.answer,
+          ResponseItemKind.blocked,
+          ResponseItemKind.error,
         ])
           kind,
       });

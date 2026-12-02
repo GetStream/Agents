@@ -131,10 +131,10 @@ void main() {
 
         await _until(() async {
           final items = await session.responses.items(responseId: response.id);
-          return items.items.any((item) => item.kind == ItemKind.answer);
+          return items.items.any((item) => item.kind == ResponseItemKind.answer);
         }, seconds: 45);
         final items = await session.responses.unwind(responseId: response.id).toList();
-        expect(items.first.kind, ItemKind.said);
+        expect(items.first.kind, ResponseItemKind.said);
         expect(items.map((item) => item.text).join(' ').toLowerCase(), contains('pineapple'));
       });
 
