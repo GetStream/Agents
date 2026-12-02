@@ -362,6 +362,27 @@ public class Backend(
     }
 
     /**
+     * Refuses a [client] Stream client connected as [connected] unless that is the user set, since
+     * opening [what] on it would act as somebody else. With no user set it is refused too: it can
+     * only be the last user's, who signed out. One built here already needs a user, so it is the
+     * app's own that this can refuse.
+     */
+    internal fun checkConnectedAs(client: String, connected: String, what: String) {
+        val user = user
+        if (connected == user?.id) return
+        throw AgentsException.Configuration(
+            if (user != null) {
+                "the $client client is connected as $connected but setUser named ${user.id}: " +
+                    "connect it as the same user, or the $what is somebody else's"
+            } else {
+                "the $client client is still connected as $connected but no user is set, as after " +
+                    "signing out: call setUser with the user it is for, or disconnect it, or the " +
+                    "$what would be opened as somebody who signed out"
+            },
+        )
+    }
+
+    /**
      * The client the app gave for [kind], or the one built for the current key and user.
      *
      * Built once however many sessions ask, keyed before any token is asked for, so a second

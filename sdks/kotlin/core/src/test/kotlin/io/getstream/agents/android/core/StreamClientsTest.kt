@@ -69,6 +69,24 @@ class StreamClientsTest {
     }
 
     @Test
+    fun `the app's own client must be connected as the user set, and is refused once nobody is`() {
+        val backend = signedIn("john")
+
+        backend.checkConnectedAs("chat", "john", "conversation")
+        val another = assertFailsWith<AgentsException.Configuration> {
+            backend.checkConnectedAs("chat", "jane", "conversation")
+        }
+        backend.clearUser()
+        // Still connected as the user who signed out.
+        val signedOut = assertFailsWith<AgentsException.Configuration> {
+            backend.checkConnectedAs("video", "john", "call")
+        }
+
+        assertTrue("setUser named john" in another.message.orEmpty(), another.message)
+        assertTrue("no user is set" in signedOut.message.orEmpty(), signedOut.message)
+    }
+
+    @Test
     fun `the token is asked for once, and again only on a refresh`() = runTest {
         val asked = AtomicInteger()
         val backend = Backend(apiKey = "key")

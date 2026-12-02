@@ -9,9 +9,9 @@ What the others need:
 - **Swift**: done. `chat()` and `VoiceSession.join()` both go through
   `Backend.check(_:connectedAs:opening:)`, which refuses a client connected as anybody once no
   user is set.
-- **Kotlin**: `AgentSession.open` in `Chat.kt` (`connected != null && user != null`) and the
-  video check in `VoiceSession.kt` (`user != null &&`) do the same. Kotlin's `adopt` already
-  refuses an unhanded client when no user is set.
+- **Kotlin**: done. `AgentSession.open` in `Chat.kt` and `VoiceSession.client()` both go through
+  `Backend.checkConnectedAs(client, connected, what)`, which refuses a client connected as anybody
+  once no user is set. Kotlin's `adopt` already refused an unhanded client when no user is set.
 - **JavaScript**: check whether an app-given client is compared with the user at all.
 
 Server-side SDKs hold no Stream clients and have nothing to change.
