@@ -129,7 +129,10 @@ void main() {
 
       await voice.join();
 
-      expect(voice.state.value.failure, isA<HttpException>());
+      expect(
+        voice.state.value.failure,
+        isA<TransportException>().having((e) => e.cause, 'cause', isA<HttpException>()),
+      );
       expect(voice.call, isNull);
       await voice.end();
       keyed.close();
@@ -157,8 +160,9 @@ void main() {
       keyed.useVideo(bobs);
       final voice = await VoiceSession.attach(keyed, 'voice-1');
 
-      await expectLater(voice.join(), throwsStateError);
+      await voice.join();
 
+      expect(voice.state.value.failure, isA<ConfigurationException>());
       expect(voice.call, isNull);
       await voice.end();
       await bobs.dispose();
@@ -275,7 +279,11 @@ void main() {
 
       expect(
         voice.state.value.failure,
-        isA<HttpException>().having((e) => e.message, 'message', 'backend unavailable (2)'),
+        isA<TransportException>().having(
+          (e) => e.cause,
+          'cause',
+          isA<HttpException>().having((e) => e.message, 'message', 'backend unavailable (2)'),
+        ),
       );
       await voice.end();
       keyed.close();
@@ -298,7 +306,7 @@ void main() {
 
         expect(
           voice.state.value.failure,
-          isA<StateError>(),
+          isA<ConfigurationException>(),
           reason: 'a join after $how said nothing',
         );
         keyed.close();
@@ -323,10 +331,14 @@ void main() {
 
       await voice.join();
 
-      expect(voice.state.value.failure, isA<StateError>());
+      expect(voice.state.value.failure, isA<ConfigurationException>());
       token.completeError(const HttpException('backend unavailable'));
       await joining;
-      expect(voice.state.value.failure, isA<StateError>(), reason: 'the earlier join cleared it');
+      expect(
+        voice.state.value.failure,
+        isA<ConfigurationException>(),
+        reason: 'the earlier join cleared it',
+      );
       keyed.close();
     });
 
@@ -403,7 +415,11 @@ void main() {
 
       expect(
         voice.state.value.failure,
-        isA<StateError>().having((e) => e.message, 'message', contains('session has ended')),
+        isA<ConfigurationException>().having(
+          (e) => e.message,
+          'message',
+          contains('session has ended'),
+        ),
       );
       keyed.close();
     });
@@ -420,7 +436,10 @@ void main() {
 
       await voice.join();
 
-      expect(voice.state.value.failure, isA<HttpException>());
+      expect(
+        voice.state.value.failure,
+        isA<TransportException>().having((e) => e.cause, 'cause', isA<HttpException>()),
+      );
       await voice.end();
       keyed.close();
     });

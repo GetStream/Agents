@@ -1314,7 +1314,7 @@ void main() {
 
         expect(
           () => chat.decideShown(forged(writtenBy: 'ada'), allowed: true),
-          throwsArgumentError,
+          throwsA(isA<ConfigurationException>()),
         );
 
         await expectNothingSent(chat, socket);
@@ -1330,7 +1330,7 @@ void main() {
 
           expect(
             () => chat.decideShown(forged(writtenBy: 'mallory'), allowed: true),
-            throwsArgumentError,
+            throwsA(isA<ConfigurationException>()),
           );
 
           await expectNothingSent(chat, socket);
@@ -1347,7 +1347,7 @@ void main() {
 
           expect(
             () => chat.decideShown(forged(writtenBy: 'a1', targetUserId: 'bob'), allowed: true),
-            throwsArgumentError,
+            throwsA(isA<ConfigurationException>()),
           );
 
           await expectNothingSent(chat, socket);
@@ -1364,7 +1364,10 @@ void main() {
         await chat.start();
         final socket = await router.socket();
 
-        expect(() => chat.decideShown(forged(writtenBy: ''), allowed: false), throwsStateError);
+        expect(
+          () => chat.decideShown(forged(writtenBy: ''), allowed: false),
+          throwsA(isA<ConfigurationException>()),
+        );
 
         chat.say('next');
         expect(await socket.next(), {'type': 'say', 'text': 'next'});

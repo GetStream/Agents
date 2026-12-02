@@ -83,7 +83,7 @@ id lets the last user's go: each is taken out of `_built` at once and disconnect
 future, `_leaving`, after any earlier one, reporting a goodbye that throws as uncaught and
 disconnecting the rest all the same. An opening let go while it waited is never opened. An opening
 waits for `_leaving` when there is one, so two of a kind are never connected at once; a session
-still waiting on a client that was let go gets a `StateError`, as on `disconnect()`, which lets go
+still waiting on a client that was let go gets a `ConfigurationException`, as on `disconnect()`, which lets go
 the same way and waits for `_leaving`. The same user with a new token keeps them. As in Swift and
 unlike Kotlin, `clearUser` keeps `Backend.guests`, so a guest set again after it is still renewed
 through their store. `Backend.forgetGuest` clears the store and forgets its guests, so one set again
@@ -93,13 +93,14 @@ never touches. Beside a `customerId` the key is Stream's alone and the router is
 id.
 
 - `chat`: `agents.useChat(client)` and `session.chat()`, which answers the
-  conversation's `Channel`, unwatched. A session with no conversation is a `StateError`.
+  conversation's `Channel`, unwatched. A session with no conversation is a `ConfigurationException`.
 - `rtc`: `agents.useVideo(client)` and `VoiceSession.join()`, which joins the
   session's `callType:callId`. Leaving disposes nothing.
 - Dart has no overloading, hence `useChat` and `useVideo` rather than Kotlin's `use`. A
-  missing key is an `ArgumentError`. No user set is a `StateError`, and so is a client connected
-  as somebody other than the user set, refused by `session.chat()` and `VoiceSession.join()`
-  rather than at hand-over, since the user can change after it.
+  missing key is an `ArgumentError` and no user set a `StateError`. A client connected as
+  somebody other than the user set is a `ConfigurationException`, refused by `session.chat()`
+  (thrown) and `VoiceSession.join()` (in `VoiceState.failure`) rather than at hand-over, since
+  the user can change after it.
 - Chat connects `stream.User(id, name, image)` and video `User.regular(userId, name, image)`,
   so both show the user's name and picture.
 
@@ -177,13 +178,37 @@ it is wrapped and the SDK's semver is not the schema's.
 
 ## Errors
 
-`sealed class AgentsException implements Exception`: `RouterException` (status, message, the
-operation; `isServerSideOnly` on a 403 `server_side_only`), `TransportException` (no answer at all),
-`UnreadableException` (an answer that is not what the spec says), `SocketClosedException`,
-`GuestRenewalException` (a guest's token not renewed for them, as Kotlin's `Configuration` and
-Swift's `configuration` are for the same case), and `FellBehindException` (a listener of
-`events()` 256 behind). Callers `switch` over it exhaustively. Never classify by parsing a
-message. Argument mistakes are `ArgumentError`, thrown before any I/O.
+`sealed class AgentsException implements Exception`, and callers `switch` over it exhaustively.
+Never classify one by parsing its message.
+
+| Case | What it is |
+|---|---|
+| `RouterException` | the router answered and refused: status, message, operation; `isServerSideOnly` on a 403 `server_side_only` |
+| `TransportException` | could not get through: no answer at all, and on a voice session what Stream Video, the microphone or the camera threw, as `cause` |
+| `UnreadableException` | an answer that is not what the spec says |
+| `SocketClosedException` | the session socket ended before the session did |
+| `GuestRenewalException` | a guest's token not renewed for them: signed out or replaced meanwhile, or answered as somebody new |
+| `FellBehindException` | a listener of `events()` fell 256 behind; its stream ended, the session goes on |
+| `ReportedException` | the agent's `error` frame: `code` to branch on, `context` (`stt`, `llm`, `tts`, `edge`), `message` never empty; compared by value, since `Conversation` is |
+| `CallFailedException` | Stream Video answered a join, mute or camera change with a failure rather than throwing |
+| `ConfigurationException` | what was asked for cannot be done as things stand: a session that ended or keeps no transcript, a voice session that left its call, a Stream client connected as somebody else or let go while it opens, anonymous guests refused, a shown tool call that is not the agent's or not this user's, an empty id |
+
+Which to throw (agreed 2026-12-01):
+
+- An `AgentsException` for anything a correct app can hit at runtime: a router answer, session
+  data, another client's state, timing.
+- An `ArgumentError` for a value the caller wrote that is never valid (a constructor with no key,
+  a region name, a filter only a backend may send), thrown before any I/O.
+- A `StateError` for a call order that is always wrong: a request, chat or call before
+  `setUser`, a command before `start()` or on an unwatched session.
+- Every published `failure` (`AgentSession`, `Conversation`, `VoiceState`) is an
+  `AgentsException?`. `AgentsException.reporting(error)` (`@internal`) is the one mapping: an
+  `AgentsException` as it is, anything else a `TransportException` holding it.
+
+Swift and Kotlin throw `configuration`/`Configuration` for every refusal, the argument and order
+mistakes included; Dart keeps `ArgumentError` and `StateError` for those, and keeps
+`GuestRenewalException` where they use `Configuration`. Kotlin's `ChatFailed` has no Dart case:
+Dart's chat connect throws rather than answering a `Result`.
 
 `RouterException` also carries the envelope `{"error": {"message", "type", "code", "doc_url"}}`
 as `type` (a `RouterErrorType`, `unknown` for one newer than the SDK), `code` (an open string
@@ -251,7 +276,8 @@ is kept working. What the router writes is what it renders:
   `shownToolCall` (in `chat`) reads only a reply whose author is `Session.agentId`, and a step
   whose `target_user_id` is empty or `backend.user`'s id: anybody in the channel can post a card.
   `decideShown` checks the same on the `ShownToolCall` it is handed (`writtenBy`,
-  `targetUserId`) and throws an `ArgumentError` before sending anything, or a `StateError` when `Session.agentId` is empty. "This user" is
+  `targetUserId`) and throws a `ConfigurationException` before sending anything, as it does when
+  `Session.agentId` is empty. "This user" is
   `backend.user?.id`, never `Session.userId`: the router fills that with the name the agent joined
   the call as (`vision-agent` by default), for a text session too; on a call, by an `AIToolApprovalCard` over `session.approvals`. A call the
   router holds itself (a connector's under `require_approval`, the agent's scheduling tools for a repeating task, #2533) never
@@ -272,7 +298,8 @@ CallConnectOptions(microphone:, camera:, cameraFacingMode: FacingMode.environmen
 speakerDefaultOn: true))` (which creates the call too), `setMicrophoneEnabled`,
 `setCameraEnabled(constraints: CameraConstraints(...))`, `call.leave()`, `dispose()`,
 `call.state.value`, `call.getTrack(...).captureScreenshot()`.
-Results are `Result<T>`; a `Failure` becomes `VoiceState.failure`.
+Results are `Result<T>`; a `Failure` becomes a `CallFailedException` in `VoiceState.failure`, and
+what Stream Video throws a `TransportException` there.
 
 - A token provider, not a token: `tokenLoader` asks the agents' token function again when the
   token expires an hour in.

@@ -380,7 +380,8 @@ final class Backend {
   /// The current user's is the one for this key, already built or built now by [open].
   /// Sessions asking at once share one opening, and one that fails to open is opened again by
   /// the next to ask. None is opened while the last user's are still being disconnected, and a
-  /// session waiting on one that the user signed out of or changed from is not handed it.
+  /// session waiting on one that the user signed out of or changed from is not handed it, and
+  /// throws a [ConfigurationException] instead.
   ///
   /// For chat and rtc.
   @internal
@@ -639,7 +640,10 @@ final class Backend {
   void _requirePath(String path) {
     for (final segment in path.split('/').skip(1)) {
       if (segment.isEmpty || segment == '.' || segment == '..') {
-        throw ArgumentError.value(path, 'path', 'an id cannot be empty, "." or ".."');
+        throw ConfigurationException(
+          '"$path" holds an id that is empty, "." or "..", which as a path segment names '
+          'another path',
+        );
       }
     }
   }
@@ -686,7 +690,7 @@ bool expireBackendToken(Backend backend, Map<String, String> refused, {required 
     backend._expireToken(refused, sentFor: sentFor);
 
 /// What a session waiting on a client of [kind] that was let go or disconnected is told.
-StateError _letGo(String kind) => StateError(
+ConfigurationException _letGo(String kind) => ConfigurationException(
   'the Stream $kind client was let go before it was handed over, as the user signed out or '
   'changed or the clients were disconnected: set the user and ask again',
 );

@@ -1,13 +1,25 @@
 import 'package:meta/meta.dart';
 
-/// What went wrong talking to the router, or reading what it sent.
+/// What went wrong talking to the router, or, for a voice session, to Stream Video or the
+/// device's microphone and camera.
 ///
-/// Sealed so a caller can switch over every case. Six kinds, kept apart on purpose: a request
-/// that never got an answer, an answer that said no, an answer this SDK cannot read, a socket
-/// that ended, a guest whose token could not be renewed for them, and a reader of a session's
-/// events that fell behind. Never classify one by parsing its message.
+/// Sealed so a caller can switch over every case: an answer that said no, a request that never
+/// got through, an answer this SDK cannot read, a socket that ended, a guest whose token could
+/// not be renewed for them, a reader of a session's events that fell behind, something the agent
+/// reported going wrong, a call Stream Video would not join or change, and something asked for
+/// that cannot be done as things stand. Never classify one by parsing its message.
+///
+/// Every `failure` this SDK publishes is one of these. A value the caller wrote that is never
+/// valid is an [ArgumentError] instead, and a call made in an order that is always wrong a
+/// [StateError], both thrown before anything is sent.
 sealed class AgentsException implements Exception {
   const AgentsException();
+
+  /// What to publish [error] as: itself when it is one of these, and otherwise a failure to get
+  /// through, which keeps it.
+  @internal
+  static AgentsException reporting(Object error) =>
+      error is AgentsException ? error : TransportException(error);
 }
 
 /// The kind of failure the router named, which decides the status it answered with.
@@ -114,6 +126,9 @@ final class RouterException extends AgentsException {
 }
 
 /// The request never got an answer.
+///
+/// On a voice session it is also whatever Stream Video, the microphone or the camera failed
+/// with, such as a microphone the person did not allow, which [cause] says.
 final class TransportException extends AgentsException {
   const TransportException(this.cause) : sent = true;
 
@@ -121,6 +136,7 @@ final class TransportException extends AgentsException {
   @internal
   const TransportException.internal(this.cause, {required this.sent});
 
+  /// What failed: the HTTP client's or socket's error, or what Stream Video or the device threw.
   final Object cause;
 
   /// Whether the HTTP wire's request may have reached the router.
@@ -132,8 +148,7 @@ final class TransportException extends AgentsException {
   final bool sent;
 
   @override
-  String toString() =>
-      'TransportException: could not reach the router: ${withoutCredentials('$cause')}';
+  String toString() => 'TransportException: could not get through: ${withoutCredentials('$cause')}';
 }
 
 /// [text] with the credentials a socket URL carries in its query blanked out, so a message
@@ -210,4 +225,72 @@ final class FellBehindException extends AgentsException {
   String toString() =>
       'FellBehindException: a reader of the session\'s events fell $events behind, so its '
       'stream ended; the session goes on';
+}
+
+/// The agent reported something going wrong in the conversation, over its socket rather than
+/// in answer to a request: `Conversation.failure`.
+final class ReportedException extends AgentsException {
+  ReportedException({this.code = '', this.context = '', String message = ''})
+    : message = message.isNotEmpty
+          ? message
+          : 'the agent reported a failure${context.isEmpty ? '' : ' in $context'}'
+                '${code.isEmpty ? '' : ' ($code)'}';
+
+  /// What a program branches on, such as `prompt_injection` for a question the screen refused,
+  /// or empty when the router named none.
+  final String code;
+
+  /// The part of the agent that failed, such as `stt`, `llm`, `tts` or `edge`, or empty when
+  /// the router named none.
+  final String context;
+
+  /// What went wrong, for a person to read.
+  ///
+  /// Never empty: when the agent gave no sentence it says what the report does name, such as
+  /// "the agent reported a failure in llm (rate_limited)", so a banner showing it is never blank.
+  final String message;
+
+  /// Equal when [code], [context] and [message] are, so a conversation reporting the same thing
+  /// again is equal to the one before.
+  @override
+  bool operator ==(Object other) =>
+      other is ReportedException &&
+      other.code == code &&
+      other.context == context &&
+      other.message == message;
+
+  @override
+  int get hashCode => Object.hash(code, context, message);
+
+  @override
+  String toString() => 'ReportedException: $message';
+}
+
+/// Stream Video would not join or change the call; [message] is what it said.
+///
+/// It answered with a failure rather than throwing one. What it threw is a
+/// [TransportException].
+final class CallFailedException extends AgentsException {
+  const CallFailedException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'CallFailedException: $message';
+}
+
+/// What was asked for cannot be done as things stand.
+///
+/// Not a mistake in how the app calls this SDK, but something a correct app can meet: a session
+/// that ended or keeps no transcript, a voice session that left its call, a Stream client
+/// connected as somebody else or let go while it opened, a router that admits no anonymous
+/// guests, a tool call shown on a message the agent did not write or waiting for somebody else,
+/// or an empty id. [message] says which, and what to do instead.
+final class ConfigurationException extends AgentsException {
+  const ConfigurationException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'ConfigurationException: $message';
 }

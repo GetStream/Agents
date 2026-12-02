@@ -6,8 +6,9 @@
   take no `userId` or `token`: build the client once, then `setUser(StreamUser(id:, name:,
   image:), token:)` names the user, `setGuest(guest)` acts as a guest and `clearUser()` signs
   out. `withUser` and `withGuest` are removed. `StreamCredentials.userId` is now `user.id`, and
-  `Backend.userId` is `backend.user?.id`. A request, a chat or a call with no user set, or on a
-  Stream client connected as somebody else, is a `StateError` rather than an `ArgumentError`.
+  `Backend.userId` is `backend.user?.id`. A request, a chat or a call with no user set is a
+  `StateError` rather than an `ArgumentError`, and one on a Stream client connected as somebody
+  else a `ConfigurationException`.
 - The HTTP client is the `Backend`'s: `Backend(httpClient:)` takes it, `StreamAgents(httpClient:)`
   hands it on, and `StreamAgents.withBackend(backend)` no longer takes one. `close()` closes it
   when the SDK made it.
@@ -36,15 +37,16 @@
   new. A `switch` over every case needs one more.
 - `VoiceState.isJoining` and `isEnded` are removed. A join is under way until `voice.join()`
   returns; after `leave` or `end`, `join` joins nothing and sets `VoiceState.failure` to a
-  `StateError` saying why.
+  `ConfigurationException` saying why.
 - `VoiceSession.setMuted` before the call is joined is kept, and `join` turns the microphone on
   only if not muted. It was dropped before, and `join` always turned the microphone on.
 - `VoiceSession.setMuted` while the call is being joined reaches the call as soon as it is joined.
   It was dropped before.
 - A `VoiceSession` whose session ends while the call is joined, closed from another screen or
-  ended by the router, leaves the call, and `VoiceState.failure` is a `StateError` saying so.
+  ended by the router, leaves the call, and `VoiceState.failure` is a `ConfigurationException`
+  saying so.
 - `VoiceSession.join` once its session has ended joins nothing, and sets `VoiceState.failure` to
-  a `StateError` saying so. It joined the call before.
+  a `ConfigurationException` saying so. It joined the call before.
 - A `VoiceSession` whose session socket dropped while the call is joined keeps the call, since
   the agent may still be on it, and `VoiceState.failure` is the session's failure. A join, mute
   or camera change that works keeps it.
@@ -82,7 +84,7 @@
   suspended account or an app that admits no guests is a 403 that is not.
 - A socket the router closes with no code ends the session normally: `failure` stays null, as
   for 1000.
-- An empty, `.` or `..` id throws an `ArgumentError` before anything is sent.
+- An empty, `.` or `..` id throws a `ConfigurationException` before anything is sent.
 - A tool call's `duration` is zero when `duration_ms` is no number a `Duration` holds, rather
   than throwing; `LiveReasoning` ignores a window at an offset no thinking could reach.
 - The session socket's URL carries `X-Stream-Client`, so the router counts it under the SDK.
@@ -91,14 +93,33 @@
   ones it holds, in order, and then gets a `FellBehindException` (`events` says how many) where
   its stream used to end as though the conversation had. The session goes on, and `events()`
   again reads what comes next.
-- `responses.items(responseId: '')` and `unwind(responseId: '')` throw an `ArgumentError`
-  before anything is sent. An empty id is a turn the router named none for (an incognito or
-  speech-to-speech session, or the retry of a request id already taken), and it used to read
-  every turn in the session as that one's. Read `items()` with no id for the whole session, or
+- `responses.items(responseId: '')` and `unwind(responseId: '')` throw a
+  `ConfigurationException` before anything is sent. An empty id is a turn the router named none
+  for (an incognito or speech-to-speech session, or the retry of a request id already taken), and
+  it used to read every turn in the session as that one's. Read `items()` with no id for the whole session, or
   follow `session.events()`.
+- Every `failure` the SDK publishes is an `AgentsException`. `Conversation.failure` is an
+  `AgentsException?` holding a `ReportedException`, rather than the `error` frame's text: read
+  `failure.message` for a person, and branch on its `code` (`prompt_injection`, `invalid_image`)
+  and `context` (`stt`, `llm`, `tts`, `edge`). `VoiceState.failure` is an `AgentsException?`
+  rather than an `Object?`: what Stream Video, the microphone or the camera threw is a
+  `TransportException` with it as `cause`.
+- `CallFailure` is now `CallFailedException`, an `AgentsException`: a call Stream Video would not
+  join or change, with what it said as `message`.
+- `AgentsException` has three more cases, `ReportedException`, `CallFailedException` and
+  `ConfigurationException`, so a `switch` over it with no `default` needs them.
+- `ConfigurationException` replaces `StateError` and `ArgumentError` where a correct app can meet
+  the refusal at runtime: `session.chat()` on a session that keeps no transcript or on a client
+  connected as somebody else; a Stream client let go while it opens; `guestUser` on a router that
+  admits no anonymous callers; `decideShown`'s refusals; an empty id; and
+  `responses.rewind('')`. Catch `ConfigurationException` (or `AgentsException`) there instead. A
+  video client connected as somebody else, or let go while it opens, no longer makes
+  `VoiceSession.join` throw: it sets `VoiceState.failure`.
 
 🔄 Changed
 
+- `TransportException` reads "could not get through" rather than "could not reach the router",
+  since on a voice session it also holds what Stream Video or the device failed with.
 - `session.start()` - a socket the router refused leaves the session as it was: the conversation
   does not end, `connection` stays not started with no `failure`, `events()` listeners stay, and
   calling `start()` again tries again. `say`, `interrupt` and the other commands throw a
@@ -124,6 +145,11 @@
 
 ✅ Added
 
+- `ReportedException` - what the agent reported going wrong in the conversation, with the `code`
+  a program branches on, the `context` that failed and a `message` that is never empty.
+- `CallFailedException` - a call Stream Video would not join or change.
+- `ConfigurationException` - what was asked for cannot be done as things stand, such as a
+  session that ended, a client connected as somebody else or an empty id.
 - `FellBehindException` - what a listener of `session.events()` that fell 256 events behind
   gets after the events it held.
 - `StreamUser` - the user's id, name and image. Stream Chat and Stream Video show the name and
@@ -131,8 +157,9 @@
 - `setUser`, `setGuest` and `clearUser` - change who one `StreamAgents` (or `Backend`) acts for
   while the app runs, such as on sign-in and sign-out. `Backend.user` is who it acts for.
   Signing out with `clearUser`, or `setUser` with another user, disconnects the Stream Chat and
-  Video clients the SDK connected for the last user, and `session.chat()` or `voice.join()` still
-  waiting on one throws a `StateError`; a new token for the same user keeps them.
+  Video clients the SDK connected for the last user, and `session.chat()` still waiting on one
+  throws a `ConfigurationException`, which `voice.join()` sets as `VoiceState.failure`; a new
+  token for the same user keeps them.
 - `GuestOptions` - a new guest's name and custom data, and `fresh` to mint one whatever is
   remembered.
 - `Backend(httpClient:)` - the HTTP client the router is asked over; one passed in is the app's
@@ -162,9 +189,10 @@
   channel shows waiting for this user, for `decideShown`. A card another member posted, or one
   asking somebody else, is never read, so its arguments never reach a tool on this device.
 - `ShownToolCall.writtenBy` and `targetUserId` - who wrote the message showing the call, and
-  whom its step waits for. `writtenBy` is required. `decideShown` throws an `ArgumentError`, and
-  sends and runs nothing, for a call written by anybody but `Session.agentId` or waiting for
-  another user than `backend.user`, and a `StateError` on a session whose `agentId` is empty.
+  whom its step waits for. `writtenBy` is required. `decideShown` throws a
+  `ConfigurationException`, and sends and runs nothing, for a call written by anybody but
+  `Session.agentId` or waiting for another user than `backend.user`, and on a session whose
+  `agentId` is empty.
 - `ConnectorScopeRequired.authorizationUrl` - what an app opens to finish a connector step-up, in
   a session opened with a `returnUrl` in the app's own scheme.
 

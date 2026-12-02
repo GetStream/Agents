@@ -73,8 +73,16 @@ void main() {
   group('Backend', () {
     test('refuses an id that is empty or a dot segment before any request', () async {
       for (final id in ['', '.', '..']) {
-        await expectLater(agents.sessions.get(id), throwsArgumentError, reason: '"$id"');
-        await expectLater(agents.scheduledTasks.get(id), throwsArgumentError, reason: '"$id"');
+        await expectLater(
+          agents.sessions.get(id),
+          throwsA(isA<ConfigurationException>()),
+          reason: '"$id"',
+        );
+        await expectLater(
+          agents.scheduledTasks.get(id),
+          throwsA(isA<ConfigurationException>()),
+          reason: '"$id"',
+        );
       }
       expect(router.arrived, isEmpty);
     });
@@ -86,7 +94,7 @@ void main() {
           backend: agents.backend,
           sessions: agents.sessions,
         );
-        await expectLater(session.start(), throwsArgumentError, reason: '"$id"');
+        await expectLater(session.start(), throwsA(isA<ConfigurationException>()), reason: '"$id"');
       }
       expect(router.upgrades, isEmpty);
     });
@@ -1534,8 +1542,8 @@ void main() {
       await expectLater(
         read,
         throwsA(
-          isA<ArgumentError>().having(
-            (error) => '${error.message}',
+          isA<ConfigurationException>().having(
+            (error) => error.message,
             'message',
             startsWith('the turn has no id'),
           ),
@@ -1561,8 +1569,8 @@ void main() {
       await expectLater(
         read,
         throwsA(
-          isA<ArgumentError>().having(
-            (error) => '${error.message}',
+          isA<ConfigurationException>().having(
+            (error) => error.message,
             'message',
             startsWith('the turn has no id'),
           ),
@@ -1599,7 +1607,10 @@ void main() {
     });
 
     test('refuses to rewind to a response that was never recorded', () {
-      expect(() => agents.sessions.responses('s1').rewind(''), throwsArgumentError);
+      expect(
+        () => agents.sessions.responses('s1').rewind(''),
+        throwsA(isA<ConfigurationException>()),
+      );
     });
   });
 
@@ -1977,7 +1988,9 @@ void main() {
 
       await expectLater(
         keyed.guestUser(),
-        throwsA(isA<StateError>().having((e) => e.message, 'message', contains('setGuest'))),
+        throwsA(
+          isA<ConfigurationException>().having((e) => e.message, 'message', contains('setGuest')),
+        ),
       );
       keyed.close();
     });

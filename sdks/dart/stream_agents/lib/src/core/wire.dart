@@ -57,7 +57,7 @@ final class HttpWire implements Wire {
       anonymously: anonymously,
     );
     if (anonymously && response.statusCode == 401) {
-      throw StateError(_anonymousGuestRefused);
+      throw const ConfigurationException(_anonymousGuestRefused);
     }
     if (!anonymously &&
         response.statusCode == 401 &&
