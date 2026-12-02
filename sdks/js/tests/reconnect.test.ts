@@ -258,6 +258,7 @@ describe("Session reconnecting", () => {
     for (const [status, reason] of [
       [404, "ended"],
       [401, "refused"],
+      [422, "refused"],
     ] as const) {
       const [session, first] = await opened({ reconnect: { ...QUICK, windowMs: 60_000 } });
       router.refuseSockets(() => true);
@@ -472,6 +473,53 @@ describe("Session reconnecting", () => {
     await dropped.wait();
     assert.equal((dropped.state.getLatestValue().connection as { reason?: string }).reason, "ended");
     assert.equal(await router.socketWithin(100), undefined, "dialling would have reopened it without the call");
+  });
+
+  it("says a call the router ended was ended, not lost: no socket failure is kept with it", async () => {
+    const onCall = { ...LIVE, call_id: "demo" };
+    router.serve("POST", "/v1/agents/sessions", { status: 201, body: onCall });
+
+    // Taken off the call by a restart.
+    const [restarted, first] = await opened();
+    first.socket.close(1012, "router restarting");
+    await restarted.wait();
+    assert.deepEqual(restarted.state.getLatestValue().connection, { kind: "disconnected", reason: "ended" });
+
+    // Looked up after a drop, and found over: answered with the session, or with a 404.
+    for (const answer of [{ body: { ...onCall, state: "ended" } }, { status: 404, body: { error: { message: "gone" } } }]) {
+      router.serve("GET", "/v1/agents/sessions/sess_1", answer);
+      const [dropped, second] = await opened();
+      second.socket.terminate();
+      await dropped.wait();
+      assert.deepEqual(dropped.state.getLatestValue().connection, { kind: "disconnected", reason: "ended" });
+    }
+  });
+
+  it("carries on in writing after a restart when the chat was moved onto a call after it opened", async () => {
+    const [session, first] = await opened();
+    first.send({ type: "joined", on_call: true });
+    await until(() => session.state.getLatestValue().isOnCall, "never heard the agent was on the call");
+
+    first.socket.close(1012, "router restarting");
+
+    assert.ok(await router.socketWithin(1_000), "a chat moved onto a call is resumed in writing, as on Swift and Kotlin");
+    await session.close();
+  });
+
+  it("forgets it put the agent on the call once another device took it off", async () => {
+    const onCall = { ...LIVE, call_id: "demo" };
+    router.serve("POST", "/v1/agents/sessions", { status: 201, body: onCall });
+    const [session, first] = await opened();
+    assert.equal(session.voice.startedHere, true);
+
+    // Stopped on the phone, then started there again: the phone's call now, not this page's.
+    first.send({ type: "joined", on_call: false });
+    await until(() => !session.state.getLatestValue().isOnCall, "never heard voice was stopped");
+    first.send({ type: "joined", on_call: true });
+    await until(() => session.state.getLatestValue().isOnCall, "never heard voice was started again");
+
+    assert.equal(session.voice.startedHere, false);
+    await session.detach();
   });
 
   it("dials a call again once the router says it is still live", async () => {

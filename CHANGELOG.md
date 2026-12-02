@@ -953,6 +953,14 @@ The `unowned` alert said only `usage alert: unowned`, with a number that counted
 ### The `unowned` usage alert is sent once a day, not once a minute
 
 The router's `unowned` alert holds for as long as usage rows wait for an app to join an organization, which can be days, and was sent again every minute it held. It is now sent again at most once a day while it holds; it is still sent as soon as it starts holding, including when it holds again after it stopped. Every other usage alert is unchanged (#2115).
+### JavaScript: a call follows how its session ended
+
+- **A `VoiceSession` leaves the call once the router says the session ended.** A drop that the look-up then finds ended (or a 404), or a 1012 on a session opened on a call, now ends with `disconnected`/`ended` and no `cause`. The phone hangs up rather than stay on a call the router no longer holds. A drop the router did not confirm, or a refused look-up, still keeps the call and shows the failure.
+- **On a call or in writing is decided when the session opens**, as on Swift and Kotlin: a chat moved onto a call with `startVoice()` is carried on in writing after a 1012, where before it ended.
+- **`AgentChat` leaves, not ends, a conversation whose call another device stopped and started again.** `voice.startedHere` is cleared by a `joined` saying the agent left the call.
+- **A look-up refused with any 4xx but 429 stops the dialling**, not only 401, 403 and 404 (Kotlin #2872).
+- **A new question clears `failure`**, as on Swift, Kotlin and Dart (Kotlin #2872).
+
 ### The JavaScript SDK's channel stops the agent's reply from the default stop button
 
 The default stop button of stream-chat-react's composer, `StopAIGenerationButton`, calls the channel's `stopAIResponse()`, as React Native's composer does, which only sent `ai_indicator.stop`, an event the agent does not act on, so the reply went on and apps replaced the button with one calling `session.interrupt()`. On the channel `session.chat()` opens, `stopAIResponse()` now interrupts the session's reply first and still sends the event, so the default button works and the override can go. The channel gets Stream Chat's own back when the session is closed.
