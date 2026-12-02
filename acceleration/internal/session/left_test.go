@@ -39,7 +39,7 @@ func (heldTranscript) Start(context.Context) error { return nil }
 func (heldTranscript) Reply(string)                {}
 func (heldTranscript) Close()                      {}
 
-func (t heldTranscript) Record(event agent.Event) {
+func (t heldTranscript) Publish(event agent.Event) {
 	if _, ok := event.(agent.Left); ok {
 		close(t.reached)
 		<-t.release

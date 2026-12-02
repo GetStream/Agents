@@ -32,6 +32,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/vendors"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
@@ -315,7 +316,11 @@ func run(options options, logger *slog.Logger) error {
 		defer transcript.Close()
 	}
 
-	go report(voiceAgent.Events(), transcript, os.Stderr)
+	var published publish.Publisher[agent.Event]
+	if transcript != nil {
+		published = transcript
+	}
+	go report(voiceAgent.Events(), published, os.Stderr)
 
 	if err := voiceAgent.Join(ctx); err != nil {
 		return err
@@ -441,10 +446,10 @@ func openBrowser(link string) error {
 // report prints the conversation as it happens and stores it, its failures to stderr with
 // any key a provider echoed in them taken out. Interim work is left to -verbose logging: what
 // a reader wants is what was said.
-func report(events <-chan agent.Event, transcript *chatlog.Log, stderr io.Writer) {
+func report(events <-chan agent.Event, transcript publish.Publisher[agent.Event], stderr io.Writer) {
 	for event := range events {
 		if transcript != nil {
-			transcript.Record(event)
+			transcript.Publish(event)
 		}
 
 		switch typed := event.(type) {

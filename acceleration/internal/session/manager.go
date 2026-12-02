@@ -38,6 +38,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
@@ -66,9 +67,9 @@ type EdgeFactory func(ctx context.Context, spec Spec, stream streamapp.Bound, lo
 
 // Transcript stores what was said, so a call leaves something behind.
 type Transcript interface {
+	publish.Publisher[agent.Event]
 	Start(ctx context.Context) error
-	Record(event agent.Event)
-	// Reply stores something the agent wrote rather than said. It is separate from Record
+	// Reply stores something the agent wrote rather than said. It is separate from Publish
 	// because a written answer is not an agent event: nothing was spoken, so no turn was
 	// started and no reply streamed.
 	Reply(text string)

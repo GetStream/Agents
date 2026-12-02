@@ -2188,7 +2188,7 @@ func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presenc
 			s.persisted.Observe(event)
 		}
 		if transcript != nil && !typed {
-			transcript.Record(event)
+			transcript.Publish(event)
 		}
 		if _, ok := event.(agent.Transferred); ok {
 			s.noteEnd(EndTransferred)
