@@ -132,6 +132,18 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a question asked through the session puts the last failure behind it`() = runBlocking {
+        val chat = agents.agent("docs").chat()
+        router.script.send(Script.Send("""{"type":"error","context":"llm","error":"overloaded"}"""))
+        until { chat.conversation.value.failure != null }
+
+        chat.responses.create("Again?")
+
+        assertNull(chat.conversation.value.failure)
+        chat.close()
+    }
+
+    @Test
     fun `what is typed shows at once and the reply streams into the same transcript`() = runBlocking {
         val chat = agents.agent("docs").chat()
 

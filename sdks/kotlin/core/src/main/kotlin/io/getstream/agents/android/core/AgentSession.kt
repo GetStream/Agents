@@ -272,7 +272,7 @@ public class AgentSession internal constructor(
     public val responses: Responses = Responses(
         backend,
         session.id,
-        asked = { text -> UUID.randomUUID().toString().also { id -> state.update { it.asked(id, text) } } },
+        asked = { text -> UUID.randomUUID().toString().also { id -> state.update { it.asked(id, text).copy(failure = null) } } },
         takeBack = { id -> state.update { it.takenBack(id) } },
         asking = { requestId, again -> awaiting = Awaiting(requestId, Clock.System.now(), again) },
     )

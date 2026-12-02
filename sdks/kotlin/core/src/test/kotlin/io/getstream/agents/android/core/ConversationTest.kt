@@ -336,6 +336,16 @@ class ConversationTest {
     }
 
     @Test
+    fun `a question asked after a failure puts it behind it`() {
+        val failed = Conversation().after("""{"type":"error","context":"llm","error":"overloaded"}""")
+
+        val asked = failed.said("Again?")
+
+        assertNull(asked.failure)
+        assertEquals("Again?", asked.turns.single().text)
+    }
+
+    @Test
     fun `the model failing mid-reply ends the turn and keeps the failure`() {
         val conversation = Conversation().after(
             """{"type":"responding","turn_id":"t1"}""",
