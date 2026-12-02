@@ -1958,16 +1958,21 @@ void main() {
     test('a handler given to on() gets every event however far behind it was', () async {
       final chat = await agents.chat();
       final socket = await router.socket();
-      var deltas = 0;
-      final handled = chat.on(AgentEventKind.responseDelta, (_) => deltas++)..pause();
+      final kinds = <AgentEventKind?>[];
+      final handled = chat.on(AgentEventKind.responseDelta, (event) => kinds.add(event.kind))
+        ..pause();
 
       for (var i = 0; i < 300; i++) {
+        if (i % 50 == 0) {
+          socket.send('{"type":"backchannel"}');
+        }
         socket.send('{"type":"response_delta","turn_id":"t1","text":"."}');
       }
       await until(() => chat.turns.isNotEmpty && chat.turns.single.text.length == 300);
       handled.resume();
 
-      await until(() => deltas == 300);
+      await until(() => kinds.length >= 300);
+      expect(kinds, List.filled(300, AgentEventKind.responseDelta));
       await chat.close();
     });
 
