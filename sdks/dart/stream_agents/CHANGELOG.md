@@ -101,10 +101,13 @@
   `ScheduledTaskRunTrigger` and `ScheduledTaskRunState` are extension types that implement
   `String` rather than enums: each value is the router's name for it. A value the router added
   after this SDK shipped keeps its name, where it used to read as `unknown` (an event kind as
-  null). `unknown`, `values` (and so `values.byName`), `name` and `index` are gone, as is `wire`
-  on `AgentEventKind` and `ToolCallStatus`: compare with the constants
-  (`status == AgentResponseStatus.completed`), use the value itself where its name is wanted,
-  and give a `switch` over one a `default` case.
+  null). Everything a Dart enum has is gone: `unknown`, `values` (and so `values.byName`),
+  `name`, `index`, a `switch` with no `default` compiling as exhaustive, and passing one where
+  an `Enum` is taken (`EnumName`, `Enum.compareByIndex`). `wire` on `AgentEventKind` and
+  `ToolCallStatus` is gone too. Compare with the constants
+  (`status == AgentResponseStatus.completed`), use the value itself as a `String` where its name
+  is wanted (`'${session.state}'` for `session.state.name`), and give a `switch` over one a
+  `default` case.
 - `ResponseStatus` is now `AgentResponseStatus`, and `ItemKind` is now `ResponseItemKind`, after
   the types they belong to (`AgentResponse.status`, `ResponseItem.kind`).
 - `AgentEvent.kind` is never null: an event with no constant has `AgentEventKind(type)`. Where
