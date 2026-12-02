@@ -24,7 +24,7 @@ const _unnamedTurn =
 ///
 /// [create] opens one and follows it. What is read back are rows rather than live handles,
 /// because reading a conversation back is not holding one and most of these are over.
-/// `StreamAgents.attach` follows one that is still running.
+/// [attach] follows one that is still running.
 final class Sessions {
   @internal
   Sessions(this._operations, this._backend, {this._agent});
@@ -49,22 +49,11 @@ final class Sessions {
 
   /// A page of this caller's conversations, the ones that ended included.
   ///
-  /// [filter] is the router's own filter, written as it goes on the wire: field keys and
-  /// `$and` / `$or`, the keys of one map all holding. A device may filter on:
+  /// [filter] narrows it; see [SessionFilter]. On an agent's own [Sessions] the list is that
+  /// agent's, whatever agent the top of [filter] names.
   ///
-  /// - `project_id`: a string, `{'$eq': 'a'}` or `{'$in': ['a', 'b']}`
-  /// - `agent`: a string or `{'$eq': 'support'}`; on an agent's own [Sessions] the top-level
-  ///   one is always that agent, whatever was written there
-  /// - `text`: `{'$q': 'words'}`, once, at the top level or directly in the top-level `$and`,
-  ///   never inside an `$or`
-  ///
-  /// `$and` and `$or` take 1 to 10 filters and nest at most 3 deep. `review_score` and
-  /// `user_id` are a backend's to filter on, and any other key is one the router refuses, so
-  /// each is an [ArgumentError] here before anything is sent.
-  ///
-  /// [sort] left out is most recently answered first, or best match first with `text`.
-  /// Otherwise it is `last_message_at` either way, `pinned` alone or followed by
-  /// `last_message_at`, or `relevance` with `text`; see [SessionSort].
+  /// [sort] left out is most recently answered first. Otherwise it is `last_message_at` either
+  /// way, or `pinned` alone or followed by `last_message_at`; see [SessionSort].
   ///
   /// [limit] is up to 200 and 25 when left out. [cursor] is the [ListPage.nextCursor] of the
   /// page before, asked with the same filter and sort, since a cursor only continues the order
@@ -73,7 +62,7 @@ final class Sessions {
   /// Only ever the caller's own: the router owns a session by whoever opened it, and a device
   /// cannot widen that by naming somebody else.
   Future<ListPage<Session>> query({
-    Map<String, Object?>? filter,
+    SessionFilter? filter,
     List<SessionSort>? sort,
     int? limit,
     String? cursor,
@@ -82,31 +71,16 @@ final class Sessions {
   /// Finds a conversation by what it was called, best match first, a page at a time.
   ///
   /// It reads the title, the description, the project and the agent name, never what was
-  /// said. [filter], [limit] and [cursor] are [query]'s; [text] becomes the filter's top-level
-  /// `text`, so a [filter] that already has one is an [ArgumentError]. There is no sort,
-  /// because a search is ordered by how well it matched. An empty [text] is the same as
-  /// [query], so a search box nobody has typed in yet shows a person their conversations
-  /// rather than nothing.
+  /// said, among the conversations [filter] matches. [filter], [limit] and [cursor] are
+  /// [query]'s. There is no sort, because a search is ordered by how well it matched. An empty
+  /// [text] is the same as [query], so a search box nobody has typed in yet shows a person
+  /// their conversations rather than nothing.
   Future<ListPage<Session>> search(
     String text, {
-    Map<String, Object?>? filter,
+    SessionFilter? filter,
     int? limit,
     String? cursor,
-  }) {
-    if (filter != null && _mentions(filter, 'text')) {
-      throw ArgumentError.value(filter, 'filter', 'a search sets text itself');
-    }
-    return _query(
-      text.isEmpty
-          ? filter
-          : {
-              ...?filter,
-              'text': {r'$q': text},
-            },
-      limit: limit,
-      cursor: cursor,
-    );
-  }
+  }) => _query(filter, text: text, limit: limit, cursor: cursor);
 
   /// One conversation, whether or not it is still being held.
   ///
@@ -147,7 +121,7 @@ final class Sessions {
 
   /// Stops a conversation, which is how the agent leaves. What it recorded and remembered is
   /// kept; [delete] takes it away.
-  Future<void> stop(String id) => _operations.stopSession(id: id);
+  Future<void> close(String id) => _operations.stopSession(id: id);
 
   /// Puts the agent on the session's own call, `agent:<session id>`, and returns the session
   /// as it now is.
@@ -170,6 +144,30 @@ final class Sessions {
 
   /// A conversation's turns, whether or not this process is holding it.
   Responses responses(String id) => Responses._(_operations, id);
+
+  /// Follows a session this caller already has, without creating one: after a relaunch, on
+  /// another screen, or a fork. It is also how a conversation is carried on.
+  ///
+  /// A session opened by somebody else is not found, because reading one is reading a
+  /// conversation. If the socket cannot open, this throws and the session is left running.
+  ///
+  /// If [start] is false, this returns before the socket opens, which can take seconds for an
+  /// ended conversation, so a screen can show the conversation's channel meanwhile. Call
+  /// [AgentSession.start] to open it; that throws if the socket cannot open.
+  ///
+  /// [tools] answer the tools the session was opened with: the router hands this device the
+  /// calls of its side's tools, and offers the model nothing new. A tool the session never had
+  /// is given to it with [AgentSession.addTools].
+  Future<AgentSession> attach(
+    String id, {
+    List<AgentTool> tools = const [],
+    bool start = true,
+  }) async {
+    final session = AgentSession(await get(id), backend: _backend, sessions: this, tools: tools);
+    if (!start) return session;
+    await session.start();
+    return session;
+  }
 
   Future<AgentSession> _open(SessionOptions options, {required bool voice, bool? watch}) async {
     final watched = watch ?? options.watch;
@@ -199,7 +197,7 @@ final class Sessions {
       // stopped rather than left holding a call nobody is listening to, whatever kept the
       // socket from opening: the router refusing it, or the app's token provider throwing.
       try {
-        await stop(session.id);
+        await close(session.id);
       } on Object {
         // Reporting why the socket did not open matters more than this.
       }
@@ -209,17 +207,22 @@ final class Sessions {
   }
 
   Future<ListPage<Session>> _query(
-    Map<String, Object?>? filter, {
+    SessionFilter? filter, {
+    String text = '',
     List<SessionSort>? sort,
     int? limit,
     String? cursor,
   }) async {
-    // The agent goes on the top level beside the caller's keys rather than around them in a
-    // new $and, since text is only accepted at the top or directly in the top-level $and.
-    final sent = {...?filter, 'agent': ?_named(_agent)};
+    // The text and the agent go on the top level beside the caller's condition rather than
+    // around it in a new $and, since text is only read at the top.
+    final sent = {
+      ...?filter?.toJson(),
+      'agent': ?_named(_agent),
+      if (text.isNotEmpty) 'text': {r'$q': text},
+    };
     final page = await _operations.querySessions(
       body: api.SessionQuery(
-        filter: sent.isEmpty ? null : _filterOf(sent, 'filter'),
+        filter: sent.isEmpty ? null : api.SessionFilter.fromJson(sent),
         sort: sort == null || sort.isEmpty ? null : [for (final key in sort) _sortOf(key)],
         limit: limit,
         cursor: _named(cursor),
@@ -232,53 +235,6 @@ final class Sessions {
     );
   }
 }
-
-/// What a backend may filter on and a device may not.
-const _serverSideOnly = {'review_score', 'user_id'};
-
-/// The caller's filter as the request carries it, refused if it holds a key a device may not
-/// send or the router does not know. [at] is where in the filter this map is, for the error.
-api.SessionFilter _filterOf(Map<Object?, Object?> filter, String at) {
-  for (final key in filter.keys) {
-    if (_serverSideOnly.contains(key)) {
-      throw ArgumentError.value(key, at, 'a filter only a backend may send');
-    }
-    if (!const {r'$and', r'$or', 'agent', 'project_id', 'text'}.contains(key)) {
-      throw ArgumentError.value(key, at, 'not a field sessions are filtered on');
-    }
-  }
-  return api.SessionFilter(
-    and: _filtersOf(filter[r'$and'], '$at.\$and'),
-    or: _filtersOf(filter[r'$or'], '$at.\$or'),
-    agent: filter['agent'],
-    projectId: filter['project_id'],
-    text: switch (filter['text']) {
-      null => null,
-      {r'$q': final String words} => api.TextMatch(q: words),
-      final Object other => throw ArgumentError.value(other, '$at.text', r"expected {'$q': words}"),
-    },
-  );
-}
-
-List<api.SessionFilter>? _filtersOf(Object? filters, String at) => switch (filters) {
-  null => null,
-  final List<Object?> filters => [
-    for (final (index, filter) in filters.indexed)
-      switch (filter) {
-        final Map<Object?, Object?> filter => _filterOf(filter, '$at[$index]'),
-        _ => throw ArgumentError.value(filter, '$at[$index]', 'expected a filter'),
-      },
-  ],
-  final Object other => throw ArgumentError.value(other, at, 'expected a list of filters'),
-};
-
-/// Whether a filter names [field] at any depth.
-bool _mentions(Map<Object?, Object?> filter, String field) =>
-    filter.containsKey(field) ||
-    [filter[r'$and'], filter[r'$or']].whereType<List<Object?>>().any(
-      (filters) =>
-          filters.whereType<Map<Object?, Object?>>().any((inner) => _mentions(inner, field)),
-    );
 
 api.SessionSort _sortOf(SessionSort sort) {
   if (sort.field == 'review_score') {

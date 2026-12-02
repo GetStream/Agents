@@ -25,11 +25,7 @@ const String? userAgent = bool.fromEnvironment('dart.library.js_interop')
     : 'stream-agents-dart/$sdkVersion';
 
 /// Hands over a token for the user, and a fresh one when asked again.
-///
-/// A function rather than a string, because a token expires and a long conversation should
-/// not end when it does. It is asked once, then again after a 401 or when Stream says the
-/// one held has expired.
-typedef TokenProvider = Future<String> Function();
+typedef _TokenProvider = Future<String> Function();
 
 /// Somebody a device is acting for, as Stream knows them.
 ///
@@ -201,8 +197,14 @@ final class Backend {
   /// for the last one, which would go on receiving what was theirs; the same user with a new
   /// token keeps them.
   ///
+  /// [token] hands over a token for the user, and a fresh one when asked again. It is a
+  /// function rather than a string, because a token expires and a long conversation should not
+  /// end when it does. It is asked once, then again after a 401 or when Stream says the one
+  /// held has expired.
+  ///
   /// Throws an [ArgumentError] for a user with an empty id.
-  void setUser(StreamUser user, {required TokenProvider token}) => _set(_Identity(user, token));
+  void setUser(StreamUser user, {required Future<String> Function() token}) =>
+      _set(_Identity(user, token));
 
   /// Acts as [guest] from here on, under the guest's name, or none when it has none.
   ///
@@ -310,6 +312,7 @@ final class Backend {
   /// `token`. The router itself reads `token` and ignores both.
   ///
   /// `X-Stream-Client` names this SDK in the query, since the handshake cannot carry the header.
+  @internal
   Future<Uri> socketUri(String path, [Map<String, String> query = const {}]) async {
     _requirePath(path);
     final Map<String, String> credentials;
@@ -597,7 +600,7 @@ final class Backend {
 
   /// What [setGuest] acts with: the token the guest came with, and once the router refused it,
   /// the one the store they came from is renewed to.
-  TokenProvider _tokenFor(Guest guest) {
+  _TokenProvider _tokenFor(Guest guest) {
     final store = guests.storeOf(guest.id);
     // A renewal is for the guest the store held when they were set, however late it starts.
     final generation = store == null ? 0 : guests.generationOf(store);
@@ -660,7 +663,7 @@ final class _Identity {
   _Identity(this.user, this.token);
 
   final StreamUser user;
-  final TokenProvider token;
+  final _TokenProvider token;
 }
 
 final class _Built {

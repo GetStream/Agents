@@ -567,7 +567,6 @@ void main() {
           allOf(contains('watch: false'), contains('responses.create()')),
         ),
       );
-      expect(() => session.say('Hello.'), unwatched);
       expect(session.interrupt, unwatched);
       expect(session.events, unwatched);
       expect(session.start, unwatched);
@@ -782,10 +781,13 @@ void main() {
       });
 
       test('narrows to a project', () async {
-        await agents.agent('docs').sessions.query(filter: {'project_id': 'a'});
+        await agents.agent('docs').sessions.query(filter: const SessionFilter.projectId('a'));
 
         expect(sent(), {
-          'filter': {'agent': 'docs', 'project_id': 'a'},
+          'filter': {
+            'project_id': {r'$eq': 'a'},
+            'agent': 'docs',
+          },
         });
       });
 
@@ -796,12 +798,10 @@ void main() {
               .agent('docs')
               .sessions
               .query(
-                filter: {
-                  r'$or': [
-                    {'project_id': 'a'},
-                    {'project_id': 'b'},
-                  ],
-                },
+                filter: const SessionFilter.or([
+                  SessionFilter.projectId('a'),
+                  SessionFilter.projectId('b'),
+                ]),
                 sort: const [
                   SessionSort(field: 'pinned'),
                   SessionSort(field: 'last_message_at'),
@@ -813,8 +813,12 @@ void main() {
           expect(sent(), {
             'filter': {
               r'$or': [
-                {'project_id': 'a'},
-                {'project_id': 'b'},
+                {
+                  'project_id': {r'$eq': 'a'},
+                },
+                {
+                  'project_id': {r'$eq': 'b'},
+                },
               ],
               'agent': 'docs',
             },
@@ -828,39 +832,23 @@ void main() {
       );
 
       test('sends a nested \$and and \$or as written', () async {
-        await agents
-            .agent('docs')
-            .sessions
-            .query(
-              filter: {
-                r'$and': [
-                  {
-                    'text': {r'$q': 'refund'},
-                  },
-                  {
-                    r'$or': [
-                      {
-                        'project_id': {r'$eq': 'a'},
-                      },
-                      {
-                        r'$and': [
-                          {'project_id': 'b'},
-                          {
-                            'agent': {r'$eq': 'docs'},
-                          },
-                        ],
-                      },
-                    ],
-                  },
-                ],
-              },
-            );
+        await agents.sessions.query(
+          filter: const SessionFilter.and([
+            SessionFilter.projectIdIn(['a', 'b']),
+            SessionFilter.or([
+              SessionFilter.projectId('a'),
+              SessionFilter.and([SessionFilter.projectId('b'), SessionFilter.agent('docs')]),
+            ]),
+          ]),
+        );
 
         expect(sent(), {
           'filter': {
             r'$and': [
               {
-                'text': {r'$q': 'refund'},
+                'project_id': {
+                  r'$in': ['a', 'b'],
+                },
               },
               {
                 r'$or': [
@@ -869,28 +857,21 @@ void main() {
                   },
                   {
                     r'$and': [
-                      {'project_id': 'b'},
                       {
-                        'agent': {r'$eq': 'docs'},
+                        'project_id': {r'$eq': 'b'},
                       },
+                      {'agent': 'docs'},
                     ],
                   },
                 ],
               },
             ],
-            'agent': 'docs',
           },
         });
       });
 
       test('narrows to any of several projects with \$in', () async {
-        await agents.sessions.query(
-          filter: {
-            'project_id': {
-              r'$in': ['a', 'b', 'c'],
-            },
-          },
-        );
+        await agents.sessions.query(filter: const SessionFilter.projectIdIn(['a', 'b', 'c']));
 
         expect(sent(), {
           'filter': {
@@ -901,11 +882,19 @@ void main() {
         });
       });
 
-      test("an agent's own sessions stay that agent's, whatever the filter names", () async {
-        await agents.agent('docs').sessions.query(filter: {'agent': 'billing', 'project_id': 'a'});
+      test('narrows to the sessions of one agent', () async {
+        await agents.sessions.query(filter: const SessionFilter.agent('billing'));
 
         expect(sent(), {
-          'filter': {'agent': 'docs', 'project_id': 'a'},
+          'filter': {'agent': 'billing'},
+        });
+      });
+
+      test("an agent's own sessions stay that agent's, whatever the filter names", () async {
+        await agents.agent('docs').sessions.query(filter: const SessionFilter.agent('billing'));
+
+        expect(sent(), {
+          'filter': {'agent': 'docs'},
         });
       });
 
@@ -915,13 +904,18 @@ void main() {
         final found = await agents
             .agent('docs')
             .sessions
-            .search("o'brien billing", filter: {'project_id': 'a'}, limit: 5, cursor: 'c1');
+            .search(
+              "o'brien billing",
+              filter: const SessionFilter.projectId('a'),
+              limit: 5,
+              cursor: 'c1',
+            );
 
         expect(found.items.single.id, 's2');
         expect(sent(), {
           'filter': {
+            'project_id': {r'$eq': 'a'},
             'agent': 'docs',
-            'project_id': 'a',
             'text': {r'$q': "o'brien billing"},
           },
           'limit': 5,
@@ -929,30 +923,28 @@ void main() {
         });
       });
 
-      test('a search refuses a filter that already has text', () async {
-        expect(
-          () => agents.sessions.search(
-            'refund',
-            filter: {
-              'text': {r'$q': 'billing'},
-            },
-          ),
-          throwsArgumentError,
+      test('a search puts its text beside an \$or, not inside it', () async {
+        await agents.sessions.search(
+          'refund',
+          filter: const SessionFilter.or([
+            SessionFilter.projectId('a'),
+            SessionFilter.projectId('b'),
+          ]),
         );
-        expect(
-          () => agents.sessions.search(
-            'refund',
-            filter: {
-              r'$and': [
-                {
-                  'text': {r'$q': 'billing'},
-                },
-              ],
-            },
-          ),
-          throwsArgumentError,
-        );
-        expect(router.arrived, isEmpty);
+
+        expect(sent(), {
+          'filter': {
+            r'$or': [
+              {
+                'project_id': {r'$eq': 'a'},
+              },
+              {
+                'project_id': {r'$eq': 'b'},
+              },
+            ],
+            'text': {r'$q': 'refund'},
+          },
+        });
       });
 
       test('sends each order a device may ask for', () async {
@@ -979,21 +971,6 @@ void main() {
           await agents.sessions.query(sort: sort);
           expect(sent(), {'sort': wire});
         }
-
-        await agents.sessions.query(
-          filter: {
-            'text': {r'$q': 'refund'},
-          },
-          sort: const [SessionSort(field: 'relevance')],
-        );
-        expect(sent(), {
-          'filter': {
-            'text': {r'$q': 'refund'},
-          },
-          'sort': [
-            {'direction': -1, 'field': 'relevance'},
-          ],
-        });
       });
 
       test('pages with the cursor of the page before', () async {
@@ -1021,53 +998,11 @@ void main() {
         expect(second.nextCursor, isNull);
       });
 
-      test('refuses what only a backend may filter or order by, before sending anything', () async {
-        final refused = <Map<String, Object?>>[
-          {'review_score': 5},
-          {'user_id': 'jlahey'},
-          {
-            r'$and': [
-              {
-                r'$or': [
-                  {'project_id': 'a'},
-                  {
-                    'review_score': {r'$gte': 4},
-                  },
-                ],
-              },
-            ],
-          },
-          {
-            r'$and': [
-              {'user_id': 'jlahey'},
-            ],
-          },
-        ];
-
-        for (final filter in refused) {
-          expect(() => agents.sessions.query(filter: filter), throwsArgumentError);
-          expect(() => agents.sessions.search('refund', filter: filter), throwsArgumentError);
-        }
+      test('refuses ordering by review score, before sending anything', () async {
         expect(
           () => agents.sessions.query(sort: const [SessionSort(field: 'review_score')]),
           throwsArgumentError,
         );
-        expect(router.arrived, isEmpty);
-      });
-
-      test('refuses a field sessions are no longer filtered on, rather than dropping it', () async {
-        for (final field in ['state', 'modality', 'agent_id', 'config_id', 'team', 'created_at']) {
-          expect(() => agents.sessions.query(filter: {field: 'x'}), throwsArgumentError);
-        }
-        expect(
-          () => agents.sessions.query(
-            filter: {
-              r'$or': {'project_id': 'a'},
-            },
-          ),
-          throwsArgumentError,
-        );
-        expect(() => agents.sessions.query(filter: {'text': 'refund'}), throwsArgumentError);
         expect(router.arrived, isEmpty);
       });
     });
@@ -1119,7 +1054,7 @@ void main() {
         ..answer('POST /v1/agents/sessions/s1/stop', const Answer(204))
         ..answer('DELETE /v1/agents/sessions/s1', const Answer(204));
 
-      await agents.sessions.stop('s1');
+      await agents.sessions.close('s1');
       await agents.sessions.delete('s1');
 
       expect(router.arrived.map((request) => '${request.method} ${request.path}'), [
@@ -1603,11 +1538,11 @@ void main() {
     });
   });
 
-  group('StreamAgents.attach', () {
+  group('Sessions.attach', () {
     setUp(() => router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson())));
 
     test('with start false returns before the socket opens, and start opens it', () async {
-      final session = await agents.attach('s1', start: false);
+      final session = await agents.sessions.attach('s1', start: false);
 
       expect(session.id, 's1');
       expect(session.connection.value, Connection.notStarted);
@@ -1623,7 +1558,7 @@ void main() {
     test('waits for the socket by default, and throws when it is refused', () async {
       router.refuseSockets = true;
 
-      await expectLater(agents.attach('s1'), throwsA(isA<AgentsException>()));
+      await expectLater(agents.sessions.attach('s1'), throwsA(isA<AgentsException>()));
       expect(router.upgrades.single.path, '/v1/agents/sessions/s1/events');
       // Left running for whoever else follows it.
       expect(

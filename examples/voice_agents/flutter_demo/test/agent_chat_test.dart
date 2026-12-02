@@ -144,7 +144,7 @@ void main() {
       agents = StreamAgents(url: router.url, customerId: 'acme')
         ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
       client = stream.StreamChatClient('stream-key');
-      session = await agents.attach('s1');
+      session = await agents.sessions.attach('s1');
     });
 
     tearDown(() async {
@@ -372,7 +372,7 @@ void main() {
         final agents = StreamAgents(url: router.url, customerId: 'acme')
           ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
         addTearDown(agents.close);
-        final session = await agents.attach(
+        final session = await agents.sessions.attach(
           's1',
           tools: [
             AgentTool(
@@ -467,7 +467,7 @@ void main() {
         final agents = StreamAgents(url: router.url, customerId: 'acme')
           ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
         addTearDown(agents.close);
-        final session = await agents.attach('s1');
+        final session = await agents.sessions.attach('s1');
         final chat = closing(AgentChat.unkept(session));
         final conversation = conversationOf(chat);
         final socket = await router.socket;

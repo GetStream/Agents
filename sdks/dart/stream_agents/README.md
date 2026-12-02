@@ -99,7 +99,7 @@ transcript and tools are what it is for.
 
 `SessionOptions(watch: false)` opens it without a socket, for a caller reading and writing turns
 over HTTP alone: no tool is declared, turns go in through `responses.create` and are read back
-from `responses.items`, and `say`, `interrupt`, `events` and `addTools` throw a `StateError`.
+from `responses.items`, and `interrupt`, `events` and `addTools` throw a `StateError`.
 
 `session.conversation` is a `LiveValue<Conversation>`: the current transcript and what the
 agent is doing, plus a stream of every change. A widget renders it with a `StreamBuilder`:
@@ -172,8 +172,6 @@ import 'package:stream_chat/stream_chat.dart' as stream;
 final stream.Channel channel = await session.chat();
 await channel.watch();
 ```
-
-Import `stream_chat` with a prefix: it exports a `TokenProvider` of its own.
 
 The channel opens on the app's own client when it hands one over, connected as the same user:
 

@@ -736,29 +736,6 @@ void main() {
       expect(await socket.next(), {'type': 'close'});
     });
 
-    test('says something after what is in flight', () async {
-      final chat = await agents.chat();
-      final socket = await router.socket();
-
-      chat.say('One moment.');
-
-      expect(await socket.next(), {'type': 'say', 'text': 'One moment.'});
-      await chat.close();
-      expect(await socket.next(), {'type': 'close'});
-    });
-
-    test('stops what is in flight before saying something', () async {
-      final chat = await agents.chat();
-      final socket = await router.socket();
-
-      chat.say('Sorry, wrong order.', interrupt: true);
-
-      expect(await socket.next(), {'type': 'interrupt'});
-      expect(await socket.next(), {'type': 'say', 'text': 'Sorry, wrong order.'});
-      await chat.close();
-      expect(await socket.next(), {'type': 'close'});
-    });
-
     test('a picture tool that asks first sends its pictures once allowed', () async {
       final chat = await agents.chat(
         SessionOptions(
@@ -1231,7 +1208,7 @@ void main() {
         chat
           ..decide('c1', allowed: false, summary: 'Kept the order')
           ..decide('c1', allowed: true)
-          ..say('still there?');
+          ..interrupt();
 
         expect(await socket.next(), {
           'type': 'tool_approval',
@@ -1249,7 +1226,7 @@ void main() {
           'request_id': 'm1',
           'turn_id': 't1',
         });
-        expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+        expect(await socket.next(), {'type': 'interrupt'});
         expect(ran, isEmpty);
         await chat.close();
       });
@@ -1264,9 +1241,9 @@ void main() {
         await until(() => chat.approvals.value.isEmpty);
         chat
           ..decide('c1', allowed: true)
-          ..say('still there?');
+          ..interrupt();
 
-        expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+        expect(await socket.next(), {'type': 'interrupt'});
         await chat.close();
       });
 
@@ -1300,10 +1277,10 @@ void main() {
         turnId: 't1',
       );
 
-      /// Asserts nothing went out for the call before [chat] says something, and nothing ran.
+      /// Asserts nothing went out for the call before [chat] interrupts, and nothing ran.
       Future<void> expectNothingSent(AgentSession chat, TestSocket socket) async {
-        chat.say('next');
-        expect(await socket.next(), {'type': 'say', 'text': 'next'});
+        chat.interrupt();
+        expect(await socket.next(), {'type': 'interrupt'});
         expect(ran, isEmpty);
       }
 
@@ -1366,8 +1343,8 @@ void main() {
 
         expect(() => chat.decideShown(forged(writtenBy: ''), allowed: false), throwsStateError);
 
-        chat.say('next');
-        expect(await socket.next(), {'type': 'say', 'text': 'next'});
+        chat.interrupt();
+        expect(await socket.next(), {'type': 'interrupt'});
         await chat.close();
       });
 
@@ -1461,7 +1438,7 @@ void main() {
               ),
               allowed: true,
             )
-            ..say('still there?');
+            ..interrupt();
 
           expect(await socket.next(), {
             'type': 'tool_approval',
@@ -1470,7 +1447,7 @@ void main() {
             'request_id': 'cmd-1',
             'turn_id': 't1',
           });
-          expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+          expect(await socket.next(), {'type': 'interrupt'});
           expect(ran, isEmpty);
           await chat.close();
         },
@@ -1519,9 +1496,9 @@ void main() {
           ..send(refundCall)
           ..send(approvedRefundCall);
         await readPast(chat, socket);
-        chat.say('still there?');
+        chat.interrupt();
 
-        expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+        expect(await socket.next(), {'type': 'interrupt'});
         expect(ran, ['A-1042']);
         expect(chat.approvals.value, isEmpty);
         await chat.close();
@@ -1538,9 +1515,9 @@ void main() {
 
         socket.send(refundCall);
         await readPast(chat, socket);
-        chat.say('still there?');
+        chat.interrupt();
 
-        expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+        expect(await socket.next(), {'type': 'interrupt'});
         expect(chat.approvals.value, isEmpty);
         expect(ran, isEmpty);
         await chat.close();
@@ -1555,9 +1532,9 @@ void main() {
         expect((await socket.next())['output'], 'Refunded A-1042');
         chat
           ..decideShown(shownRefund, allowed: true)
-          ..say('still there?');
+          ..interrupt();
 
-        expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+        expect(await socket.next(), {'type': 'interrupt'});
         expect(ran, ['A-1042']);
         await chat.close();
       });
@@ -1574,8 +1551,8 @@ void main() {
 
         expect((await socket.next())['type'], 'tool_approval');
         expect((await socket.next())['type'], 'tool_result');
-        chat.say('still there?');
-        expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+        chat.interrupt();
+        expect(await socket.next(), {'type': 'interrupt'});
         expect(ran, ['A-1042']);
         await chat.close();
       });
@@ -1604,8 +1581,8 @@ void main() {
         expect((await socket.next())['output'], 'Refunded A-1042');
         chat
           ..decideShown(shownRefund, allowed: true)
-          ..say('still there?');
-        expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+          ..interrupt();
+        expect(await socket.next(), {'type': 'interrupt'});
         expect(ran, ['A-1042']);
         await chat.close();
       });
@@ -1622,9 +1599,9 @@ void main() {
           await until(() => chat.approvals.value.isEmpty);
           chat
             ..decideShown(shownRefund, allowed: true)
-            ..say('still there?');
+            ..interrupt();
 
-          expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+          expect(await socket.next(), {'type': 'interrupt'});
           expect(ran, isEmpty);
           await chat.close();
         },
@@ -1638,14 +1615,14 @@ void main() {
       // As the router's ChatLoginsSuite declines a call waiting for its login.
       chat
         ..declineLogin('call-linear')
-        ..say('still there?');
+        ..interrupt();
 
       expect(await socket.next(), {
         'type': 'tool_approval',
         'tool_call_id': 'call-linear',
         'allowed': false,
       });
-      expect(await socket.next(), {'type': 'say', 'text': 'still there?'});
+      expect(await socket.next(), {'type': 'interrupt'});
       await chat.close();
     });
 
@@ -2443,7 +2420,7 @@ void main() {
             .having((e) => e.code, 'code', 4000)
             .having((e) => e.reason, 'reason', 'draining'),
       );
-      expect(() => chat.say('anyone?'), throwsA(isA<SocketClosedException>()));
+      expect(() => chat.interrupt(), throwsA(isA<SocketClosedException>()));
     });
 
     test('closing says so over the socket and is safe to repeat', () async {
@@ -2821,7 +2798,7 @@ void main() {
         router.refuseSockets = true;
         await expectLater(chat.start(), throwsA(isA<TransportException>()));
 
-        expect(() => chat.say('Hello'), throwsStateError);
+        expect(() => chat.interrupt(), throwsStateError);
       });
 
       test('a refused socket with no token to renew is dialled once', () async {
@@ -2941,7 +2918,7 @@ void main() {
           final started = held.start();
           await asked.future;
 
-          expect(() => held.say('Hello'), throwsStateError);
+          expect(held.interrupt, throwsStateError);
           fresh.complete('token-2');
           await started;
           await held.close();

@@ -49,7 +49,7 @@ type goes in its area's barrel.
   `StreamChatAI`; see [Views](#views). There was a `ui` package with widgets of its own; it went
   the way Swift's did, so the two SDKs stay one shape.
 - `chat` depends on `stream_chat`, which is pure Dart, so the area stays pure Dart like
-  `core`. Import it with a prefix (`as stream`): it exports a `TokenProvider` of its own.
+  `core`.
 - Stream's packages take a caret range from a tested floor (`stream_video_flutter: ^1.6.0`,
   `stream_chat: ^10.4.0`), as Swift's `from:` and JavaScript's `^` do: a published package
   pinned to one version would refuse every app on another patch. Raising a floor is a
@@ -107,13 +107,16 @@ id.
 and `guests` are `@internal`, as are the constructors of `AgentSession`, `Sessions`,
 `ScheduledTasks` and `SearchRouter`: an app reaches them through `StreamAgents`, `useChat` and
 `useVideo`. The token provider is private (in `_identity`): it is passed to `setUser` as `token:`
-and never read back. `socketUri` stays public beside the exported `SessionSocket`, for a caller
-following a session itself.
+and never read back. `setUser` takes `Future<String> Function()` rather than a named type:
+`stream_video` exports a `TokenProvider` class, and `stream_chat` keeps its typedef unexported.
+`socketUri` is `@internal`, and `socket.dart` and `command.dart` are not exported: following a
+session is `AgentSession`'s, and `stream_chat` exports a `Command` of its own.
 
 ## State
 
 `LiveValue<T>`: a `value` and a `stream` that emits the current value first, then each change.
-`LiveValueController` skips equal values and conflates while a listener is paused. No
+`LiveValueController`, which writes one, is not exported: only the SDK sets state. It skips
+equal values and conflates while a listener is paused. No
 dependency on provider, riverpod, bloc or rxdart — a host adapts it in a line, such as a
 `StreamBuilder` over `stream` with `initialData: value`, without which its first frame has no data.
 
@@ -150,7 +153,7 @@ happens inside `AgentSession`'s own read loop.
   401. A socket of a customer-id router, which sends no token, is dialled once.
 - A tool result echoes `request_id` and `turn_id` only when the call carried a `request_id`; a
   bare `turn_id` routes to a path that fails for a persisted session.
-- `StreamAgents.attach` returns once the socket is open, and throws if it cannot;
+- `Sessions.attach` returns once the socket is open, and throws if it cannot;
   `attach(id, start: false)` returns before, since watching an ended conversation waits seconds
   while the router carries it on, and a screen shows the conversation's channel meanwhile
   (`flutter_assistant`'s `AgentChat`). `start()` then opens it, and throws why it could not.
@@ -210,8 +213,8 @@ user changes on it, never by building a copy. Advanced forms take an options val
 `ForkOptions`, `ScheduledTaskQuery`), not thirty named parameters.
 
 Names chosen to not collide with what a Flutter app imports: `StreamUser` (not `User`), `SearchRouter` (not `Router`),
-`AgentImage` (not `ImageSource`), commands suffixed `Command`. Stream Chat also exports a
-`Command`; a host importing both hides one.
+`AgentImage` (not `ImageSource`), `SessionFilter` (not `Filter`). The socket's commands are
+internal, since Stream Chat exports a `Command`.
 
 Guests: `guestUser(options: GuestOptions(...), store:)` reuses what the `GuestStore` holds
 until a minute before it expires, then asks again with its id and the `refresh_secret` stored

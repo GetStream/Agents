@@ -296,17 +296,6 @@ final class AgentSession {
   StreamSubscription<AgentEvent> on(AgentEventKind kind, void Function(AgentEvent event) handler) =>
       _events(kind: kind).listen(handler);
 
-  /// Speaks this without going through the model.
-  ///
-  /// [interrupt] stops what the agent is saying first, rather than waiting for it to finish.
-  void say(String text, {bool interrupt = false}) {
-    final socket = _held();
-    if (interrupt) {
-      socket.send(const InterruptCommand());
-    }
-    socket.send(SayCommand(text));
-  }
-
   /// Abandons the reply in flight.
   ///
   /// With [requestId], the `request_id` a reply answers (as `command_accepted` and its tool
@@ -644,7 +633,7 @@ final class AgentSession {
   /// Stops the session on the router, which may have stopped it already.
   Future<void> _stop() async {
     try {
-      await _sessions.stop(id);
+      await _sessions.close(id);
     } on RouterException catch (error) {
       if (error.status != 404) {
         rethrow;

@@ -9,7 +9,6 @@ import 'models.dart';
 import 'router.dart';
 import 'scheduled_tasks.dart';
 import 'sessions.dart';
-import 'tools.dart';
 
 /// The router, as a device sees it.
 ///
@@ -64,7 +63,7 @@ final class StreamAgents {
   ///
   /// See [Backend.setUser]: another user than the one set disconnects the Stream clients built
   /// for the last one.
-  void setUser(StreamUser user, {required TokenProvider token}) =>
+  void setUser(StreamUser user, {required Future<String> Function() token}) =>
       backend.setUser(user, token: token);
 
   /// Acts as [guest] from here on.
@@ -99,35 +98,6 @@ final class StreamAgents {
   /// `VoiceSession.join` is for; this only starts the agent and gives you the state.
   Future<AgentSession> voice([SessionOptions options = const SessionOptions()]) =>
       openSession(sessions, options, voice: true);
-
-  /// Follows a session this caller already has, without creating one: after a relaunch, on
-  /// another screen, or a fork. It is also how a conversation is carried on.
-  ///
-  /// A session opened by somebody else is not found, because reading one is reading a
-  /// conversation. If the socket cannot open, this throws and the session is left running.
-  ///
-  /// If [start] is false, this returns before the socket opens, which can take seconds for an
-  /// ended conversation, so a screen can show the conversation's channel meanwhile. Call
-  /// [AgentSession.start] to open it; that throws if the socket cannot open.
-  ///
-  /// [tools] answer the tools the session was opened with: the router hands this device the
-  /// calls of its side's tools, and offers the model nothing new. A tool the session never had
-  /// is given to it with [AgentSession.addTools].
-  Future<AgentSession> attach(
-    String sessionId, {
-    List<AgentTool> tools = const [],
-    bool start = true,
-  }) async {
-    final session = AgentSession(
-      await sessions.get(sessionId),
-      backend: backend,
-      sessions: sessions,
-      tools: tools,
-    );
-    if (!start) return session;
-    await session.start();
-    return session;
-  }
 
   /// Looking something up, under a stored router config or none.
   SearchRouter router({String config = '', Map<String, String> tags = const {}}) =>

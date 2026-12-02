@@ -147,7 +147,7 @@ void main() {
         final listed = await agents
             .agent(_agent)
             .sessions
-            .query(filter: {'project_id': 'dart-sdk'});
+            .query(filter: const SessionFilter.projectId('dart-sdk'));
 
         expect(found.items.first.id, session.id);
         expect(listed.items.map((s) => s.id), contains(session.id));

@@ -104,7 +104,8 @@ final class VoiceSession {
     StreamAgents agents,
     String sessionId, {
     List<AgentTool> tools = const [],
-  }) async => VoiceSession._(await agents.attach(sessionId, tools: tools), createdLocally: false);
+  }) async =>
+      VoiceSession._(await agents.sessions.attach(sessionId, tools: tools), createdLocally: false);
 
   /// The conversation: the transcript, and what the agent is doing.
   final AgentSession session;
