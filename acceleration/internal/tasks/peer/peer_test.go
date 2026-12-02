@@ -439,3 +439,16 @@ type failingEnqueuer struct {
 func (f failingEnqueuer) EnqueueRaw(_ context.Context, _ tasks.TaskType, _ []byte, _ tasks.Scope, _ tasks.EnqueueOptions) (tasks.TaskInfo, error) {
 	return tasks.TaskInfo{}, f.err
 }
+func (s *PeerSuite) TestSuccessResponseHasCacheControlNoStore() {
+	resp := s.ask(EventDispatchPath, []byte(`{"task_type":"test:peer_event","payload":{"id":"cc-1"}}`))
+	s.Require().Equal(int32(http.StatusOK), resp.Status)
+	// ForwardResponse carries the headers node.Forwarder received.
+	var cacheControl string
+	for _, h := range resp.GetHeaders() {
+		if h.GetName() == "Cache-Control" {
+			cacheControl = h.GetValues()[0]
+		}
+	}
+	s.Equal("no-store", cacheControl)
+}
+

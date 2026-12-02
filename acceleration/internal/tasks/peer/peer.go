@@ -343,6 +343,7 @@ func writeError(w http.ResponseWriter, failure apierr.APIError) {
 }
 
 func writeJSON(w http.ResponseWriter, value any) {
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(value) // client disconnect during response write cannot be recovered
 }
