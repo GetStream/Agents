@@ -6953,6 +6953,59 @@ components:
       required:
         - actor
       type: object
+    ManagedApp:
+      properties:
+        app_id:
+          type: string
+        organization_id:
+          type: string
+      required:
+        - app_id
+        - organization_id
+      type: object
+    ManagedAppInput:
+      properties:
+        organization_id:
+          description: The organization the app belongs to. An app named under another one moves to this one.
+          maxLength: 255
+          minLength: 1
+          type: string
+      required:
+        - organization_id
+      type: object
+    ManagedOrganization:
+      description: 'An organization as the router keeps it: its tier and KYC status, as Stream last sent them.'
+      properties:
+        kyc_verified:
+          description: Whether the organization passed KYC, as Stream last said. Absent when it never said.
+          type: boolean
+        name:
+          description: The name the dashboard gave it, empty for an organization only Stream's sync or a request named.
+          type: string
+        organization_id:
+          type: string
+        tier:
+          description: The tier Stream last sent, an opaque string; empty when none was ever sent.
+          type: string
+        tier_seen_at:
+          description: When the tier was last sent. A tier sent with an earlier time than this one does not replace it.
+          format: date-time
+          type: string
+      required:
+        - organization_id
+        - name
+        - tier
+      type: object
+    ManagedOrganizationInput:
+      properties:
+        kyc_verified:
+          description: Whether the organization passed KYC. Left out or null, it stays as it is.
+          type: boolean
+        tier:
+          description: The organization's tier. Left out or empty, the tier stays as it is.
+          maxLength: 64
+          type: string
+      type: object
     MessageContent:
       oneOf:
         - type: string
@@ -22883,6 +22936,116 @@ paths:
         "503":
           $ref: '#/components/responses/Unavailable'
       summary: Draw pictures from a prompt, and return them
+  /v1/manage/apps/{app_id}:
+    put:
+      description: |-
+        Records that an app belongs to an organization, creating either when the router never heard of it, and moving an app named under another organization to this one. Stream's gateway calls this on every agent.sync.
+
+        Stream staff only: it needs the manage key.
+      operationId: putManagedApp
+      parameters:
+        - in: path
+          name: app_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ManagedAppInput'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ManagedApp'
+          description: The app and its organization
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+        - ManageKey: []
+      summary: Record the organization an app belongs to
+      tags:
+        - Staff
+  /v1/manage/organizations/{organization_id}:
+    get:
+      description: |-
+        Answers what the router keeps of an organization, or 404 for one it never heard of.
+
+        Stream staff only: it needs the manage key.
+      operationId: getManagedOrganization
+      parameters:
+        - in: path
+          name: organization_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ManagedOrganization'
+          description: The organization
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+        - ManageKey: []
+      summary: Read an organization's tier and KYC status
+      tags:
+        - Staff
+    put:
+      description: |-
+        Records what Stream says of an organization, creating it when the router never heard of it. A field left out stays as it is. Stream's gateway calls this on every agent.sync, and the dashboard when staff change the KYC status.
+
+        Stream staff only: it needs the manage key.
+      operationId: putManagedOrganization
+      parameters:
+        - in: path
+          name: organization_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ManagedOrganizationInput'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ManagedOrganization'
+          description: The organization as the router now keeps it
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+        - ManageKey: []
+      summary: Record an organization's tier and KYC status
+      tags:
+        - Staff
   /v1/manage/organizations/{organization_id}/policies/{scope}/{id}:
     get:
       description: |-

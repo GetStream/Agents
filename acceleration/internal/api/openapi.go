@@ -419,6 +419,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerOrganizationActivity(api)
 	s.registerActivity(api)
 	s.registerManage(api)
+	s.registerManagedOrganizations(api)
 	s.registerPriceLists(api)
 	return api
 }
