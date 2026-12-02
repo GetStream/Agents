@@ -228,7 +228,9 @@ public class Backend(
      * last one, which would go on receiving what was theirs, and detaches every session still
      * following a conversation for them, as [AgentSession.detach] does: its socket closes, its
      * [AgentSession.conversation] stops changing and its tools stop answering, while the
-     * conversation stays on the router. The same user with a new token keeps all of it.
+     * conversation stays on the router. The first user set does the same to a session opened
+     * before any was, which would otherwise go on as nobody. The same user with a new token keeps
+     * all of it.
      */
     public fun setUser(user: User, token: TokenProvider) {
         if (user.id.isEmpty()) throw AgentsException.Configuration("a user needs an id")
