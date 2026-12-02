@@ -82,16 +82,8 @@ const (
 // the caller hears. Over the agent it only rules, on words that are more than a murmur
 // (takesFloor), and not while the reply is still being written: its [respond] stops the
 // agent, and the answer is asked for as after any interruption.
-// confidentIgnore is the minimum calibrated probability at which chorus-asr's ignore stands
-// without a second-opinion reply LLM call. Zero Confidence (uncalibrated or mock responses)
-// still asks for a second opinion.
-const confidentIgnore = 0.85
-
 func (a *Agent) secondOpinion(current *harness.Harness, ruling harness.Decided) bool {
 	if ruling.Ruler != harness.Heard || ruling.Disposition != harness.Ignore || ruling.Err != nil {
-		return false
-	}
-	if a.audioFloor.ignoreConfidence(ruling.CandidateID) >= confidentIgnore {
 		return false
 	}
 	ready, ok := a.converse.settled(ruling.CandidateID)
