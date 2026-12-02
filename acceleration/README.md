@@ -2725,7 +2725,7 @@ Each alerts loop, the router's two and the service's, adds to the counter
 so a monitor outside Sentry can page on `level="page"`. A condition that holds adds 1 at a
 check; a condition of items (`missing`, `unpriced`) adds the number of items it
 holds for; one that does not hold adds nothing, and the counter is never reset. It counts
-whether or not the Sentry limit sends the event, and names no item. A hold at the last check or on shutdown reaches Sentry only: by then the process has closed `/metrics`. So does one during an overlap deploy's drain, which hands `/metrics` over to the router taking over, unless `ROUTER_METRICS_OWN` gives each router an address of its own; a plain rollout's drain is still served, but a scrape through a Service's endpoints does not reach a terminating pod. A counter, not a gauge,
+whether or not the Sentry limit sends the event, and names no item. A hold at the last check or on shutdown reaches Sentry only, because the process has closed `/metrics` by then. A draining router with `ROUTER_METRICS_OWN` is the exception: it serves `/metrics` for 30s after its last check. A hold during an overlap deploy's drain also reaches Sentry only, since the draining router hands `/metrics` to the router taking over; with `ROUTER_METRICS_OWN` it does not, as each router has its own address. A plain rollout's drain is still served, but a scrape through a Service's endpoints does not reach a terminating pod. A counter, not a gauge,
 because a condition that holds on a rise (`lost`, `rejected`, `service_rejected`,
 `batch_refused`) holds at one check only, which a scrape between two checks would miss. Page on
 `increase(router_alert_holds_total{level="page"}[5m]) > 0`. `lost`, `rejected` and `unattributed`
