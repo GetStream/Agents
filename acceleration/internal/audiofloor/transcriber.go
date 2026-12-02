@@ -87,6 +87,15 @@ var transcribeFailures = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help:      "Requests for an utterance's words the chorus-asr server did not answer, by why: its status, busy or no_words (it answered without the words: busy, every lane that writes them busy), timeout, or connection (nothing answered). Each is asked again at the utterance's next pause or its end.",
 }, []string{"reason"})
 
+// Isolator preprocesses a 20 ms 16 kHz mono PCM frame for the speech gate alone, leaving the
+// raw audio written to the utterance stream (and sent for transcription) untouched. Separating
+// aggressive noise/background-speaker isolation onto the floor-gating path avoids erasing quiet
+// caller words from ASR while preventing distant speakers or steady room noise from holding the
+// speech gate open.
+type Isolator interface {
+	Isolate(frame []int16) []int16
+}
+
 // Transcriber writes what a participant says with the chorus-asr server's model, so a call
 // needs no other speech-to-text provider. It is an stt.STT that ends each utterance when the
 // model says the turn has ended, checking each pause from the voice's last frame at the
@@ -140,7 +149,8 @@ type Transcriber struct {
 	call context.Context
 
 	// What ProcessAudio keeps, on the session's own goroutine: the frame being filled, the
-	// detector that scores each, and the stream of them.
+	// optional speech-gate isolator, the detector that scores each, and the stream of them.
+	isolator Isolator
 	detector *gopus.SpeechDetector
 	frame    [frameSamples]int16
 	filled   int
@@ -247,6 +257,22 @@ func NewTranscriber(client *Client, model string, languages []string, logger *sl
 		emitter: stt.NewEmitter(eventBuffer), requests: make(chan request, queued), done: make(chan struct{})}
 }
 
+// WithIsolator sets an optional voice isolator for the speech-gate stream while keeping the
+// raw audio intact for transcription. Call before Start.
+func (t *Transcriber) WithIsolator(isolator Isolator) *Transcriber {
+	t.isolator = isolator
+	return t
+}
+
+// gateFrame returns the frame to feed the speech gate: isolated when an Isolator is set, or
+// the raw frame otherwise.
+func (t *Transcriber) gateFrame(raw []int16) []int16 {
+	if t.isolator != nil {
+		return t.isolator.Isolate(raw)
+	}
+	return raw
+}
+
 // Start opens the session. It asks the server nothing.
 func (t *Transcriber) Start(ctx context.Context) error {
 	t.call = ctx
@@ -292,12 +318,13 @@ func (t *Transcriber) ProcessAudio(pcm stt.PcmData, participant stt.Participant)
 		if err := t.heard.Write(t.frame[:]); err != nil {
 			return err
 		}
-		score, err := t.detector.AnalyzeInt16(t.frame[:])
+		gate := t.gateFrame(t.frame[:])
+		score, err := t.detector.AnalyzeInt16(gate)
 		if err != nil {
 			return stack.Wrap(err)
 		}
 		t.windows++
-		t.step(t.windows > detectorWarmup && score >= speechScore && level(t.frame[:]) >= voiceLevel, participant)
+		t.step(t.windows > detectorWarmup && score >= speechScore && level(gate) >= voiceLevel, participant)
 	}
 	return nil
 }

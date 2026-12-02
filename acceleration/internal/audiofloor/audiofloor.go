@@ -221,6 +221,8 @@ type Policy struct {
 	FirstPauseLogit float64         `json:"first_pause_logit"`
 	IntervalMs      int             `json:"interval_ms"`
 	CapMs           int             `json:"cap_ms"`
+	OverAfterMs     int             `json:"over_after_ms,omitempty"`
+	Interpolate     bool            `json:"interpolate,omitempty"`
 	Default         string          `json:"default"`
 	Presets         map[string]int  `json:"presets"`
 	Frontier        []FrontierPoint `json:"frontier"`
@@ -237,10 +239,16 @@ func raised(bar, logit float64) float64 {
 	return 1 / (1 + math.Exp(-(math.Log(bar/(1-bar)) + logit)))
 }
 
+// interpolateBar linearly interpolates between bars a and b in log-odds space at fraction t in [0, 1].
+func interpolateBar(a, b, t float64) float64 {
+	la, lb := math.Log(a/(1-a)), math.Log(b/(1-b))
+	return 1 / (1 + math.Exp(-(la + t*(lb-la))))
+}
+
 // valid says the policy has its times and a frontier of points a client can run, each with
 // what it was measured at, and that its default and every preset name one of them.
 func (p Policy) valid() bool {
-	if p.FirstCheckMs <= 0 || p.IntervalMs <= 0 || p.CapMs <= 0 || len(p.Frontier) == 0 {
+	if p.FirstCheckMs <= 0 || p.IntervalMs <= 0 || p.CapMs <= 0 || p.OverAfterMs < 0 || len(p.Frontier) == 0 {
 		return false
 	}
 	if _, ok := p.Presets[p.Default]; !ok {
@@ -259,9 +267,15 @@ func (p Policy) valid() bool {
 	return true
 }
 
-// Interval and Cap are the policy's times.
+// Interval, Cap, and OverAfter are the policy's times.
 func (p Policy) Interval() time.Duration { return time.Duration(p.IntervalMs) * time.Millisecond }
 func (p Policy) Cap() time.Duration      { return time.Duration(p.CapMs) * time.Millisecond }
+func (p Policy) OverAfter() time.Duration {
+	if p.OverAfterMs > 0 {
+		return time.Duration(p.OverAfterMs) * time.Millisecond
+	}
+	return overAfter
+}
 
 // Agent is what an agent was told and what it can do, and the languages its callers speak,
 // BCP 47 tags, for the words a decision writes: a fragment in a script none of them is

@@ -441,8 +441,19 @@ type overCheck struct {
 // nothing is done. It says whether the checks are the words' to write meanwhile, as each
 // asks for them: interims are not asked for besides. It runs on the session's goroutine, on
 // a frame of speech.
+// overAfterTime is how long the caller must be voiced over the agent before the first
+// over-agent check fires: the server policy's OverAfterMs when set, or overAfter otherwise.
+func (t *Transcriber) overAfterTime() time.Duration {
+	t.client.mu.Lock()
+	defer t.client.mu.Unlock()
+	if t.client.policy == nil {
+		return overAfter
+	}
+	return t.client.policy.OverAfter()
+}
+
 func (t *Transcriber) checksOver(participant stt.Participant, heard int64) bool {
-	if time.Duration(t.talked)*frame < overAfter || heard-t.start >= int64(maxUtterance/frame) {
+	if time.Duration(t.talked)*frame < t.overAfterTime() || heard-t.start >= int64(maxUtterance/frame) {
 		return false
 	}
 	_, every, _ := t.checkTimes()

@@ -36,8 +36,10 @@ type audioFloor struct {
 	floors map[string]*audiofloor.Transcriber
 	// checked are the rulings the transcriber's pause checks made, acting, each until the
 	// flow controller asks about its words, and settled the candidates they were found for.
-	checked []ruledWords
-	settled map[string]harness.Decided
+	// confidence keeps each candidate's AnswerProbability for confidence-gated second opinions.
+	checked    []ruledWords
+	settled    map[string]harness.Decided
+	confidence map[string]float64
 	// recent are the latest checks the model made on the floor that name their turn, for the
 	// turn to carry when it is reported (take), and held each participant's transcriber checks
 	// with the floor free, until the utterance they were of is put to the flow controller as
@@ -98,8 +100,9 @@ func newAudioFloor(client *audiofloor.Client, mode audiofloor.Mode, endOfTurn au
 		logger:  logger,
 		streams: map[string]*audiofloor.Stream{},
 		floors:  map[string]*audiofloor.Transcriber{},
-		settled: map[string]harness.Decided{},
-		held:    map[string][]turnCheck{},
+		settled:    map[string]harness.Decided{},
+		confidence: map[string]float64{},
+		held:       map[string][]turnCheck{},
 	}
 }
 
@@ -254,7 +257,29 @@ func (r ruledFirst) Hear(ctx context.Context, turn harness.FlowTurn) (harness.De
 	if ok {
 		return ruled, nil
 	}
-	return r.v.hearer.Hear(ctx, turn)
+	check, err := r.v.hearer.Check(ctx, turn)
+	if err == nil && check.Answer.AnswerProbability > 0 {
+		r.v.mu.Lock()
+		if len(r.v.confidence) >= audioFloorPending {
+			clear(r.v.confidence)
+		}
+		r.v.confidence[turn.ID] = check.Answer.AnswerProbability
+		r.v.mu.Unlock()
+	}
+	return check.Ruling, err
+}
+
+// ignoreConfidence returns the calibrated AnswerProbability recorded for candidateID and
+// removes it, or 0 when none was recorded.
+func (v *audioFloor) ignoreConfidence(candidateID string) float64 {
+	if v == nil || candidateID == "" {
+		return 0
+	}
+	v.mu.Lock()
+	p := v.confidence[candidateID]
+	delete(v.confidence, candidateID)
+	v.mu.Unlock()
+	return p
 }
 
 // Applied tells the model's Hearer whether the flow controller acted on its ruling, which its
@@ -335,8 +360,12 @@ func (v *audioFloor) findRuledLocked(said, participant string, speaking bool, tu
 		v.checked = slices.Delete(v.checked, i, i+1)
 		if len(v.settled) >= audioFloorPending {
 			clear(v.settled)
+			clear(v.confidence)
 		}
 		v.settled[turnID] = r.ruled.Ruling
+		if r.ruled.Answer.AnswerProbability > 0 {
+			v.confidence[turnID] = r.ruled.Answer.AnswerProbability
+		}
 		return v.claimLocked(participant, r.ruled.Utterance, turnID)
 	}
 	return nil

@@ -429,12 +429,13 @@ func (t *Transcriber) aside(pcm stt.PcmData, participant stt.Participant) error 
 		if err := t.heard.Write(t.frame[:]); err != nil {
 			return err
 		}
-		score, err := t.detector.AnalyzeInt16(t.frame[:])
+		gate := t.gateFrame(t.frame[:])
+		score, err := t.detector.AnalyzeInt16(gate)
 		if err != nil {
 			return stack.Wrap(err)
 		}
 		t.windows++
-		if t.windows > detectorWarmup && score >= speechScore && level(t.frame[:]) >= voiceLevel {
+		if t.windows > detectorWarmup && score >= speechScore && level(gate) >= voiceLevel {
 			t.asideQuiet = 0
 			spoke = true
 		} else {
