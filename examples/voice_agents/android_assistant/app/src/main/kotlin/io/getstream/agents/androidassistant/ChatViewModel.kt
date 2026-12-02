@@ -20,6 +20,7 @@ import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.SessionOptions
 import io.getstream.agents.android.core.VoiceSession
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -27,6 +28,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -299,13 +301,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         closeVoice()
         if (session != null) {
             // Not the screen's scope, which may be going: the agent has to be taken off either way.
-            CoroutineScope(Dispatchers.IO).launch {
-                try {
-                    withContext(NonCancellable) { session.stopVoice() }
-                } catch (_: AgentsException) {
-                    // The agent had left already, which is what stopping voice was for.
-                }
-            }
+            CoroutineScope(Dispatchers.IO).launch { takeOffCall(session) }
         }
     }
 
@@ -338,6 +334,35 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         calling.value = null
         voiceShown.value = false
         if (voice != null) CoroutineScope(Dispatchers.IO).launch { withContext(NonCancellable) { voice.leave() } }
+    }
+
+    /**
+     * Stops voice until the router has heard it, so the agent does not stay on the call talking to
+     * nobody. Offline, or with the router busy or briefly down, it is asked again, a little later
+     * each time, for as long as the app runs. Stopping voice that is already off answers as a
+     * success; a 404 is a session the router no longer has, which took the agent off with it; any
+     * other refusal would be answered the same again. Once voice mode is up again it gives up, as
+     * a stop arriving late would end the call just started.
+     */
+    private suspend fun takeOffCall(session: AgentSession) {
+        var wait = 1.seconds
+        while (true) {
+            if (voiceShown.value) return
+            try {
+                withContext(NonCancellable) { session.stopVoice() }
+                return
+            } catch (e: AgentsException.Http) {
+                if (e.status != 429 && e.status < 500) return
+                e.retryAfterSeconds?.let { wait = maxOf(wait, it.seconds) }
+            } catch (_: AgentsException.Transport) {
+                // Never reached the router: asked again once it may be back.
+            } catch (_: AgentsException) {
+                // Nobody signed in any more, or nothing else that asking again would change.
+                return
+            }
+            delay(wait)
+            wait = minOf(wait * 2, 30.seconds)
+        }
     }
 
     /** Tells the list about a new conversation once it is used. */
