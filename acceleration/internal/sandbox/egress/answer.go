@@ -10,10 +10,11 @@ import (
 
 // sendDeadline limits how long a write to the sandbox may wait for the sandbox to take its bytes, so a sandbox that
 // stops reading cannot hold its tunnel open, and with it the request to the host. A write waits at most timeout for
-// the sandbox to take some of its bytes, and another timeout each time it does, so a sandbox that keeps taking bytes
-// off the connection is never cut, however slowly. A write that waits a whole timeout with no byte taken fails. TLS
-// then fails every later write (crypto/tls, Conn.SetWriteDeadline), so the server closes the tunnel and cancels the
-// request to the host (net/http, checkConnErrorWriter).
+// the sandbox to take some of its bytes, and another timeout each time it does. A write that waits a whole timeout
+// with no byte taken fails. A reader that frees space only in large steps (a TLS client, some TCP stacks) can be cut
+// sooner, even while it reads, since the write sees progress only when space opens.
+// After a failed write TLS fails every later write (crypto/tls, Conn.SetWriteDeadline), so the server closes the tunnel
+// and cancels the request to the host (net/http, checkConnErrorWriter).
 type sendDeadline struct {
 	net.Conn
 	timeout time.Duration

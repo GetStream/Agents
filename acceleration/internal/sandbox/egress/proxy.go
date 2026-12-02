@@ -69,8 +69,8 @@ const (
 	// sendTimeout closes a grant's tunnel when a write of the answer waits this long with the sandbox taking none of its
 	// bytes: nginx's send_timeout default, which closes the connection when the client takes nothing for that long, not
 	// when the whole answer takes longer (https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout). A
-	// sandbox that keeps taking bytes off its connection gets an answer of any length, however slowly. Its TLS client
-	// takes them a record at a time, 16 KiB at most (RFC 8446 section 5.1).
+	// reader that frees space only in large steps (a TLS client, some TCP stacks) can be cut sooner, even while it
+	// reads, since the write sees progress only when space opens.
 	sendTimeout = 60 * time.Second
 	// leafValidity is how long a host's certificate is valid for the handshake it is minted
 	// for; an hour each side leaves room for a sandbox clock that is off by that much. A kept
