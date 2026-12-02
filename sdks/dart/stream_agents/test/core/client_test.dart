@@ -30,24 +30,58 @@ void main() {
     final at = DateTime.utc(2026);
 
     test('is another session once pinned, renamed or relabelled', () {
-      final session = Session(id: 's1', createdAt: at, custom: const {'topic': 'billing'});
+      final session = Session(
+        id: 's1',
+        createdAt: at,
+        modality: SessionModality.text,
+        custom: const {'topic': 'billing'},
+      );
 
-      expect(Session(id: 's1', createdAt: at, custom: const {'topic': 'billing'}), session);
       expect(
-        Session(id: 's1', createdAt: at, custom: const {'topic': 'billing'}, pinnedAt: at),
+        Session(
+          id: 's1',
+          createdAt: at,
+          modality: SessionModality.text,
+          custom: const {'topic': 'billing'},
+        ),
+        session,
+      );
+      expect(
+        Session(
+          id: 's1',
+          createdAt: at,
+          modality: SessionModality.text,
+          custom: const {'topic': 'billing'},
+          pinnedAt: at,
+        ),
         isNot(session),
       );
       expect(
-        Session(id: 's1', createdAt: at, custom: const {'topic': 'billing'}, description: 'x'),
+        Session(
+          id: 's1',
+          createdAt: at,
+          modality: SessionModality.text,
+          custom: const {'topic': 'billing'},
+          description: 'x',
+        ),
         isNot(session),
       );
-      expect(Session(id: 's1', createdAt: at, custom: const {'topic': 'refunds'}), isNot(session));
+      expect(
+        Session(
+          id: 's1',
+          createdAt: at,
+          modality: SessionModality.text,
+          custom: const {'topic': 'refunds'},
+        ),
+        isNot(session),
+      );
     });
 
     test('labels decoded twice are the same labels', () {
       Session decoded() => Session(
         id: 's1',
         createdAt: at,
+        modality: SessionModality.text,
         custom: jsonDecode('{"tags":["a","b"],"owner":{"team":"support"}}') as Map<String, Object?>,
       );
 
@@ -59,14 +93,19 @@ void main() {
   group('AgentResponse', () {
     test('is another response once it finishes or says something else', () {
       final at = DateTime.utc(2026);
-      final running = AgentResponse(id: 'r1', sessionId: 's1', createdAt: at, said: 'hi');
-
-      expect(AgentResponse(id: 'r1', sessionId: 's1', createdAt: at, said: 'hi'), running);
-      expect(
-        AgentResponse(id: 'r1', sessionId: 's1', createdAt: at, said: 'hi', finishedAt: at),
-        isNot(running),
+      AgentResponse response({String said = 'hi', DateTime? finishedAt}) => AgentResponse(
+        id: 'r1',
+        sessionId: 's1',
+        createdAt: at,
+        status: ResponseStatus.running,
+        said: said,
+        finishedAt: finishedAt,
       );
-      expect(AgentResponse(id: 'r1', sessionId: 's1', createdAt: at, said: 'hey'), isNot(running));
+      final running = response();
+
+      expect(response(), running);
+      expect(response(finishedAt: at), isNot(running));
+      expect(response(said: 'hey'), isNot(running));
     });
   });
 
@@ -82,7 +121,7 @@ void main() {
     test('refuses an id that is empty or a dot segment before opening a socket', () async {
       for (final id in ['', '.', '..']) {
         final session = AgentSession(
-          Session(id: id, createdAt: DateTime.utc(2026)),
+          Session(id: id, createdAt: DateTime.utc(2026), modality: SessionModality.text),
           backend: agents.backend,
           sessions: agents.sessions,
         );
@@ -1163,12 +1202,23 @@ void main() {
       expect(router.arrived[1].json, {'title': 'Again', 'messages': false});
     });
 
-    test('reads a state it has never heard of as unknown rather than failing', () async {
+    test('keeps a state it has never heard of by its name', () async {
       router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson(state: 'hibernating')));
 
       final session = await agents.sessions.get('s1');
 
-      expect(session.state, SessionState.unknown);
+      expect(session.state, const SessionState('hibernating'));
+    });
+
+    test('keeps a modality it has never heard of by its name', () async {
+      router.answer(
+        'GET /v1/agents/sessions/s1',
+        Answer(200, {...sessionJson(), 'modality': 'hologram'}),
+      );
+
+      final session = await agents.sessions.get('s1');
+
+      expect(session.modality, const SessionModality('hologram'));
     });
 
     test('says which field it could not read', () async {
@@ -1490,6 +1540,33 @@ void main() {
         'limit': '5',
         'cursor': 'c',
       });
+    });
+
+    test('keeps a status it has never heard of by its name', () async {
+      router.answer(
+        'GET /v1/agents/sessions/s1/responses',
+        Answer(200, pageJson([responseJson('r1', status: 'paused')])),
+      );
+
+      final turns = await agents.sessions.responses('s1').list();
+
+      expect(turns.items.single.status, const ResponseStatus('paused'));
+    });
+
+    test('keeps an item kind it has never heard of by its name', () async {
+      router.answer(
+        'GET /v1/agents/sessions/s1/responses/items',
+        Answer(
+          200,
+          pageJson([
+            {'response_id': 'r1', 'ordinal': 0, 'kind': 'image', 'at': '2026-09-24T15:54:56Z'},
+          ]),
+        ),
+      );
+
+      final items = await agents.sessions.responses('s1').unwind(responseId: 'r1').toList();
+
+      expect(items.single.kind, const ItemKind('image'));
     });
 
     test('unwinds every item a page at a time, following the cursor to the last', () async {
@@ -2592,16 +2669,20 @@ void main() {
       expect(task.createdBy, ScheduledTaskCreatedBy.agent);
     });
 
-    test('reads a state or a maker it has never heard of as unknown', () async {
-      router.answer(
-        'GET $tasks/t1',
-        Answer(200, scheduledTaskJson(state: 'snoozed', createdBy: 'workflow')),
-      );
+    test('keeps a state it has never heard of by its name', () async {
+      router.answer('GET $tasks/t1', Answer(200, scheduledTaskJson(state: 'snoozed')));
 
       final task = await agents.scheduledTasks.get('t1');
 
-      expect(task.state, ScheduledTaskState.unknown);
-      expect(task.createdBy, ScheduledTaskCreatedBy.unknown);
+      expect(task.state, const ScheduledTaskState('snoozed'));
+    });
+
+    test('keeps a maker it has never heard of by its name', () async {
+      router.answer('GET $tasks/t1', Answer(200, scheduledTaskJson(createdBy: 'workflow')));
+
+      final task = await agents.scheduledTasks.get('t1');
+
+      expect(task.createdBy, const ScheduledTaskCreatedBy('workflow'));
     });
 
     test('refuses an occurrence that is not a timestamp, naming it', () async {
@@ -2646,13 +2727,22 @@ void main() {
       expect(page.nextCursor, 'next-1');
     });
 
-    test('refuses to list by a state the router does not know, before asking', () async {
-      expect(
-        () =>
-            agents.scheduledTasks.list(const ScheduledTaskQuery(state: ScheduledTaskState.unknown)),
-        throwsArgumentError,
+    test('lists by a state it has no name for, as that state is spelled', () async {
+      router.answer('GET $tasks', Answer(200, pageJson([])));
+
+      await agents.scheduledTasks.list(
+        const ScheduledTaskQuery(state: ScheduledTaskState('snoozed')),
       );
-      expect(router.arrived, isEmpty);
+
+      expect(router.last('GET $tasks').query, {'state': 'snoozed'});
+    });
+
+    test('lists with an empty state as no state', () async {
+      router.answer('GET $tasks', Answer(200, pageJson([])));
+
+      await agents.scheduledTasks.list(const ScheduledTaskQuery(state: ScheduledTaskState('')));
+
+      expect(router.last('GET $tasks').query, isEmpty);
     });
 
     test('lists with no filters as none', () async {
@@ -2805,12 +2895,28 @@ void main() {
         ),
       );
       final missed = page.items.last;
-      expect(missed.trigger, ScheduledTaskRunTrigger.unknown);
+      expect(missed.trigger, const ScheduledTaskRunTrigger('replay'));
       expect(missed.state, ScheduledTaskRunState.missed);
       expect(missed.error, 'task_paused');
       expect(missed.startedAt, isNull);
       expect(missed.finishedAt, isNull);
       expect(page.nextCursor, 'runs-2');
+    });
+
+    test('keeps a run state it has never heard of by its name', () async {
+      router.answer(
+        'GET $tasks/t1/runs',
+        Answer(
+          200,
+          pageJson([
+            {...scheduledTaskRunJson('run-1'), 'state': 'queued'},
+          ]),
+        ),
+      );
+
+      final page = await agents.scheduledTasks.runs('t1');
+
+      expect(page.items.single.state, const ScheduledTaskRunState('queued'));
     });
   });
 }
