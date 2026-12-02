@@ -25,7 +25,7 @@ final class ScheduledTasks {
     final page = await _operations.listScheduledTasks(
       limit: query.limit,
       cursor: _named(query.cursor),
-      state: query.state?.wire,
+      state: _named(query.state?.wire),
       configId: _named(query.configId),
       sessionId: _named(query.sessionId),
     );

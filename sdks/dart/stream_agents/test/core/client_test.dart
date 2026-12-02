@@ -2737,6 +2737,14 @@ void main() {
       expect(router.last('GET $tasks').query, {'state': 'snoozed'});
     });
 
+    test('lists with an empty state as no state', () async {
+      router.answer('GET $tasks', Answer(200, pageJson([])));
+
+      await agents.scheduledTasks.list(const ScheduledTaskQuery(state: ScheduledTaskState('')));
+
+      expect(router.last('GET $tasks').query, isEmpty);
+    });
+
     test('lists with no filters as none', () async {
       router.answer('GET $tasks', Answer(200, pageJson([])));
 

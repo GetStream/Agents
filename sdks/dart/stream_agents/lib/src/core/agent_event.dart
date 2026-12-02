@@ -33,7 +33,7 @@ final class Participant {
 /// as it came, equal to none of the names here, so a `switch` with a `default` covers both, and
 /// an event named here later breaks no app. Two kinds are equal when their [wire] names are, and
 /// a kind prints as its [wire] name. `AgentSession.on` takes any of them.
-extension type const AgentEventKind(String wire) {
+extension type const AgentEventKind(String wire) implements Object {
   static const joined = AgentEventKind('joined');
   static const participantJoined = AgentEventKind('participant_joined');
   static const participantLeft = AgentEventKind('participant_left');
@@ -327,7 +327,7 @@ final class ToolCall {
 ///
 /// A status the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const ToolCallStatus(String wire) {
+extension type const ToolCallStatus(String wire) implements Object {
   static const inProgress = ToolCallStatus('in_progress');
 
   /// Held for a person's approval.

@@ -4,7 +4,7 @@ import 'tools.dart';
 ///
 /// A state the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const SessionState(String wire) {
+extension type const SessionState(String wire) implements Object {
   static const live = SessionState('live');
   static const ended = SessionState('ended');
 }
@@ -14,7 +14,7 @@ extension type const SessionState(String wire) {
 /// A mode the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`. Its [wire] is empty when the router
 /// reported none.
-extension type const SessionMode(String wire) {
+extension type const SessionMode(String wire) implements Object {
   /// A transcriber, a conversation model and a voice.
   static const cascade = SessionMode('cascade');
 
@@ -29,7 +29,7 @@ extension type const SessionMode(String wire) {
 ///
 /// A modality the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const SessionModality(String wire) {
+extension type const SessionModality(String wire) implements Object {
   static const text = SessionModality('text');
   static const voice = SessionModality('voice');
   static const video = SessionModality('video');
@@ -202,7 +202,7 @@ final class Session {
 ///
 /// A status the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const ResponseStatus(String wire) {
+extension type const ResponseStatus(String wire) implements Object {
   static const running = ResponseStatus('running');
   static const completed = ResponseStatus('completed');
   static const failed = ResponseStatus('failed');
@@ -264,7 +264,7 @@ final class AgentResponse {
 ///
 /// A kind the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const ItemKind(String wire) {
+extension type const ItemKind(String wire) implements Object {
   static const said = ItemKind('said');
   static const thought = ItemKind('thought');
   static const toolCall = ItemKind('tool_call');
@@ -699,7 +699,7 @@ final class ScheduledTask {
 ///
 /// A state the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const ScheduledTaskState(String wire) {
+extension type const ScheduledTaskState(String wire) implements Object {
   static const active = ScheduledTaskState('active');
   static const paused = ScheduledTaskState('paused');
 
@@ -716,7 +716,7 @@ extension type const ScheduledTaskState(String wire) {
 ///
 /// A maker the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const ScheduledTaskCreatedBy(String wire) {
+extension type const ScheduledTaskCreatedBy(String wire) implements Object {
   /// The model, in a conversation.
   static const agent = ScheduledTaskCreatedBy('agent');
 
@@ -896,7 +896,7 @@ final class ScheduledTaskRun {
 ///
 /// A trigger the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const ScheduledTaskRunTrigger(String wire) {
+extension type const ScheduledTaskRunTrigger(String wire) implements Object {
   /// It came due.
   static const schedule = ScheduledTaskRunTrigger('schedule');
 
@@ -908,7 +908,7 @@ extension type const ScheduledTaskRunTrigger(String wire) {
 ///
 /// A state the router added after this SDK shipped is kept as it came, equal to none of the
 /// names here, so a `switch` over it needs a `default`.
-extension type const ScheduledTaskRunState(String wire) {
+extension type const ScheduledTaskRunState(String wire) implements Object {
   /// Retries included.
   static const running = ScheduledTaskRunState('running');
   static const delivered = ScheduledTaskRunState('delivered');
