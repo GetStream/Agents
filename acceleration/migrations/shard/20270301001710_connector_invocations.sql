@@ -23,8 +23,8 @@ CREATE TABLE IF NOT EXISTS connector_invocations (
     CONSTRAINT connector_invocations_error_type_check CHECK ((error_type = ANY (ARRAY[''::text, 'customer_auth'::text, 'external_server'::text, 'client_timeout'::text, 'outcome_unknown'::text, 'denied'::text]))),
     CONSTRAINT connector_invocations_latency_ms_check CHECK ((latency_ms >= 0))
 );
--- A shard that ran the migrations from before the split still has the shared table of that time,
--- which has no arguments column, and the CREATE above leaves that table as it is.
+-- A shard that ran the migrations from before the split still has the shared table of that time.
+-- That table has no arguments column, and the CREATE above leaves it as it is.
 ALTER TABLE connector_invocations ADD COLUMN IF NOT EXISTS arguments jsonb;
 CREATE INDEX IF NOT EXISTS connector_invocations_connection_idx ON connector_invocations (customer_id, connection_id, started_at DESC, id DESC);
 
