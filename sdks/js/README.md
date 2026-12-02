@@ -80,7 +80,10 @@ a credential decide, because a Stream key and secret are in the environment for 
 reasons that have nothing to do with this router.
 
 A page that signs somebody out calls `api.clearUser()`, and a guest from `api.guestUser()` is
-acted as with `api.setUser(guest)`, which takes the token it was minted with. A page remembers
+acted as with `api.setUser(guest)`, which takes the token it was minted with. A page with only the
+app's key asks for its guest anonymously; a router that admits no anonymous callers, Stream's
+hosted one for now, throws a `ConfigurationError`, and your backend mints the guest with
+`guestUser` and hands it to the page instead. A page remembers
 its guest in localStorage, one per app (router, key and customer), so two apps served from one
 site are two guests, and its tabs renew it once between them rather than each spending its
 refresh secret. Before claiming a guest for the account that signed in, a backend checks the
