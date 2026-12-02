@@ -244,12 +244,25 @@ internal class SessionSocket(
         val client = backend.http()
         val dialled = CompletableDeferred<DefaultClientWebSocketSession>()
         client.launch {
-            val ws = runCatching {
-                client.webSocketSession(url) {
-                    headers.forEach { (name, value) -> header(name, value) }
-                }
+            val ws = try {
+                Result.success(
+                    client.webSocketSession(url) {
+                        headers.forEach { (name, value) -> header(name, value) }
+                    },
+                )
+            } catch (_: CancellationException) {
+                // Nothing cancels the dial but the client closing, whose engine then refuses with
+                // a cancellation, which handed over as it is would look to the caller as if it
+                // had been cancelled itself.
+                Result.failure(closedClient())
+            } catch (e: Throwable) {
+                Result.failure(e)
             }
             if (!dialled.completeWith(ws)) ws.getOrNull()?.close(CloseReason(CloseReason.Codes.GOING_AWAY, ""))
+        }.invokeOnCompletion { cause ->
+            // A client already closed cancels the dial before it runs, which would leave the
+            // caller waiting for a socket nobody opens.
+            if (cause != null) dialled.completeExceptionally(closedClient())
         }
         return try {
             try {
@@ -270,6 +283,8 @@ internal class SessionSocket(
             throw AgentsException.Transport(e)
         }
     }
+
+    private fun closedClient() = AgentsException.Configuration("the client is closed")
 
     /**
      * Sends one command. Fails with [AgentsException.SocketClosed] if the socket is not open,

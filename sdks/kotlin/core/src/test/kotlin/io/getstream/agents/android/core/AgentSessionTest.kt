@@ -224,6 +224,19 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a session started on a closed client fails at once`() = runBlocking {
+        val session = agents.sessions.get("s1")
+        val backend = Backend(router.url, customerId = "acme")
+        backend.http()
+        backend.close()
+        val chat = AgentSession(backend, session, emptyList())
+
+        withTimeout(5.seconds) { assertFailsWith<AgentsException.Configuration> { chat.start() } }
+
+        assertFalse(chat.isConnected.value)
+    }
+
+    @Test
     fun `a question whose answer timed out after it was sent is kept`() = runBlocking {
         val session = agents.sessions.get("s1")
         val failing = okhttp3.OkHttpClient.Builder()
