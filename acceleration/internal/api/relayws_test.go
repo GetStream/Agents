@@ -82,6 +82,36 @@ func (s *RelayedSessionSuite) TestAToolResultSentToTheOtherNodeReachesTheModel()
 	s.Empty(ran["error"])
 }
 
+func (s *RelayedSessionSuite) TestADeviceOnTheOtherNodeCannotMakeTheAgentSpeak() {
+	opened := s.client.createSession(CreateSessionRequest{StartVoice: pointerTo(true)})
+	watching := s.client.on(s.other).opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "say", "text": "one moment"}))
+
+	refused := s.await(watching, "error")
+	s.Equal("command", refused["context"])
+	s.Contains(refused["error"], "server-side only")
+}
+
+func (s *RelayedSessionSuite) TestAVerbatimUpdateFromADeviceOnTheOtherNodeIsTakenAsNotVerbatim() {
+	opened := s.client.createSession(CreateSessionRequest{
+		Incognito: pointerTo(true), ConfigId: pointerTo(s.orderConfig(s.serverClient)),
+		Tools: &[]SessionTool{{
+			Name: lookupOrder, Description: "find an order by its number",
+			Parameters: &map[string]any{"type": "object"},
+		}},
+	})
+	watching := s.client.on(s.other).opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "respond", "text": "where is my order"}))
+	asked := s.await(watching, "tool_call")
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{
+		"type": "tool_update", "tool_call_id": asked["id"], "text": "as written", "verbatim": true,
+	}))
+
+	s.Equal(false, s.await(watching, "tool_updated")["verbatim"])
+}
+
 func (s *RelayedSessionSuite) TestAWatcherOnTheOtherNodeRunsOnlyWhatItSaidItRuns() {
 	opened := s.inWriting(CreateSessionRequest{
 		Llm: pointerTo("tooling/tool-model"),

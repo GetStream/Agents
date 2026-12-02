@@ -4,7 +4,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -24,6 +23,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -95,7 +95,7 @@ func (s *OAuthClientDataKeysSuite) TestTheEventsRoutesOpenASigningSecretUnderThe
 	keys := s.keys(true)
 	slackApp := s.put(keys, "client-secret", "signing-secret")
 	whatsappApp := "A" + rand.Text()
-	_, err := s.server(keys).setConnectorOAuthClient(context.WithValue(s.T().Context(), customerContextKey{}, s.app),
+	_, err := s.server(keys).setConnectorOAuthClient(reqctx.WithCustomer(s.T().Context(), s.app),
 		&oauthClientRequest{ID: "whatsapp", Body: ConnectorOAuthClientRequest{ProviderAppID: whatsappApp, SigningSecret: "meta-secret"}})
 	s.Require().NoError(err)
 	credentials, err := pgsealed.New(s.db, s.sealer, pgsealed.WithDataKeys(keys))
@@ -568,7 +568,7 @@ func (s *OAuthClientDataKeysSuite) put(dataKeys *appkeys.Keys, clientSecret, sig
 	providerApp := "A" + rand.Text()
 	request := &oauthClientRequest{ID: "slack_bot", Body: ConnectorOAuthClientRequest{ClientID: "the-apps-client",
 		ClientSecret: clientSecret, ProviderAppID: providerApp, SigningSecret: signingSecret}}
-	_, err := s.server(dataKeys).setConnectorOAuthClient(context.WithValue(s.T().Context(), customerContextKey{}, s.app), request)
+	_, err := s.server(dataKeys).setConnectorOAuthClient(reqctx.WithCustomer(s.T().Context(), s.app), request)
 	s.Require().NoError(err)
 	return providerApp
 }

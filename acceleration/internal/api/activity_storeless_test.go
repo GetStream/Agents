@@ -10,6 +10,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 )
 
 // Defect: a deployment with no database, so no activity record, failing every request an app
@@ -19,7 +21,7 @@ func TestARouterWithNoActivityRecordStillServesAnAppsRequests(t *testing.T) {
 	routes.Get("/v1/agents/configs", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	server := &Server{logger: slog.New(slog.DiscardHandler)}
 	request := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
-	request = request.WithContext(context.WithValue(request.Context(), customerContextKey{}, "app"))
+	request = request.WithContext(reqctx.WithCustomer(request.Context(), "app"))
 	answer := httptest.NewRecorder()
 
 	server.withRequestLog(routes, routes).ServeHTTP(answer, request)

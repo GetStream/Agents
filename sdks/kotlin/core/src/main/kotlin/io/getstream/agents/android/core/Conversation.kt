@@ -73,20 +73,15 @@ public data class Turn(
     }
 
     /**
-     * This turn with [call] begun, or itself when it already shows that call. A round of
-     * thinking's id is ours, `r1` and on, so a call the provider gave the same id is another step.
+     * This turn showing [call] as it now is: in place of the step it had, or as a new step [at],
+     * after the round of thinking it ends. A round of thinking's id is ours, `r1` and on, so a
+     * call the provider gave the same id is another step.
      */
-    internal fun called(call: TurnStep.ToolCall): Turn =
-        if (steps.any { it is TurnStep.ToolCall && it.id == call.id }) this else copy(steps = steps + call)
-
-    /** This turn with its running call [id] changed as [change] says, or itself when it has none. */
-    internal fun changedCall(id: String, change: (TurnStep.ToolCall) -> TurnStep.ToolCall): Turn {
-        val index = steps.indexOfFirst {
-            it is TurnStep.ToolCall && it.id == id && it.status == TurnStep.ToolCall.Status.Running
-        }
-        if (index < 0) return this
+    internal fun tracked(call: AgentEvent.ToolCallState, at: Instant): Turn {
+        val index = steps.indexOfFirst { it is TurnStep.ToolCall && it.id == call.id }
+        if (index < 0) return settled(at).let { it.copy(steps = it.steps + TurnStep.ToolCall(call, at)) }
         val updated = steps.toMutableList()
-        updated[index] = change(updated[index] as TurnStep.ToolCall)
+        updated[index] = (updated[index] as TurnStep.ToolCall).copy(call = call)
         return copy(steps = updated)
     }
 }
@@ -117,33 +112,18 @@ public sealed interface TurnStep {
         val duration: Duration? = null,
     ) : TurnStep
 
-    /** A call of a tool: what was called and how it went, not what it was given or gave. */
+    /**
+     * A call of a tool, as the router last reported it: what was called, whether it runs, waits
+     * for a person or how it ended, not what it was given or gave.
+     */
     public data class ToolCall(
-        /** The call's id, which [AgentSession.decide] answers it by while it waits in `approvals`. */
-        override val id: String,
-        /** The tool. */
-        val name: String,
-        val status: Status,
-        /**
-         * What whoever runs it last said about how it is going (`tool_updated`), or the empty
-         * string.
-         */
-        val summary: String,
+        /** The call's state, which each `tool_call.*` frame replaces whole. */
+        val call: AgentEvent.ToolCallState,
+        /** When the turn first showed it. */
         override val at: Instant,
-        /** How long it ran, once it is no longer running. */
-        val duration: Duration? = null,
     ) : TurnStep {
-        /** Where the call is. [wire] is the router's own name for it. */
-        public enum class Status(public val wire: String) {
-            /** Started and not yet answered. */
-            Running("running"),
-
-            /** Answered. */
-            Completed("completed"),
-
-            /** Ended with an error. */
-            Failed("failed"),
-        }
+        /** The call's id, which [AgentSession.decide] answers it by while it waits in `approvals`. */
+        override val id: String get() = call.id
     }
 }
 
@@ -166,11 +146,11 @@ public class Conversation private constructor(
     /** What the agent is doing. */
     public val state: State,
     /**
-     * What the agent reported going wrong, or null. Errors arrive as events rather than being
-     * thrown, because nobody is awaiting the socket. It lasts until the agent shows it works
-     * again: it next hears, starts answering or speaks.
+     * What the agent reported going wrong, as an [AgentsException.Reported], or null. Errors
+     * arrive as events rather than being thrown, because nobody is awaiting the socket. It lasts
+     * until the agent shows it works again: it next hears, starts answering or speaks.
      */
-    public val failure: String?,
+    public val failure: AgentsException?,
     /**
      * What each agent turn's UI block wrote so far, by turn id: the deltas, or a patch before it
      * is merged, until the turn's UI is settled. Kept apart from [Turn.ui], which is what shows
@@ -199,26 +179,31 @@ public class Conversation private constructor(
      * from [state], which a reply or somebody talking changes while they run.
      */
     private val delegated: List<Delegation>,
+    /**
+     * The lines the agent said as written (`said`), by turn id, until any of them is heard: one
+     * interrupted before then was heard by nobody.
+     */
+    private val unspoken: Set<String>,
 ) {
     /** A conversation holding these, empty and idle by default. */
     public constructor(
         turns: List<Turn> = emptyList(),
         state: State = State.Idle,
-        failure: String? = null,
-    ) : this(turns, state, failure, emptyMap(), emptyMap(), emptySet(), emptySet(), emptyList())
+        failure: AgentsException? = null,
+    ) : this(turns, state, failure, emptyMap(), emptyMap(), emptySet(), emptySet(), emptyList(), emptySet())
 
     /** This conversation with the given parts changed, and the UI being written kept. */
     public fun copy(
         turns: List<Turn> = this.turns,
         state: State = this.state,
-        failure: String? = this.failure,
-    ): Conversation = Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated)
+        failure: AgentsException? = this.failure,
+    ): Conversation = Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken)
 
     public operator fun component1(): List<Turn> = turns
 
     public operator fun component2(): State = state
 
-    public operator fun component3(): String? = failure
+    public operator fun component3(): AgentsException? = failure
 
     override fun equals(other: Any?): Boolean =
         this === other ||
@@ -230,22 +215,27 @@ public class Conversation private constructor(
             resumedAt == other.resumedAt &&
             cut == other.cut &&
             unheard == other.unheard &&
-            delegated == other.delegated
+            delegated == other.delegated &&
+            unspoken == other.unspoken
 
-    override fun hashCode(): Int = listOf(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated).hashCode()
+    override fun hashCode(): Int = listOf(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken).hashCode()
 
     override fun toString(): String = "Conversation(turns=$turns, state=$state, failure=$failure)"
 
     private fun writing(uiWritten: Map<String, UiWritten>): Conversation =
-        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated)
+        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken)
+
+    /** This conversation with [unspoken] as the lines said as written that nobody has heard yet. */
+    private fun unspoken(unspoken: Set<String>): Conversation =
+        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken)
 
     /** This conversation with agent turn [turnId] taken up again [at], or done with for null. */
     private fun resumed(turnId: String, at: Instant?): Conversation =
-        Conversation(turns, state, failure, uiWritten, if (at == null) resumedAt - turnId else resumedAt + (turnId to at), cut, unheard, delegated)
+        Conversation(turns, state, failure, uiWritten, if (at == null) resumedAt - turnId else resumedAt + (turnId to at), cut, unheard, delegated, unspoken)
 
     /** This conversation with [delegated] as the tasks handed to skills still running. */
     private fun delegating(delegated: List<Delegation>): Conversation =
-        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated)
+        Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken)
 
     /** A task the agent handed to a skill, by the id the router gave it. */
     private data class Delegation(val task: String, val skill: String)
@@ -281,11 +271,11 @@ public class Conversation private constructor(
 
     /** Shows what the caller asked as turn [id], so it can be taken back if the router never took it. */
     internal fun asked(id: String, text: String, at: Instant = Clock.System.now()): Conversation =
-        Conversation(turns + Turn(id, Turn.Speaker.Person(null), text, at), state, failure, uiWritten, resumedAt, cut, unheard + id, delegated)
+        Conversation(turns + Turn(id, Turn.Speaker.Person(null), text, at), state, failure, uiWritten, resumedAt, cut, unheard + id, delegated, unspoken)
 
     /** Takes back the question shown as turn [id], which started no turn. */
     internal fun takenBack(id: String): Conversation =
-        Conversation(turns.filterNot { !it.isAgent && it.id == id }, state, failure, uiWritten, resumedAt, cut, unheard - id, delegated)
+        Conversation(turns.filterNot { !it.isAgent && it.id == id }, state, failure, uiWritten, resumedAt, cut, unheard - id, delegated, unspoken)
 
     /**
      * Folds one event into the conversation.
@@ -304,7 +294,7 @@ public class Conversation private constructor(
             AgentEvent.Kind.Heard -> {
                 val last = turns.lastOrNull()
                 if (last != null && last.id in unheard && last.text == event.text) {
-                    Conversation(turns, resting, failure, uiWritten, resumedAt, cut, unheard - last.id, delegated)
+                    Conversation(turns, resting, failure, uiWritten, resumedAt, cut, unheard - last.id, delegated, unspoken)
                 } else {
                     val heard = Turn(UUID.randomUUID().toString(), Turn.Speaker.Person(event.participant), event.text, at)
                     copy(turns = turns + heard, state = resting)
@@ -332,29 +322,18 @@ public class Conversation private constructor(
                     amend(event.turnId, startingAt = at) { it.think(event.text, began) }
                 }
 
-            AgentEvent.Kind.ToolStarted -> {
-                val call = TurnStep.ToolCall(
-                    id = event.string("tool_call_id"),
-                    name = event.string("tool"),
-                    status = TurnStep.ToolCall.Status.Running,
-                    summary = "",
-                    at = at,
-                )
-                amend(event.turnId, startingAt = at) { it.settled(at).called(call) }
-            }
-
-            // Words to say as written are a line of the reply, not how the call is going.
-            AgentEvent.Kind.ToolUpdated ->
-                if (event["verbatim"].isTrue || event.text.isEmpty()) {
+            // Each carries the call's whole state, so the latest is the step. The router still
+            // sends `tool_started`, `tool_updated` and `tool_ran` beside them, which are left
+            // alone so that no call is shown twice. Only a call's first frame starts a turn this
+            // never saw begin, as any other event that begins something does.
+            AgentEvent.Kind.ToolCallStarted, AgentEvent.Kind.ToolCallProgress, AgentEvent.Kind.ToolCallFinished -> {
+                val call = event.toolCallState
+                if (call == null) {
                     this
                 } else {
-                    amend(event.turnId) { turn -> turn.changedCall(event.string("id")) { it.copy(summary = event.text) } }
-                }
-
-            AgentEvent.Kind.ToolRan -> {
-                val status = if (event.errorText.isEmpty()) TurnStep.ToolCall.Status.Completed else TurnStep.ToolCall.Status.Failed
-                amend(event.turnId) { turn ->
-                    turn.changedCall(event.string("tool_call_id")) { it.copy(status = status, duration = at - it.at) }
+                    amend(call.turnId, startingAt = if (event.kind == AgentEvent.Kind.ToolCallStarted) at else null) {
+                        it.tracked(call, at)
+                    }
                 }
             }
 
@@ -405,6 +384,16 @@ public class Conversation private constructor(
                     .copy(state = resting)
             }
 
+            // A line the agent says as written, such as a call's greeting, which a voice reports
+            // in place of `responded`, before any of it is heard. It is the whole turn, and done:
+            // nothing more is written.
+            AgentEvent.Kind.Said ->
+                write(event.turnId, event.text, at) { event.text }
+                    .amend(event.turnId) { it.copy(isDone = true) }
+                    .unspoken(unspoken + event.turnId)
+
+            AgentEvent.Kind.Speaking -> if (event.turnId in unspoken) unspoken(unspoken - event.turnId) else this
+
             AgentEvent.Kind.Delegated -> {
                 val handed = delegated + Delegation(event.string("task_id"), event.string("skill"))
                 delegating(handed).copy(state = State.Working(handed.map { it.skill }))
@@ -421,7 +410,18 @@ public class Conversation private constructor(
                 delegating(left).copy(state = if (left.isEmpty()) State.Responding else State.Working(left.map { it.skill }))
             }
 
-            AgentEvent.Kind.Interrupted -> ended(event.turnId, at).cutOff(event.turnId).copy(state = resting)
+            // A line said as written that was cut off before any of it was heard, as when the
+            // voice refused it, was never said: the router takes it back out of what the model
+            // was told, and the transcript does the same.
+            AgentEvent.Kind.Interrupted ->
+                if (event.turnId in unspoken && event.string("synthesis_id").isEmpty()) {
+                    Conversation(
+                        turns.filterNot { it.id == event.turnId && it.isAgent },
+                        state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken - event.turnId,
+                    )
+                } else {
+                    unspoken(unspoken - event.turnId).ended(event.turnId, at).cutOff(event.turnId).copy(state = resting)
+                }
 
             // The model writing the reply failing is the end of that reply, which may never be
             // reported as responded, so it is done as an interrupted one is, and the router no
@@ -434,7 +434,10 @@ public class Conversation private constructor(
                 val ends = endsTurn(event, turnId)
                 (if (event.string("code") == PROMPT_INJECTION) refused() else this)
                     .let { if (ends && turnId.isNotEmpty()) it.ended(turnId, at).cutOff(turnId) else it }
-                    .copy(failure = event.errorText, state = if (ends) resting else state)
+                    .copy(
+                        failure = AgentsException.Reported(event.string("code"), event.string("context"), event.errorText),
+                        state = if (ends) resting else state,
+                    )
             }
 
             // The work handed to skills goes with the agent: none of it settles after this, and
@@ -561,7 +564,7 @@ public class Conversation private constructor(
         if (turns.none { it.id == turnId && it.isAgent && it.ui != null }) {
             this
         } else {
-            Conversation(turns, state, failure, uiWritten, resumedAt, cut + turnId, unheard, delegated)
+            Conversation(turns, state, failure, uiWritten, resumedAt, cut + turnId, unheard, delegated, unspoken)
         }
 
     /**

@@ -532,7 +532,7 @@ class AgentSessionTest {
     }
 
     @Test
-    fun `the session keeps each call's last state, and a handler hears its kind until cancelled`() = runBlocking {
+    fun `each turn shows its calls' last state, and a handler hears its kind until cancelled`() = runBlocking {
         val chat = agents.chat()
         val progress = CopyOnWriteArrayList<String>()
         val finished = CopyOnWriteArrayList<String>()
@@ -550,9 +550,9 @@ class AgentSessionTest {
         router.script.send(Script.Send("""{"type":"tool_call.progress",$call,"status":"in_progress","duration_ms":100,"progress":"Searching for flights","approved_at":"2026-11-18T12:00:00.1Z"}"""))
         router.script.send(Script.Send("""{"type":"tool_call.progress",$call,"status":"in_progress","duration_ms":200,"progress":"Comparing prices","custom":{"cheapest":129},"approved_at":"2026-11-18T12:00:00.1Z"}"""))
         router.script.send(Script.Send("""{"type":"tool_call.finished",$call,"status":"success","duration_ms":300,"custom":{"cheapest":129},"approved_at":"2026-11-18T12:00:00.1Z"}"""))
-        until { chat.toolCalls.value["c1"]?.status?.isFinished == true }
+        until { chat.calls("t1").firstOrNull()?.status?.isFinished == true }
 
-        val last = chat.toolCalls.value.getValue("c1")
+        val last = chat.calls("t1").single()
         assertEquals(AgentEvent.ToolCallState.Status.Success, last.status)
         assertEquals(300, last.durationMs)
         assertEquals("Searching flights", last.displayTitle)
@@ -560,17 +560,16 @@ class AgentSessionTest {
         assertEquals("", last.progress, "the finished frame carries the whole state")
         assertEquals(Instant.parse("2026-11-18T12:00:00.1Z"), last.approvedAt)
         assertEquals(buildJsonObject { put("cheapest", 129) }, last.custom)
-        assertEquals(last, chat.toolCall("c1").first())
 
         // An event the router added after this SDK shipped, which a handler can still ask for.
         router.script.send(Script.Send("""{"type":"added_later","turn_id":"t2"}"""))
         router.script.send(Script.Send("""{"type":"tool_call.started","tool_call_id":"c2","tool":"list_issues","turn_id":"t2","status":"in_progress","started_at":"2026-11-18T12:00:01Z","duration_ms":0}"""))
         router.script.send(Script.Send("""{"type":"tool_call.progress","tool_call_id":"c3","tool":"read_issues","turn_id":"t2","display_title":"Reading issues","status":"in_progress","progress":"Reading 12 issues","started_at":"2026-11-18T12:00:02Z","duration_ms":0}"""))
-        until { chat.toolCalls.value.containsKey("c3") }
-        assertEquals(listOf("Searching flights"), chat.toolCallsForTurn("t1").first().map { it.title })
-        assertEquals(listOf("list_issues", "Reading 12 issues"), chat.toolCallsForTurn("t2").first().map { it.title })
-        assertEquals(emptyList<AgentEvent.ToolCallState>(), chat.toolCallsForTurn("t3").first())
-        assertEquals(JsonObject(emptyMap()), chat.toolCalls.value.getValue("c3").custom)
+        until { chat.calls("t2").size == 2 }
+        assertEquals(listOf("Searching flights"), chat.calls("t1").map { it.title })
+        assertEquals(listOf("list_issues", "Reading 12 issues"), chat.calls("t2").map { it.title })
+        assertEquals(emptyList<AgentEvent.ToolCallState>(), chat.calls("t3"))
+        assertEquals(JsonObject(emptyMap()), chat.calls("t2").last().custom)
         until { finished.isNotEmpty() }
         assertEquals(listOf("Searching for flights"), progress.toList())
         assertEquals(listOf("c1"), finished.toList())
@@ -1028,6 +1027,11 @@ class AgentSessionTest {
         router.script.send(
             Script.Send("""{"type":"tool_started","tool_call_id":"c1","tool":"issue_refund","turn_id":"t1","started_at":"2026-11-19T10:00:03Z"}"""),
         )
+        router.script.send(
+            Script.Send(
+                """{"type":"tool_call.started","tool_call_id":"c1","tool":"issue_refund","turn_id":"t1","status":"waiting","started_at":"2026-11-19T10:00:03Z","duration_ms":0}""",
+            ),
+        )
         router.script.send(Script.Send(refundCall))
         val asking = withTimeout(5.seconds) {
             chat.turnMessages.first { it.lastOrNull()?.steps?.lastOrNull()?.fields?.get("status") == "awaiting_approval" }
@@ -1392,7 +1396,7 @@ class AgentSessionTest {
 
     @Test
     fun `a session not yet watching has not stopped, and stops once the router ends it`() = runBlocking {
-        val chat = agents.attach("s1", start = false)
+        val chat = agents.sessions.attach("s1", start = false)
 
         val stop = async { chat.awaitStop() }
         delay(200)
@@ -1418,7 +1422,7 @@ class AgentSessionTest {
         until { chat.conversation.value.state == Conversation.State.Responding }
         assertTrue(chat.isConnected.value)
         assertNull(chat.failure.value)
-        val call = assertNotNull(chat.toolCalls.value["c1"])
+        val call = chat.calls("t1").single()
         assertEquals("lookup", call.tool)
         assertNull(call.startedAt)
         chat.close()
@@ -2245,7 +2249,7 @@ class AgentSessionTest {
     fun `attaching follows a session that is already open`() = runBlocking {
         router.answer = { Reply(200, SESSION) }
 
-        val chat = agents.attach("s1")
+        val chat = agents.sessions.attach("s1")
 
         assertEquals("GET /v1/agents/sessions/s1", router.requests.single().let { "${it.method} ${it.path}" })
         until { router.handshakes.isNotEmpty() }
@@ -2257,7 +2261,7 @@ class AgentSessionTest {
     fun `attaching without starting comes back before the socket opens`() = runBlocking {
         router.answer = { Reply(200, SESSION) }
 
-        val chat = agents.attach("s1", start = false)
+        val chat = agents.sessions.attach("s1", start = false)
 
         assertEquals("s1", chat.id)
         assertTrue(router.handshakes.isEmpty())
@@ -2273,10 +2277,15 @@ class AgentSessionTest {
         router.answer = { Reply(200, SESSION) }
         router.refuseHandshake = Reply(403, envelope("permission", "forbidden", "not your session"))
 
-        val refused = assertFailsWith<AgentsException.Http> { agents.attach("s1") }
+        val refused = assertFailsWith<AgentsException.Http> { agents.sessions.attach("s1") }
 
         assertEquals(403, refused.status)
         assertEquals(listOf("GET /v1/agents/sessions/s1"), router.requests.map { "${it.method} ${it.path}" })
         assertTrue(router.sent.tryReceive().isFailure)
     }
 }
+
+/** The calls an agent turn shows as its steps, in the order they began. */
+private fun AgentSession.calls(turn: String): List<AgentEvent.ToolCallState> =
+    conversation.value.turns.firstOrNull { it.id == turn && it.isAgent }?.steps.orEmpty()
+        .filterIsInstance<TurnStep.ToolCall>().map { it.call }

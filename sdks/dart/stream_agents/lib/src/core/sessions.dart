@@ -5,7 +5,6 @@ import 'package:meta/meta.dart';
 import 'agent_session.dart';
 import 'backend.dart';
 import 'convert.dart';
-import 'errors.dart';
 import 'generated/api.dart' as api;
 import 'models.dart';
 import 'tools.dart';
@@ -164,33 +163,36 @@ final class Sessions {
   /// A conversation's turns, whether or not this process is holding it.
   Responses responses(String id) => Responses._(_operations, id);
 
-  Future<AgentSession> _open(SessionOptions options, {required bool voice}) async {
+  Future<AgentSession> _open(SessionOptions options, {required bool voice, bool? watch}) async {
+    final watched = watch ?? options.watch;
     // Taken before the request, so what is declared is what is answered here.
-    final tools = options.watch ? List.of(options.tools) : const <AgentTool>[];
+    final tools = watched ? List.of(options.tools) : const <AgentTool>[];
     final request = createRequestOf(
       options,
       startVoice: voice,
       agent: _agent,
       userId: _backend.userId,
+      watch: watched,
     );
     final session = AgentSession(
       sessionOf(await _operations.createSession(body: request)),
       backend: _backend,
       sessions: this,
       tools: tools,
-      watch: options.watch,
+      watch: watched,
     );
-    if (!options.watch) {
+    if (!watched) {
       return session;
     }
     try {
       await session.start();
-    } on AgentsException {
+    } on Object {
       // The agent is in the conversation whether or not anybody here can follow it, so it is
-      // stopped rather than left holding a call nobody is listening to.
+      // stopped rather than left holding a call nobody is listening to, whatever kept the
+      // socket from opening: the router refusing it, or the app's token provider throwing.
       try {
         await stop(session.id);
-      } on AgentsException {
+      } on Object {
         // Reporting why the socket did not open matters more than this.
       }
       rethrow;
@@ -409,11 +411,14 @@ final class Responses {
 
 /// Opens a conversation on its call or in writing, whatever [options] say, as
 /// [Sessions.create] does.
+///
+/// One on its call is always followed, whatever [SessionOptions.watch] says: the transcript and
+/// the agent's requests for the camera come over its socket.
 Future<AgentSession> openSession(
   Sessions sessions,
   SessionOptions options, {
   required bool voice,
-}) => sessions._open(options, voice: voice);
+}) => sessions._open(options, voice: voice, watch: voice ? true : null);
 
 /// Gives a running session more of its caller's tools, declared as when it opened.
 Future<void> addSessionTools(Sessions sessions, String id, List<AgentTool> tools) =>

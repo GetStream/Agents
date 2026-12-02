@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -106,7 +107,7 @@ func (s *AuditSuite) TestDeletingAnAgentLeavesItsDeletionOnRecord() {
 // A change whose caller hung up once it was made is still on record (AI-2163): the row is
 // written after the change, and nothing writes it later.
 func (s *AuditSuite) TestAChangeWhoseCallerHungUpIsStillOnRecord() {
-	gone, hangUp := context.WithCancel(context.WithValue(context.Background(), customerContextKey{}, s.customerID()))
+	gone, hangUp := context.WithCancel(reqctx.WithCustomer(context.Background(), s.customerID()))
 	hangUp()
 	id := "cfg_" + s.utils.uuid()
 

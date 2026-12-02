@@ -57,7 +57,7 @@ import Testing
                     agentId: "test", callId: "test", callType: "agent", createdAt: Date(), id: "test",
                     modality: .text, state: .live, text: true, userId: "john")),
             tools: [])
-        let voice = VoiceSession(agents: StreamAgents(backend: backend), session: session, createdLocally: false)
+        let voice = VoiceSession(session, holding: .watching)
 
         await voice.join()
 
@@ -123,7 +123,7 @@ import Testing
             tools: [])
         await session.start()
         try #require(session.isConnected)
-        let voice = VoiceSession(agents: StreamAgents(backend: backend), session: session, createdLocally: false)
+        let voice = VoiceSession(session, holding: .watching)
 
         await voice.leave()
         _ = try await StreamAgents(backend: backend).sessions.get("s1")
@@ -138,6 +138,83 @@ import Testing
         #expect(next.path == "/v1/agents/sessions/s1")
     }
 
+    /// A chat's session is put on a call only once voice is on: before, it has no call, and a
+    /// voice session on it would join one with no id.
+    @Test func aSessionHeldInWritingHasNoCallToJoinUntilVoiceStarts() async throws {
+        let server = try RouterServer()
+        defer { server.listener.cancel() }
+        let session = AgentSession(backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+
+        let refused = #expect(throws: AgentsError.self) { try VoiceSession(session) }
+        guard case .configuration(let message)? = refused else {
+            Issue.record("\(String(describing: refused)) does not say to start voice")
+            return
+        }
+        #expect(message.contains("session.startVoice()"))
+
+        try await session.startVoice()
+        let voice = try VoiceSession(session)
+        #expect(voice.session === session, "the chat's own session, not a second one")
+    }
+
+    /// A chat moved onto its call goes on after the call: leaving the call leaves the chat's
+    /// session followed on its socket, with nothing sent to stop it, and only `end()` stops it.
+    @Test func leavingTheCallOfAChatsSessionKeepsItFollowedAndEndingStopsIt() async throws {
+        let server = try RouterServer()
+        defer { server.listener.cancel() }
+        let backend = Backend(url: try await server.url(), customerID: "acme")
+        let session = AgentSession(backend: backend, session: Self.s1, tools: [])
+        await session.start()
+        try #require(session.isConnected)
+        try await session.startVoice()
+        let voice = try VoiceSession(session)
+
+        await voice.leave()
+        _ = try await StreamAgents(backend: backend).sessions.get("s1")
+
+        #expect(session.isConnected, "the chat's socket is still open")
+        #expect(session.state != .ended)
+        var requests = server.requests.makeAsyncIterator()
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/voice")
+        let next = try #require(try await requests.next())
+        #expect(next.method == "GET", "the session is not stopped, and no other socket is opened")
+        #expect(next.path == "/v1/agents/sessions/s1")
+
+        await voice.end()
+
+        #expect(!session.isConnected)
+        let carried = try #require(try await server.closes.first { @Sendable _ in true }, "the socket is closed")
+        #expect(Self.types(carried) == ["close"], "the session is stopped over the socket it was followed on")
+    }
+
+    /// Leaving a call this device started ends its session, as hanging up does.
+    @Test func leavingACallThisDeviceStartedStopsItsSession() async throws {
+        let server = try RouterServer()
+        defer { server.listener.cancel() }
+        let session = AgentSession(backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [])
+        await session.start()
+        try #require(session.isConnected)
+        let voice = VoiceSession(session, holding: .owned)
+
+        await voice.leave()
+
+        #expect(!session.isConnected)
+        let carried = try #require(try await server.closes.first { @Sendable _ in true }, "the socket is closed")
+        #expect(Self.types(carried) == ["close"], "the session is stopped")
+    }
+
+    /// A text session, as `RouterServer` answers for it: `s1`, with no call until voice starts.
+    private static let s1 = Session(
+        .init(
+            agentId: "a1", callId: "", callType: "agent", createdAt: Date(), id: "s1",
+            modality: .text, state: .live, text: true, userId: "jlahey"))
+
+    /// The `type` of each command sent.
+    private static func types(_ commands: [Data]) -> [String?] {
+        commands.map { (try? JSONDecoder().decode([String: RawJSON].self, from: $0))?["type"]?.stringValue }
+    }
+
     /// A voice session on a session this device attached to, so leaving closes nothing, whose
     /// Stream Video token comes from `gate`.
     private static func voice(_ gate: TokenGate) -> VoiceSession {
@@ -150,7 +227,7 @@ import Testing
                     agentId: "test", callId: "test", callType: "agent", createdAt: Date(), id: "test",
                     modality: .text, state: .live, text: true, userId: "john")),
             tools: [])
-        return VoiceSession(agents: StreamAgents(backend: backend), session: session, createdLocally: false)
+        return VoiceSession(session, holding: .watching)
     }
 
     /// Whether `failure` is the token gate's refusal, which the join met asking for the token

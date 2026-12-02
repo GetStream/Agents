@@ -140,7 +140,6 @@ final class AgentSession {
   StreamSubscription<AgentEvent>? _pump;
   Future<void>? _starting;
   Future<void>? _closing;
-  bool _detached = false;
 
   /// Where the conversation is in its life. It starts once, unless its socket never opened,
   /// and once closed or detached it stays so.
@@ -530,8 +529,14 @@ final class AgentSession {
   ///
   /// Over an open socket, the router is asked to stop and given up to 5 seconds to hang up
   /// before this side closes: a socket closed straight after the frame can lose it behind a
-  /// proxy, leaving the agent running with nobody on it. A session never connected, or whose
-  /// socket dropped, is stopped with a request instead.
+  /// proxy, leaving the agent running with nobody on it. Any other session, one never
+  /// connected, whose socket closed or whose router did not hang up in time, is stopped with a
+  /// request instead, once an opening still under way is over. The opening is waited for up to
+  /// 15 seconds and the request up to 30, the app's token provider included, so a provider that
+  /// never answers cannot keep this from returning.
+  ///
+  /// Telling the router is a best effort: offline or refused, this still lets go of everything
+  /// here and returns, and the router ends the session on its own timeout.
   ///
   /// What the conversation recorded and remembered is kept; [delete] takes it away.
   Future<void> close() => _closing ??= _close();
@@ -539,26 +544,36 @@ final class AgentSession {
   Future<void> _close() async {
     _phase = _Phase.closing;
     final socket = _socket;
+    var told = false;
     if (isConnected && socket != null) {
       try {
         socket.send(const CloseCommand());
-        await _connection.stream
-            .firstWhere((connection) => connection is Disconnected)
-            .timeout(_routerHangsUp, onTimeout: () => Connection.connected);
+        // Only a router that hung up is known to have read the frame.
+        told = await _connection.stream
+            .any((connection) => connection is Disconnected)
+            .timeout(_routerHangsUp, onTimeout: () => false);
       } on SocketClosedException {
-        await _stop();
+        // Gone before the frame left, so only a request reaches the router.
       }
-    } else if (_detached || _connection.value is NotStarted || failure != null) {
-      await _stop();
     }
+    // Everything here is let go of before the router is told, so a router out of reach
+    // cannot keep it.
     await _hangUp();
+    if (told) {
+      return;
+    }
+    // An opening still under way is over before the stop, so it cannot start the conversation
+    // again after it. An opening still waiting for its token when closed opens nothing, and
+    // one past it gives up on the socket within these 15 seconds.
+    await _starting?.then((_) {}, onError: (_) {}).timeout(_opening, onTimeout: () {});
+    await _stopQuietly().timeout(_stopping, onTimeout: () {});
   }
 
-  /// Closes this device's socket and leaves the session running on the router, for a
-  /// conversation followed here that somebody else started. [close] still stops it.
-  @internal
+  /// Closes this device's socket and leaves the session running on the router.
+  ///
+  /// For a conversation followed here that something else holds, such as a call's screen
+  /// following a conversation a chat holds. [close] still stops it.
   Future<void> detach() {
-    _detached = true;
     _phase = _Phase.closing;
     return _hangUp();
   }
@@ -567,6 +582,8 @@ final class AgentSession {
   /// memory go with it.
   Future<void> delete() async {
     await _sessions.delete(id);
+    // Deleting it stopped it, so closing it afterwards has nothing to tell the router.
+    _closing ??= Future<void>.value();
     await _hangUp();
   }
 
@@ -574,6 +591,17 @@ final class AgentSession {
     await _socket?.close();
     await _pump?.cancel();
     _stopped(null);
+  }
+
+  /// [_stop] for a session nothing here follows any more: a failure is dropped, since there is
+  /// nobody left to tell, and the router ends the session on its own timeout.
+  Future<void> _stopQuietly() async {
+    try {
+      await _stop();
+    } on Exception {
+      // Offline, refused or with no token to send; see above. An error is a mistake in code,
+      // so it is not dropped.
+    }
   }
 
   /// Stops the session on the router, which may have stopped it already.
@@ -654,7 +682,7 @@ final class AgentSession {
     }
     switch (event.kind) {
       case AgentEventKind.toolCall:
-        _answer(event.toolCall!, run: event['run'] != false);
+        _answer(event.toolCall!);
       case AgentEventKind.toolCancel:
         final id = event['id'];
         if (id is String) {
@@ -681,17 +709,17 @@ final class AgentSession {
   /// Runs a tool the model asked for, or holds the call for the person when the tool asks
   /// first.
   ///
-  /// [run] is false when the router says another watcher runs this call.
-  void _answer(ToolCall call, {required bool run}) {
+  /// [ToolCall.run] is false when the router says another watcher runs this call.
+  void _answer(ToolCall call) {
     // The request for frames is this device's only while its camera is on; otherwise a video
     // worker in the backend may own it.
     if (camera case final camera? when call.name == _cameraTool) {
-      if (run) {
+      if (call.run) {
         _show(camera, call);
       }
       return;
     }
-    if (!run) {
+    if (!call.run) {
       return;
     }
     // Session events go to observers as well as to whoever owns the tool. A worker elsewhere
@@ -848,6 +876,14 @@ const _cameraTool = 'get_video_frames';
 
 /// How long [AgentSession.close] waits for the router to hang up after asking it to stop.
 const _routerHangsUp = Duration(seconds: 5);
+
+/// How long [AgentSession.close] waits for an opening under way: as long as a socket has to
+/// open.
+const _opening = Duration(seconds: 15);
+
+/// How long [AgentSession.close] waits for a stop request, its token included: as long as a
+/// request has to be answered.
+const _stopping = Duration(seconds: 30);
 
 /// The most pictures one request for frames is answered with.
 const _mostPictures = 8;

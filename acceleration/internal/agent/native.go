@@ -510,7 +510,7 @@ func (a *Agent) recoverNative(p *pipeline, retry bool, failure error) {
 			a.logger.Warn("closing the failed speech-to-speech session failed", "error", err)
 		}
 		a.startNative(&prepared{sts: next})
-		a.switching.Store(false)
+		a.endSwitching()
 		leave = false
 		return
 	}

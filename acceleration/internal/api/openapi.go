@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
@@ -351,12 +352,11 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	// against a newer spec sends them.
 	config.AllowAdditionalPropertiesByDefault = true
 
-	api := humabind.New(humachi.New(router, config))
+	api := humabind.New(humachi.New(router, config), validators...)
 	// First, so a request its next middleware refuses still names its operation.
 	api.UseMiddleware(nameHumaOperation)
 	api.UseMiddleware(s.requireStaffKey(api))
 	api.UseMiddleware(requireCustomer(api))
-	api.UseValidator(validators...)
 	s.registerHealth(api)
 	s.registerPolicies(api)
 	s.registerUserPolicies(api)
@@ -389,7 +389,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerSimulations(api)
 	s.registerCalls(api)
 	s.registerReviews(api)
-	sessions.Register(api, sessionDeps{server: s})
+	sessions.Register(api, s.sessionDeps())
 	s.registerRuns(api)
 	s.registerGuests(api)
 	s.registerSessions(api)
@@ -421,6 +421,24 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerManage(api)
 	s.registerPriceLists(api)
 	return api
+}
+
+// deps is what this server's controllers run on.
+func (s *Server) deps() deps.Container {
+	return deps.Container{
+		SessionManager: s.sessions,
+		Database:       s.store,
+		StreamClients:  s.stream,
+		UserTeams:      s.userTeams,
+		Log:            s.logger,
+	}
+}
+
+func (s *Server) sessionDeps() sessions.Deps {
+	return sessions.Deps{
+		Container:        s.deps(),
+		AudioFloorClient: s.audioFloor,
+	}
 }
 
 // requireCustomer answers a request nobody authenticated with a 401 before its input is

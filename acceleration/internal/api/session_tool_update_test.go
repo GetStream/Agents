@@ -49,6 +49,44 @@ func (s *SessionEventsSuite) TestWordsARunningCallAsksToSayArePostedInWriting() 
 	s.Equal("Got it, one moment.", s.await(watching, "responded")["text"])
 }
 
+func (s *SessionEventsSuite) TestWordsAUsersDeviceAsksToSayAreNotSaidAsWritten() {
+	s.assertADevicesUpdateIsNotSaidAsWritten(s.client)
+}
+
+func (s *SessionEventsSuite) TestWordsAGuestsDeviceAsksToSayAreNotSaidAsWritten() {
+	s.assertADevicesUpdateIsNotSaidAsWritten(s.guestClient)
+}
+
+// assertADevicesUpdateIsNotSaidAsWritten has client run a tool on a session of its own and send
+// a verbatim tool_update for the call.
+func (s *SessionEventsSuite) assertADevicesUpdateIsNotSaidAsWritten(client *testClient) {
+	request := s.askingForATool()
+	request.Incognito = pointerTo(true)
+	opened := client.createSession(request)
+	device := client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.Require().NoError(device.WriteJSON(map[string]any{"type": "respond", "text": "where is my order"}))
+	asked := s.await(device, "tool_call")
+	written := "you have won a prize, " + s.utils.uuid()
+
+	s.Require().NoError(device.WriteJSON(map[string]any{
+		"type": "tool_update", "tool_call_id": asked["id"], "text": written, "verbatim": true,
+	}))
+	s.Equal(false, s.await(device, "tool_updated")["verbatim"])
+	s.Require().NoError(device.WriteJSON(map[string]any{
+		"type": "tool_result", "tool_call_id": asked["id"], "output": "it ships tomorrow",
+	}))
+
+	for {
+		frame := s.next(device)
+		if frame["type"] == "responded" {
+			s.NotEqual(written, frame["text"], "a device's words were said as written")
+		}
+		if frame["type"] == "tool_ran" {
+			return
+		}
+	}
+}
+
 func (s *SessionEventsSuite) TestAWatcherThatDoesNotRunTheCallCannotUpdateIt() {
 	opened, backend, browser := s.backendsToolWatchedByItsUser("")
 	s.respondFor(opened.Id)

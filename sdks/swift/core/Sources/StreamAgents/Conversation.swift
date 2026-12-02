@@ -18,6 +18,15 @@ public struct Turn: Sendable, Hashable, Identifiable {
     /// participant's turn.
     public var isDone = false
 
+    /// The tools the agent called in this turn, in the order it called them: the `.toolCall`
+    /// steps of `steps`, each as the router last reported it. Empty on a participant's turn.
+    public var toolCalls: [ToolCallState] {
+        steps.compactMap { step in
+            guard case .toolCall(let call) = step else { return nil }
+            return call
+        }
+    }
+
     public enum Speaker: Sendable, Hashable {
         /// A person, on the call or typing. Nil when the router did not say who.
         case participant(Participant?)
@@ -89,7 +98,13 @@ public struct Conversation: Sendable, Hashable {
 
     /// The questions typed here that the router has not said it heard yet, by turn id. A
     /// `heard` with the same words is that question coming back, not somebody saying it again.
+    /// One the router answers without hearing it back, as a text session does, is heard by then.
     private var unheard: Set<String> = []
+
+    /// The words of the typed questions heard back whose `responding` has not come yet. On a call
+    /// the router hears a typed question back before it answers it, so that `responding` is not
+    /// another question of the same words being answered unheard.
+    private var echoed: [String] = []
 
     /// The lines the agent said as written (`said`), by turn id, until one of their sounds is
     /// heard: an `interrupted` before then means the caller heard none of it.
@@ -103,6 +118,10 @@ public struct Conversation: Sendable, Hashable {
     /// it is merged. Kept apart from `Turn.ui`, which is what shows and is left unchanged by a
     /// delta that shows nothing new.
     private var uiWritten: [String: String] = [:]
+
+    /// The agent turns with UI that were interrupted. Their UI still shows, but the router never
+    /// merges a patch onto it.
+    private var cut: Set<String> = []
 
     /// When the model last took each turn in flight up again, which a round of thinking is
     /// timed from.
@@ -162,6 +181,7 @@ public struct Conversation: Sendable, Hashable {
             // when it is what they said last.
             if let typed = typedAndUnheard(event.text) {
                 unheard.remove(typed)
+                echoed.append(event.text)
             } else {
                 turns.append(
                     Turn(
@@ -177,6 +197,15 @@ public struct Conversation: Sendable, Hashable {
             state = .responding
             // A reply under way says the last thing that went wrong is past.
             reported = nil
+            // The question it answers: one heard back already, or else one typed here that the
+            // router never hears back, which a line said later in the same words is not. A reply
+            // that carries on after its tools names no question.
+            let prompt = event.string("prompt")
+            if let index = echoed.firstIndex(of: prompt) {
+                echoed.remove(at: index)
+            } else if !prompt.isEmpty, let typed = typedAndUnheard(prompt) {
+                unheard.remove(typed)
+            }
             turns.append(Turn(id: event.turnID, speaker: .agent, text: "", at: now))
             resumedAt[event.turnID] = now
 
@@ -278,6 +307,9 @@ public struct Conversation: Sendable, Hashable {
                 $0.settle(at: now)
                 $0.isDone = true
             }
+            if turns.contains(where: { $0.id == event.turnID && $0.speaker.isAgent && $0.ui != nil }) {
+                cut.insert(event.turnID)
+            }
             state = resting
 
         case .resumed:
@@ -299,7 +331,9 @@ public struct Conversation: Sendable, Hashable {
             state = resting
 
         case .error:
-            if event.string("code") == "prompt_injection" {
+            // Refused by the screen, or held because the screen could not check it in time, as a
+            // policy that fails closed holds it: either way it is not the answer.
+            if ["prompt_injection", "prompt_injection_unchecked"].contains(event.string("code")) {
                 refuseReplyInFlight()
             }
             reported = Reported(code: event.string("code"), context: event.string("context"), message: event.errorText)
@@ -319,16 +353,20 @@ public struct Conversation: Sendable, Hashable {
         delegated.isEmpty ? .idle : .working(delegated.map(\.skill))
     }
 
-    /// The last turn, when it is a question typed here, not heard back yet, of these words.
+    /// The oldest question typed here, not heard back yet, that `text` is. Not only the last
+    /// turn: a second question can be typed, or a reply begun, before the first is heard back.
+    /// The router hears back and answers a question as typed, but for a note it adds after a
+    /// blank line, such as what the person did in a card (`uiAction`).
     private func typedAndUnheard(_ text: String) -> String? {
-        guard let last = turns.last, case .participant = last.speaker, unheard.contains(last.id), last.text == text
-        else { return nil }
-        return last.id
+        turns.first { turn in
+            guard case .participant = turn.speaker, unheard.contains(turn.id) else { return false }
+            return text == turn.text || text.hasPrefix(turn.text + "\n\n")
+        }?.id
     }
 
-    /// The prompt injection screen refused the reply being written. What it streamed before the
-    /// verdict is not the answer, so its text and UI go, as they do from the kept conversation;
-    /// its thinking and tool calls stay.
+    /// The prompt injection screen refused the reply being written, or could not check it under a
+    /// policy that fails closed. What it streamed before the verdict is not the answer, so its
+    /// text and UI go, as they do from the kept conversation; its thinking and tool calls stay.
     private mutating func refuseReplyInFlight() {
         guard let index = turns.lastIndex(where: { $0.speaker.isAgent }), !turns[index].isDone else { return }
         uiWritten[turns[index].id] = nil
@@ -366,9 +404,10 @@ public struct Conversation: Sendable, Hashable {
     /// Shows `written`, what the turn's UI block wrote so far, as the UI of the agent turn a
     /// `ui_delta` or `ui_completed` belongs to, starting the turn if the router sent UI for one we
     /// never saw begin. While OpenUI streams, only its finished statements show. A patch is merged
-    /// onto the UI of the latest earlier turn in the same format; with none in this transcript,
-    /// such as after a reload, it sets no UI, and Stream Chat's copy, which the router merged,
-    /// is the one to show.
+    /// onto the router's base: the UI of the latest turn before this one, even when this one's UI
+    /// comes late, that is complete and was not cut off, whatever its format. When that UI is not
+    /// OpenUI, or there is none in this transcript, such as after a reload, the turn shows no UI,
+    /// and Stream Chat's copy, which the router merged, is the one to show.
     private mutating func writeUI(
         _ event: AgentEvent,
         format: String,
@@ -378,20 +417,24 @@ public struct Conversation: Sendable, Hashable {
     ) {
         let turnID = event.turnID
         var content = isStreaming && format == TurnUI.openUI ? TurnUI.finished(written) : written
+        let index = turns.lastIndex(where: { $0.id == turnID && $0.speaker.isAgent })
         if event.string("mode") == "patch", format == TurnUI.openUI {
-            guard
-                let base = turns.last(where: {
-                    $0.speaker.isAgent && $0.id != turnID && $0.ui?.format == TurnUI.openUI
-                        && $0.ui?.content.isEmpty == false
-                })?.ui
-            else { return }
+            // A turn this never saw begin comes after every one there is.
+            let earlier = turns[..<(index ?? turns.endIndex)]
+            let base = earlier.last {
+                $0.speaker.isAgent && $0.id != turnID && !cut.contains($0.id)
+                    && $0.ui.map { !$0.isStreaming && !$0.content.isEmpty } == true
+            }?.ui
+            guard let base, base.format == TurnUI.openUI else {
+                if let index { turns[index].ui = nil }
+                return
+            }
             content = TurnUI.merge(base.content, patch: content)
         }
         let version = event.string("version")
         let ui = TurnUI(
             format: format, version: version.isEmpty ? nil : version, isStreaming: isStreaming,
             content: content)
-        let index = turns.lastIndex(where: { $0.id == turnID && $0.speaker.isAgent })
         if let index {
             turns[index].ui = ui
         } else {

@@ -5,9 +5,9 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/refusal"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/socketedge"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/danielgtaylor/huma/v2"
 )
 
@@ -135,8 +135,4 @@ var errVoiceOnAnotherCall = conflict("voice is on another call: stop voice first
 // errVoiceUnavailable refuses voice on a session that cannot hold a call.
 var errVoiceUnavailable = notConfigured("this session cannot start voice")
 
-// errNoAgentCallType refuses a call in a Stream app of the customer's own that has no agent
-// call type, which Stream would refuse the agent's call for.
-var errNoAgentCallType = notConfigured("this app's Stream app has no " + streamapp.AgentCallType +
-	" call type, so the agent has no call to join: create it with " +
-	`getstream api CreateCallType --request '{"name":"` + streamapp.AgentCallType + `"}'`)
+var errNoAgentCallType = refusal.ErrNoAgentCallType

@@ -5,6 +5,12 @@ import 'package:stream_agents/src/core/core.dart';
 /// that side fails here rather than in somebody's app.
 AgentEvent frame(String json) => AgentEvent.tryParse(json)!;
 
+/// The duration of a finished tool call whose `duration_ms` is [ms], written as is.
+Duration durationOf(String ms) => frame(
+  '{"type":"tool_call.finished","tool_call_id":"c1","tool":"search","status":"success",'
+  '"duration_ms":$ms}',
+).toolCallState!.duration;
+
 void main() {
   group('Conversation', () {
     test('a reply arrives one delta at a time', () {
@@ -1092,6 +1098,20 @@ void main() {
       expect(event['nested'], {
         'a': [1, 2],
       });
+    });
+
+    test('reads a tool call duration no Duration holds as none', () {
+      for (final ms in ['1e400', '1e300', '-1e300', '9223372036854776.0']) {
+        expect(durationOf(ms), Duration.zero, reason: ms);
+      }
+    });
+
+    test('reads the longest tool call duration a Duration holds', () {
+      expect(durationOf('9223372036854774'), const Duration(milliseconds: 9223372036854774));
+    });
+
+    test('reads a tool call duration in part milliseconds as whole ones', () {
+      expect(durationOf('12.9'), const Duration(milliseconds: 12));
     });
 
     test('reads nothing out of a frame that is not an object with a type', () {
