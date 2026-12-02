@@ -708,7 +708,8 @@ func (s *Server) runScheduledTask(ctx context.Context, request *runScheduledTask
 // run was asked for, is missed, as a scheduled occurrence's is.
 func (s *Server) deliverManualRun(ctx context.Context, task store.ScheduledTask, run store.ScheduledTaskRun) {
 	defer func() {
-		// Unrecovered, a panic in the delivery ends the process: record the run failed.
+		// Unrecovered, a panic in the delivery ends the process: record the run failed. A run
+		// whose outcome was written before the panic is no longer running, and keeps it.
 		recovered := recover()
 		if recovered == nil {
 			return
