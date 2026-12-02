@@ -540,9 +540,22 @@ func (s *RouterStartSuite) TestARouterWhoseMetricsAddressIsItsOwnDoesNotLingerWi
 // and exits without a linger, its metrics stopped, as on base.
 func (s *RouterStartSuite) TestARouterWhoseMetricsAddressIsNotItsOwnExitsOnceItsDrainRunsOut() {
 	stop, logs, metrics, _ := s.holdingASession(s.settings, "customer-"+uuid.NewString())
+	// The activity record's write at exit comes after sessions.Shutdown and the usage writer's
+	// drain. Held on a lock here, it shows /metrics already closed then, as on base, where it
+	// closes before sessions.Shutdown.
+	lock, err := s.db.GlobalDB().BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	defer func() { _ = lock.Rollback() }()
+	_, err = lock.ExecContext(s.ctx, "LOCK TABLE customer_activity IN EXCLUSIVE MODE")
+	s.Require().NoError(err)
 
 	stopping := time.Now()
-	s.Require().NoError(stop())
+	stopped := make(chan error, 1)
+	go func() { stopped <- stop() }()
+	s.Require().Eventually(s.activityWaits, 10*time.Second, 10*time.Millisecond, "the router never wrote its activity record")
+	s.False(servesMetrics(metrics), "metrics were still served at the router's last writes")
+	s.Require().NoError(lock.Rollback())
+	s.Require().NoError(<-stopped)
 	// The drain below is 1 s; 10 s leaves room for a loaded machine and still fails a router
 	// that lingers for metricsLinger (30 s).
 	s.Less(time.Since(stopping), 10*time.Second, "the router lingered though its metrics address is not its own")
@@ -558,6 +571,14 @@ func (s *RouterStartSuite) activity(customer string) (int64, error) {
 	err := s.db.GlobalDB().QueryRowContext(s.ctx,
 		"SELECT COALESCE(sum(requests), 0) FROM customer_activity WHERE app_id = ?", customer).Scan(&requests)
 	return requests, err
+}
+
+// activityWaits reports whether a write to customer_activity waits on a lock.
+func (s *RouterStartSuite) activityWaits() bool {
+	var waiting int
+	s.Require().NoError(s.db.GlobalDB().QueryRowContext(s.ctx,
+		"SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%customer_activity%'").Scan(&waiting))
+	return waiting > 0
 }
 
 // holdingASession starts a router that holds a written session of customer, with a drain that
