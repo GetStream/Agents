@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -282,7 +283,7 @@ func (s *ActivitySuite) TestARequestIsCountedWhenItArrived() {
 		w.WriteHeader(http.StatusOK)
 	})
 	request := httptest.NewRequest(http.MethodGet, "/v1/agents/skills", nil)
-	request = request.WithContext(context.WithValue(request.Context(), customerContextKey{}, s.customerID()))
+	request = request.WithContext(reqctx.WithCustomer(request.Context(), s.customerID()))
 	(&Server{logger: slog.New(slog.DiscardHandler), activity: recorder}).withRequestLog(routes, routes).ServeHTTP(httptest.NewRecorder(), request)
 	recorder.Close()
 

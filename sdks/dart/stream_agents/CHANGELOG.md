@@ -2,6 +2,8 @@
 
 💥 Breaking
 
+- `AgentImage.detail` is an `ImageDetail` (`auto`, `low`, `high`) rather than a string:
+  `detail: 'high'` is now `detail: ImageDetail.high`.
 - `AgentSession.rewind` is removed: call `session.responses.rewind`.
 - `AgentSession.interim` is removed, with nothing in its place: no session asks for
   `hearing` events while somebody is part way through saying something.
@@ -25,15 +27,53 @@
   `AgentSession` once the socket is open, and answers the device's tools. It returned a `Session`
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with
   `startVoice` false and true.
+- `responses.create` takes the question back out of `conversation` only when the router refused
+  it (a `RouterException` with a 4xx) or it never left the device: the token provider failed,
+  also when asked again after a 401, or no connection could be opened. After a 5xx, or a
+  connection lost once the question was on its way, the question stays, since the turn may
+  have started and its answer may still arrive. In a browser, or with an `httpClient` that
+  reads the question before connecting or sends a copy of it, every network failure of the
+  question's own request keeps it. It was taken back on any failure before.
+- A line heard on a call that repeats the one before it is shown, so "yes" said twice shows
+  twice. Only the echo of a question typed here is skipped.
+- `Conversation.said` clears `failure`, as the next reply and the next line heard already did.
+- Any `Exception` the HTTP client throws, a failed TLS handshake or an app-supplied client's own
+  included, is a `TransportException` with it as `cause`, except a `FormatException` for a
+  request it would not build, such as a header value with a newline. Only a `ClientException`
+  or a timeout was before; the rest reached the caller as they were. An `Error` an
+  app-supplied client throws still does, and takes the question back.
+- A request that got no answer within 30 seconds, and that the HTTP client had not started
+  sending, is never sent later, and its question is taken back.
+- `voice` follows the session and declares its tools whatever `SessionOptions.watch` says.
+- `session.close()` no longer throws when the router is out of reach or refuses: it lets go of
+  everything here, then tells the router as a best effort. A session whose socket did not carry
+  the close, one the router ended or that did not hang up within 5 seconds included, is stopped
+  with a request once an opening under way is over. It waits at most 15 seconds for the opening
+  and 30 for the request, a token provider that never answers included. Closing a deleted
+  session sends nothing.
+- `sessions.create`, `chat` and `voice` stop the session when its socket cannot open for any
+  reason, such as the token provider throwing, not only when the router refuses it.
+- `RouterException.isServerSideOnly` is true only for a 403 with code `server_side_only`; a
+  suspended account or an app that admits no guests is a 403 that is not.
+- A socket the router closes with no code ends the session normally: `failure` stays null, as
+  for 1000.
+- An empty, `.` or `..` id throws an `ArgumentError` before anything is sent.
+- A tool call's `duration` is zero when `duration_ms` is no number a `Duration` holds, rather
+  than throwing; `LiveReasoning` ignores a window at an offset no thinking could reach.
+- The session socket's URL carries `X-Stream-Client`, so the router counts it under the SDK.
 
 ✅ Added
 
+- `ToolCall.run` - whether this device is the one to run a tool call; every watcher of a session
+  is sent every call.
+- `ImageDetail` - how closely the model looks at an `AgentImage`: `auto`, `low` or `high`.
 - `agents.attach(sessionId, start: false)` - returns before the socket opens, so a screen can
   show the conversation's channel meanwhile; `session.start()` then opens it.
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go
   through `responses.create`, and `say`, `interrupt`, `events` and `addTools` throw a
   `StateError` saying so.
-
+- `session.detach()` - closes this device's socket and leaves the session running, for a
+  screen following a conversation something else holds.
 - `StreamAgents.scheduledTasks` - list, change, pause, resume and delete the user's scheduled tasks.
 - `session.interrupt(requestId:)` - stops only the reply answering that request.
 - `session.say(text, interrupt: true)` - stops what the agent is saying first.

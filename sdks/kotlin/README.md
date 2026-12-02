@@ -148,9 +148,11 @@ chat.turnMessages.collect { messages ->
 ```
 
 `chat.conversation`'s turns hold the same as `Turn.steps` (`TurnStep.Reasoning`,
-`TurnStep.ToolCall`) and `Turn.isDone`, folded from the socket's `reasoning_delta`,
-`tool_started`, `tool_updated` and `tool_ran`. A round of thinking is timed from when the model
-was asked or went on after writing, not from its first words.
+`TurnStep.ToolCall`) and `Turn.isDone`, folded from the socket's `reasoning_delta` and
+`tool_call.*` frames. A `TurnStep.ToolCall` holds its call's latest `ToolCallState`: running,
+waiting for the person or how it ended, with its title, progress and custom data, which is
+where a turn's calls are read. A round of thinking is timed from when the model was asked or
+went on after writing, not from its first words.
 
 `say(text)` has the agent speak words as written, without the model; `say(text, interrupt = true)`
 stops what it is saying first rather than waiting for it to finish.
@@ -357,7 +359,7 @@ the `id` of an `AgentResponse`, not the `turnId` a socket event carries:
 ```kotlin
 val turns = chat.responses.list().items
 chat.responses.rewind(turns[0])
-val branch = agents.attach(chat.fork(ForkOptions(responseId = turns[0].id)).id)
+val branch = agents.sessions.attach(chat.fork(ForkOptions(responseId = turns[0].id)).id)
 ```
 
 A session, typed or spoken, is kept in Stream Chat unless it is `incognito`, and a conversation
@@ -373,11 +375,18 @@ is told when it comes due, is your backend's:
 
 ```kotlin
 val tasks = agents.scheduledTasks
-val page = tasks.list(ScheduledTaskQuery(state = ScheduledTask.State.Active))
-tasks.update(page.items[0].id, next = ScheduledTask.Next.After("PT15M"))   // snooze
-tasks.pause(page.items[0].id)
-val runs = tasks.runs(page.items[0].id)
+val task = tasks.list(ScheduledTaskQuery(state = ScheduledTask.State.Active)).items[0]
+task.nextRunAt?.let { due ->
+    // Snooze: 15 minutes past the run still to come.
+    tasks.update(task.id, next = ScheduledTask.Next.After((due - Clock.System.now() + 15.minutes).toIsoString()))
+}
+tasks.pause(task.id)
+val runs = tasks.runs(task.id)
 ```
+
+A device moves a run only later: `next`, or a new `schedule`, that lands before the run still to
+come is refused with a 400 whose code is `interval_too_short`, and so is `next` on a task with no
+run to come. So a snooze is counted from when the run is due, not from now.
 
 `update` also replaces the schedule, the title, where an occurrence is delivered (`deliverTo`,
 empty for the conversation alone) and the quiet hours (both ends empty clears them); `resume`

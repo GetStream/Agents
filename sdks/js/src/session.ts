@@ -261,7 +261,7 @@ export class Session {
    * reply is still to be said, are in `state`. Nothing is heard
    * for a conversation in writing, one not watched, or a router that does not send `speaking`.
    * While the agent is on the call, a reply known to be coming is held at nothing heard until
-   * its voice starts, for up to `SPEECH_GRACE_MS`; `voice.stop()`, the agent leaving the call
+   * its voice starts, for up to `SPEECH_GRACE_MS`; voice stopped, here or by another process,
    * and the session ending stop that.
    */
   readonly speech: Pick<Speech, "heard" | "subscribe">;

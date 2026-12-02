@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/rand"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -504,13 +505,20 @@ func saysMore(text, stop string) bool {
 	return len(said) > len(stopped)
 }
 
-// forgetStop forgets the stop over the agent a participant's utterance was ruled on, if one was:
-// a new transcriber hears them, numbering their utterances from one again, so none of its is
-// the one the stop was ruled on.
-func (c *converse) forgetStop(participantID string) {
+// renumbered marks the utterance numbers kept from a participant's previous transcriber as that
+// one's, since a new transcriber numbers their utterances from one again. A new number could
+// otherwise match the utterance a stop over the agent was ruled on, and a new utterance that
+// says no more than the stop's words would be set aside as them (stoppedOn), unanswered.
+func (c *converse) renumbered(participantID string) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	delete(c.stops, participantID)
+	// The turn queued behind a reply keeps a copy of its candidate, numbered by the old
+	// transcriber: the new one's utterance 1 would read as the caller adding to it.
+	if c.queued != nil && c.queued.candidate.Participant.ID == participantID {
+		c.queued.candidate.Utterance = replacedNumber(c.queued.candidate.Utterance)
+	}
+	c.mu.Unlock()
+	c.cadence.Renumbered(participantID)
 }
 
 // stoppedOn says a settled turn is of the utterance a stop over the agent was ruled on, with
@@ -782,7 +790,7 @@ func (c *converse) Settled(ready candidate, state floor) Action {
 			// Retrying cadence here used to re-Settle every 700ms for as long as the
 			// overlap Create sat behind a Cerebras generate, so a follow-up never left
 			// the loop. Queue it once; Waiting answers it when the floor is quiet.
-			if !c.cadence.Hold(ready) {
+			if !c.cadence.Hold(&ready) {
 				return Action{}
 			}
 			c.mu.Lock()
@@ -836,6 +844,18 @@ func (c *converse) Unasked(candidateID string) {
 	c.forgetOverlapLocked(candidateID)
 	c.mu.Unlock()
 	c.cadence.Resolve(candidateID, true)
+}
+
+// Unruled drops the turns put to a flow controller that is gone, so no ruling on them will come.
+// Kept, their words would be answered in front of the caller's next turn, however much later.
+func (c *converse) Unruled() {
+	c.mu.Lock()
+	lost := slices.Collect(maps.Keys(c.candidates))
+	clear(c.candidates)
+	c.mu.Unlock()
+	for _, candidateID := range lost {
+		c.cadence.Drop(candidateID)
+	}
 }
 
 // forgetOverlapLocked drops a provisional ask and returns what has been asked about the
@@ -953,7 +973,7 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 		(state.Recovering || ruling.Floor != harness.Stop)
 	var resolved bool
 	if queue {
-		resolved = c.cadence.Hold(ready)
+		resolved = c.cadence.Hold(&ready)
 	} else {
 		resolved = c.cadence.Resolve(ruling.CandidateID, false)
 	}
@@ -1546,7 +1566,7 @@ func (c *converse) forgetQueuedRevisedByLocked(ready candidate) string {
 // grown, rather than a second utterance: the same utterance number when both have one, the
 // same words so far otherwise.
 func revisesQueued(held, ready candidate) bool {
-	if held.Utterance != 0 && ready.Utterance != 0 {
+	if numberedTogether(held.Utterance, ready.Utterance) {
 		return held.Utterance == ready.Utterance
 	}
 	return revisesTranscript(held.Text, ready.Text)
@@ -1614,7 +1634,7 @@ func (c *converse) forgetQueuedGrownLocked(participant stt.Participant, utteranc
 	if held == nil || held.candidate.Participant.ID != participant.ID {
 		return "", false
 	}
-	if held.candidate.Utterance != 0 && utterance != 0 {
+	if numberedTogether(held.candidate.Utterance, utterance) {
 		if held.candidate.Utterance != utterance {
 			return "", false
 		}

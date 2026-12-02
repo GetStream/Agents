@@ -212,6 +212,14 @@ export class SessionFold {
       return;
     }
     switch (frame.type) {
+      case "joined":
+        // Sent each time voice starts or stops, `on_call` saying which, and the one frame that
+        // says so of a change made elsewhere. `left` says nothing: switching, the agent taking
+        // over joins before the one it took over from leaves. An older router sends no `on_call`.
+        if (typeof frame["on_call"] === "boolean" && frame["on_call"] !== this.current.isOnCall) {
+          this.change({ isOnCall: frame["on_call"] });
+        }
+        return;
       case "hearing":
         this.hearing = true;
         return;

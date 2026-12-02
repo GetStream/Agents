@@ -90,7 +90,8 @@ await session.responses.create('What are your opening hours?');
 `sessions.create` opens the session and follows it: it returns once the socket is open, so the
 device's tools are answered from the first turn. `SessionOptions(startVoice: true)` puts the agent
 on the session's call instead of holding it in writing. `chat()` and `voice()` are the same call
-with `startVoice` false and true.
+with `startVoice` false and true, and `voice()` always follows the session, since the call's
+transcript and tools are what it is for.
 
 `SessionOptions(watch: false)` opens it without a socket, for a caller reading and writing turns
 over HTTP alone: no tool is declared, turns go in through `responses.create` and are read back

@@ -156,10 +156,11 @@ function monotonic(): number {
  * if no `speaking` has come `SPEECH_GRACE_MS` after it was first known to be coming. Speech
  * for a turn let go of does not take it back: the page has shown the text in full by then.
  *
- * The voice being stopped, or the session ending, forgets that it was on the call, so a reply
- * in writing afterwards is not held. An agent leaving the call (`left`) lets go of what waits
- * for its voice; whether a later reply is held is the session's to say, which knows whether
- * the agent is on the call.
+ * The voice being stopped, here or by another process (a `joined` whose `on_call` is false),
+ * or the session ending forgets that it was on the call, so a reply in writing afterwards is
+ * not held. An agent leaving the call (`left`) lets go of what waits for its voice; whether a
+ * later reply is held is then the session's to say, which knows whether the agent is on the
+ * call.
  *
  * The session feeds it from the frames it reads, beside `events()` rather than through it,
  * so reading events is unaffected. Times are on the store's clock, `performance.now()`, and
@@ -176,7 +177,7 @@ export class Speech {
   private measured = false;
   /** Whether the voice has said anything on this call: a router that sends `speaking`. */
   private heardAny = false;
-  /** Cleared when the agent leaves the call, and set again when it joins or is heard. */
+  /** Cleared when the agent leaves the call or voice stops, and set again when it joins one or is heard. */
   private onCall = true;
   /** A notification asked for from inside `heard`, waiting for it to return. */
   private later = false;
@@ -289,6 +290,14 @@ export class Speech {
       case "interrupted":
         this.interrupted(frame);
         return;
+      case "joined":
+        // Sent each time voice starts or stops, `on_call` saying which: an agent holding the
+        // conversation in writing joins too. An older router sends no `on_call`, and says
+        // nothing then that the session does not already know.
+        if (typeof frame["on_call"] === "boolean") {
+          this.voiceChanged(frame["on_call"]);
+        }
+        return;
       case "left":
         // An agent left the call: what waits for its voice is let go of. Whether the next reply
         // is held is the session's to say (`voice`), not this frame's: switching to voice, the
@@ -303,8 +312,8 @@ export class Speech {
   /**
    * Says the agent joined or left the call. Off, nothing is held for a voice any more: what
    * is waiting is let go of, and a reply in writing after is shown as it is. The session
-   * calls this from `voice.start()` and `voice.stop()`, and the socket's `joined` and `left`
-   * say the same.
+   * calls this from `voice.start()` and `voice.stop()`, and the socket's `joined` (on the call
+   * as its `on_call` says) and `left` say the same, for voice started or stopped elsewhere.
    */
   voiceChanged(on: boolean): void {
     this.onCall = on;

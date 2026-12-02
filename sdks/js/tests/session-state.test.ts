@@ -446,6 +446,19 @@ describe("SessionFold", () => {
       assert.equal(into.state.isOnCall, false);
     });
 
+    it("follows voice started or stopped elsewhere from joined's on_call, and takes no left for the end", () => {
+      // Stopped elsewhere: the agent in writing joins with on_call false, then the one on the
+      // call leaves. Started again: the agent on the call joins first, then the other leaves.
+      const into = fold({ call_id: "agent:s1" });
+      into.apply({ type: "frame", frame: { type: "joined", on_call: false } });
+      into.apply({ type: "frame", frame: { type: "left" } });
+      assert.equal(into.state.isOnCall, false);
+
+      into.apply({ type: "frame", frame: { type: "joined", on_call: true } });
+      into.apply({ type: "frame", frame: { type: "left" } });
+      assert.equal(into.state.isOnCall, true);
+    });
+
     it("does not take an agent joining or leaving for the call starting or stopping", () => {
       // An agent in writing sends `joined` too, and starting voice sends the new agent's
       // `joined` before the old one's `left`: read as the call, that order ends with the

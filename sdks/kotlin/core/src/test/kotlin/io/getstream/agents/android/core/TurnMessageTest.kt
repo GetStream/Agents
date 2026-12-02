@@ -26,8 +26,11 @@ private fun searched(): Conversation = Conversation()
     .at(0.0, """{"type":"responding","turn_id":"t1","prompt":"Is the Belem Tower open on Sunday?"}""")
     .at(2.0, """{"type":"reasoning_delta","turn_id":"t1","text":"Look up its hours."}""")
     .at(3.0, """{"type":"tool_started","tool_call_id":"call_1","tool":"search","turn_id":"t1","started_at":"2026-11-19T10:00:03Z"}""")
+    .at(3.0, """{"type":"tool_call.started","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0,"display_title":"Searching the web"}""")
     .at(3.25, """{"type":"tool_updated","id":"call_1","turn_id":"t1","tool":"search","text":"Reading 3 pages","verbatim":false}""")
+    .at(3.25, """{"type":"tool_call.progress","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":250,"display_title":"Searching the web","progress":"Reading 3 pages"}""")
     .at(3.5, """{"type":"tool_ran","tool_call_id":"call_1","turn_id":"t1","tool":"search","arguments":"{}","result":"10:00-18:30","files":null,"error":""}""")
+    .at(3.5, """{"type":"tool_call.finished","tool_call_id":"call_1","tool":"search","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":500,"display_title":"Searching the web","progress":"Reading 3 pages"}""")
     .at(3.5, """{"pending_work":true,"type":"responded","turn_id":"t1","text":"","time_to_first_token_ms":0}""")
     .at(4.0, """{"type":"responding","turn_id":"t2","prompt":""}""")
     .at(5.0, """{"type":"reasoning_delta","turn_id":"t2","text":"Sundays are open."}""")
@@ -68,7 +71,7 @@ class TurnMessageTest {
                         "id" to "call_1",
                         "name" to "search",
                         "status" to "completed",
-                        "summary" to "Reading 3 pages",
+                        "display_title" to "Searching the web",
                         "duration_ms" to 500L,
                     ),
                 ),
@@ -115,7 +118,7 @@ class TurnMessageTest {
         val conversation = Conversation()
             .said("Remind me to call Bob at 5.")
             .at(0.0, """{"type":"responding","turn_id":"t1","prompt":"Remind me to call Bob at 5."}""")
-            .at(1.0, """{"type":"tool_started","tool_call_id":"call_9","tool":"add_reminder","turn_id":"t1","started_at":"2026-11-19T10:00:03Z"}""")
+            .at(1.0, """{"type":"tool_call.started","tool_call_id":"call_9","tool":"add_reminder","turn_id":"t1","status":"waiting","started_at":"2026-11-19T10:00:03Z","duration_ms":0}""")
         val call = event(
             """{"type":"tool_call","id":"call_9","name":"add_reminder","arguments":"{\"why\":\"You asked to call Bob.\"}","request_id":"m1","turn_id":"t1"}""",
         ).toolCall!!
@@ -143,6 +146,35 @@ class TurnMessageTest {
         assertEquals("running", after["status"])
         assertNull(after["approval"])
         assertNull(after["target_user_id"])
+    }
+
+    /**
+     * A call's step is written as the router keeps one in Chat: the title its tool was declared
+     * with and none otherwise, how it is going while it runs, nothing once it ran, and what a
+     * declined one shows.
+     */
+    @Test
+    fun `a call's step carries what a kept one would`() {
+        fun step(frame: String): Map<String, Any?> {
+            val conversation = Conversation()
+                .at(0.0, """{"type":"responding","turn_id":"t1"}""")
+                .at(1.0, frame)
+            return TurnMessage.messages(conversation, userId = "jlahey", isConnected = true).last().steps.single().fields
+        }
+        val running = step("""{"type":"tool_call.progress","tool_call_id":"c1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":900,"progress":"Reading 3 pages"}""")
+        val ran = step("""{"type":"tool_call.finished","tool_call_id":"c1","tool":"search","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":1200,"display_title":"Searching the web","progress":"Reading 3 pages"}""")
+        val declined = step("""{"type":"tool_call.finished","tool_call_id":"c1","tool":"add_reminder","turn_id":"t1","status":"cancelled","started_at":"2026-11-19T10:00:03Z","duration_ms":30000,"rejected_at":"2026-11-19T10:00:33Z","error":"Not allowed in time"}""")
+
+        assertEquals("running", running["status"])
+        assertNull(running["display_title"], "no title was declared, so Stream's view names the tool")
+        assertEquals("Reading 3 pages", running["summary"])
+        assertNull(running["duration_ms"])
+        assertEquals("completed", ran["status"])
+        assertEquals("Searching the web", ran["display_title"])
+        assertNull(ran["summary"], "a server call that ran keeps no progress")
+        assertEquals(1200L, ran["duration_ms"])
+        assertEquals("cancelled", declined["status"])
+        assertEquals("Not allowed in time", declined["summary"])
     }
 
     @Test

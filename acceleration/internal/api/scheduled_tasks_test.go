@@ -22,6 +22,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -1320,6 +1321,30 @@ func (s *ScheduledTasksSuite) TestATaskWithNoSessionYetOpensOneAtItsFirstOccurre
 	s.awaitHeard("Remind them to stretch.", "the model was never sent the instructions")
 }
 
+// Catches a session a scheduled occurrence opened that no longer says which task and run it
+// belongs to: a dashboard could not tell it from a session the user opened.
+func (s *ScheduledTasksSuite) TestTheSessionAnOccurrenceOpensSaysWhichTaskAndRunItIs() {
+	config := s.agentWithScheduling(nil)
+	user := s.data.createUser()
+	now := time.Now()
+	next := now.Add(-time.Minute)
+	task := store.ScheduledTask{
+		CustomerID: s.customerID(), ConfigID: config, UserID: user.userID, APIKey: s.app.key,
+		CallerKind: "authenticated", Title: "Stretch",
+		Instructions: "Remind them to stretch.",
+		StartLocal:   now.UTC(), Timezone: "Europe/Amsterdam",
+		NextRunAt: &next, State: store.ScheduledTaskActive, CreatedBy: "api",
+	}
+	s.Require().NoError(s.store.ScheduledTasks.Insert(context.Background(), &task, 25))
+	s.runWorker()
+
+	run := s.delivered(task)
+	found, live := s.router.sessions.Get(run.SessionID, s.ownerOf(user))
+	s.Require().True(live)
+	s.Equal(task.ID, found.Spec().Custom["scheduled_task_id"])
+	s.Equal(run.ID, found.Spec().Custom["scheduled_run_id"])
+}
+
 func (s *ScheduledTasksSuite) TestAReduedOneShotInAFallBackSecondPassIsDueAtThatPass() {
 	config := s.agentWithScheduling(nil)
 	user := s.data.createUser()
@@ -1503,8 +1528,7 @@ func (s *ScheduledTasksSuite) TestACallerThatHangsUpAfterTheDeleteStillLeavesIts
 	_, err = hold.ExecContext(ctx, "SELECT 1 FROM scheduled_tasks WHERE id = ? FOR UPDATE", created.Id)
 	s.Require().NoError(err)
 
-	request, hangUp := context.WithCancel(context.WithValue(context.WithValue(ctx,
-		customerContextKey{}, s.customerID()), serverSideContextKey{}, true))
+	request, hangUp := context.WithCancel(reqctx.WithIdentity(ctx, reqctx.Identity{AppID: s.customerID(), ServerSide: true}))
 	defer hangUp()
 	answered := make(chan error, 1)
 	go func() {
@@ -1539,7 +1563,7 @@ func (s *ScheduledTasksSuite) TestThePauseAfterADeleteGivesUpWhenATaskRowStaysLo
 	_, err = hold.ExecContext(ctx, "SELECT 1 FROM scheduled_tasks WHERE id = ? FOR UPDATE", created.Id)
 	s.Require().NoError(err)
 
-	request := context.WithValue(context.WithValue(ctx, customerContextKey{}, s.customerID()), serverSideContextKey{}, true)
+	request := reqctx.WithIdentity(ctx, reqctx.Identity{AppID: s.customerID(), ServerSide: true})
 	answered := make(chan error, 1)
 	go func() {
 		_, err := s.router.deleteAgentConfig(request, &deleteAgentConfigRequest{Id: config})
@@ -5493,4 +5517,17 @@ func (s *ScheduledTasksSuite) TestUpdateAddingRepeatAwaitsApprovalAndDeclineLeav
 	s.Contains(s.ranResult(watching), `"status":"declined"`)
 	stored := s.taskReloaded(store.ScheduledTask{ID: created.Id})
 	s.Empty(stored.RRule, "declining leaves the one-shot task unchanged")
+}
+
+// It catches a delivery that runs as the user's device. The router is the one acting, and reopening reads the
+// context as a backend's.
+func (s *ScheduledTasksSuite) TestADeliveryRunsAsItsTasksOwnerServerSide() {
+	delivery := scheduledDelivery{CustomerID: s.customerID(), UserID: "jane", CallerKind: string(auth.KindAuthenticated)}
+
+	owned, err := s.router.scheduledOwnerContext(s.T().Context(), delivery)
+
+	s.Require().NoError(err)
+	s.Equal(&reqctx.Identity{AppID: delivery.CustomerID, Caller: CallerFrom(owned), Kind: auth.KindAuthenticated,
+		ServerSide: true}, reqctx.IdentityFrom(owned))
+	s.Equal("jane", CallerFrom(owned).UserID)
 }

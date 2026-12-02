@@ -110,28 +110,30 @@ def sync_detailed(
 
      A WebSocket, which OpenAPI cannot describe past the upgrade. Frames are JSON objects carrying a
     `type` and the fields of that event.
-    The server sends what the conversation did: `joined`, `heard`, `responding`, `response_delta`,
-    `reasoning_delta` (turn_id and text: the next piece of the model's thinking on a written reply,
-    never spoken), `responded` (pending_work remains true while tools or delegated work are
-    outstanding), `said` (a line the agent says as written rather than asking the model, such as its
-    greeting, with the purpose it has), `speaking` (an utterance started being heard: turn_id,
-    synthesis_id, the text the voice had been sent for it by then, at, when the call's track took its
-    first audible frame, and delay_ms, for an utterance reported before the track got to it, how long
-    after at it is expected to be heard, from the speech queued ahead of it, and message_start and
-    message_end, where that text is in the reply's Chat message, whose text is not the voice's:
-    directions a voice acts, digits it is told the count of and sentences held back are in one and not
-    the other; a streaming voice's grows as it is sent more), `spoke` (an utterance finished being
-    synthesised: turn_id, synthesis_id, characters (Unicode code points, as every character count on
-    this socket is), audio_duration_ms, time_to_first_byte_ms, and message_start and message_end for all
-    of it; it follows the utterance's `speaking`), `turn`, `decision`, `delegated`, `task_settled`
-    (files lists what the work's code handed back, each a name, mime_type, url and size, uploaded to a
-    persistent conversation's channel and attached to the reply), `task_cancelled`, `tool_call`,
-    `tool_held`, `tool_approval_ignored`, `tool_result_ignored`, `tool_started`, `tool_updated`,
-    `tool_ran`, `tool_call.started`, `tool_call.progress`, `tool_call.finished`, `transferred`,
-    `pressed`, `looked_up`, `backchannel`, `interrupted` (turn_id; with synthesis_id, heard_ms,
-    message_start and message_end, the utterance being heard when it was cut, how many milliseconds of
-    it had been, and where all it had been sent is in the reply's message, when any of it had),
-    `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and `left`.
+    The server sends what the conversation did: `joined` (on_call: whether the agent is on the session's
+    call, false for one holding the conversation in writing; sent again each time voice starts or stops,
+    and the only frame that says it did), `heard`, `responding`, `response_delta`, `reasoning_delta`
+    (turn_id and text: the next piece of the model's thinking on a written reply, never spoken),
+    `responded` (pending_work remains true while tools or delegated work are outstanding), `said` (a
+    line the agent says as written rather than asking the model, such as its greeting, with the purpose
+    it has), `speaking` (an utterance started being heard: turn_id, synthesis_id, the text the voice had
+    been sent for it by then, at, when the call's track took its first audible frame, and delay_ms, for
+    an utterance reported before the track got to it, how long after at it is expected to be heard, from
+    the speech queued ahead of it, and message_start and message_end, where that text is in the reply's
+    Chat message, whose text is not the voice's: directions a voice acts, digits it is told the count of
+    and sentences held back are in one and not the other; a streaming voice's grows as it is sent more),
+    `spoke` (an utterance finished being synthesised: turn_id, synthesis_id, characters (Unicode code
+    points, as every character count on this socket is), audio_duration_ms, time_to_first_byte_ms, and
+    message_start and message_end for all of it; it follows the utterance's `speaking`), `turn`,
+    `decision`, `delegated`, `task_settled` (files lists what the work's code handed back, each a name,
+    mime_type, url and size, uploaded to a persistent conversation's channel and attached to the reply),
+    `task_cancelled`, `tool_call`, `tool_held`, `tool_approval_ignored`, `tool_result_ignored`,
+    `tool_started`, `tool_updated`, `tool_ran`, `tool_call.started`, `tool_call.progress`,
+    `tool_call.finished`, `transferred`, `pressed`, `looked_up`, `backchannel`, `interrupted` (turn_id;
+    with synthesis_id, heard_ms, message_start and message_end, the utterance being heard when it was
+    cut, how many milliseconds of it had been, and where all it had been sent is in the reply's message,
+    when any of it had), `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and
+    `left`.
     An `error` frame for a turn the prompt injection screen refused carries `code` `prompt_injection`,
     and the turn's `responded` has empty text: what streamed before the verdict is not the answer.
     message_start and message_end are offsets in Unicode code points into the text of the Chat message
@@ -214,31 +216,32 @@ def sync_detailed(
     must persist execution receipts and refuse to repeat uncertain writes. Ordinary status watchers
     should leave this disabled. Persistent text command recovery is unchanged.
     The client sends `tool_result` to answer a `tool_call`, and `say`, `respond`, `interrupt`
-    (optionally naming a `request_id`) or `close` to act on the session. A session's instructions are
-    its agent config's, so there is no command to change them. A `tool_call` is the only frame that must
-    be answered: everything else is a report. It carries `id`, `name`, `arguments`, `turn_id`,
-    `session_id`, `user` (`id` and `name` of the person whose turn asked for it, when the router knows)
-    and `conversation` (`cid` when the conversation is kept, and the session's `custom`). Every watcher
-    sees every `tool_call`, and `run` says whether this one is to run it: only a watcher that runs the
-    tool answers, and a result from any other is dropped while the call waits. A watcher says which
-    tools it runs with `tools` when it attaches. Without it, it runs the session's tools when it is on
-    the side that created the session: a backend for a session a backend created, the same person for
-    one a device created. A tool a backend declared runs only on a backend, whatever a device says it
-    holds. A call that no watcher attached runs fails at once. `tool_cancel` (`id`, `turn_id`) says a
-    call is no longer wanted: its timeout passed, or the caller interrupted a call to an `interruptible`
-    tool. Tool calls made by durable personal commands carry `request_id` and `turn_id`; their result
-    must repeat both values so a result cannot be adopted by another command or turn. A `tool_result`,
-    `tool_hold`, `tool_update` or `tool_approval` names its call with `tool_call_id`, or with `id` as
-    the `tool_call` did; `tool_call_id` wins when both are sent. A `tool_result` naming no call is
-    answered with an `error` (`context` `tool`). One no call waits for (answered already, cancelled,
-    timed out, naming another call, or a call of a durable command without its `request_id` and
-    `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`, `request_id` and `turn_id` it
-    was sent with, each left out when it was and each cut to its first 128 bytes, and `reason`, a
-    sentence saying why; the socket stays open. Every watcher is sent both. A result sent in the moment
-    its call times out may be taken and lost without either. A result from a watcher that does not run a
-    call still waiting for it is dropped without a word, since the watcher that runs it answers. Once
-    the call waits no longer, a result from any watcher, running it or not, is answered with
-    `tool_result_ignored` like any other. An `id` that is not a string names no call.
+    (optionally naming a `request_id`) or `close` to act on the session. `say` is server-side only. From
+    an end user's device the socket answers with an `error` (`context` `command`), says nothing and
+    stays open. A session's instructions are its agent config's, so there is no command to change them.
+    A `tool_call` is the only frame that must be answered: everything else is a report. It carries `id`,
+    `name`, `arguments`, `turn_id`, `session_id`, `user` (`id` and `name` of the person whose turn asked
+    for it, when the router knows) and `conversation` (`cid` when the conversation is kept, and the
+    session's `custom`). Every watcher sees every `tool_call`, and `run` says whether this one is to run
+    it: only a watcher that runs the tool answers, and a result from any other is dropped while the call
+    waits. A watcher says which tools it runs with `tools` when it attaches. Without it, it runs the
+    session's tools when it is on the side that created the session: a backend for a session a backend
+    created, the same person for one a device created. A tool a backend declared runs only on a backend,
+    whatever a device says it holds. A call that no watcher attached runs fails at once. `tool_cancel`
+    (`id`, `turn_id`) says a call is no longer wanted: its timeout passed, or the caller interrupted a
+    call to an `interruptible` tool. Tool calls made by durable personal commands carry `request_id` and
+    `turn_id`; their result must repeat both values so a result cannot be adopted by another command or
+    turn. A `tool_result`, `tool_hold`, `tool_update` or `tool_approval` names its call with
+    `tool_call_id`, or with `id` as the `tool_call` did; `tool_call_id` wins when both are sent. A
+    `tool_result` naming no call is answered with an `error` (`context` `tool`). One no call waits for
+    (answered already, cancelled, timed out, naming another call, or a call of a durable command without
+    its `request_id` and `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`,
+    `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
+    bytes, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent both. A
+    result sent in the moment its call times out may be taken and lost without either. A result from a
+    watcher that does not run a call still waiting for it is dropped without a word, since the watcher
+    that runs it answers. Once the call waits no longer, a result from any watcher, running it or not,
+    is answered with `tool_result_ignored` like any other. An `id` that is not a string names no call.
     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call
     going when the caller talks over the agent, which would otherwise cancel a call to an
     `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel`
@@ -247,7 +250,8 @@ def sync_detailed(
     agent tells a voice caller in its own words once nobody is talking, and a persistent conversation
     shows `text` as the summary of the call's step until it ends. On speech-to-speech, OpenAI Realtime,
     Gemini 3.1 Flash Live and Gemini 3.8 Live are told while the call is open; other models only report
-    it. With `verbatim` true, the agent says or posts `text` as written instead. A newer update replaces
+    it. With `verbatim` true, the agent says or posts `text` as written instead. From an end user's
+    device `verbatim` is ignored, so the update is handled as one without it. A newer update replaces
     one not yet said, and a call's result replaces both. `custom`, an object, replaces the call's
     `custom` in its `ToolCallState`; an update with `custom` and no `text` changes nothing else and is
     not said. Every watcher is sent `tool_updated` (`id`, `turn_id`, `tool`, `text`, `verbatim`,
@@ -362,28 +366,30 @@ def sync(
 
      A WebSocket, which OpenAPI cannot describe past the upgrade. Frames are JSON objects carrying a
     `type` and the fields of that event.
-    The server sends what the conversation did: `joined`, `heard`, `responding`, `response_delta`,
-    `reasoning_delta` (turn_id and text: the next piece of the model's thinking on a written reply,
-    never spoken), `responded` (pending_work remains true while tools or delegated work are
-    outstanding), `said` (a line the agent says as written rather than asking the model, such as its
-    greeting, with the purpose it has), `speaking` (an utterance started being heard: turn_id,
-    synthesis_id, the text the voice had been sent for it by then, at, when the call's track took its
-    first audible frame, and delay_ms, for an utterance reported before the track got to it, how long
-    after at it is expected to be heard, from the speech queued ahead of it, and message_start and
-    message_end, where that text is in the reply's Chat message, whose text is not the voice's:
-    directions a voice acts, digits it is told the count of and sentences held back are in one and not
-    the other; a streaming voice's grows as it is sent more), `spoke` (an utterance finished being
-    synthesised: turn_id, synthesis_id, characters (Unicode code points, as every character count on
-    this socket is), audio_duration_ms, time_to_first_byte_ms, and message_start and message_end for all
-    of it; it follows the utterance's `speaking`), `turn`, `decision`, `delegated`, `task_settled`
-    (files lists what the work's code handed back, each a name, mime_type, url and size, uploaded to a
-    persistent conversation's channel and attached to the reply), `task_cancelled`, `tool_call`,
-    `tool_held`, `tool_approval_ignored`, `tool_result_ignored`, `tool_started`, `tool_updated`,
-    `tool_ran`, `tool_call.started`, `tool_call.progress`, `tool_call.finished`, `transferred`,
-    `pressed`, `looked_up`, `backchannel`, `interrupted` (turn_id; with synthesis_id, heard_ms,
-    message_start and message_end, the utterance being heard when it was cut, how many milliseconds of
-    it had been, and where all it had been sent is in the reply's message, when any of it had),
-    `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and `left`.
+    The server sends what the conversation did: `joined` (on_call: whether the agent is on the session's
+    call, false for one holding the conversation in writing; sent again each time voice starts or stops,
+    and the only frame that says it did), `heard`, `responding`, `response_delta`, `reasoning_delta`
+    (turn_id and text: the next piece of the model's thinking on a written reply, never spoken),
+    `responded` (pending_work remains true while tools or delegated work are outstanding), `said` (a
+    line the agent says as written rather than asking the model, such as its greeting, with the purpose
+    it has), `speaking` (an utterance started being heard: turn_id, synthesis_id, the text the voice had
+    been sent for it by then, at, when the call's track took its first audible frame, and delay_ms, for
+    an utterance reported before the track got to it, how long after at it is expected to be heard, from
+    the speech queued ahead of it, and message_start and message_end, where that text is in the reply's
+    Chat message, whose text is not the voice's: directions a voice acts, digits it is told the count of
+    and sentences held back are in one and not the other; a streaming voice's grows as it is sent more),
+    `spoke` (an utterance finished being synthesised: turn_id, synthesis_id, characters (Unicode code
+    points, as every character count on this socket is), audio_duration_ms, time_to_first_byte_ms, and
+    message_start and message_end for all of it; it follows the utterance's `speaking`), `turn`,
+    `decision`, `delegated`, `task_settled` (files lists what the work's code handed back, each a name,
+    mime_type, url and size, uploaded to a persistent conversation's channel and attached to the reply),
+    `task_cancelled`, `tool_call`, `tool_held`, `tool_approval_ignored`, `tool_result_ignored`,
+    `tool_started`, `tool_updated`, `tool_ran`, `tool_call.started`, `tool_call.progress`,
+    `tool_call.finished`, `transferred`, `pressed`, `looked_up`, `backchannel`, `interrupted` (turn_id;
+    with synthesis_id, heard_ms, message_start and message_end, the utterance being heard when it was
+    cut, how many milliseconds of it had been, and where all it had been sent is in the reply's message,
+    when any of it had), `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and
+    `left`.
     An `error` frame for a turn the prompt injection screen refused carries `code` `prompt_injection`,
     and the turn's `responded` has empty text: what streamed before the verdict is not the answer.
     message_start and message_end are offsets in Unicode code points into the text of the Chat message
@@ -466,31 +472,32 @@ def sync(
     must persist execution receipts and refuse to repeat uncertain writes. Ordinary status watchers
     should leave this disabled. Persistent text command recovery is unchanged.
     The client sends `tool_result` to answer a `tool_call`, and `say`, `respond`, `interrupt`
-    (optionally naming a `request_id`) or `close` to act on the session. A session's instructions are
-    its agent config's, so there is no command to change them. A `tool_call` is the only frame that must
-    be answered: everything else is a report. It carries `id`, `name`, `arguments`, `turn_id`,
-    `session_id`, `user` (`id` and `name` of the person whose turn asked for it, when the router knows)
-    and `conversation` (`cid` when the conversation is kept, and the session's `custom`). Every watcher
-    sees every `tool_call`, and `run` says whether this one is to run it: only a watcher that runs the
-    tool answers, and a result from any other is dropped while the call waits. A watcher says which
-    tools it runs with `tools` when it attaches. Without it, it runs the session's tools when it is on
-    the side that created the session: a backend for a session a backend created, the same person for
-    one a device created. A tool a backend declared runs only on a backend, whatever a device says it
-    holds. A call that no watcher attached runs fails at once. `tool_cancel` (`id`, `turn_id`) says a
-    call is no longer wanted: its timeout passed, or the caller interrupted a call to an `interruptible`
-    tool. Tool calls made by durable personal commands carry `request_id` and `turn_id`; their result
-    must repeat both values so a result cannot be adopted by another command or turn. A `tool_result`,
-    `tool_hold`, `tool_update` or `tool_approval` names its call with `tool_call_id`, or with `id` as
-    the `tool_call` did; `tool_call_id` wins when both are sent. A `tool_result` naming no call is
-    answered with an `error` (`context` `tool`). One no call waits for (answered already, cancelled,
-    timed out, naming another call, or a call of a durable command without its `request_id` and
-    `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`, `request_id` and `turn_id` it
-    was sent with, each left out when it was and each cut to its first 128 bytes, and `reason`, a
-    sentence saying why; the socket stays open. Every watcher is sent both. A result sent in the moment
-    its call times out may be taken and lost without either. A result from a watcher that does not run a
-    call still waiting for it is dropped without a word, since the watcher that runs it answers. Once
-    the call waits no longer, a result from any watcher, running it or not, is answered with
-    `tool_result_ignored` like any other. An `id` that is not a string names no call.
+    (optionally naming a `request_id`) or `close` to act on the session. `say` is server-side only. From
+    an end user's device the socket answers with an `error` (`context` `command`), says nothing and
+    stays open. A session's instructions are its agent config's, so there is no command to change them.
+    A `tool_call` is the only frame that must be answered: everything else is a report. It carries `id`,
+    `name`, `arguments`, `turn_id`, `session_id`, `user` (`id` and `name` of the person whose turn asked
+    for it, when the router knows) and `conversation` (`cid` when the conversation is kept, and the
+    session's `custom`). Every watcher sees every `tool_call`, and `run` says whether this one is to run
+    it: only a watcher that runs the tool answers, and a result from any other is dropped while the call
+    waits. A watcher says which tools it runs with `tools` when it attaches. Without it, it runs the
+    session's tools when it is on the side that created the session: a backend for a session a backend
+    created, the same person for one a device created. A tool a backend declared runs only on a backend,
+    whatever a device says it holds. A call that no watcher attached runs fails at once. `tool_cancel`
+    (`id`, `turn_id`) says a call is no longer wanted: its timeout passed, or the caller interrupted a
+    call to an `interruptible` tool. Tool calls made by durable personal commands carry `request_id` and
+    `turn_id`; their result must repeat both values so a result cannot be adopted by another command or
+    turn. A `tool_result`, `tool_hold`, `tool_update` or `tool_approval` names its call with
+    `tool_call_id`, or with `id` as the `tool_call` did; `tool_call_id` wins when both are sent. A
+    `tool_result` naming no call is answered with an `error` (`context` `tool`). One no call waits for
+    (answered already, cancelled, timed out, naming another call, or a call of a durable command without
+    its `request_id` and `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`,
+    `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
+    bytes, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent both. A
+    result sent in the moment its call times out may be taken and lost without either. A result from a
+    watcher that does not run a call still waiting for it is dropped without a word, since the watcher
+    that runs it answers. Once the call waits no longer, a result from any watcher, running it or not,
+    is answered with `tool_result_ignored` like any other. An `id` that is not a string names no call.
     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call
     going when the caller talks over the agent, which would otherwise cancel a call to an
     `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel`
@@ -499,7 +506,8 @@ def sync(
     agent tells a voice caller in its own words once nobody is talking, and a persistent conversation
     shows `text` as the summary of the call's step until it ends. On speech-to-speech, OpenAI Realtime,
     Gemini 3.1 Flash Live and Gemini 3.8 Live are told while the call is open; other models only report
-    it. With `verbatim` true, the agent says or posts `text` as written instead. A newer update replaces
+    it. With `verbatim` true, the agent says or posts `text` as written instead. From an end user's
+    device `verbatim` is ignored, so the update is handled as one without it. A newer update replaces
     one not yet said, and a call's result replaces both. `custom`, an object, replaces the call's
     `custom` in its `ToolCallState`; an update with `custom` and no `text` changes nothing else and is
     not said. Every watcher is sent `tool_updated` (`id`, `turn_id`, `tool`, `text`, `verbatim`,
@@ -609,28 +617,30 @@ async def asyncio_detailed(
 
      A WebSocket, which OpenAPI cannot describe past the upgrade. Frames are JSON objects carrying a
     `type` and the fields of that event.
-    The server sends what the conversation did: `joined`, `heard`, `responding`, `response_delta`,
-    `reasoning_delta` (turn_id and text: the next piece of the model's thinking on a written reply,
-    never spoken), `responded` (pending_work remains true while tools or delegated work are
-    outstanding), `said` (a line the agent says as written rather than asking the model, such as its
-    greeting, with the purpose it has), `speaking` (an utterance started being heard: turn_id,
-    synthesis_id, the text the voice had been sent for it by then, at, when the call's track took its
-    first audible frame, and delay_ms, for an utterance reported before the track got to it, how long
-    after at it is expected to be heard, from the speech queued ahead of it, and message_start and
-    message_end, where that text is in the reply's Chat message, whose text is not the voice's:
-    directions a voice acts, digits it is told the count of and sentences held back are in one and not
-    the other; a streaming voice's grows as it is sent more), `spoke` (an utterance finished being
-    synthesised: turn_id, synthesis_id, characters (Unicode code points, as every character count on
-    this socket is), audio_duration_ms, time_to_first_byte_ms, and message_start and message_end for all
-    of it; it follows the utterance's `speaking`), `turn`, `decision`, `delegated`, `task_settled`
-    (files lists what the work's code handed back, each a name, mime_type, url and size, uploaded to a
-    persistent conversation's channel and attached to the reply), `task_cancelled`, `tool_call`,
-    `tool_held`, `tool_approval_ignored`, `tool_result_ignored`, `tool_started`, `tool_updated`,
-    `tool_ran`, `tool_call.started`, `tool_call.progress`, `tool_call.finished`, `transferred`,
-    `pressed`, `looked_up`, `backchannel`, `interrupted` (turn_id; with synthesis_id, heard_ms,
-    message_start and message_end, the utterance being heard when it was cut, how many milliseconds of
-    it had been, and where all it had been sent is in the reply's message, when any of it had),
-    `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and `left`.
+    The server sends what the conversation did: `joined` (on_call: whether the agent is on the session's
+    call, false for one holding the conversation in writing; sent again each time voice starts or stops,
+    and the only frame that says it did), `heard`, `responding`, `response_delta`, `reasoning_delta`
+    (turn_id and text: the next piece of the model's thinking on a written reply, never spoken),
+    `responded` (pending_work remains true while tools or delegated work are outstanding), `said` (a
+    line the agent says as written rather than asking the model, such as its greeting, with the purpose
+    it has), `speaking` (an utterance started being heard: turn_id, synthesis_id, the text the voice had
+    been sent for it by then, at, when the call's track took its first audible frame, and delay_ms, for
+    an utterance reported before the track got to it, how long after at it is expected to be heard, from
+    the speech queued ahead of it, and message_start and message_end, where that text is in the reply's
+    Chat message, whose text is not the voice's: directions a voice acts, digits it is told the count of
+    and sentences held back are in one and not the other; a streaming voice's grows as it is sent more),
+    `spoke` (an utterance finished being synthesised: turn_id, synthesis_id, characters (Unicode code
+    points, as every character count on this socket is), audio_duration_ms, time_to_first_byte_ms, and
+    message_start and message_end for all of it; it follows the utterance's `speaking`), `turn`,
+    `decision`, `delegated`, `task_settled` (files lists what the work's code handed back, each a name,
+    mime_type, url and size, uploaded to a persistent conversation's channel and attached to the reply),
+    `task_cancelled`, `tool_call`, `tool_held`, `tool_approval_ignored`, `tool_result_ignored`,
+    `tool_started`, `tool_updated`, `tool_ran`, `tool_call.started`, `tool_call.progress`,
+    `tool_call.finished`, `transferred`, `pressed`, `looked_up`, `backchannel`, `interrupted` (turn_id;
+    with synthesis_id, heard_ms, message_start and message_end, the utterance being heard when it was
+    cut, how many milliseconds of it had been, and where all it had been sent is in the reply's message,
+    when any of it had), `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and
+    `left`.
     An `error` frame for a turn the prompt injection screen refused carries `code` `prompt_injection`,
     and the turn's `responded` has empty text: what streamed before the verdict is not the answer.
     message_start and message_end are offsets in Unicode code points into the text of the Chat message
@@ -713,31 +723,32 @@ async def asyncio_detailed(
     must persist execution receipts and refuse to repeat uncertain writes. Ordinary status watchers
     should leave this disabled. Persistent text command recovery is unchanged.
     The client sends `tool_result` to answer a `tool_call`, and `say`, `respond`, `interrupt`
-    (optionally naming a `request_id`) or `close` to act on the session. A session's instructions are
-    its agent config's, so there is no command to change them. A `tool_call` is the only frame that must
-    be answered: everything else is a report. It carries `id`, `name`, `arguments`, `turn_id`,
-    `session_id`, `user` (`id` and `name` of the person whose turn asked for it, when the router knows)
-    and `conversation` (`cid` when the conversation is kept, and the session's `custom`). Every watcher
-    sees every `tool_call`, and `run` says whether this one is to run it: only a watcher that runs the
-    tool answers, and a result from any other is dropped while the call waits. A watcher says which
-    tools it runs with `tools` when it attaches. Without it, it runs the session's tools when it is on
-    the side that created the session: a backend for a session a backend created, the same person for
-    one a device created. A tool a backend declared runs only on a backend, whatever a device says it
-    holds. A call that no watcher attached runs fails at once. `tool_cancel` (`id`, `turn_id`) says a
-    call is no longer wanted: its timeout passed, or the caller interrupted a call to an `interruptible`
-    tool. Tool calls made by durable personal commands carry `request_id` and `turn_id`; their result
-    must repeat both values so a result cannot be adopted by another command or turn. A `tool_result`,
-    `tool_hold`, `tool_update` or `tool_approval` names its call with `tool_call_id`, or with `id` as
-    the `tool_call` did; `tool_call_id` wins when both are sent. A `tool_result` naming no call is
-    answered with an `error` (`context` `tool`). One no call waits for (answered already, cancelled,
-    timed out, naming another call, or a call of a durable command without its `request_id` and
-    `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`, `request_id` and `turn_id` it
-    was sent with, each left out when it was and each cut to its first 128 bytes, and `reason`, a
-    sentence saying why; the socket stays open. Every watcher is sent both. A result sent in the moment
-    its call times out may be taken and lost without either. A result from a watcher that does not run a
-    call still waiting for it is dropped without a word, since the watcher that runs it answers. Once
-    the call waits no longer, a result from any watcher, running it or not, is answered with
-    `tool_result_ignored` like any other. An `id` that is not a string names no call.
+    (optionally naming a `request_id`) or `close` to act on the session. `say` is server-side only. From
+    an end user's device the socket answers with an `error` (`context` `command`), says nothing and
+    stays open. A session's instructions are its agent config's, so there is no command to change them.
+    A `tool_call` is the only frame that must be answered: everything else is a report. It carries `id`,
+    `name`, `arguments`, `turn_id`, `session_id`, `user` (`id` and `name` of the person whose turn asked
+    for it, when the router knows) and `conversation` (`cid` when the conversation is kept, and the
+    session's `custom`). Every watcher sees every `tool_call`, and `run` says whether this one is to run
+    it: only a watcher that runs the tool answers, and a result from any other is dropped while the call
+    waits. A watcher says which tools it runs with `tools` when it attaches. Without it, it runs the
+    session's tools when it is on the side that created the session: a backend for a session a backend
+    created, the same person for one a device created. A tool a backend declared runs only on a backend,
+    whatever a device says it holds. A call that no watcher attached runs fails at once. `tool_cancel`
+    (`id`, `turn_id`) says a call is no longer wanted: its timeout passed, or the caller interrupted a
+    call to an `interruptible` tool. Tool calls made by durable personal commands carry `request_id` and
+    `turn_id`; their result must repeat both values so a result cannot be adopted by another command or
+    turn. A `tool_result`, `tool_hold`, `tool_update` or `tool_approval` names its call with
+    `tool_call_id`, or with `id` as the `tool_call` did; `tool_call_id` wins when both are sent. A
+    `tool_result` naming no call is answered with an `error` (`context` `tool`). One no call waits for
+    (answered already, cancelled, timed out, naming another call, or a call of a durable command without
+    its `request_id` and `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`,
+    `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
+    bytes, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent both. A
+    result sent in the moment its call times out may be taken and lost without either. A result from a
+    watcher that does not run a call still waiting for it is dropped without a word, since the watcher
+    that runs it answers. Once the call waits no longer, a result from any watcher, running it or not,
+    is answered with `tool_result_ignored` like any other. An `id` that is not a string names no call.
     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call
     going when the caller talks over the agent, which would otherwise cancel a call to an
     `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel`
@@ -746,7 +757,8 @@ async def asyncio_detailed(
     agent tells a voice caller in its own words once nobody is talking, and a persistent conversation
     shows `text` as the summary of the call's step until it ends. On speech-to-speech, OpenAI Realtime,
     Gemini 3.1 Flash Live and Gemini 3.8 Live are told while the call is open; other models only report
-    it. With `verbatim` true, the agent says or posts `text` as written instead. A newer update replaces
+    it. With `verbatim` true, the agent says or posts `text` as written instead. From an end user's
+    device `verbatim` is ignored, so the update is handled as one without it. A newer update replaces
     one not yet said, and a call's result replaces both. `custom`, an object, replaces the call's
     `custom` in its `ToolCallState`; an update with `custom` and no `text` changes nothing else and is
     not said. Every watcher is sent `tool_updated` (`id`, `turn_id`, `tool`, `text`, `verbatim`,
@@ -859,28 +871,30 @@ async def asyncio(
 
      A WebSocket, which OpenAPI cannot describe past the upgrade. Frames are JSON objects carrying a
     `type` and the fields of that event.
-    The server sends what the conversation did: `joined`, `heard`, `responding`, `response_delta`,
-    `reasoning_delta` (turn_id and text: the next piece of the model's thinking on a written reply,
-    never spoken), `responded` (pending_work remains true while tools or delegated work are
-    outstanding), `said` (a line the agent says as written rather than asking the model, such as its
-    greeting, with the purpose it has), `speaking` (an utterance started being heard: turn_id,
-    synthesis_id, the text the voice had been sent for it by then, at, when the call's track took its
-    first audible frame, and delay_ms, for an utterance reported before the track got to it, how long
-    after at it is expected to be heard, from the speech queued ahead of it, and message_start and
-    message_end, where that text is in the reply's Chat message, whose text is not the voice's:
-    directions a voice acts, digits it is told the count of and sentences held back are in one and not
-    the other; a streaming voice's grows as it is sent more), `spoke` (an utterance finished being
-    synthesised: turn_id, synthesis_id, characters (Unicode code points, as every character count on
-    this socket is), audio_duration_ms, time_to_first_byte_ms, and message_start and message_end for all
-    of it; it follows the utterance's `speaking`), `turn`, `decision`, `delegated`, `task_settled`
-    (files lists what the work's code handed back, each a name, mime_type, url and size, uploaded to a
-    persistent conversation's channel and attached to the reply), `task_cancelled`, `tool_call`,
-    `tool_held`, `tool_approval_ignored`, `tool_result_ignored`, `tool_started`, `tool_updated`,
-    `tool_ran`, `tool_call.started`, `tool_call.progress`, `tool_call.finished`, `transferred`,
-    `pressed`, `looked_up`, `backchannel`, `interrupted` (turn_id; with synthesis_id, heard_ms,
-    message_start and message_end, the utterance being heard when it was cut, how many milliseconds of
-    it had been, and where all it had been sent is in the reply's message, when any of it had),
-    `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and `left`.
+    The server sends what the conversation did: `joined` (on_call: whether the agent is on the session's
+    call, false for one holding the conversation in writing; sent again each time voice starts or stops,
+    and the only frame that says it did), `heard`, `responding`, `response_delta`, `reasoning_delta`
+    (turn_id and text: the next piece of the model's thinking on a written reply, never spoken),
+    `responded` (pending_work remains true while tools or delegated work are outstanding), `said` (a
+    line the agent says as written rather than asking the model, such as its greeting, with the purpose
+    it has), `speaking` (an utterance started being heard: turn_id, synthesis_id, the text the voice had
+    been sent for it by then, at, when the call's track took its first audible frame, and delay_ms, for
+    an utterance reported before the track got to it, how long after at it is expected to be heard, from
+    the speech queued ahead of it, and message_start and message_end, where that text is in the reply's
+    Chat message, whose text is not the voice's: directions a voice acts, digits it is told the count of
+    and sentences held back are in one and not the other; a streaming voice's grows as it is sent more),
+    `spoke` (an utterance finished being synthesised: turn_id, synthesis_id, characters (Unicode code
+    points, as every character count on this socket is), audio_duration_ms, time_to_first_byte_ms, and
+    message_start and message_end for all of it; it follows the utterance's `speaking`), `turn`,
+    `decision`, `delegated`, `task_settled` (files lists what the work's code handed back, each a name,
+    mime_type, url and size, uploaded to a persistent conversation's channel and attached to the reply),
+    `task_cancelled`, `tool_call`, `tool_held`, `tool_approval_ignored`, `tool_result_ignored`,
+    `tool_started`, `tool_updated`, `tool_ran`, `tool_call.started`, `tool_call.progress`,
+    `tool_call.finished`, `transferred`, `pressed`, `looked_up`, `backchannel`, `interrupted` (turn_id;
+    with synthesis_id, heard_ms, message_start and message_end, the utterance being heard when it was
+    cut, how many milliseconds of it had been, and where all it had been sent is in the reply's message,
+    when any of it had), `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and
+    `left`.
     An `error` frame for a turn the prompt injection screen refused carries `code` `prompt_injection`,
     and the turn's `responded` has empty text: what streamed before the verdict is not the answer.
     message_start and message_end are offsets in Unicode code points into the text of the Chat message
@@ -963,31 +977,32 @@ async def asyncio(
     must persist execution receipts and refuse to repeat uncertain writes. Ordinary status watchers
     should leave this disabled. Persistent text command recovery is unchanged.
     The client sends `tool_result` to answer a `tool_call`, and `say`, `respond`, `interrupt`
-    (optionally naming a `request_id`) or `close` to act on the session. A session's instructions are
-    its agent config's, so there is no command to change them. A `tool_call` is the only frame that must
-    be answered: everything else is a report. It carries `id`, `name`, `arguments`, `turn_id`,
-    `session_id`, `user` (`id` and `name` of the person whose turn asked for it, when the router knows)
-    and `conversation` (`cid` when the conversation is kept, and the session's `custom`). Every watcher
-    sees every `tool_call`, and `run` says whether this one is to run it: only a watcher that runs the
-    tool answers, and a result from any other is dropped while the call waits. A watcher says which
-    tools it runs with `tools` when it attaches. Without it, it runs the session's tools when it is on
-    the side that created the session: a backend for a session a backend created, the same person for
-    one a device created. A tool a backend declared runs only on a backend, whatever a device says it
-    holds. A call that no watcher attached runs fails at once. `tool_cancel` (`id`, `turn_id`) says a
-    call is no longer wanted: its timeout passed, or the caller interrupted a call to an `interruptible`
-    tool. Tool calls made by durable personal commands carry `request_id` and `turn_id`; their result
-    must repeat both values so a result cannot be adopted by another command or turn. A `tool_result`,
-    `tool_hold`, `tool_update` or `tool_approval` names its call with `tool_call_id`, or with `id` as
-    the `tool_call` did; `tool_call_id` wins when both are sent. A `tool_result` naming no call is
-    answered with an `error` (`context` `tool`). One no call waits for (answered already, cancelled,
-    timed out, naming another call, or a call of a durable command without its `request_id` and
-    `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`, `request_id` and `turn_id` it
-    was sent with, each left out when it was and each cut to its first 128 bytes, and `reason`, a
-    sentence saying why; the socket stays open. Every watcher is sent both. A result sent in the moment
-    its call times out may be taken and lost without either. A result from a watcher that does not run a
-    call still waiting for it is dropped without a word, since the watcher that runs it answers. Once
-    the call waits no longer, a result from any watcher, running it or not, is answered with
-    `tool_result_ignored` like any other. An `id` that is not a string names no call.
+    (optionally naming a `request_id`) or `close` to act on the session. `say` is server-side only. From
+    an end user's device the socket answers with an `error` (`context` `command`), says nothing and
+    stays open. A session's instructions are its agent config's, so there is no command to change them.
+    A `tool_call` is the only frame that must be answered: everything else is a report. It carries `id`,
+    `name`, `arguments`, `turn_id`, `session_id`, `user` (`id` and `name` of the person whose turn asked
+    for it, when the router knows) and `conversation` (`cid` when the conversation is kept, and the
+    session's `custom`). Every watcher sees every `tool_call`, and `run` says whether this one is to run
+    it: only a watcher that runs the tool answers, and a result from any other is dropped while the call
+    waits. A watcher says which tools it runs with `tools` when it attaches. Without it, it runs the
+    session's tools when it is on the side that created the session: a backend for a session a backend
+    created, the same person for one a device created. A tool a backend declared runs only on a backend,
+    whatever a device says it holds. A call that no watcher attached runs fails at once. `tool_cancel`
+    (`id`, `turn_id`) says a call is no longer wanted: its timeout passed, or the caller interrupted a
+    call to an `interruptible` tool. Tool calls made by durable personal commands carry `request_id` and
+    `turn_id`; their result must repeat both values so a result cannot be adopted by another command or
+    turn. A `tool_result`, `tool_hold`, `tool_update` or `tool_approval` names its call with
+    `tool_call_id`, or with `id` as the `tool_call` did; `tool_call_id` wins when both are sent. A
+    `tool_result` naming no call is answered with an `error` (`context` `tool`). One no call waits for
+    (answered already, cancelled, timed out, naming another call, or a call of a durable command without
+    its `request_id` and `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`,
+    `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
+    bytes, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent both. A
+    result sent in the moment its call times out may be taken and lost without either. A result from a
+    watcher that does not run a call still waiting for it is dropped without a word, since the watcher
+    that runs it answers. Once the call waits no longer, a result from any watcher, running it or not,
+    is answered with `tool_result_ignored` like any other. An `id` that is not a string names no call.
     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call
     going when the caller talks over the agent, which would otherwise cancel a call to an
     `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel`
@@ -996,7 +1011,8 @@ async def asyncio(
     agent tells a voice caller in its own words once nobody is talking, and a persistent conversation
     shows `text` as the summary of the call's step until it ends. On speech-to-speech, OpenAI Realtime,
     Gemini 3.1 Flash Live and Gemini 3.8 Live are told while the call is open; other models only report
-    it. With `verbatim` true, the agent says or posts `text` as written instead. A newer update replaces
+    it. With `verbatim` true, the agent says or posts `text` as written instead. From an end user's
+    device `verbatim` is ignored, so the update is handled as one without it. A newer update replaces
     one not yet said, and a call's result replaces both. `custom`, an object, replaces the call's
     `custom` in its `ToolCallState`; an update with `custom` and no `text` changes nothing else and is
     not said. Every watcher is sent `tool_updated` (`id`, `turn_id`, `tool`, `text`, `verbatim`,
