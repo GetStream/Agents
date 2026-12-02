@@ -124,7 +124,10 @@ final class AgentSession {
   final _approvals = LiveValueController<List<ToolApprovalRequest>>(const []);
   final _toolCalls = LiveValueController<Map<String, ToolCallState>>(const {});
   final Set<_Subscriber> _subscribers = {};
-  final Set<String> _running = {};
+
+  /// The calls running here, by id, each with its cancellation, which the router cancelling
+  /// the call, or the session stopping, completes.
+  final Map<String, Completer<void>> _running = {};
 
   /// The calls the router cancelled, which nothing here answers or runs.
   final Set<String> _cancelled = {};
@@ -727,6 +730,7 @@ final class AgentSession {
         final id = event['id'];
         if (id is String) {
           _cancelled.add(id);
+          _running.remove(id)?.complete();
         }
         _approvals.value = [
           for (final request in _approvals.value)
@@ -781,7 +785,7 @@ final class AgentSession {
     // question back in front of the person, and running it again would do what it does twice.
     if (!allowed &&
         (_answered.contains(call.id) ||
-            _running.contains(call.id) ||
+            _running.containsKey(call.id) ||
             _approvals.value.any((request) => request.id == call.id))) {
       return;
     }
@@ -846,8 +850,8 @@ final class AgentSession {
 
   /// Runs a tool and sends back what it returned.
   ///
-  /// A tool that throws is answered with the error: the model is waiting, and can only say
-  /// something useful about a tool that did not work if it is told so.
+  /// A tool that throws is answered with its error's message: the model is waiting, and can
+  /// only say something useful about a tool that did not work if it is told so.
   void _run(ToolCall call, AgentTool tool) {
     // Answered by this session from here on, also once it has finished and left `_running`:
     // the same call sent again afterwards is not run again.
@@ -865,7 +869,7 @@ final class AgentSession {
       } catch (error) {
         return ToolResultCommand(
           call.id,
-          error: '$error',
+          error: toolFailure(error),
           requestId: call.requestId,
           turnId: call.turnId,
         );
@@ -877,12 +881,16 @@ final class AgentSession {
   /// or the conversation ended meanwhile.
   ///
   /// On its own, not awaited, so a slow answer holds up neither the transcript nor the
-  /// `tool_cancel` that might be on its way for it. [answer] does not throw.
+  /// `tool_cancel` that might be on its way for it. [answer] runs as the call, so
+  /// `AgentTool.cancelled` tells it when the call is cancelled. [answer] does not throw.
   void _reply(ToolCall call, Future<ToolResultCommand> Function() answer) {
-    _running.add(call.id);
+    final cancellation = Completer<void>();
+    _running[call.id] = cancellation;
     unawaited(() async {
-      final result = await answer();
-      _running.remove(call.id);
+      final result = await runCall(cancellation, answer);
+      if (_running[call.id] == cancellation) {
+        _running.remove(call.id);
+      }
       if (_cancelled.contains(call.id) || !isConnected) {
         return;
       }
@@ -900,6 +908,11 @@ final class AgentSession {
       return;
     }
     _connection.value = Disconnected(failure);
+    // Nothing could send what they return, so they are cancelled.
+    for (final cancellation in _running.values) {
+      cancellation.complete();
+    }
+    _running.clear();
     _conversation.value = _conversation.value.withState(ConversationState.ended);
     for (final subscriber in _subscribers) {
       subscriber.controller.close();
