@@ -726,6 +726,7 @@ public class AgentSession internal constructor(
                 // The router closed it normally, which is how it says the session ended.
                 return stopped(null)
             } catch (e: AgentsException.SocketClosed) {
+                info("session ${session.id}: socket dropped (${e.code}${e.reason.ifEmpty { null }?.let { ": $it" }.orEmpty()})")
                 if (call && e.code == ROUTER_RESTARTING) return stopped(e)
                 events = reconnect(call) ?: return
                 reconnected = true
@@ -754,6 +755,7 @@ public class AgentSession internal constructor(
         val at = event.string("cursor")
         if (at.isNotEmpty() && (!resumed || !reconnected || event.missedSome)) cursor = at
         if (resumed && !reconnected) return
+        if (resumed) info("session ${session.id}: resumed, complete=${!event.missedSome}")
         apply(event)
         // Before the frames after it, which answer the question if it is asked.
         if (resumed) askAgain(event)
@@ -786,13 +788,19 @@ public class AgentSession internal constructor(
         // A socket that stayed open a while was working, so this starts over from no failures,
         // at once. One dropped soon after it opened is one more failure, and waits longer.
         if (openedAt?.let { it.elapsedNow() >= STEADY_AFTER } != false) retryWait = Duration.ZERO
+        var attempt = 0
         while (true) {
+            attempt++
             // Somewhere in the second half of the wait, so phones a restart dropped together
             // don't all ask again at the same moment.
             val pause = retryWait * Random.nextDouble(0.5, 1.0)
+            info("session ${session.id}: reconnect attempt $attempt in ${pause.inWholeMilliseconds} ms")
             if (recovery == null) delay(pause) else recovery.pause(pause)
             // None while the network is gone or the app is in the background, unless a call keeps
             // it running: the first after either is back is at once.
+            if (recovery?.mayTry(onCall) == false) {
+                info("session ${session.id}: reconnect held until the network or the app is back")
+            }
             recovery?.untilMayTry { onCall }
             retryWait = (retryWait * 2).coerceIn(FIRST_RETRY, LAST_RETRY)
             if (call) {
@@ -822,14 +830,17 @@ public class AgentSession internal constructor(
             } catch (e: AgentsException.Http) {
                 // Who is asking or what the session is, which the router would say again.
                 if (e.status in 400..499 && e.status != 429) return gaveUp(e)
+                info("session ${session.id}: reconnect attempt $attempt failed (HTTP ${e.status})")
                 continue
             } catch (e: AgentsException.Configuration) {
                 // Nobody to act for any more, or closed meanwhile: no attempt would get through.
                 return gaveUp(e)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 // No answer at all, or no token to be had, such as with no network: tried again.
+                // The type only: a message can name the host.
+                info("session ${session.id}: reconnect attempt $attempt failed (${e::class.java.simpleName})")
                 continue
             }
             val again = synchronized(lifecycle) {
@@ -890,6 +901,7 @@ public class AgentSession internal constructor(
             if (phase != Phase.Connected) return
             opening
         }
+        info("session ${session.id}: letting the socket go, as $reason")
         socket.drop(open, reason)
     }
 
@@ -902,6 +914,12 @@ public class AgentSession internal constructor(
 
     /** Stops following the conversation over [error], unless it was closed or let go of meanwhile. */
     private fun gaveUp(error: AgentsException): Flow<AgentEvent>? {
+        warn(
+            "session ${session.id}: stopped reconnecting, " + when (error) {
+                is AgentsException.Http -> "the router refused it (HTTP ${error.status})"
+                else -> "no attempt could get through (${error::class.java.simpleName})"
+            },
+        )
         if (synchronized(lifecycle) { phase == Phase.Reconnecting }) stopped(error)
         return null
     }

@@ -1,6 +1,7 @@
 package io.getstream.agents.android.core
 
 import android.content.ContextWrapper
+import android.util.Log
 import io.ktor.websocket.CloseReason
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -1889,6 +1890,47 @@ class AgentSessionTest {
         assertNull(chat.failure.value)
         reading.cancel()
         chat.close()
+    }
+
+    @Test
+    fun `a socket that drops and resumes says so in logcat, without the token or the url`() = runBlocking {
+        val chat = agents.chat()
+        val before = Log.logged.size
+        router.script.send(Script.Send("""{"type":"responding","turn_id":"t1","cursor":"c1"}"""))
+        router.script.send(Script.Close(1012, "the router is restarting"))
+        until { router.handshakes.size == 2 }
+        router.script.send(Script.Send("""{"type":"resumed","cursor":"c2","complete":false}"""))
+        until { Log.logged.drop(before).any { it.message.orEmpty().contains("resumed") } }
+
+        val said = Log.logged.drop(before).filter { it.tag == "StreamAgents" }
+        val id = chat.session.id
+        assertTrue(
+            said.any { it.priority == Log.INFO && it.message == "session $id: socket dropped (1012: the router is restarting)" },
+            "no drop line in $said",
+        )
+        assertTrue(said.any { it.priority == Log.INFO && it.message.orEmpty().startsWith("session $id: reconnect attempt 1 in ") })
+        assertTrue(
+            said.any { it.priority == Log.INFO && it.message == "session $id: resumed, complete=false" },
+            "no resume line in $said",
+        )
+        assertTrue(said.none { "http" in it.message.orEmpty() || "token" in it.message.orEmpty() || "c1" in it.message.orEmpty() })
+        chat.close()
+    }
+
+    @Test
+    fun `a socket the router refuses back says it stopped reconnecting in logcat`() = runBlocking {
+        val chat = agents.chat()
+        val before = Log.logged.size
+        router.refuseHandshake = Reply(403, envelope("permission", "forbidden", "not your session"))
+
+        router.script.send(Script.Close(1012, "the router is restarting"))
+        until { chat.failure.value != null }
+
+        val said = Log.logged.drop(before).filter { it.tag == "StreamAgents" && it.priority == Log.WARN }
+        assertEquals(
+            listOf("session ${chat.session.id}: stopped reconnecting, the router refused it (HTTP 403)"),
+            said.map { it.message },
+        )
     }
 
     @Test
