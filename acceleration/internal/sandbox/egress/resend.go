@@ -2,8 +2,10 @@ package egress
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
+	"sync"
 )
 
 // maxKeptBodies is how much request body the proxy keeps in memory across every tunnel at once, 64 MiB: a sixteenth
@@ -22,8 +24,9 @@ const maxResentBody = 1 << 20
 // (maxKeptBodies) has room for it, and gives r a GetBody that hands out those bytes again. An HTTP/2 host that sends
 // GOAWAY names the last request it processed (RFC 9113 section 6.8), and Go's transport sends a later one again on a
 // new connection only when its body has a GetBody or is empty (shouldRetryRequest,
-// net/http/internal/http2/transport.go, go1.27.0): without it the sandbox gets a 502. The returned func gives the
-// budget back; the caller runs it when the request is done, on every path.
+// net/http/internal/http2/transport.go, go1.27.0): without it the sandbox gets a 502. The kept bytes and the budget
+// share go back once the request has gone to the host (keptBody). The returned func gives the share back too: the
+// caller runs it when the request is done, on every path, so a request that never reaches the host gives it back.
 //
 // A request with a GetBody already (a check kept its body, as the GraphQL, SQL and LFS ones do), a larger body, one
 // cut short, or one the budget has no room for goes on as it came, the bytes read first, and with no GetBody. The
@@ -42,7 +45,8 @@ func (p *Proxy) resendable(r *http.Request) (release func()) {
 	if reserve > maxResentBody || !p.reserveBody(reserve) {
 		return release
 	}
-	release = func() { p.keptBodies.Add(-reserve) }
+	var once sync.Once
+	release = func() { once.Do(func() { p.keptBodies.Add(-reserve) }) }
 	checked := r.Trailer.Clone()
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxResentBody+1))
 	r.Trailer = checked
@@ -50,9 +54,104 @@ func (p *Proxy) resendable(r *http.Request) (release func()) {
 		r.Body = rest{Reader: io.MultiReader(bytes.NewReader(body), r.Body), Closer: r.Body}
 		return release
 	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+	keep(r, body, release)
 	return release
+}
+
+// errGivenBack answers a GetBody that comes after the kept body was given back. No transport asks for one once its
+// round trip has returned.
+var errGivenBack = errors.New("egress: the kept request body was given back after the request went to the host")
+
+// keptBody is a request body held in memory so the transport can send it again (GetBody). It drops its bytes and runs
+// release, which gives back its budget share, once the request has gone to the host: the round trip has returned, so
+// no retry asks for the bytes again (sent), and the transport has closed every copy it was given. A sandbox that reads
+// a long answer slowly then holds neither while the answer streams.
+type keptBody struct {
+	mu      sync.Mutex
+	bytes   []byte
+	release func()
+	open    int
+	// sent is a round trip that returned; given is the bytes dropped.
+	sent, given bool
+}
+
+// keep sets body, which was read whole from r, as r's body and as what r's GetBody hands out again. release, when not
+// nil, runs once the request has gone to the host.
+func keep(r *http.Request, body []byte, release func()) {
+	kept := &keptBody{bytes: body, release: release}
+	r.Body, _ = kept.copy()
+	r.GetBody = kept.copy
+}
+
+func (k *keptBody) copy() (io.ReadCloser, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.given {
+		return nil, errGivenBack
+	}
+	k.open++
+	return &keptCopy{kept: k, reader: bytes.NewReader(k.bytes)}, nil
+}
+
+// roundTripped marks the request's round trip as returned.
+func (k *keptBody) roundTripped() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.sent = true
+	k.giveBack()
+}
+
+// giveBack drops the bytes once the round trip returned and no copy is open. The caller holds mu.
+func (k *keptBody) giveBack() {
+	if !k.sent || k.open > 0 {
+		return
+	}
+	k.bytes, k.given = nil, true
+	if k.release != nil {
+		k.release()
+	}
+}
+
+// keptCopy is one read of a keptBody. Close drops its reader, so the request no longer holds the bytes, though the
+// handler and the transport may hold the request until the answer ends.
+type keptCopy struct {
+	kept   *keptBody
+	reader *bytes.Reader
+}
+
+func (c *keptCopy) Read(p []byte) (int, error) {
+	c.kept.mu.Lock()
+	defer c.kept.mu.Unlock()
+	if c.reader == nil {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	return c.reader.Read(p)
+}
+
+func (c *keptCopy) Close() error {
+	c.kept.mu.Lock()
+	defer c.kept.mu.Unlock()
+	if c.reader == nil {
+		return nil
+	}
+	c.reader = nil
+	c.kept.open--
+	c.kept.giveBack()
+	return nil
+}
+
+// givesKeptBack is a transport that tells a kept body when its round trip returns. ReverseProxy passes the request's
+// own body to the transport, so the body here is the keptCopy that keep made.
+type givesKeptBack struct {
+	next http.RoundTripper
+}
+
+func (s givesKeptBack) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := s.next.RoundTrip(request)
+	if kept, ok := request.Body.(*keptCopy); ok {
+		kept.kept.roundTripped()
+	}
+	return response, err
 }
 
 // reserveBody takes n bytes of the kept-body budget, or says it has no room.
