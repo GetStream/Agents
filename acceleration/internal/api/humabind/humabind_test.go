@@ -193,8 +193,9 @@ func (s *HumabindSuite) TestValidatorsOfACopyRunInOrderAfterTheOnesOfTheAPI() {
 
 // A validator that leaked would refuse the requests of another resource. Passing a slice with spare capacity into New
 // would let a copy that shares its backing array overwrite a sibling's validator, or let caller mutations leak in.
-// The base has five validators because slices.Clone of one validator leaves no spare room, so an append in With would
-// copy it and hide the leak.
+// The base has five validators because slices.Clone of five leaves capacity for six. An append in With writes into
+// that spare slot, so a second copy overwrites the first copy's validator. One validator leaves no spare capacity on
+// 64-bit platforms, so the append would copy the slice and hide the leak.
 func (s *HumabindSuite) TestValidatorsOfACopyRunOnlyForTheCopy() {
 	shared := make([]humabind.ValidateFunc, 5, 8)
 	for i := range shared {
@@ -231,7 +232,7 @@ func (s *HumabindSuite) TestACopyRegistersOnTheSameAPI() {
 }
 
 // Catches a Require that lets a request through when its condition is false: a deployment without
-// the layer would reach a controller whose session manager is nil, and it would fail on its first call to the manager.
+// the layer would reach a controller whose session manager is nil, and the controller would fail on its first call to the manager.
 func (s *HumabindSuite) TestRequireRefusesRequestsWhenConditionIsFalse() {
 	s.echoes(s.api.With(humabind.Require(false, huma.Error400BadRequest("not configured"))), "/missing")
 
