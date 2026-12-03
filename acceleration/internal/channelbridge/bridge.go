@@ -541,10 +541,10 @@ func (b *Bridge) Reply(reply conversation.FinishedReply) {
 	go func() {
 		defer b.working.Done()
 		defer b.replying.Add(-1)
-		// A reply nobody may be sent (refusesReply), or one whose thread is gone, is no
-		// failure to log.
+		// A reply that is refused on purpose is not a failure to log: the person opted out
+		// (refusesReply), the window is closed, or the thread is gone.
 		if err := b.reply(context.Background(), reply); err != nil && !errors.Is(err, ErrOptedOut) && !errors.Is(err, ErrHeldBack) &&
-			!errors.Is(err, dlc.ErrUnpaid) && !errors.Is(err, store.ErrNoChannelThread) {
+			!errors.Is(err, dlc.ErrUnpaid) && !errors.Is(err, store.ErrNoChannelThread) && !errors.Is(err, ErrOutsideWindow) {
 			b.logger.Error("could not send a reply to its external thread", "conversation", reply.CID, "error", err)
 		}
 	}()
@@ -556,7 +556,7 @@ func (b *Bridge) Reply(reply conversation.FinishedReply) {
 func (b *Bridge) SendAsyncReply(ctx context.Context, reply conversation.FinishedReply) error {
 	err := b.reply(ctx, reply)
 	if err == nil || errors.Is(err, ErrOptedOut) || errors.Is(err, ErrHeldBack) ||
-		errors.Is(err, dlc.ErrUnpaid) || errors.Is(err, store.ErrNoChannelThread) {
+		errors.Is(err, dlc.ErrUnpaid) || errors.Is(err, store.ErrNoChannelThread) || errors.Is(err, ErrOutsideWindow) {
 		return nil
 	}
 	var again retryable
@@ -589,9 +589,10 @@ func (b *Bridge) Hold(commandID string) (replies <-chan conversation.FinishedRep
 	}
 }
 
-// Send sends a reply as Reply does, on the caller, and answers why it did not go out:
-// ErrOptedOut, ErrHeldBack or dlc.ErrUnpaid, store.ErrNoChannelThread for a thread no longer linked, the
-// provider refusing it, or the store failing. A reply sent already is nil.
+// Send sends a reply the way Reply does, but in the caller instead of in the background, and
+// returns the reason when it did not go out. The reasons are ErrOptedOut, ErrHeldBack,
+// dlc.ErrUnpaid, ErrOutsideWindow, store.ErrNoChannelThread, a refusal from the provider, or a
+// store failure. It returns nil when the reply was sent already.
 func (b *Bridge) Send(reply conversation.FinishedReply) error {
 	return b.reply(context.Background(), reply)
 }
@@ -612,6 +613,22 @@ func (b *Bridge) reply(parent context.Context, reply conversation.FinishedReply)
 	// was writing when the person texted STOP; nor a reply past the sandbox's daily limit.
 	if err := b.refusesReply(ctx, thread); err != nil {
 		return err
+	}
+	// Meta refuses free text past WhatsApp's 24-hour window with error 131047
+	// (https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes),
+	// so the reply is not sent. Only a template reaches the person then (SendTemplate).
+	if episodeSources[thread.ConnectorID].window > 0 {
+		connection, err := b.store.ConnectorConnections.Get(ctx, thread.CustomerID, thread.ConnectionID)
+		if err != nil {
+			return err
+		}
+		closed, err := b.windowClosed(ctx, thread, connection)
+		if err != nil {
+			return err
+		}
+		if closed {
+			return stack.Wrap(ErrOutsideWindow)
+		}
 	}
 	text := withFiles(reply.Text, reply.Files)
 	fresh, err := b.store.ChannelThreadMessages.Claim(ctx, thread.ChannelID, store.ClaimReply, reply.MessageID)

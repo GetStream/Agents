@@ -20,7 +20,7 @@ import (
 // dereference anywhere in a delivery would.
 type panickingBridge struct{ ChannelBridge }
 
-func (panickingBridge) Reachable(context.Context, store.ChannelThread) error {
+func (panickingBridge) Reachable(context.Context, store.ChannelThread, []store.ConnectorBinding) (bool, error) {
 	panic("a delivery that could not go on")
 }
 
@@ -38,8 +38,9 @@ func (s *ScheduledTasksSuite) TestARunByHandThatPanicsIsRecordedFailed() {
 	}
 	_, err = s.store.ChannelThreads.Link(ctx, &thread)
 	s.Require().NoError(err)
-	// The task's thread is its user's, so the delivery goes as far as the bridge.
-	task.ChannelThread, task.ConfigID = thread.ChannelID, ""
+	// The task's thread is its user's and its config is there, so the delivery goes as far as the
+	// bridge.
+	task.ChannelThread = thread.ChannelID
 	task.UserID = channelbridge.AuthorUserID(thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, thread.ThreadKey)
 	now := time.Now().UTC()
 	run := store.ScheduledTaskRun{

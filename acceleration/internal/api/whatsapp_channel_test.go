@@ -1169,8 +1169,9 @@ type fakeMeta struct {
 	templateReads []url.Values
 	pagingHost    string
 	// refusal, when set, is how the test's Graph answers a template's send: the message is not
-	// taken. readRefusal, when set, is how it answers a read of the templates.
-	refusal, readRefusal *metaRefusal
+	// taken. textRefusal is the same for a text message. readRefusal, when set, is how it answers
+	// a read of the templates.
+	refusal, textRefusal, readRefusal *metaRefusal
 }
 
 // metaRefusal is an answer in which Meta refuses a send: its status and body.
@@ -1331,7 +1332,11 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(header, "Bearer "+metaTokenPrefix) && header != f.authorization {
 		f.t.Errorf("Meta took a send with another test's token: a reply outlived its test")
 	}
-	if refusal := f.refusal; refusal != nil && sent.Type == "template" {
+	refusal := f.refusal
+	if sent.Type != "template" {
+		refusal = f.textRefusal
+	}
+	if refusal != nil {
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(refusal.status)

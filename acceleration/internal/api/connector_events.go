@@ -73,24 +73,18 @@ func ConnectorEventSecrets(getenv func(string) string) EventSecretLookup {
 	}
 }
 
-// ChannelBridge moves messages between external threads and their thread channels (T57,
-// internal/channelbridge). Deliver takes the messages a verified inbound request carried, for
-// the provider app the request's route named: the zero record on a connector's own route,
-// which names no customer. An error makes the endpoint answer 500, so the provider delivers
-// again; a bridge drops a retried message by its ProviderMessageID. answered is whether an
-// agent answers at least one of the messages; a delivery none of whose messages is answered is
-// one the router did not handle, which the customer's event destinations may take. An answer
-// is counted before the message is written into its thread channel, after the ack; unanswered,
-// when not nil, is the delivery the bridge forwards to the destinations of unhandled events
-// when a message of it is never written, on whichever router gives it up. Replies do not pass here: the conversation
-// on a thread channel hands its finished replies to the bridge itself
-// (conversation.Service.OnFinishedReply). Reachable says whether a reply on a thread would go
-// out now, before a turn nobody in the thread asked for, such as a scheduled task's, is run.
-// Hold keeps the reply to a command from being sent, for the caller to Send and learn whether
-// it went out.
+// ChannelBridge moves messages between external threads and their thread channels
+// (internal/channelbridge, whose AGENTS.md has the rules).
+// Deliver takes the messages a verified inbound request carried, and says whether an agent answers
+// at least one of them.
+// Reachable says whether a reply on a thread would go out now, and whether only a template would.
+// Hold keeps the reply to a command from being sent, so the caller sends it itself.
+// Send sends a reply on the caller and returns why it did not go out.
+// Replies do not pass here: the conversation on a thread channel hands its finished replies to the
+// bridge itself (conversation.Service.OnFinishedReply).
 type ChannelBridge interface {
 	Deliver(ctx context.Context, app store.ConnectorOAuthClient, messages []core.InboundMessage, unanswered *eventforward.Event) (answered bool, err error)
-	Reachable(ctx context.Context, thread store.ChannelThread) error
+	Reachable(ctx context.Context, thread store.ChannelThread, bindings []store.ConnectorBinding) (templateOnly bool, err error)
 	Hold(commandID string) (<-chan conversation.FinishedReply, func())
 	Send(reply conversation.FinishedReply) error
 }
@@ -109,8 +103,8 @@ func (b droppingBridge) Deliver(_ context.Context, _ store.ConnectorOAuthClient,
 	return false, nil
 }
 
-func (b droppingBridge) Reachable(context.Context, store.ChannelThread) error {
-	return errors.New("this router has no channel bridge to reply on a thread with")
+func (b droppingBridge) Reachable(context.Context, store.ChannelThread, []store.ConnectorBinding) (bool, error) {
+	return false, errors.New("this router has no channel bridge, so it cannot tell whether a reply on a thread would go out")
 }
 
 func (b droppingBridge) Hold(string) (<-chan conversation.FinishedReply, func()) {

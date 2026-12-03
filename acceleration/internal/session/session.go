@@ -1263,6 +1263,15 @@ func (s *Session) FollowUpFailure(id string) error {
 	return s.persisted.FollowUpFailure(id)
 }
 
+// FollowUpSentTemplate is whether the turn of the follow-up under id sent its person a WhatsApp
+// template (persistent.Conversation.FollowUpSentTemplate).
+func (s *Session) FollowUpSentTemplate(id string) bool {
+	if s.persisted == nil {
+		return false
+	}
+	return s.persisted.FollowUpSentTemplate(id)
+}
+
 // FollowUpFinished is the reply to the follow-up under id as the conversation told it once it
 // finished, with its files (persistent.Conversation.FollowUpFinished).
 func (s *Session) FollowUpFinished(id string) persistent.FinishedReply {

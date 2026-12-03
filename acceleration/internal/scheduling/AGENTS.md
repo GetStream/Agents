@@ -44,9 +44,12 @@ debug it: `.claude/skills/scheduled-tasks/SKILL.md`. Paths are under `accelerati
         deliverOnThread (a task made in an SMS, WhatsApp or 1:1 iMessage thread; deliver_to is not read):
           channel_threads row, the task's customer's and user's   else thread_gone
           channelbridge.Bridge.Reachable: connection, opt-out, sandbox gate, WhatsApp 24 h
+            (past it, only a line that can send a template, in a session offered the tool:
+            the turn is told so)
           lease the thread's turn (store.ChannelTurns.Take)
           the session on the thread channel, else one opened as answerThread opens it
           Session.FollowUp("st_<run id>" or "_r1"), wait for the reply   -> Bridge.Reply texts it
+            (past WhatsApp's window no text goes; a template the turn sent delivers the run)
           delivered_to sms (telnyx) | whatsapp
 ```
 
@@ -380,47 +383,71 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   `TestLinqChannelSuite/TestALinqChatWhoseMessageDoesNotSayIsNotOfferedTheTools`,
   `TestLinqChannelSuite/TestALinqChatThatBecomesAGroupLosesTheToolsAndItsTasks`,
   `TestSlackChannelSuite/TestASlackThreadIsNotOfferedTheTools`.
-- **A task made in a thread is delivered back to that thread (AI-1843).** `deliverOnThread`
-  opens the thread's conversation as `answerThread` does (the session the backend keeps on the
-  channel, else one on the task's config, closed after the turn), under the thread's turn lease,
-  and runs the follow-up. It looks at the follow-up's reply every `replyPoll` (100 ms), so the
-  reply leaves as the turn ends (AI-2139). The delivery holds the reply back from `Bridge.Reply` (`Bridge.Hold`)
-  and sends it through the same path (`Bridge.Send`), so the run is `delivered_to` `sms` or
-  `whatsapp` only once the line took it: a refused send is `delivery_failed`, and its retry
-  sends the reply the thread holds, with its files (`Session.FollowUpFinished`), without a
-  second turn; a person who opted out by then is `channel_unreachable`, final, and a thread
-  removed by then is `thread_gone`, final. The task stores `deliver_to` `sms`, `whatsapp` or `imessage`
-  (`Spec.ThreadDelivery`), which PATCH refuses to change. Quiet hours hold it as any task.
-  Before the turn,
-  `Bridge.Reachable` refuses: a removed connection (`connection_removed`, final), an opted-out
-  person (`channel_unreachable`, final), the sandbox gate (`channel_unreachable`), a tier limit (`tier_limit_reached`), WhatsApp
-  past 24 h since the person last wrote with no `after_window` template in the manifest
-  (`outside_window`, final). A thread row that is gone, of another customer, or of another person is
-  `thread_gone`, final. A task without `channel_thread` is delivered as before.
-  `TestTelnyxChannelSuite/TestATaskMadeInAnSMSThreadIsTextedBackOnTheThread`,
-  `TestTelnyxChannelSuite/TestATaskReplyIsTextedAsSoonAsItsTurnEnds`,
-  `TestTelnyxChannelSuite/TestARetriedOccurrenceIsNotTextedTwice`,
-  `TestTelnyxChannelSuite/TestATaskWaitsForTheThreadsTurnAndLetsGoOfIt`,
-  `TestTelnyxChannelSuite/TestATaskIsCarriedInTheSessionTheBackendKeepsOnTheThread`,
-  `TestTelnyxChannelSuite/TestATaskWhoseTurnFailsTextsNothing`,
-  `TestTelnyxChannelSuite/TestATaskWhoseReplyTheLineRefusesIsSentOnTheRetry`,
-  `TestAFollowUpsFilesAreReadBackLiveAndAcrossRestart` (internal/conversation),
-  `TestTelnyxChannelSuite/TestATaskWhoseThreadIsRemovedDuringItsTurnFailsFinally`,
-  `TestTelnyxChannelSuite/TestAPersonWhoOptsOutBeforeTheReplyGoesOutIsNotTextedAndTheTaskIsNotRetried`,
-  `TestTelnyxChannelSuite/TestAThreadTaskInItsQuietHoursIsHeld`,
-  `TestTelnyxChannelSuite/TestAThreadTasksDeliverToCannotChange`,
-  `TestTelnyxChannelSuite/TestAThreadTaskSaysItIsDeliveredOnTheThreadsChannel`,
-  `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskSaysItIsDeliveredOnWhatsApp`,
-  `TestTelnyxChannelSuite/TestAPersonWhoOptedOutIsNotTextedAndTheTaskIsNotRetried`,
-  `TestTelnyxChannelSuite/TestATaskOnARemovedLineFailsFinally`,
-  `TestTelnyxChannelSuite/TestATaskWhoseThreadIsGoneFailsFinally`,
-  `TestTelnyxChannelSuite/TestATaskNeverReachesAnotherPersonsThread`,
-  `TestTelnyxChannelSuite/TestATaskReachesOnlyItsOwnCustomersThread`,
-  `TestTelnyxChannelSuite/TestATaskWithoutAThreadIsDeliveredAsBefore` (control),
-  `TestTelnyxSandboxSuite/TestATaskPastTheSandboxsDailyLimitIsHeldBack`,
-  `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskWithinTheWindowIsSentOnTheThread`,
-  `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskPastTheWindowIsNotSent`,
-  `TestBridgeSuite/TestAWhatsAppReplyPastTheDayIsPastTheWindowUnlessTheManifestHasATemplate` (unit).
+- **A task made in a thread is delivered back to that thread (AI-1843).**
+  - `deliverOnThread` opens the thread's conversation as `answerThread` does: the session the
+    backend keeps on the channel, else one on the task's config, closed after the turn. It does
+    this under the thread's turn lease, and runs the follow-up.
+  - It looks at the follow-up's reply every `replyPoll` (100 ms), so the reply leaves as the turn
+    ends (AI-2139).
+  - The delivery holds the reply back from `Bridge.Reply` (`Bridge.Hold`) and sends it through the
+    same path (`Bridge.Send`). So the run is `delivered_to` `sms` or `whatsapp` only once the line
+    took it.
+  - A refused send is `delivery_failed`. Its retry sends the reply the thread holds, with its files
+    (`Session.FollowUpFinished`), and runs no second turn.
+  - A person who opted out by then is `channel_unreachable`, final. A thread removed by then is
+    `thread_gone`, final.
+  - The task stores `deliver_to` `sms`, `whatsapp` or `imessage` (`Spec.ThreadDelivery`). PATCH
+    refuses to change it. Quiet hours hold it as any task.
+  - A thread row that is gone, of another customer, or of another person is `thread_gone`, final.
+  - A task without `channel_thread` is delivered as before.
+  - Before the turn, `Bridge.Reachable` refuses these cases:
+    - A removed connection: `connection_removed`, final.
+    - An opted-out person: `channel_unreachable`, final.
+    - The sandbox gate: `channel_unreachable`.
+    - A tier limit: `tier_limit_reached`.
+    - WhatsApp, when the person last wrote more than 24 h ago and the line cannot send a template:
+      `outside_window`, final. The line cannot send one when the manifest has no `after_window`
+      template, and the config's `whatsapp` binding of the thread's connection lists no
+      `templates` or that connection has no `waba_id`.
+  - Past WhatsApp's 24 h, on a line that can send a template (AI-4558):
+    - The turn is told that only `send_whatsapp_template` reaches the person. Its text is not sent.
+    - A session the backend keeps on the thread is not offered that tool. The task is refused
+      there before the turn: `outside_window`, final.
+    - The run is `delivered_to` `whatsapp` when the turn sent a template
+      (`Session.FollowUpSentTemplate`, read back on a retry).
+    - The run is `outside_window`, final, when the turn sent no template.
+  - Tests:
+    `TestTelnyxChannelSuite/TestATaskMadeInAnSMSThreadIsTextedBackOnTheThread`,
+    `TestTelnyxChannelSuite/TestATaskReplyIsTextedAsSoonAsItsTurnEnds`,
+    `TestTelnyxChannelSuite/TestARetriedOccurrenceIsNotTextedTwice`,
+    `TestTelnyxChannelSuite/TestATaskWaitsForTheThreadsTurnAndLetsGoOfIt`,
+    `TestTelnyxChannelSuite/TestATaskIsCarriedInTheSessionTheBackendKeepsOnTheThread`,
+    `TestTelnyxChannelSuite/TestATaskWhoseTurnFailsTextsNothing`,
+    `TestTelnyxChannelSuite/TestATaskWhoseReplyTheLineRefusesIsSentOnTheRetry`,
+    `TestAFollowUpsFilesAreReadBackLiveAndAcrossRestart` (internal/conversation),
+    `TestTelnyxChannelSuite/TestATaskWhoseThreadIsRemovedDuringItsTurnFailsFinally`,
+    `TestTelnyxChannelSuite/TestAPersonWhoOptsOutBeforeTheReplyGoesOutIsNotTextedAndTheTaskIsNotRetried`,
+    `TestTelnyxChannelSuite/TestAThreadTaskInItsQuietHoursIsHeld`,
+    `TestTelnyxChannelSuite/TestAThreadTasksDeliverToCannotChange`,
+    `TestTelnyxChannelSuite/TestAThreadTaskSaysItIsDeliveredOnTheThreadsChannel`,
+    `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskSaysItIsDeliveredOnWhatsApp`,
+    `TestTelnyxChannelSuite/TestAPersonWhoOptedOutIsNotTextedAndTheTaskIsNotRetried`,
+    `TestTelnyxChannelSuite/TestATaskOnARemovedLineFailsFinally`,
+    `TestTelnyxChannelSuite/TestATaskWhoseThreadIsGoneFailsFinally`,
+    `TestTelnyxChannelSuite/TestATaskNeverReachesAnotherPersonsThread`,
+    `TestTelnyxChannelSuite/TestATaskReachesOnlyItsOwnCustomersThread`,
+    `TestTelnyxChannelSuite/TestATaskWithoutAThreadIsDeliveredAsBefore` (control),
+    `TestTelnyxSandboxSuite/TestATaskPastTheSandboxsDailyLimitIsHeldBack`,
+    `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskWithinTheWindowIsSentOnTheThread`,
+    `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskPastTheWindowIsNotSent`,
+    `TestWhatsAppChannelSuite/TestATaskPastTheWindow*` (five tests),
+    `TestWhatsAppChannelSuite/TestARetriedTaskReadsBackTheTemplateItsTurnSent`,
+    `TestWhatsAppChannelSuite/TestARefusedTemplateDoesNotDeliverTheRun`,
+    `TestWhatsAppChannelSuite/TestAnOptedOutPersonPastTheWindowRunsNoTurn`,
+    `TestWhatsAppChannelSuite/TestATemplateThatWentOutWithATextMetaRefusedIsDeliveredAndLogged`,
+    `TestWhatsAppChannelSuite/TestATaskInsideTheWindowOnALineWithTemplatesSendsItsText`,
+    `TestTemplateSentSuite` (internal/conversation),
+    `TestBridgeSuite/TestAWhatsAppReplyPastTheDayIsPastTheWindowUnlessTheManifestHasATemplate` (unit).
 - **A caller's own tool with a scheduling name keeps the name.**
   `TestScheduledTasksSuite/TestACallersOwnScheduleTaskKeepsTheName`.
 - **Another user's task is a 404.** `TestScheduledTasksSuite/TestTheOwnerReachesATaskItsBackendMadeAndAnotherUserDoesNot`.

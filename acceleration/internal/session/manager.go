@@ -826,7 +826,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		scheduling.approvals.wait = m.options.Connectors.ApprovalWait
 		created.scheduling = scheduling
 	}
-	templates, offered, err := m.templateRunner(ctx, spec, tools)
+	templates, offered, err := m.templateRunner(ctx, spec, tools, conv)
 	if err != nil {
 		return nil, stack.Wrap(err)
 	}
