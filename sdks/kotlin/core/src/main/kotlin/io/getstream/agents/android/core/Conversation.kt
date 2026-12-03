@@ -470,6 +470,9 @@ public class Conversation private constructor(
                     .let {
                         when {
                             done -> it.owing(it.owed - event.turnId)
+                            // Every call of it stopped before this came, as a stopped call that comes
+                            // after it is: no turn carries it on.
+                            it.hasStopped(event.turnId) && !it.isCalling(event.turnId) -> it.ended(event.turnId, at)
                             it.turns.any { turn -> turn.id == event.turnId && turn.isAgent } -> it.owing(it.owed + event.turnId)
                             else -> it
                         }
@@ -591,6 +594,15 @@ public class Conversation private constructor(
     private fun isCalling(turnId: String): Boolean =
         turns.lastOrNull { it.id == turnId && it.isAgent }?.toolCalls.orEmpty().any {
             it.status == AgentEvent.ToolCallState.Status.InProgress || it.status == AgentEvent.ToolCallState.Status.Waiting
+        }
+
+    /**
+     * Whether a call of agent turn [turnId] was stopped: cancelled by the router rather than
+     * declined, which the model answers.
+     */
+    private fun hasStopped(turnId: String): Boolean =
+        turns.lastOrNull { it.id == turnId && it.isAgent }?.toolCalls.orEmpty().any {
+            it.status == AgentEvent.ToolCallState.Status.Cancelled && it.rejectedAt == null
         }
 
     /**

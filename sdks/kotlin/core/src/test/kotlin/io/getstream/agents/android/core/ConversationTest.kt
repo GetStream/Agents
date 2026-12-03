@@ -374,6 +374,41 @@ class ConversationTest {
     }
 
     /**
+     * Calls the router stopped before the reply said its work was to come leave nothing to carry
+     * it on, as a call stopped after it does.
+     */
+    @Test
+    fun `a reply whose calls were all stopped before it was responded ends`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            call("c1", "refund", "in_progress"),
+            call("c2", "search", "in_progress"),
+            call("c1", "refund", "cancelled", finished = true),
+            call("c2", "search", "cancelled", finished = true),
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"","time_to_first_token_ms":0}""",
+        )
+
+        assertEquals(Conversation.State.Idle, conversation.state)
+        assertTrue(conversation.turns.last().isDone)
+        val next = conversation.after("""{"type":"responding","turn_id":"t2","prompt":""}""")
+        assertEquals(listOf(true, false), next.turns.map { it.isDone }, "nothing was owed to end")
+    }
+
+    @Test
+    fun `a reply responded with one of its calls still running stays open after another was stopped`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            call("c1", "refund", "in_progress"),
+            call("c2", "search", "in_progress"),
+            call("c1", "refund", "cancelled", finished = true),
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"","time_to_first_token_ms":0}""",
+        )
+
+        assertEquals(Conversation.State.Responding, conversation.state)
+        assertEquals(false, conversation.turns.last().isDone)
+    }
+
+    /**
      * A `responding` for a turn already here, delivered again or after an early frame started the
      * turn, is that turn: no second copy, and no reply still owed is carried on by it.
      */
