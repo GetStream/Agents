@@ -520,11 +520,12 @@ func (s *Server) registerLimits(api huma.API) {
 	})
 
 	reset := op("resetLimitUsage", http.MethodPost, "/v1/spend/limits/usage/reset", "Reset a subject's spend for its limits",
-		"From now until each window ends, the subject's limits count only what it spends after the reset. "+
-			"The usage records, the credit and the operator's spend hard limit are untouched, so usage and "+
-			"invoices still show everything. Work recorded just before the reset that reaches the usage "+
-			"records after it counts after it, which can refuse a few seconds of in-flight spend. A subject "+
-			"with no limit answers 404 no_limit.")
+		"From now until each window ends, the limits of the subject count only the spend after the reset. "+
+			"The reset does not change the usage records, the credit or the spend hard limit of the operator. "+
+			"Thus usage and invoices still show all the spend. Work that occurs just before the reset can get "+
+			"to the usage records after it. That work counts after the reset, so the router can refuse some "+
+			"seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.",
+		http.StatusConflict)
 	register(api, reset, func(ctx context.Context, request *resetLimitUsageRequest) (*subjectUsageResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {

@@ -1073,7 +1073,7 @@ func (s *Server) registerPhone(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "What the vendors are offering, and which could not answer"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.searchPhoneNumbers)
 	register(api, huma.Operation{
 		OperationID: "listPhoneNumbers",
@@ -1100,7 +1100,7 @@ func (s *Server) registerPhone(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"201": {Description: "The number is bought and recorded"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.buyPhoneNumber)
 	register(api, huma.Operation{
 		OperationID: "releasePhoneNumber",

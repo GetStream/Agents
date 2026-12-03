@@ -22,13 +22,13 @@ def _get_kwargs() -> dict[str, Any]:
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
 ) -> Any | ErrorResponse | None:
+    if response.status_code == 400:
+        response_400 = cast(Any, None)
+        return response_400
+
     if response.status_code == 401:
         response_401 = cast(Any, None)
         return response_401
-
-    if response.status_code == 404:
-        response_404 = cast(Any, None)
-        return response_404
 
     if response.status_code == 413:
         response_413 = cast(Any, None)
@@ -62,10 +62,11 @@ def sync_detailed(
 ) -> Response[Any | ErrorResponse]:
     """Receive a Telnyx call
 
-     Where Telnyx asks what to do with a call to a number on this router's TeXML application.
-    Unauthenticated because Telnyx is not a customer: each call is checked against the account's Ed25519
-    signature, and the answer dials that number's own trunk and no other. A deployment with no Telnyx
-    key answers 404, so the path never hands out trunk credentials unsigned.
+     Telnyx sends each call to a number on the TeXML application of this router here. The answer tells
+    Telnyx what to do with the call. The operation has no authentication because Telnyx is not a
+    customer. The router checks the Ed25519 signature of the account on each call. The answer dials only
+    the trunk of that number. A deployment without a Telnyx key answers 400. Thus the path never gives
+    trunk credentials to an unsigned request.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -90,10 +91,11 @@ def sync(
 ) -> Any | ErrorResponse | None:
     """Receive a Telnyx call
 
-     Where Telnyx asks what to do with a call to a number on this router's TeXML application.
-    Unauthenticated because Telnyx is not a customer: each call is checked against the account's Ed25519
-    signature, and the answer dials that number's own trunk and no other. A deployment with no Telnyx
-    key answers 404, so the path never hands out trunk credentials unsigned.
+     Telnyx sends each call to a number on the TeXML application of this router here. The answer tells
+    Telnyx what to do with the call. The operation has no authentication because Telnyx is not a
+    customer. The router checks the Ed25519 signature of the account on each call. The answer dials only
+    the trunk of that number. A deployment without a Telnyx key answers 400. Thus the path never gives
+    trunk credentials to an unsigned request.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -114,10 +116,11 @@ async def asyncio_detailed(
 ) -> Response[Any | ErrorResponse]:
     """Receive a Telnyx call
 
-     Where Telnyx asks what to do with a call to a number on this router's TeXML application.
-    Unauthenticated because Telnyx is not a customer: each call is checked against the account's Ed25519
-    signature, and the answer dials that number's own trunk and no other. A deployment with no Telnyx
-    key answers 404, so the path never hands out trunk credentials unsigned.
+     Telnyx sends each call to a number on the TeXML application of this router here. The answer tells
+    Telnyx what to do with the call. The operation has no authentication because Telnyx is not a
+    customer. The router checks the Ed25519 signature of the account on each call. The answer dials only
+    the trunk of that number. A deployment without a Telnyx key answers 400. Thus the path never gives
+    trunk credentials to an unsigned request.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -140,10 +143,11 @@ async def asyncio(
 ) -> Any | ErrorResponse | None:
     """Receive a Telnyx call
 
-     Where Telnyx asks what to do with a call to a number on this router's TeXML application.
-    Unauthenticated because Telnyx is not a customer: each call is checked against the account's Ed25519
-    signature, and the answer dials that number's own trunk and no other. A deployment with no Telnyx
-    key answers 404, so the path never hands out trunk credentials unsigned.
+     Telnyx sends each call to a number on the TeXML application of this router here. The answer tells
+    Telnyx what to do with the call. The operation has no authentication because Telnyx is not a
+    customer. The router checks the Ed25519 signature of the account on each call. The answer dials only
+    the trunk of that number. A deployment without a Telnyx key answers 400. Thus the path never gives
+    trunk credentials to an unsigned request.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

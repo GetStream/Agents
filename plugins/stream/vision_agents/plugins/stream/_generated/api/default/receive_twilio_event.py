@@ -34,10 +34,6 @@ def _parse_response(
         response_401 = cast(Any, None)
         return response_401
 
-    if response.status_code == 404:
-        response_404 = cast(Any, None)
-        return response_404
-
     if response.status_code == 413:
         response_413 = cast(Any, None)
         return response_413
@@ -70,13 +66,14 @@ def sync_detailed(
 ) -> Response[Any | ErrorResponse]:
     """Receive a Twilio account event
 
-     Where the Twilio account sends its Monitor alerts (the Debugger webhook) and its usage triggers'
-    callbacks, as form posts. Unauthenticated because Twilio is not a customer: each event is checked
-    against X-Twilio-Signature, made with the account's Auth Token over ROUTER_PUBLIC_URL and this path,
-    then logged and counted in vendor_account_events_total by its error code or usage category and its
-    level. An alert whose Sid was counted in the last hour is answered 204 and not counted again. A
-    deployment with no Twilio webhook token or no public URL answers 404, so nobody else can raise the
-    count.
+     The Twilio account sends its Monitor alerts (the Debugger webhook) here as form posts. It also sends
+    the callbacks of its usage triggers here. The operation has no authentication because Twilio is not
+    a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the
+    Auth Token of the account, over ROUTER_PUBLIC_URL and this path. Then the router logs the event. It
+    counts the event in vendor_account_events_total by its error code or usage category and level. An
+    alert with a Sid that the router counted in the last hour gets a 204. The router does not count it
+    again. A deployment without a Twilio webhook token or a public URL answers 400. Thus nobody else can
+    increase the count.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -101,13 +98,14 @@ def sync(
 ) -> Any | ErrorResponse | None:
     """Receive a Twilio account event
 
-     Where the Twilio account sends its Monitor alerts (the Debugger webhook) and its usage triggers'
-    callbacks, as form posts. Unauthenticated because Twilio is not a customer: each event is checked
-    against X-Twilio-Signature, made with the account's Auth Token over ROUTER_PUBLIC_URL and this path,
-    then logged and counted in vendor_account_events_total by its error code or usage category and its
-    level. An alert whose Sid was counted in the last hour is answered 204 and not counted again. A
-    deployment with no Twilio webhook token or no public URL answers 404, so nobody else can raise the
-    count.
+     The Twilio account sends its Monitor alerts (the Debugger webhook) here as form posts. It also sends
+    the callbacks of its usage triggers here. The operation has no authentication because Twilio is not
+    a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the
+    Auth Token of the account, over ROUTER_PUBLIC_URL and this path. Then the router logs the event. It
+    counts the event in vendor_account_events_total by its error code or usage category and level. An
+    alert with a Sid that the router counted in the last hour gets a 204. The router does not count it
+    again. A deployment without a Twilio webhook token or a public URL answers 400. Thus nobody else can
+    increase the count.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -128,13 +126,14 @@ async def asyncio_detailed(
 ) -> Response[Any | ErrorResponse]:
     """Receive a Twilio account event
 
-     Where the Twilio account sends its Monitor alerts (the Debugger webhook) and its usage triggers'
-    callbacks, as form posts. Unauthenticated because Twilio is not a customer: each event is checked
-    against X-Twilio-Signature, made with the account's Auth Token over ROUTER_PUBLIC_URL and this path,
-    then logged and counted in vendor_account_events_total by its error code or usage category and its
-    level. An alert whose Sid was counted in the last hour is answered 204 and not counted again. A
-    deployment with no Twilio webhook token or no public URL answers 404, so nobody else can raise the
-    count.
+     The Twilio account sends its Monitor alerts (the Debugger webhook) here as form posts. It also sends
+    the callbacks of its usage triggers here. The operation has no authentication because Twilio is not
+    a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the
+    Auth Token of the account, over ROUTER_PUBLIC_URL and this path. Then the router logs the event. It
+    counts the event in vendor_account_events_total by its error code or usage category and level. An
+    alert with a Sid that the router counted in the last hour gets a 204. The router does not count it
+    again. A deployment without a Twilio webhook token or a public URL answers 400. Thus nobody else can
+    increase the count.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -157,13 +156,14 @@ async def asyncio(
 ) -> Any | ErrorResponse | None:
     """Receive a Twilio account event
 
-     Where the Twilio account sends its Monitor alerts (the Debugger webhook) and its usage triggers'
-    callbacks, as form posts. Unauthenticated because Twilio is not a customer: each event is checked
-    against X-Twilio-Signature, made with the account's Auth Token over ROUTER_PUBLIC_URL and this path,
-    then logged and counted in vendor_account_events_total by its error code or usage category and its
-    level. An alert whose Sid was counted in the last hour is answered 204 and not counted again. A
-    deployment with no Twilio webhook token or no public URL answers 404, so nobody else can raise the
-    count.
+     The Twilio account sends its Monitor alerts (the Debugger webhook) here as form posts. It also sends
+    the callbacks of its usage triggers here. The operation has no authentication because Twilio is not
+    a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the
+    Auth Token of the account, over ROUTER_PUBLIC_URL and this path. Then the router logs the event. It
+    counts the event in vendor_account_events_total by its error code or usage category and level. An
+    alert with a Sid that the router counted in the last hour gets a 204. The router does not count it
+    again. A deployment without a Twilio webhook token or a public URL answers 400. Thus nobody else can
+    increase the count.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

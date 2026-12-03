@@ -215,20 +215,18 @@ func (s *Server) registerManage(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/v1/manage/status",
 		Summary:     "Check a management call gets through",
-		Description: "Answers who the call is from, as `X-Stream-Actor-Id` and " +
-			"`X-Stream-Actor-Name` name them, and changes nothing. It is how a deployment, or " +
-			"the proxy in front of it, checks that the manage key and the actor reach the " +
-			"router.\n\n" +
-			"Every management call names its actor in `X-Stream-Actor-Id`, 1 to 256 " +
-			"characters of UTF-8 with no control character, or is refused with a 400. " +
-			"`X-Stream-Actor-Name` is optional; a name " +
-			"that is not printable ASCII, or holds a `%`, is sent percent-encoded as UTF-8. On " +
-			"a deployment with no manage key every management operation answers 404 " +
-			"`not_configured`.\n\n" +
+		Description: "Gives the actor of the call, as `X-Stream-Actor-Id` and " +
+			"`X-Stream-Actor-Name` name it. It changes nothing. A deployment, or its proxy, uses " +
+			"it to check that the manage key and the actor get to the router.\n\n" +
+			"Each management call names its actor in `X-Stream-Actor-Id`. The value has 1 to 256 " +
+			"characters of UTF-8 and no control character. If it does not, the router refuses " +
+			"the call with a 400. `X-Stream-Actor-Name` is optional. Send a name that is not " +
+			"printable ASCII, or that has a `%`, percent-encoded as UTF-8. On a deployment with " +
+			"no manage key, each management operation answers 400 `not_configured`.\n\n" +
 			"Stream staff only: it needs the manage key.",
 		Tags:      []string{staffTag},
 		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "Who the call is from"}},
-		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
+		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized},
 	}, s.getManageStatus)
 }
