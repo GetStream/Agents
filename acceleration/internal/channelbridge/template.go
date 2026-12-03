@@ -128,6 +128,24 @@ func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, 
 	if err != nil {
 		return "", stack.Wrap(err)
 	}
+	id, err := b.postTemplate(ctx, client, thread, ref, scheme, target, body)
+	if errors.Is(err, harness.ErrCorrectable) {
+		return "", err
+	}
+	// Only Meta's refusal says the template was not sent. After any other failure Meta may have
+	// sent it, even after an error of client.Do, which cannot tell whether Meta got the request.
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", whatsapptemplate.ErrUnconfirmed, err)
+	}
+	b.sent(thread)
+	b.logger.Info("sent a WhatsApp template", "app_id", thread.CustomerID, "connection", connection.ID, "channel", thread.ChannelID,
+		"template", template.Name, "language", template.Language)
+	return id, nil
+}
+
+// postTemplate posts the template's body to target and returns the id Meta gave the message.
+func (b *Bridge) postTemplate(ctx context.Context, client *http.Client, thread store.ChannelThread, ref core.ConnectionRef,
+	scheme core.Scheme, target string, body []byte) (string, error) {
 	response, answer, err := b.metaRequest(ctx, client, http.MethodPost, target, body)
 	if err != nil {
 		return "", err
@@ -146,9 +164,6 @@ func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, 
 	if err := json.Unmarshal(answer, &sent); err != nil || len(sent.Messages) == 0 || sent.Messages[0].ID == "" {
 		return "", stack.Wrap(fmt.Errorf("channelbridge: whatsapp answered a template with %d and no message id", response.StatusCode))
 	}
-	b.sent(thread)
-	b.logger.Info("sent a WhatsApp template", "app_id", thread.CustomerID, "connection", connection.ID, "channel", thread.ChannelID,
-		"template", template.Name, "language", template.Language)
 	return sent.Messages[0].ID, nil
 }
 

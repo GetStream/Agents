@@ -20,6 +20,7 @@ caller: GET /{waba_id}/message_templates (Meta's answer, {"data": [...]})
   -> Message                         marshal it as the body of POST /{phone_number_id}/messages
 caller: Meta answers {"error": {"code": ...}}
   SendFailure(code) -> Failure       Message for the model
+caller: no answer says what Meta did  ErrUnconfirmed: no other template in its place
 ```
 
 ## Variables

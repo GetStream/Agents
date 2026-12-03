@@ -151,6 +151,21 @@ func (s *WhatsAppChannelSuite) TestARefusedTemplateDoesNotDeliverTheRun() {
 	s.Empty(s.templatesSent())
 }
 
+// A template whose answer from Meta was lost does not deliver the run, since the person may not
+// have got it. Defect caught: the unknown outcome recorded as a template sent, so the run is
+// delivered.
+func (s *WhatsAppChannelSuite) TestATemplateWhoseAnswerWasLostDoesNotDeliverTheRun() {
+	task, channel := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	s.loseTheNextAnswer()
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+
+	_, _, err := s.deliverTask(task)
+
+	s.failedAs(err, scheduling.ReasonOutsideWindow, true)
+	s.Len(s.templatesSent(), 1)
+}
+
 // The control: a line whose binding lists templates, but whose connection names no waba_id, is
 // refused before the turn as on the base (258cf0799), as is a line whose binding lists none
 // (TestAWhatsAppThreadTaskPastTheWindowIsNotSent).

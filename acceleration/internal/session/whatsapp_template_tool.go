@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/whatsapptemplate"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -131,9 +132,12 @@ func (r *templateRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Cont
 	r.sending.Lock()
 	defer r.sending.Unlock()
 	if !r.conversation.MaySendTemplate() {
-		return nil, harness.Correctable(errors.New("you already sent this person a template in this turn: do not send another one"))
+		return nil, harness.Correctable(errors.New("a template may already have reached this person in this turn: do not send another one"))
 	}
 	id, err := r.templates.SendTemplate(ctx, r.customerID, r.channel, args.Name, args.Language, args.Variables)
+	if errors.Is(err, whatsapptemplate.ErrUnconfirmed) {
+		r.conversation.MarkTemplateUnconfirmed()
+	}
 	if err != nil {
 		return nil, err
 	}

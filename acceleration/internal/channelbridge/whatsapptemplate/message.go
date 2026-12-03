@@ -1,6 +1,9 @@
 package whatsapptemplate
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // Message is the body of POST /{phone_number_id}/messages that sends a template
 // (https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview,
@@ -61,6 +64,11 @@ func (t Template) message(slots []slot, variables map[string]string, to string) 
 		Template:         MessageTemplate{Name: t.Name, Language: Language{Code: t.Language}, Components: components},
 	}
 }
+
+// ErrUnconfirmed marks a send whose request went out with no answer that says what Meta did with
+// it, such as a lost connection or a 2xx without a message id. Meta may have sent the template and
+// billed it, so the caller must not send another one in its place.
+var ErrUnconfirmed = errors.New("whatsapptemplate: no answer says whether Meta sent the template")
 
 // Failure is what the model is told when Meta refuses to send a template.
 type Failure struct {

@@ -1172,6 +1172,11 @@ type fakeMeta struct {
 	// taken. textRefusal is the same for a text message. readRefusal, when set, is how it answers
 	// a read of the templates.
 	refusal, textRefusal, readRefusal *metaRefusal
+	// refuseOnce, when set, refuses the next template send as refusal does, and is then cleared.
+	refuseOnce *metaRefusal
+	// lostAnswers is how many of the next template sends the fake takes but answers 200 with no
+	// message id, as a send whose answer from Meta was lost.
+	lostAnswers int
 }
 
 // metaRefusal is an answer in which Meta refuses a send: its status and body.
@@ -1335,6 +1340,8 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 	refusal := f.refusal
 	if sent.Type != "template" {
 		refusal = f.textRefusal
+	} else if f.refuseOnce != nil {
+		refusal, f.refuseOnce = f.refuseOnce, nil
 	}
 	if refusal != nil {
 		f.mu.Unlock()
@@ -1345,8 +1352,16 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 	}
 	f.messages = append(f.messages, metaMessage{unit: r.PathValue("unit"), to: sent.To, kind: sent.Type, text: sent.Text.Body,
 		template: string(sent.Template), authorization: header})
+	lost := sent.Type == "template" && f.lostAnswers > 0
+	if lost {
+		f.lostAnswers--
+	}
 	f.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
+	if lost {
+		_, _ = w.Write([]byte(`{"messaging_product": "whatsapp"}`))
+		return
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"messaging_product": "whatsapp",
 		"contacts":          []map[string]any{{"input": sent.To, "wa_id": sent.To}},

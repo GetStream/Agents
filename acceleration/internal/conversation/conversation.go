@@ -107,6 +107,9 @@ type Message struct {
 	refusal error
 	// templateSent is a reply whose turn sent its person a WhatsApp template (templateSentField).
 	templateSent bool
+	// templateUnconfirmed is a reply whose turn may have sent its person a WhatsApp template
+	// (MarkTemplateUnconfirmed). It is kept in memory only, since it matters only to its own turn.
+	templateUnconfirmed bool
 }
 type Page struct {
 	memoryScope memory.Scope

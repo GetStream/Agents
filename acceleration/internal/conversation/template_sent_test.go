@@ -102,6 +102,18 @@ func (s *TemplateSentSuite) TestAReplyAnErrorEndedMaySendNoTemplate() {
 	s.False(c.MaySendTemplate())
 }
 
+// A template that may have gone out ends the reply's templates, but does not count as sent.
+// Defects caught: a second template after a send whose answer was lost, or that send recording a
+// scheduled run delivered though the person may not have got it.
+func (s *TemplateSentSuite) TestAnUnconfirmedTemplateEndsTheRepliesTemplatesButIsNotSent() {
+	c := s.opened()
+
+	c.MarkTemplateUnconfirmed()
+
+	s.False(c.MaySendTemplate())
+	s.False(c.FollowUpSentTemplate(templateRun))
+}
+
 // A follow-up answered again after its first turn was abandoned keeps the template the first
 // turn sent: the person got it, whatever the later message says. Defect caught: the later
 // message's missing mark overwriting the earlier one after a reopen.
