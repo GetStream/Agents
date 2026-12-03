@@ -2632,7 +2632,7 @@ func (s *Server) registerServer(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The configured providers"},
 		},
-		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listProviders)
 	register(api, huma.Operation{
 		OperationID: "listRoutes",
@@ -2645,7 +2645,7 @@ func (s *Server) registerServer(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The offered shortcuts, default first"},
 		},
-		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listRoutes)
 	register(api, huma.Operation{
 		OperationID: "resolveTarget",
@@ -2655,7 +2655,7 @@ func (s *Server) registerServer(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "Candidates in preference order, best first"},
 		},
-		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.resolveTarget)
 	register(api, huma.Operation{
 		OperationID: "getStats",

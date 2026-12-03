@@ -143,7 +143,7 @@ var responseDescriptions = map[string]string{
 		"which means it cannot be reached from an end user's device. With code " +
 		"account_suspended, the organization is suspended, and every request is refused until " +
 		"it is restored; the message says to contact support.",
-	"NotFound": "No such modality, provider or shortcut",
+	"NotFound": "The resource does not exist. The code is not_found.",
 	"InternalError": "Something went wrong that is not the caller's doing. The body says " +
 		"only that: quote the response's X-Request-Id to find out more.",
 	"Unavailable": "The request cannot be served now and may be retried. With code " +
