@@ -39,6 +39,6 @@ refresh:
   rotating: true
   access_ttl: 8h
   refresh_ttl: 4416h
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp

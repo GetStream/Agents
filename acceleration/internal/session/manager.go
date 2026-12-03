@@ -2383,14 +2383,14 @@ func (s Spec) searchTarget() string {
 }
 
 // guardrail builds what screens this session's turns, or nil where the agent declared no
-// policy.
+// policy or switched it off.
 //
 // A policy that cannot be honoured refuses the session rather than starting one that
 // screens nothing. That is the one decision in this feature worth being strict about:
 // every other failure here loses a reply, and this one would answer a question the
 // customer wrote a file to prevent being answered.
 func (m *Manager) guardrail(ctx context.Context, spec Spec, stream streamapp.Identity) (guardrail.Guardrail, error) {
-	if strings.TrimSpace(spec.Guardrail) == "" {
+	if !guardrail.Screens(spec.Guardrail) {
 		return nil, nil
 	}
 

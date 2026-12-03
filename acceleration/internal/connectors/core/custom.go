@@ -118,7 +118,7 @@ func (c CustomConnector) checkLimits() error {
 // BaseURL is public are the caller's to check.
 //
 // SourceKindMCP is both the tool source and the endpoint role it runs against, as the built-in
-// manifests write them (internal/connectors/providers/linear.yaml: sources: [{kind: mcp,
+// manifests write them (internal/connectors/providers/linear.yaml: tool_sources: [{kind: mcp,
 // endpoint: mcp}]), and SourceKindHTTP is both for an http connector. Its role is not
 // api_base, which a connection's direct call goes to (proxyBase, internal/api/connection_proxy.go),
 // so an http connector takes no direct call, as an MCP one takes none.
@@ -154,7 +154,7 @@ func CustomManifest(c CustomConnector) (Manifest, error) {
 		Schemes:     c.Schemes,
 		Client:      ClientPolicy{Registration: c.Client.Registration, AuthMethod: c.Client.AuthMethod, Alg: c.Client.Alg},
 		Scopes:      ScopePolicy{List: c.Scopes},
-		Sources:     []SourceRule{{Kind: SourceKindMCP, Endpoint: SourceKindMCP}},
+		ToolSources: []SourceRule{{Kind: SourceKindMCP, Endpoint: SourceKindMCP}},
 	}
 	if c.BaseURL != "" || len(c.Tools) > 0 {
 		if c.Endpoint != "" {
@@ -172,7 +172,7 @@ func CustomManifest(c CustomConnector) (Manifest, error) {
 			return Manifest{}, stack.Wrap(errors.New("oauth2_code is not available for an http custom connector: it needs authorization server endpoints an http connector cannot set"))
 		}
 		manifest.Endpoints = map[string]string{SourceKindHTTP: c.BaseURL}
-		manifest.Sources = []SourceRule{{Kind: SourceKindHTTP, Endpoint: SourceKindHTTP, HTTPTools: c.Tools}}
+		manifest.ToolSources = []SourceRule{{Kind: SourceKindHTTP, Endpoint: SourceKindHTTP, HTTPTools: c.Tools}}
 	}
 	if err := manifest.Validate(); err != nil {
 		return Manifest{}, err
@@ -186,7 +186,7 @@ func CustomManifest(c CustomConnector) (Manifest, error) {
 // refused. For a manifest that did not come through CustomManifest, such as an imported one.
 func (m Manifest) AsCustom(id string) (Manifest, error) {
 	var tools []HTTPTool
-	if source := HTTPSource(m.Sources); source != nil {
+	if source := HTTPSource(m.ToolSources); source != nil {
 		tools = source.HTTPTools
 	}
 	rebuilt, err := CustomManifest(CustomConnector{
