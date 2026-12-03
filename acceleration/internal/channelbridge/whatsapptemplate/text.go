@@ -19,9 +19,9 @@ func (t Template) Approved() bool {
 func (t Template) Text() (header, body string) {
 	for _, c := range t.Components {
 		switch c.Type {
-		case "HEADER":
+		case headerComponent:
 			header = within(c.Text, maxHeaderText)
-		case "BODY":
+		case bodyComponent:
 			body = within(c.Text, maxBodyText)
 		}
 	}

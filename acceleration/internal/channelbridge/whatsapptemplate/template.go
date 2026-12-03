@@ -33,6 +33,13 @@ type component struct {
 	Buttons []button `json:"buttons"`
 }
 
+// headerComponent and bodyComponent are the types of the two components that hold a template's
+// text (templates/components).
+const (
+	headerComponent = "HEADER"
+	bodyComponent   = "BODY"
+)
+
 type button struct {
 	Type string `json:"type"`
 	URL  string `json:"url"`
@@ -108,7 +115,7 @@ type slot struct {
 // variable of a text header by "header." and its name ("header.1"). It refuses a template that is
 // not approved and one that is not a utility template.
 func (t Template) Fill(variables map[string]string, to string) (Message, error) {
-	if t.Status != approved {
+	if !t.Approved() {
 		return Message{}, stack.Wrap(refuse("the template %q has the status %q and cannot be sent: use an approved template",
 			t.Name, t.Status))
 	}
@@ -148,7 +155,7 @@ func (t Template) slots() ([]slot, *Refusal) {
 	var slots []slot
 	for _, c := range t.Components {
 		switch c.Type {
-		case "HEADER":
+		case headerComponent:
 			// A media header (IMAGE, VIDEO, GIF, DOCUMENT) or a LOCATION header takes a media id or a
 			// place in the send body (templates/components, «Media header», «Location header»).
 			if c.Format != "TEXT" {
@@ -156,7 +163,7 @@ func (t Template) slots() ([]slot, *Refusal) {
 					"use another template", t.Name, c.Format)
 			}
 			slots = append(slots, textSlots("header", headerKey, c.Text)...)
-		case "BODY":
+		case bodyComponent:
 			slots = append(slots, textSlots("body", "", c.Text)...)
 		case "FOOTER":
 			// A footer is fixed text with no parameters (templates/components, «Footer»).
