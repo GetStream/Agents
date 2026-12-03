@@ -188,7 +188,7 @@ func (s *AgentSuite) TestGPTLiveChainingBackendResponsesRunsNoMoreToolRoundsThan
 
 	for n := 1; n <= 4; n++ {
 		s.nativeSend(peer, fmt.Sprintf(`{"type":"response.event","delegation_id":"d1","event":{"type":"response.created","response":{"id":"b%d"}}}`, n))
-		s.nativeSend(peer, liveLookupCall(n))
+		s.nativeSend(peer, liveLookupCall(fmt.Sprintf("call%d", n), fmt.Sprint(n)))
 		s.nativeFrame(peer, "response.item.create")
 	}
 
@@ -200,12 +200,27 @@ func (s *AgentSuite) TestGPTLiveCallsWithNoBackendResponseAreEachAToolRound() {
 	peer, runner := s.joinLiveLookingUp(2)
 
 	for n := 1; n <= 4; n++ {
-		s.nativeSend(peer, liveLookupCall(n))
+		s.nativeSend(peer, liveLookupCall(fmt.Sprintf("call%d", n), fmt.Sprint(n)))
 		s.nativeFrame(peer, "response.item.create")
 	}
 
 	s.Equal([]string{"1", "2"}, ordersLookedUp(runner))
 	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent())
+}
+
+func (s *AgentSuite) TestALaterCallOfTheGPTLiveBackendResponseThatSpentTheRoundsStillRuns() {
+	// The calls of one backend response are one round, though the reply that handed the
+	// delegation over is another response.
+	peer, runner := s.joinLiveLookingUp(1)
+
+	s.nativeSend(peer, `{"type":"response.event","delegation_id":"d1","event":{"type":"response.created","response":{"id":"b1"}}}`)
+	s.nativeSend(peer, liveLookupCall("call1a", "1a"))
+	s.nativeFrame(peer, "response.item.create")
+	s.nativeSend(peer, liveLookupCall("call1b", "1b"))
+	s.nativeFrame(peer, "response.item.create")
+
+	s.Equal([]string{"1a", "1b"}, ordersLookedUp(runner))
+	s.Empty(s.refusedAsSpent())
 }
 
 // joinNativeLookingUp joins a native agent on vendor's realtime socket, offered lookup_order
@@ -277,9 +292,10 @@ func geminiLookupCall(n int) string {
 	return fmt.Sprintf(`{"toolCall":{"functionCalls":[{"id":"call%d","name":"lookup_order","args":{"order":"%d"}}]}}`, n, n)
 }
 
-// liveLookupCall is GPT-Live's backend asking, in the delegation d1, for lookup_order with order n.
-func liveLookupCall(n int) string {
-	return fmt.Sprintf(`{"type":"response.event","delegation_id":"d1","event":{"type":"response.output_item.done","item":{"type":"function_call","call_id":"call%d","name":"lookup_order","arguments":"{\"order\":\"%d\"}"}}}`, n, n)
+// liveLookupCall is GPT-Live's backend asking, in the delegation d1, for lookup_order with
+// the order given.
+func liveLookupCall(callID, order string) string {
+	return fmt.Sprintf(`{"type":"response.event","delegation_id":"d1","event":{"type":"response.output_item.done","item":{"type":"function_call","call_id":%q,"name":"lookup_order","arguments":"{\"order\":\"%s\"}"}}}`, callID, order)
 }
 
 // geminiToolResponse waits for the agent to answer a call on Gemini, whose frames carry no type.
