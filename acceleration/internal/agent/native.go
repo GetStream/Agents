@@ -676,7 +676,8 @@ func (a *Agent) heardNative(transcript sts.InputTranscript) {
 	text := strings.TrimSpace(raw)
 	wasShown := a.nativeHearingShown[lineID]
 	delete(a.nativeHearingShown, lineID)
-	if a.nativeLineID == "" || a.nativeLineID == lineID {
+	current := a.nativeLineID == "" || a.nativeLineID == lineID
+	if current {
 		a.hearing.Reset()
 		a.nativeLineID = ""
 	}
@@ -703,8 +704,10 @@ func (a *Agent) heardNative(transcript sts.InputTranscript) {
 	} else {
 		a.history = append(a.history, userMsg)
 	}
-	a.heardText = text
-	a.nativeLastLineID = lineID
+	if current {
+		a.heardText = text
+		a.nativeLastLineID = lineID
+	}
 	a.lastParticipant = participant
 	a.lastWriter = writer{}
 	a.lastHeardAt = time.Now()

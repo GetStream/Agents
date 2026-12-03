@@ -1682,3 +1682,23 @@ func (s *AgentSuite) TestNativeSpeechAnchorsLineIDAndKeepsAsyncHeardChronologica
 	s.Equal(llm.User, history[0].Role, "late async user transcript must sit ahead of its assistant reply in history")
 	s.Equal(llm.Assistant, history[1].Role)
 }
+
+func (s *AgentSuite) TestLateAsyncHeardForPriorTurnDoesNotClobberCurrentTurnAnchor() {
+	peer := s.joinNativeDelegating()
+
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started","item_id":"item-a"}`)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_stopped","item_id":"item-a"}`)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started","item_id":"item-b"}`)
+	// Late async final for turn A arrives while turn B is active.
+	s.nativeSend(peer, `{"type":"conversation.item.input_audio_transcription.completed","item_id":"item-a","transcript":"Turn A"}`)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_stopped","item_id":"item-b"}`)
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r-b"}}`)
+
+	s.eventually(func() bool { return countOf[Heard](s.reported()) == 1 && countOf[Responding](s.reported()) == 1 }, "turn A heard and turn B responding never arrived")
+
+	responding, ok := firstOf[Responding](s.reported())
+	s.Require().True(ok)
+	s.Equal("line-item-b", responding.InReplyTo, "late turn A final must not clobber turn B's InReplyTo")
+	s.Empty(responding.Prompt, "late turn A final must not leak turn A's text into turn B's Prompt")
+}
+

@@ -2,6 +2,7 @@ package stsrouter
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"math"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -582,7 +584,7 @@ func (s *Session) observe(event sts.Event) bool {
 			StartedAt:   time.Now().UTC(),
 			OperationID: s.id,
 			Success:     false,
-			Fatal:       typed.Fatal,
+			Fatal:       typed.Fatal && !transportDrop(typed),
 			ErrorCode:   errorCode(typed),
 		})
 
@@ -830,6 +832,26 @@ func usageAttributes(usage sts.Usage) map[string]string {
 		return nil
 	}
 	return attributes
+}
+
+// transportDrop reports a read or write failure without a vendor refusal close code,
+// matching sttrouter's policy so one dropped socket does not mark a model unavailable
+// globally for the whole health window.
+func transportDrop(failure sts.Error) bool {
+	if failure.Context != "read" && failure.Context != "write" {
+		return false
+	}
+	var closed *websocket.CloseError
+	if !errors.As(failure.Err, &closed) {
+		return true
+	}
+	switch code := closed.Code; {
+	case code == websocket.CloseProtocolError, code == websocket.CloseUnsupportedData,
+		code >= websocket.CloseInvalidFramePayloadData && code <= websocket.CloseMandatoryExtension,
+		code >= 4000 && code <= 4999:
+		return false
+	}
+	return true
 }
 
 func errorCode(failure sts.Error) string {

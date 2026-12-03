@@ -39,6 +39,11 @@ func (s *segmentState) apply(mode stt.Mode, text string, finality Finality, grou
 		if text != "" {
 			s.buf.Reset()
 			s.snapshot = text
+		} else if finality == FinalityProvisional || s.providerFinality == FinalityProvisional {
+			// An interim-only turn that closed without any committed text must clear its
+			// provisional hypothesis instead of promoting it to a final Heard line.
+			s.buf.Reset()
+			s.snapshot = ""
 		}
 		s.closed = true
 	default:
@@ -156,7 +161,8 @@ func (a *TranscriptAssembler) ObserveSpeechStopped(stopped SpeechStopped) Speech
 			stopped.ItemID = cur.id
 		}
 		if cur.revision == 0 {
-			cur.closed = true
+			// Detach from activeInput so a subsequent silent turn gets a fresh segment ID,
+			// while keeping cur.closed false so late async deltas (OpenAI Realtime) stay open.
 			a.lastInputID[key] = cur.id
 			delete(a.activeInput, key)
 		}

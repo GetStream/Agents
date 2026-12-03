@@ -859,3 +859,25 @@ func (s *GeminiSuite) TestGenerationCompleteClosesOutputOnlyWhenNotInProgress() 
 	s.Equal(sts.FinalityFinal, finals[0].ProviderFinality)
 }
 
+func (s *GeminiSuite) TestInterimOnlyTurnEmitsEmptyProvisionalFinalToCloseSegment() {
+	provider := s.newProvider()
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(serverMessage{ServerContent: &serverContent{
+		InterimInputTranscription: &transcription{Text: "uh"},
+	}})
+	provider.handleMessage(turnComplete())
+
+	var finals []sts.InputTranscript
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.InputTranscript); ok && typed.Mode == stt.ModeFinal {
+			finals = append(finals, typed)
+		}
+	}
+	s.Require().Len(finals, 1)
+	s.Empty(finals[0].Text)
+	s.Equal(sts.FinalityProvisional, finals[0].ProviderFinality)
+	s.True(finals[0].GroupClosed)
+}
+
+

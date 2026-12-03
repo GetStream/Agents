@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -783,5 +785,14 @@ func (s *STSRouterSuite) TestSessionSuppressesTranscriptsWhenExplicitlyDisabled(
 		s.False(isOut, "output transcripts must be suppressed when explicitly disabled")
 	}
 }
+
+func (s *STSRouterSuite) TestTransportDropIsNotRecordedAsFatalWhileVendorRefusalIs() {
+	s.True(transportDrop(sts.Error{Context: "read", Err: &websocket.CloseError{Code: websocket.CloseAbnormalClosure}, Fatal: true}))
+	s.True(transportDrop(sts.Error{Context: "read", Err: &websocket.CloseError{Code: websocket.CloseInternalServerErr}, Fatal: true}))
+	s.False(transportDrop(sts.Error{Context: "read", Err: &websocket.CloseError{Code: websocket.ClosePolicyViolation}, Fatal: true}))
+	s.False(transportDrop(sts.Error{Context: "read", Err: &websocket.CloseError{Code: 4503}, Fatal: true}))
+	s.False(transportDrop(sts.Error{Context: "resume", Err: &websocket.CloseError{Code: websocket.CloseAbnormalClosure}, Fatal: true}))
+}
+
 
 

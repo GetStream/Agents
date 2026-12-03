@@ -393,6 +393,7 @@ type STS struct {
 	// the caller stopped, which lastHeardAt stands in for when it said nothing.
 	hearing     strings.Builder
 	listening   bool
+	interimSent bool
 	lastHeardAt time.Time
 	endedAt     time.Time
 	heardAt     time.Time
@@ -721,8 +722,7 @@ func (s *STS) Close() error {
 	s.mu.Unlock()
 
 	if prev == stateConnected && conn != nil {
-		_ = conn.SetWriteDeadline(time.Now().Add(closeGrace))
-		if err := s.sendOn(conn, clientMessage{RealtimeInput: &realtimeInput{AudioStreamEnd: true}}); err != nil {
+		if err := s.sendOnWithDeadline(conn, clientMessage{RealtimeInput: &realtimeInput{AudioStreamEnd: true}}, time.Now().Add(closeGrace)); err != nil {
 			s.logger.Debug("could not signal audio stream end on close", "error", err)
 		}
 	}
@@ -935,12 +935,19 @@ func (s *STS) send(frame clientMessage) error {
 }
 
 func (s *STS) sendOn(conn *websocket.Conn, frame clientMessage) error {
+	return s.sendOnWithDeadline(conn, frame, time.Time{})
+}
+
+func (s *STS) sendOnWithDeadline(conn *websocket.Conn, frame clientMessage, deadline time.Time) error {
 	payload, err := json.Marshal(frame)
 	if err != nil {
 		return stack.Wrap(err)
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if !deadline.IsZero() {
+		_ = conn.SetWriteDeadline(deadline)
+	}
 	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
 		return stack.Wrap(fmt.Errorf("gemini: write: %w", err))
 	}
@@ -1246,6 +1253,9 @@ func (s *STS) heardInterim(text string) {
 	s.listening = true
 	s.lastHeardAt = time.Now()
 	hasCommitted := s.hearing.Len() > 0
+	if !hasCommitted {
+		s.interimSent = true
+	}
 	participant := s.participant
 	s.mu.Unlock()
 
@@ -1322,13 +1332,15 @@ func (s *STS) detected(activity voiceActivity) {
 	s.endedAt = s.sentAt.Add(-time.Duration(behindMs * float64(time.Millisecond)))
 }
 
-func (s *STS) drainHearingLocked() (text string, stoppedAt time.Time, participant sts.Participant, ok bool) {
+func (s *STS) drainHearingLocked() (text string, interimOnly bool, stoppedAt time.Time, participant sts.Participant, ok bool) {
 	if !s.listening {
-		return "", time.Time{}, sts.Participant{}, false
+		return "", false, time.Time{}, sts.Participant{}, false
 	}
 	s.listening = false
 	text = strings.TrimSpace(s.hearing.String())
 	s.hearing.Reset()
+	interimOnly = text == "" && s.interimSent
+	s.interimSent = false
 	stoppedAt = s.lastHeardAt
 	s.lastHeardAt = time.Time{}
 	if !s.endedAt.IsZero() {
@@ -1338,14 +1350,14 @@ func (s *STS) drainHearingLocked() (text string, stoppedAt time.Time, participan
 	if stoppedAt.IsZero() {
 		stoppedAt = time.Now()
 	}
-	return text, stoppedAt, s.participant, true
+	return text, interimOnly, stoppedAt, s.participant, true
 }
 
 // finishHearing settles the caller's turn: the transcript so far becomes the final one, and
 // the detector's end of speech, or else the last piece heard, is the moment they stopped.
 func (s *STS) finishHearing() {
 	s.mu.Lock()
-	text, stoppedAt, participant, ok := s.drainHearingLocked()
+	text, interimOnly, stoppedAt, participant, ok := s.drainHearingLocked()
 	if !ok {
 		s.mu.Unlock()
 		return
@@ -1367,6 +1379,14 @@ func (s *STS) finishHearing() {
 			ProviderFinality: sts.FinalityUnspecified,
 			GroupClosed:      true,
 		})
+	} else if interimOnly {
+		s.emitter.Send(sts.InputTranscript{
+			Participant:      participant,
+			Mode:             stt.ModeFinal,
+			Text:             "",
+			ProviderFinality: sts.FinalityProvisional,
+			GroupClosed:      true,
+		})
 	}
 	s.emitter.Send(sts.SpeechStopped{Participant: participant, At: stoppedAt, Answered: answered})
 }
@@ -1375,15 +1395,27 @@ func (s *STS) finishHearing() {
 // close so buffered words are not silently dropped or merged into a later utterance.
 func (s *STS) flushHearing(status sts.CaptureStatus, send func(sts.Event)) {
 	s.mu.Lock()
-	text, _, participant, ok := s.drainHearingLocked()
+	text, interimOnly, _, participant, ok := s.drainHearingLocked()
 	s.mu.Unlock()
 
-	if ok && text != "" {
+	if !ok {
+		return
+	}
+	if text != "" {
 		send(sts.InputTranscript{
 			Participant:      participant,
 			Mode:             stt.ModeFinal,
 			Text:             text,
 			ProviderFinality: sts.FinalityUnspecified,
+			GroupClosed:      true,
+			CaptureStatus:    status,
+		})
+	} else if interimOnly {
+		send(sts.InputTranscript{
+			Participant:      participant,
+			Mode:             stt.ModeFinal,
+			Text:             "",
+			ProviderFinality: sts.FinalityProvisional,
 			GroupClosed:      true,
 			CaptureStatus:    status,
 		})

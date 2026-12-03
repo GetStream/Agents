@@ -197,3 +197,51 @@ func (s *TranscriptAssemblerSuite) TestMarkGapSplitsOpenInputAndFlagsBothInputAn
 	s.Require().True(ok)
 	s.Equal(CaptureGapDetected, afterOut.CaptureStatus, "output stream must also report gap_detected after MarkGap")
 }
+
+func (s *TranscriptAssemblerSuite) TestSpeechStoppedBeforeOpenAIRealtimeDeltasKeepsSegmentOpen() {
+	asm := NewTranscriptAssembler()
+	p := Participant{ID: "alice"}
+
+	asm.ObserveSpeechStarted(SpeechStarted{Participant: p, ItemID: "item-1"})
+	asm.ObserveSpeechStopped(SpeechStopped{Participant: p, ItemID: "item-1"})
+
+	delta, ok := asm.ObserveInput(InputTranscript{
+		Participant: p, SegmentID: "item-1", Mode: stt.ModeDelta, Text: "Hi",
+		ProviderFinality: FinalityProvisional,
+	})
+	s.Require().True(ok)
+	s.False(delta.GroupClosed, "provisional delta arriving after speech_stopped must not emit group_closed=true")
+
+	final, ok := asm.ObserveInput(InputTranscript{
+		Participant: p, SegmentID: "item-1", Mode: stt.ModeFinal, Text: "Hi there.",
+		ProviderFinality: FinalityFinal, GroupClosed: true,
+	})
+	s.Require().True(ok)
+	s.True(final.GroupClosed)
+	s.Equal("Hi there.", final.Snapshot)
+}
+
+func (s *TranscriptAssemblerSuite) TestProvisionalEmptyFinalClearsSnapshotInsteadOfPromotingInterimText() {
+	asm := NewTranscriptAssembler()
+	p := Participant{ID: "alice"}
+
+	interim, ok := asm.ObserveInput(InputTranscript{
+		Participant: p, Mode: stt.ModeReplacement, Text: "uh", ProviderFinality: FinalityProvisional,
+	})
+	s.Require().True(ok)
+	s.Equal("uh", interim.Snapshot)
+
+	closed, ok := asm.ObserveInput(InputTranscript{
+		Participant: p, Mode: stt.ModeFinal, Text: "", ProviderFinality: FinalityProvisional, GroupClosed: true,
+	})
+	s.Require().True(ok)
+	s.Equal(interim.SegmentID, closed.SegmentID)
+	s.Equal("", closed.Snapshot)
+	s.True(closed.GroupClosed)
+
+	next, ok := asm.ObserveInput(InputTranscript{Participant: p, Mode: stt.ModeDelta, Text: "hello"})
+	s.Require().True(ok)
+	s.NotEqual(interim.SegmentID, next.SegmentID)
+	s.Equal("hello", next.Snapshot)
+}
+
