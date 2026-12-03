@@ -1112,8 +1112,8 @@ func (r *Router[P]) resolveChain(ctx context.Context, request Request) ([]Candid
 // room for any list a caller really writes.
 const MaxPriorityList = 16
 
-// CheckPriorityList refuses a priority list with more than MaxPriorityList entries, as the
-// caller's mistake.
+// CheckPriorityList refuses a priority list with more than MaxPriorityList entries. The error is
+// Refused because the caller can fix it, so the API answers it with a 400.
 func CheckPriorityList(providers []string) error {
 	if len(providers) <= MaxPriorityList {
 		return nil
