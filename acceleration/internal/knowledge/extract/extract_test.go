@@ -1636,10 +1636,21 @@ func (s *ExtractSuite) TestTheOpenDocumentBodyReaderRefusesABodyNestedPastTheLim
 	s.Contains(err.Error(), "nested")
 }
 
+// The body of an OpenDocument text is guarded by its own reader too, whatever the list styles read
+// of it before.
+func (s *ExtractSuite) TestTheOpenDocumentBodyReaderRefusesATagOfMoreAttributesThanTheLimit() {
+	body := `<office:document-content ` + odfNS + `><office:body><office:text><text:p` + strings.Repeat(` a="1"`, maxAttributes+1) + `/></office:text></office:body></office:document-content>`
+
+	err := (&odtReader{}).read(context.Background(), []byte(body))
+
+	s.Require().ErrorAs(err, new(overLimit))
+	s.Contains(err.Error(), "attributes")
+}
+
 // A reader that went on after the limit was passed would read the rest of the part as if the
 // elements that follow were within it.
 func (s *ExtractSuite) TestAPartStaysRefusedOnceItIsNestedPastTheLimit() {
-	tokens := &depthTokens{raw: xml.NewDecoder(strings.NewReader(strings.Repeat("<x>", maxXMLDepth+1) + "</x>")), nesting: nesting{what: "document", writer: "a word processor"}}
+	tokens := documentTokens([]byte(strings.Repeat("<x>", maxXMLDepth+1) + "</x>"))
 	var first error
 	for first == nil {
 		_, first = tokens.Token()
@@ -1705,6 +1716,93 @@ func (s *ExtractSuite) TestAWordOrOpenDocumentElementMayBeNestedAsDeepAsTheLimit
 	}
 }
 
+// A tag of many attributes makes a small Word or OpenDocument file, as it makes a small workbook, and
+// encoding/xml builds a value for each attribute before anything can count them. Each part the
+// reader decodes is refused before such a tag is read whole.
+func (s *ExtractSuite) TestAWordOrOpenDocumentTagOfMoreAttributesThanTheLimitIsRefusedBeforeItIsRead() {
+	attributes := strings.Repeat(` a="1"`, 100_000)
+	for name, test := range map[string]struct {
+		file string
+		data []byte
+	}{
+		"the Word body":              {"a.docx", s.wordPart("word/document.xml", `<w:document `+wordNS+`><w:body><w:p`+attributes+`/></w:body></w:document>`)},
+		"the root of the Word body":  {"a.docx", s.wordPart("word/document.xml", `<w:document `+wordNS+attributes+`><w:body/></w:document>`)},
+		"the Word styles":            {"a.docx", s.wordPart("word/styles.xml", `<w:styles `+wordNS+`><w:style`+attributes+`/></w:styles>`)},
+		"the Word numbering":         {"a.docx", s.wordPart("word/numbering.xml", `<w:numbering `+wordNS+`><w:num`+attributes+`/></w:numbering>`)},
+		"the Word relationships":     {"a.docx", s.wordPart("word/_rels/document.xml.rels", `<Relationships><Relationship`+attributes+`/></Relationships>`)},
+		"the OpenDocument body":      {"a.odt", s.openDocumentPart("content.xml", `<office:document-content `+odfNS+`><office:body><office:text><text:p`+attributes+`/></office:text></office:body></office:document-content>`)},
+		"the OpenDocument body root": {"a.odt", s.openDocumentPart("content.xml", `<office:document-content `+odfNS+attributes+`><office:body><office:text/></office:body></office:document-content>`)},
+		"the OpenDocument styles":    {"a.odt", s.openDocumentPart("styles.xml", `<office:document-styles `+odfNS+`><text:list-style`+attributes+`/></office:document-styles>`)},
+	} {
+		s.Less(len(test.data), 128<<10, "%s: the file is small", name)
+
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		_, err := s.extractor.Extract(context.Background(), test.file, test.data)
+		runtime.ReadMemStats(&after)
+
+		s.requireReason(err, TooLarge)
+		s.Contains(err.Error(), "attributes, more than a word processor writes", name)
+		// Reading the part out of the archive and the rest of the file allocates about four times the
+		// length of the attributes, and reading every attribute allocates fifty times it or more.
+		s.Less(after.TotalAlloc-before.TotalAlloc, uint64(10*len(attributes)), name)
+	}
+}
+
+// A Word or OpenDocument paragraph may have a start tag as long as the limit, and as many attributes
+// as the limit, counting its namespace declarations, and its text is read. A tag past either limit is
+// refused.
+func (s *ExtractSuite) TestAWordOrOpenDocumentTagMayBeAsLongAndHaveAsManyAttributesAsTheLimit() {
+	// long is the attributes that make the start tag of the element name n bytes long, counted from
+	// after its <.
+	long := func(name string, n int) string {
+		return ` a="` + strings.Repeat("y", n-len(name+` a="">`)) + `"`
+	}
+	many := func(n int) string {
+		var tag strings.Builder
+		tag.WriteString(` xmlns:p="u"`)
+		for i := 1; i < n; i++ {
+			tag.WriteString(` a` + strconv.Itoa(i) + `="1"`)
+		}
+		return tag.String()
+	}
+	for _, test := range []struct {
+		file string
+		data func(attributes func(name string) string) []byte
+	}{
+		{"a.docx", func(attributes func(string) string) []byte {
+			return s.wordPart("word/document.xml", `<w:document `+wordNS+`><w:body><w:p`+attributes("w:p")+`><w:r><w:t>Paragraph text</w:t></w:r></w:p></w:body></w:document>`)
+		}},
+		{"a.odt", func(attributes func(string) string) []byte {
+			return s.openDocumentPart("content.xml", `<office:document-content `+odfNS+`><office:body><office:text><text:p`+attributes("text:p")+`>Paragraph text</text:p></office:text></office:body></office:document-content>`)
+		}},
+	} {
+		for name, tag := range map[string]struct {
+			attributes func(name string) string
+			// refused is what the error of a refused file says; one that is not reads its text.
+			refused string
+		}{
+			"a tag as long as the limit":  {attributes: func(name string) string { return long(name, maxTagBytes) }},
+			"a tag longer than the limit": {attributes: func(name string) string { return long(name, maxTagBytes+1) }, refused: "bytes, longer than a word processor writes one"},
+			// The limit is passed in the middle of a character of two bytes.
+			"a tag longer than the limit inside a character": {attributes: func(string) string { return ` a="` + strings.Repeat("é", maxTagBytes/2) + `"` }, refused: "bytes"},
+			"as many attributes as the limit":                {attributes: func(string) string { return many(maxAttributes) }},
+			"more attributes than the limit":                 {attributes: func(string) string { return many(maxAttributes + 1) }, refused: "attributes, more than a word processor writes"},
+		} {
+			read, err := s.extractor.Extract(context.Background(), test.file, test.data(tag.attributes))
+
+			if tag.refused != "" {
+				s.requireReason(err, TooLarge)
+				s.Contains(err.Error(), tag.refused, "%s: %s", test.file, name)
+				continue
+			}
+			s.Require().NoError(err, "%s: %s", test.file, name)
+			s.Contains(read.Pages[0].Text, "Paragraph text", "%s: %s", test.file, name)
+		}
+	}
+}
+
 // An element may be nested as deep as the limit, counted from the part's root, and no deeper.
 func (s *ExtractSuite) TestAnElementMayBeNestedAsDeepAsTheLimit() {
 	for _, test := range []struct {
@@ -1762,7 +1860,7 @@ func (s *ExtractSuite) TestATagOfMoreAttributesThanTheLimitIsRefusedBeforeItIsRe
 		runtime.ReadMemStats(&after)
 
 		s.requireReason(err, TooLarge)
-		s.Contains(err.Error(), "attributes", name)
+		s.Contains(err.Error(), "attributes, more than a spreadsheet program writes", name)
 		// The refused read allocates for the attributes up to the limit, a few KiB, and reading
 		// every one allocates many times its length. The length of its attributes is far between.
 		s.Less(after.TotalAlloc-before.TotalAlloc, uint64(len(attributes)), name)
@@ -1790,7 +1888,7 @@ func (s *ExtractSuite) TestATagMayBeAsLongAndHaveAsManyAttributesAsTheLimit() {
 		refused string
 	}{
 		"a tag as long as the limit":  {after: long(maxTagBytes)},
-		"a tag longer than the limit": {after: long(maxTagBytes + 1), refused: "bytes"},
+		"a tag longer than the limit": {after: long(maxTagBytes + 1), refused: "bytes, longer than a spreadsheet program writes one"},
 		// The limit is past in the middle of a character of two bytes.
 		"a tag longer than the limit inside a character": {after: `<x a="` + strings.Repeat("é", maxTagBytes/2) + `"/>`, refused: "bytes"},
 		"as many attributes as the limit":                {after: attributes(maxAttributes, "1")},
@@ -1864,7 +1962,7 @@ func (s *ExtractSuite) TestTheGuardEndsEachTagWhereTheDecoderDoes() {
 		}
 		s.Require().Len(decoded, len(part), name)
 
-		guard := newTagGuard(strings.NewReader(part))
+		guard := newTagGuard(strings.NewReader(part), workbookKind)
 		var guarded []bool
 		for range part {
 			before := guard.state != inText
@@ -1880,7 +1978,7 @@ func (s *ExtractSuite) TestTheGuardEndsEachTagWhereTheDecoderDoes() {
 // Once the guard is past a limit, every later read returns the same error and no byte, also after
 // the end of the tag that passed the limit.
 func (s *ExtractSuite) TestTheGuardReadsNothingPastALimit() {
-	guard := newTagGuard(strings.NewReader(`<x` + strings.Repeat(` a="1"`, maxAttributes+1) + `/><y/>text`))
+	guard := newTagGuard(strings.NewReader(`<x`+strings.Repeat(` a="1"`, maxAttributes+1)+`/><y/>text`), workbookKind)
 	var err error
 	for err == nil {
 		_, err = guard.ReadByte()
@@ -1991,7 +2089,7 @@ func (s *ExtractSuite) TestAWorkbookMayHoldAsManyRowsAndCellsAsTheCellLimitAndNo
 
 // others is how many elements of a part count toward maxPartElements.
 func (s *ExtractSuite) others(part string) int {
-	tokens := &limitedTokens{guard: newTagGuard(strings.NewReader(part)), counts: &tally{}, tick: func() error { return nil }}
+	tokens := &limitedTokens{guard: newTagGuard(strings.NewReader(part), workbookKind), counts: &tally{}, tick: func() error { return nil }}
 	tokens.raw = xml.NewDecoder(tokens.guard)
 	for {
 		if _, err := tokens.Token(); err != nil {
