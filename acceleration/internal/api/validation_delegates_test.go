@@ -42,8 +42,6 @@ func (s *ValidationDelegatesSuite) TestEveryFieldRefusalIsTheFielderrOneOfItsNam
 func (s *ValidationDelegatesSuite) TestEveryReservedUserIDRuleIsTheReservedidOneOfItsName() {
 	s.Equal(reservedid.Prefix, reservedUserIDPrefix)
 	s.Equal(reservedid.Switch, reservedIDsSwitch)
-	s.Equal(fielderr.Invalid(&s.prefix, "user_id", "may not start with !: Stream keeps those user ids for itself", "!anon"),
-		reservedUserIDProblem(&s.prefix, "user_id", "!anon"))
 
 	failure, refused := reservedid.Refuse("user_id", "!anon")
 	s.Require().True(refused)
@@ -54,7 +52,6 @@ func (s *ValidationDelegatesSuite) TestEveryReservedUserIDRuleIsTheReservedidOne
 	ctx := reqctx.WithCustomer(reqctx.WithServerSide(context.Background(), true), app)
 	ctx = routing.WithCaller(ctx, routing.Caller{UserID: "!anon", ServerSide: true})
 
-	s.True(reservedIDsApply(ctx, "CreateSession"))
 	s.Equal(s.refusal(reservedid.RefuseActingFor(ctx, "CreateSession")),
 		s.refusal(refuseReservedActingFor(ctx, "CreateSession")))
 }

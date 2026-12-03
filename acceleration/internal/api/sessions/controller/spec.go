@@ -148,7 +148,7 @@ func SpecOf(request payload.CreateSessionRequest, appID string, config *store.Ag
 //
 // Why: a voice session that names no agent id is keyed under its call id, which is its session
 // id, and a device picks that. The agent id is the Chat user the conversation is created by
-// and written as, which a device may not choose (errDeviceAgentID). A text session is given a
+// and written as, which a device may not choose (payload.ErrDeviceAgentID). A text session is given a
 // fresh one already. One that carries on a conversation is left as it is: opening that
 // conversation refuses an agent id other than the one it was kept under.
 func KeyDeviceAgent(serverSide bool, spec *session.Spec) {

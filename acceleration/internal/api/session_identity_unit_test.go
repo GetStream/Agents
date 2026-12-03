@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
+
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
@@ -23,7 +25,7 @@ func TestADeviceMayNotNameAnotherUserForTheAgentToJoinAndWriteAs(t *testing.T) {
 		failure, refused := refuseSessionRequest(deviceAsking(kind, "alice"), CreateSessionRequest{UserId: new("bob")})
 
 		require.True(t, refused, string(kind))
-		require.Equal(t, errDeviceAgentUser, failure, string(kind))
+		require.Equal(t, sessionpayload.ErrDeviceAgentUser, failure, string(kind))
 	}
 }
 
@@ -31,7 +33,7 @@ func TestAnAnonymousCallerMayNotNameItsOwnClaimedIdForTheAgent(t *testing.T) {
 	failure, refused := refuseSessionRequest(deviceAsking(auth.KindAnonymous, "bob"), CreateSessionRequest{UserId: new("bob")})
 
 	require.True(t, refused, "an anonymous caller's name is a claim nobody checked")
-	require.Equal(t, errDeviceAgentUser, failure)
+	require.Equal(t, sessionpayload.ErrDeviceAgentUser, failure)
 }
 
 func TestASignedInDeviceMayNameItsOwnUserIdForTheAgent(t *testing.T) {
@@ -47,7 +49,7 @@ func TestADeviceMayNotNameTheAgentsId(t *testing.T) {
 		failure, refused := refuseSessionRequest(deviceAsking(kind, "alice"), CreateSessionRequest{AgentId: new("alice")})
 
 		require.True(t, refused, string(kind))
-		require.Equal(t, errDeviceAgentID, failure, string(kind))
+		require.Equal(t, sessionpayload.ErrDeviceAgentID, failure, string(kind))
 	}
 }
 
@@ -56,7 +58,7 @@ func TestADeviceMayNotRenameTheAgentsChatUser(t *testing.T) {
 		CreateSessionRequest{UserName: new("Your Bank")})
 
 	require.True(t, refused)
-	require.Equal(t, errDeviceAgentUserName, failure)
+	require.Equal(t, sessionpayload.ErrDeviceAgentUserName, failure)
 }
 
 // Generated clients fill in the schema defaults, so a device that sends them is let through.

@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
+
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
@@ -927,7 +929,7 @@ func (s *SessionCreateSuite) TestADeviceMayNotOpenAnotherUsersMemories() {
 	for _, device := range []*testClient{s.client, s.guestClient} {
 		status, failure := device.failure(http.MethodPost, "/v1/agents/sessions", request)
 		s.Equal(http.StatusForbidden, status, "%s", device.kind)
-		s.Equal(errDeviceMemoryUser.Message, failure, "%s", device.kind)
+		s.Equal(sessionpayload.ErrDeviceMemoryUser.Message, failure, "%s", device.kind)
 	}
 }
 
@@ -938,7 +940,7 @@ func (s *SessionCreateSuite) TestAnAnonymousCallerMayNotOpenMemoriesEvenUnderIts
 	status, failure := s.anonymousClient.failure(http.MethodPost, "/v1/agents/sessions", request)
 
 	s.Equal(http.StatusForbidden, status)
-	s.Equal(errAnonymousMemory.Message, failure)
+	s.Equal(sessionpayload.ErrAnonymousMemory.Message, failure)
 }
 
 // TestAForkPastARefusedTurnCarriesItWithheld: a fork past a turn the prompt injection screen

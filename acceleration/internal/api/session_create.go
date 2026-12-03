@@ -2,20 +2,11 @@ package api
 
 import (
 	"context"
-	"fmt"
-	"maps"
-	"slices"
-	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
-	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/danielgtaylor/huma/v2"
 )
 
@@ -30,136 +21,9 @@ func (s *Server) rememberTimezone(ctx context.Context, customerID string, spec s
 	controller.RememberTimezone(ctx, s.store, s.logger, customerID, spec)
 }
 
-// errDeviceMemoryUser refuses an end user's device naming whose memories the session reads.
-var errDeviceMemoryUser = forbidden("memory.user_id is sent server-side unless it is the caller's own " +
-	"user id: a session reads and writes the memories of the user it names")
-
-// errAnonymousMemory refuses memory to a caller whose user id nobody checked.
-var errAnonymousMemory = forbidden("memory needs a signed-in user: an anonymous caller's name is a claim " +
-	"nobody checked, so the memories kept under it could be anyone's")
-
 // keyDeviceAgent gives an end user's device's voice session an agent id nobody chose.
 func keyDeviceAgent(ctx context.Context, spec *session.Spec) {
 	controller.KeyDeviceAgent(ServerSideFrom(ctx), spec)
-}
-
-// errDeviceAgentUser refuses an end user's device naming the user the agent joins and writes as.
-var errDeviceAgentUser = forbidden("user_id is sent server-side unless it is the default " +
-	session.DefaultUserID + " or the caller's own user id: the agent joins the call and writes " +
-	"Chat messages as the user it names, which a device may not choose for somebody else")
-
-// errDeviceAgentUserName refuses an end user's device naming the agent's display name.
-var errDeviceAgentUserName = forbidden("user_name is sent server-side unless it is the default " +
-	session.DefaultUserName + ": it is stored as the name of the Chat user the agent writes as, " +
-	"which a device may not rename")
-
-// errDeviceAgentID refuses an agent id named by an end user's device.
-var errDeviceAgentID = forbidden("agent_id is sent server-side: the agent's Chat messages and the " +
-	"channel it keeps are written as it, which a device may not choose")
-
-// errAnonymousConversation refuses conversation_id to a caller whose user id nobody checked.
-var errAnonymousConversation = forbidden("conversation_id needs a verified caller: an anonymous caller " +
-	"carries its conversation on by its session id")
-
-func init() {
-	sessionpayload.CreateSessionProblems = sessionProblems
-}
-
-// sessionProblems is what is wrong with the request, as the caller is told it. A device's request
-// that names who the agent is, or whose memories to read, in a way its credential does not
-// allow is refused alone with the 403 that says so, and a caller acting for a user Stream
-// keeps for itself is refused alone too. Otherwise it is every field that is wrong.
-func sessionProblems(ctx context.Context, r *CreateSessionRequest, prefix *huma.PathBuffer) []error {
-	if failure, refused := refuseReservedActingFor(ctx, "CreateSession"); refused {
-		return []error{failure}
-	}
-	if failure, refused := refuseDeviceIdentity(ctx, r); refused {
-		return []error{failure}
-	}
-	var problems []error
-	// The same rules as createAuthorization's, since it is the same attempt that seals it.
-	if returnURL := value(r.ReturnUrl); returnURL != "" {
-		if err := checkReturnURL(returnURL); err != nil {
-			problems = append(problems, invalid(prefix, "return_url", err.Error(), nil))
-		}
-	}
-	if plan := r.Phone; plan != nil && plan.Voicemail != nil &&
-		plan.Voicemail.Action == VoicemailActionLeaveMessage && strings.TrimSpace(value(plan.Voicemail.Message)) == "" {
-		problems = append(problems, invalid(prefix, "phone.voicemail.message", "is required to leave a message", nil))
-	}
-	if team := r.Team; team != nil {
-		if err := usage.CheckTeam(*team); err != nil {
-			problems = append(problems, invalid(prefix, "team",
-				fmt.Sprintf("is not 1 to %d letters, digits, _ . and -", usage.MaxTeamLength), *team))
-		} else if signed := routing.AttributionFrom(ctx).Team(); signed != "" && signed != *team {
-			problems = append(problems, invalid(prefix, "team",
-				fmt.Sprintf("is not the team %q the token was signed for, which the session is counted under", signed), *team))
-		}
-	}
-	for _, named := range [][2]string{
-		{"user_id", value(r.UserId)}, {"agent_id", value(r.AgentId)}, {"memory.user_id", memoryUserID(r.Memory)},
-	} {
-		if problem := reservedUserIDProblem(prefix, named[0], named[1]); problem != nil {
-			problems = append(problems, problem)
-		}
-	}
-	if r.Memory != nil && r.Memory.Filter != nil {
-		for _, label := range slices.Sorted(maps.Keys(*r.Memory.Filter)) {
-			if memory.Reserved(label) {
-				problems = append(problems, invalid(prefix, "memory.filter", "may not name "+label+", which the router writes", nil))
-			}
-		}
-	}
-	if problem := reservedUserIDProblem(prefix, "call.id", callAgentID(*r)); problem != nil && reservedIDsApply(ctx, "CreateSession") {
-		problems = append(problems, problem)
-	}
-	// A zone nobody knows is refused where it is named, rather than at the first task
-	// that would have run in it. It has a code of its own, so it is answered as it is.
-	if zone := value(r.Timezone); zone != "" {
-		if _, err := scheduling.LoadZone(zone); err != nil {
-			return append(problems, invalidTimezone("timezone: "+err.Error()))
-		}
-	}
-	return problems
-}
-
-// refuseDeviceIdentity reports the failure a new session is refused with when an end user's
-// device names who the agent is or whose memories it reads, otherwise than its credential
-// allows. The router's own credentials act as that identity, so a device may ask for the
-// default, or, for user_id, its own verified user id.
-//
-// Why: clients generated before the schema dropped its defaults (CHA-7262) fill them in for
-// user_id and user_name, so a device sending exactly those is let through rather than refused.
-func refuseDeviceIdentity(ctx context.Context, r *CreateSessionRequest) (APIError, bool) {
-	if value(r.LegacyConversationId) != "" && !KindFrom(ctx).Verified() {
-		return errAnonymousConversation, true
-	}
-	if ServerSideFrom(ctx) {
-		return APIError{}, false
-	}
-	// An empty agent_id is the schema's default, which generated clients send, so only a
-	// name is refused: a serverside tag would refuse the empty string too.
-	if value(r.AgentId) != "" {
-		return errDeviceAgentID, true
-	}
-	if user := value(r.UserId); user != "" && user != session.DefaultUserID {
-		caller := CallerFrom(ctx).UserID
-		if !KindFrom(ctx).Verified() || caller == "" || user != caller {
-			return errDeviceAgentUser, true
-		}
-	}
-	if name := value(r.UserName); name != "" && name != session.DefaultUserName {
-		return errDeviceAgentUserName, true
-	}
-	if r.Memory != nil && value(r.Memory.UserId) != "" {
-		if !KindFrom(ctx).Verified() {
-			return errAnonymousMemory, true
-		}
-		if *r.Memory.UserId != CallerFrom(ctx).UserID {
-			return errDeviceMemoryUser, true
-		}
-	}
-	return APIError{}, false
 }
 
 // refuseSessionRequest reports the failure a new session's request is refused with before
@@ -172,7 +36,7 @@ func refuseSessionRequest(ctx context.Context, request CreateSessionRequest) (AP
 	}
 	var prefix huma.PathBuffer
 	prefix.Push("body")
-	if problems := sessionProblems(ctx, &request, &prefix); len(problems) > 0 {
+	if problems := request.Problems(ctx, &prefix); len(problems) > 0 {
 		return validationRefusal(problems), true
 	}
 	return APIError{}, false
@@ -187,21 +51,4 @@ func (s *Server) refuseCallOutside(ctx context.Context, customerID string, call 
 // ownApp reports whether app is the customer's own Stream app (streamapp.Own).
 func (s *Server) ownApp(customerID string, app int64) bool {
 	return s.stream.OwnsApp(customerID, app)
-}
-
-// callAgentID is the call id a voice session is keyed under as its agent id, when it names no
-// agent id of its own (Spec.KeyedAgentID), and empty otherwise.
-func callAgentID(request CreateSessionRequest) string {
-	if request.Call == nil || value(request.AgentId) != "" {
-		return ""
-	}
-	return request.Call.Id
-}
-
-// memoryUserID is the user id a session's memory names, empty when it names none.
-func memoryUserID(memory *SessionMemory) string {
-	if memory == nil {
-		return ""
-	}
-	return value(memory.UserId)
 }

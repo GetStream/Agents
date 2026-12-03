@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -25,7 +27,7 @@ import (
 // hook (threadhooks.go), holds a session on one. An end user's device naming one, by its
 // agent id or by any other way into a session, is answered exactly as for an id no thread
 // channel has, so nothing it is told says the thread exists. A device names no agent id at
-// all (errDeviceAgentID), so by its agent id it is refused alike. The tests below compare the
+// all (sessionpayload.ErrDeviceAgentID), so by its agent id it is refused alike. The tests below compare the
 // two answers; SlackChannelSuite's own tests are the backend and the hook still working.
 
 // TestADeviceNamingAThreadChannelsAgentIDIsRefusedAsForAnUnknownOne: a device's text session
@@ -160,7 +162,7 @@ func (s *SlackChannelSuite) TestADevicesSocketNamingAThreadChannelWritesNoTransc
 	named := s.socketRefusal(channel)
 	guessed := s.socketRefusal(unknown)
 
-	s.Equal(errDeviceAgentID.Message, named["error"])
+	s.Equal(sessionpayload.ErrDeviceAgentID.Message, named["error"])
 	s.Equal(guessed, named)
 	s.False(s.transcribed.opened(chatlog.ChannelType+":"+channel), "the thread channel holds no transcript of the device's socket")
 }
@@ -573,7 +575,7 @@ func (s *SlackChannelSuite) refused(asked CreateSessionRequest) string {
 	s.Require().Equal(http.StatusForbidden, status, string(body))
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(body, &answered))
-	s.Require().Equal(errDeviceAgentID.Message, answered.Error.Message)
+	s.Require().Equal(sessionpayload.ErrDeviceAgentID.Message, answered.Error.Message)
 	return answered.Error.Message
 }
 

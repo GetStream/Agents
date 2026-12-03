@@ -244,14 +244,8 @@ var reservedIDsSwitch = reservedid.Switch
 func refuseReservedUserID(field, userID string) (APIError, bool) {
 	return reservedid.Refuse(field, userID)
 }
-func reservedUserIDProblem(prefix *huma.PathBuffer, field, userID string) *huma.ErrorDetail {
-	return reservedid.Problem(prefix, field, userID)
-}
 func refuseReservedActingFor(ctx context.Context, endpoint string) (APIError, bool) {
 	return reservedid.RefuseActingFor(ctx, endpoint)
-}
-func reservedIDsApply(ctx context.Context, endpoint string) bool {
-	return reservedid.Applies(ctx, endpoint)
 }
 
 // checkUserID holds a user id to Stream Chat's rule, as a spend limit's is.
