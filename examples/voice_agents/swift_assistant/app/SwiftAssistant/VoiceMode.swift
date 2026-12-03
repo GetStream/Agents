@@ -99,6 +99,12 @@ struct VoiceMode: View {
             // Juno on a call nothing shows.
             if state == .ended { Task { await hangUp() } }
         }
+        .onChange(of: voice?.session.isOnCall) { wasOnCall, isOnCall in
+            // Voice stopped, here or on another device, which carries the conversation on in
+            // writing: leave the call Juno left. Voice is not stopped again, which would end a
+            // call started since. Only Juno leaving counts, not the call's session arriving.
+            if wasOnCall == true, isOnCall == false { Task { await hangUp(stoppingVoice: false) } }
+        }
     }
 
     /// The newest of Juno's turns on the call that wrote UI, once a statement of it is finished.
@@ -112,8 +118,9 @@ struct VoiceMode: View {
         ui = chat.makeUI()
         do {
             try await session.startVoice()
-            let voice = try await VoiceSession.attach(
-                agents: Assistant.agents, sessionID: session.id)
+            // On the chat's own session, so the call has the chat's socket, tools and approvals
+            // rather than a second socket of its own.
+            let voice = try VoiceSession(session)
             before = Set(voice.session.turns.map(\.id))
             current.session = voice
             await voice.join()
@@ -123,16 +130,18 @@ struct VoiceMode: View {
         }
     }
 
-    /// Leaves the call and takes the agent off it, which carries the conversation on in
-    /// writing. Leaving an attached call keeps the session, and so does not closing the call's
-    /// own `AgentSession`: closing one ends the session, the chat's included.
-    private func hangUp() async {
+    /// Leaves the call and, with `stoppingVoice`, takes the agent off it, which carries the
+    /// conversation on in writing. Leaving a voice session made on the chat's session leaves only
+    /// the call: the chat keeps following the session, which `end()` would close.
+    private func hangUp(stoppingVoice: Bool = true) async {
         guard !isHangingUp else { return }
         isHangingUp = true
         starting?.cancel()
         await starting?.value
         await voice?.leave()
-        _ = try? await session.stopVoice()
+        if stoppingVoice {
+            _ = try? await session.stopVoice()
+        }
         dismiss()
     }
 }

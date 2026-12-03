@@ -155,10 +155,11 @@ const toolReplyEffort = "low"
 
 // raises reports whether asking for effort is a floor this model's own default sits
 // below: a model whose default already thinks harder (Claude's high) keeps it rather
-// than being turned down. ReasoningEfforts are listed weakest first.
+// than being turned down, and one that thinks only when asked is not switched on, since
+// that can be thinking in full. ReasoningEfforts are listed weakest first.
 func raises(model llm.Capabilities, effort string) bool {
 	want := slices.Index(model.ReasoningEfforts, effort)
-	if want < 0 {
+	if want < 0 || model.ThinksOnlyWhenAsked {
 		return false
 	}
 	return slices.Index(model.ReasoningEfforts, model.DefaultEffort) < want
@@ -450,6 +451,33 @@ func (h *Harness) Forget(turnID string, generation uint64) {
 	for i := range h.notes {
 		if h.notes[i].turn == turnID {
 			h.notes[i].turn = ""
+		}
+	}
+}
+
+// Rekey moves a turn's in-flight state from from to to, used when a pre-EOT speculative
+// reply started before the candidate ID existed is adopted under the candidate's turn ID.
+func (h *Harness) Rekey(from, to string) {
+	if from == "" || to == "" || from == to {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if carried, ok := h.carried[from]; ok {
+		delete(h.carried, from)
+		h.carried[to] = carried
+	}
+	if toolless, ok := h.toolless[from]; ok {
+		delete(h.toolless, from)
+		h.toolless[to] = toolless
+	}
+	if gen, ok := h.generations[from]; ok {
+		delete(h.generations, from)
+		h.generations[to] = gen
+	}
+	for i := range h.notes {
+		if h.notes[i].turn == from {
+			h.notes[i].turn = to
 		}
 	}
 }

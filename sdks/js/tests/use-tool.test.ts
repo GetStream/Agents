@@ -19,7 +19,11 @@ describe("useTool", () => {
   let connection: Connection;
   /** The names the router offers the model, kept the way it keeps them. */
   let offered: Set<string>;
+  /** The names the caller added, which it may withdraw. */
+  let callers: Set<string>;
   let failures: Error[];
+  /** What the hook answers: the last outcome reported, as its state would hold it. */
+  let failure: Error | undefined;
   let queue: { current: Promise<void> };
 
   beforeEach(async () => {
@@ -37,17 +41,26 @@ describe("useTool", () => {
       },
     });
     offered = new Set();
+    callers = new Set();
     failures = [];
+    failure = undefined;
     queue = { current: Promise.resolve() };
     router.serve("POST", TOOLS, ({ body }) => {
       const names = (body as { tools: { name: string }[] }).tools.map(({ name }) => name);
       if (names.some((name) => offered.has(name))) {
         return taken;
       }
-      names.forEach((name) => offered.add(name));
+      names.forEach((name) => {
+        offered.add(name);
+        callers.add(name);
+      });
       return { status: 204 };
     });
-    router.serve("DELETE", `${TOOLS}/read_cart`, () => (offered.delete("read_cart") ? { status: 204 } : missing));
+    // As the router has it: only the caller's own tools can be withdrawn. One `offered` names
+    // without the caller adding it is another source's, such as a connector's.
+    router.serve("DELETE", `${TOOLS}/read_cart`, () =>
+      callers.delete("read_cart") && offered.delete("read_cart") ? { status: 204 } : missing,
+    );
   });
 
   afterEach(async () => {
@@ -62,7 +75,12 @@ describe("useTool", () => {
   }
 
   function mount(latest: { current: Tool<Record<string, never>> }): () => void {
-    return offerTool(session, latest, queue, (cause) => failures.push(cause));
+    return offerTool(session, latest, queue, (reported) => {
+      failure = reported;
+      if (reported) {
+        failures.push(reported);
+      }
+    });
   }
 
   async function call(id: string): Promise<unknown> {
@@ -107,6 +125,7 @@ describe("useTool", () => {
     let answer: (reply: { status: number }) => void = () => undefined;
     router.serve("POST", TOOLS, () => {
       offered.add("read_cart");
+      callers.add("read_cart");
       return new Promise((resolve) => (answer = resolve));
     });
     const unmount = mount({ current: cart(["socks"]) });
@@ -150,6 +169,23 @@ describe("useTool", () => {
     assert.deepEqual([...offered], ["read_cart"]);
     assert.equal(router.requestsTo("DELETE", `${TOOLS}/read_cart`).length, 0);
     assert.equal(await call("call-1"), "the session's own");
+  });
+
+  it("stops reporting a refused add once a later one works, so a failure put right is not still shown", async () => {
+    await open();
+    offered.add("read_cart");
+    const unmount = mount({ current: cart(["socks"]) });
+    await queue.current;
+    assert.match(failure?.message ?? "", /taken/);
+
+    unmount();
+    await queue.current;
+    offered.delete("read_cart");
+    mount({ current: cart(["shoes"]) });
+    await queue.current;
+
+    assert.equal(failure, undefined);
+    assert.equal(await call("call-1"), "shoes");
   });
 });
 

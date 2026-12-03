@@ -11,9 +11,8 @@ import (
 
 	getstream "github.com/GetStream/getstream-go/v5"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
-	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
@@ -24,6 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // askTimeout bounds answering one written message. It is generous compared with a spoken
@@ -238,7 +238,7 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if written && s.acting(r.Context(), origin, eventType, payload) {
-			if s.async != nil && event.Message.ID != "" && !node.Forwarded(r.Context()) {
+			if s.tasks != nil && event.Message.ID != "" && !node.Forwarded(r.Context()) {
 				var place placement
 				if origin.customer != "" && s.routesByShard(r.Context()) {
 					var failure APIError
@@ -258,13 +258,17 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 					APIKey:      origin.apiKey,
 					Body:        payload,
 				}
-				if err := s.DispatchToShard(r.Context(), place, "", "message webhook", task,
-					async.WithTaskID(chatInboundTaskID(origin.app, event.Message.ID))); err != nil {
+				_, err := s.tasks.Publish(r.Context(), task,
+					tasks.WithTaskID(chatInboundTaskID(origin.app, event.Message.ID)),
+					tasks.InShards(place.shards, place.strict))
+				if err := queueFailure(err); err != nil {
 					s.unrecord(r.Context(), origin, eventType, payload)
 					var apiErr APIError
 					if errors.As(err, &apiErr) {
 						writeError(w, apiErr)
 					} else {
+						s.logger.ErrorContext(r.Context(), "could not queue a message event", "message", event.Message.ID,
+							"stream_app", origin.app, "error", err)
 						writeError(w, unavailable("could not queue that message event; send it again"))
 					}
 					return
@@ -349,6 +353,7 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 		return false
 	}
 	if linked {
+		s.noteMessageCustomer(ctx, origin, thread.CustomerID)
 		// The worker that wrote it hands it to the agent (AnswerQueued): settled here.
 		if event.bridged() {
 			s.logger.Info("leaving a message the channel bridge wrote to its worker", "channel", thread.ChannelID, "message", event.Message.ID)
@@ -395,6 +400,7 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 			running = false
 		}
 		if running {
+			s.noteMessageCustomer(ctx, origin, found.Spec().CustomerID)
 			s.chatEpisode(ctx, origin, event, found.Spec())
 			// The session a worker opened to answer this channel answers in it, as a thread's
 			// does: the message is already there, so only the reply is written.
@@ -471,6 +477,7 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 	if !found {
 		return true
 	}
+	s.noteMessageCustomer(ctx, origin, customerID)
 	if may, err := s.mayStillWrite(ctx, origin, customerID); !may {
 		if err != nil && origin.queued {
 			s.logger.Error("not starting work for a customer whose app could not be read",

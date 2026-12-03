@@ -51,7 +51,6 @@ AgentResponse responseOf(api.AgentResponse wire) => AgentResponse(
 ResponseItem itemOf(api.AgentResponseItem wire) => ResponseItem(
   responseId: wire.responseId,
   ordinal: wire.ordinal,
-  sessionId: wire.sessionId ?? '',
   kind: switch (wire.kind) {
     'said' => ItemKind.said,
     'thought' => ItemKind.thought,
@@ -69,11 +68,11 @@ ResponseItem itemOf(api.AgentResponseItem wire) => ResponseItem(
   at: wire.at,
 );
 
-GuestUser guestOf(api.GuestUser wire) => GuestUser(
+Guest guestOf(api.GuestUser wire) => Guest(
   id: wire.id,
   token: wire.token,
   name: wire.name ?? '',
-  custom: wire.custom ?? const {},
+  custom: Map.unmodifiable(wire.custom ?? const {}),
   expiresAt: wire.expiresAt,
 );
 
@@ -84,6 +83,7 @@ api.CreateSessionRequest createRequestOf(
   required bool startVoice,
   String? agent,
   String userId = '',
+  bool? watch,
 }) => api.CreateSessionRequest(
   id: _set(options.id),
   startVoice: startVoice ? true : null,
@@ -95,7 +95,7 @@ api.CreateSessionRequest createRequestOf(
   custom: options.custom,
   incognito: options.incognito,
   // Unwatched, nothing here answers a call, so no tool is declared.
-  tools: !options.watch || options.tools.isEmpty
+  tools: !(watch ?? options.watch) || options.tools.isEmpty
       ? null
       : [for (final tool in options.tools) sessionToolOf(tool)],
   returnUrl: _set(options.returnUrl),
@@ -109,6 +109,7 @@ api.CreateSessionRequest createRequestOf(
     ),
   },
   timezone: _set(options.timezone),
+  ui: options.ui,
 );
 
 api.ForkSessionRequest forkRequestOf(ForkOptions options) => api.ForkSessionRequest(
@@ -146,7 +147,7 @@ api.SessionTool sessionToolOf(AgentTool tool) => api.SessionTool(
 
 List<api.ImageSource>? imagesOf(List<AgentImage> images) => images.isEmpty
     ? null
-    : [for (final image in images) api.ImageSource(url: image.url, detail: image.detail)];
+    : [for (final image in images) api.ImageSource(url: image.url, detail: image.detail?.name)];
 
 /// A name the caller left empty, which means the same as leaving it out.
 String? _set(String? value) => value == null || value.isEmpty ? null : value;

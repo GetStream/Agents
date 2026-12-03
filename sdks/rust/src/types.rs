@@ -199,7 +199,7 @@ pub struct ActivatedBranch {
 pub struct ActivityArea {
     ///The area of the API, such as agent_setup or conversations.
     pub area: ::std::string::String,
-    ///The client the requests named themselves as: dashboard, cli, sdk or api.
+    ///Who sent the requests: dashboard, cli, sdk or api, the client each request named itself as, or router for work the router did for the app on its own, such as a scheduled task's run, a campaign's call, a simulation run or a forward to the app's endpoint.
     pub client: ::std::string::String,
     ///When the first request arrived.
     pub first_at: ::std::string::String,
@@ -235,7 +235,7 @@ pub struct ActivityDay {
     pub app_id: ::std::string::String,
     ///The area of the API, such as agent_setup or conversations.
     pub area: ::std::string::String,
-    ///The client the requests named themselves as: dashboard, cli, sdk or api.
+    ///Who sent the requests: dashboard, cli, sdk or api, the client each request named itself as, or router for work the router did for the app on its own, such as a scheduled task's run, a campaign's call, a simulation run or a forward to the app's endpoint.
     pub client: ::std::string::String,
     ///The UTC day, YYYY-MM-DD.
     pub day: ::std::string::String,
@@ -956,7 +956,7 @@ pub struct AgentConfigRequest {
     ///Whether the agent may schedule tasks for its users, and the defaults those tasks take. Left out on an update, the stored settings stay.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub scheduling: ::std::option::Option<AgentScheduling>,
-    ///What the agent finds out today's answers with, as a provider/model or a capability shortcut. Empty leaves the default, and a deployment that routes no search offers the tool to nobody either way.
+    ///The model that the agent searches the web with, as a provider/model or a shortcut such as search-fast. Send none to give the agent no search tool. If you do not send it, the agent uses search-fast.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub search: ::std::option::Option<::std::string::String>,
     ///Skill names, either the customer's own or one of the built-in think, recall and explain. Omit for the built-in set.
@@ -5228,7 +5228,7 @@ pub struct CreateSessionRequest {
     ///The app's own page a login or step-up the chat asks for goes back to, as createAuthorization's return_url: the launch page takes the handoff only from a page of its origin, and the browser comes back to it with connection_id and status added to its query. The same rules as createAuthorization's return_url apply, and a URL they refuse is answered with a 400 invalid_request naming the rule (an error frame on the session socket). Absent or empty, those consents go back to the dashboard. It is kept with the session, so a chat carried on after it ended and a fork go back to it too. An end user's device may send it: a consent the chat asks for is only ever for the caller's own connection, shown to the caller alone, and bound to the first browser that hands it off, so the URL only decides where the caller's own consent lands.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub return_url: ::std::option::Option<::std::string::String>,
-    ///Omit it and the config decides, or search-fast when there is no config. Server-side only: a device sending it is refused with a 403.
+    ///The model that the session searches the web with, or none for no search tool. If you do not send it, the session uses the value of the config, or search-fast without a config. Server-side only: a device sending it is refused with a 403.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub search: ::std::option::Option<::std::string::String>,
     ///Start voice as the session opens, as startSessionVoice does: the agent joins the call named in call, else agent:<session id>, which joining creates, and returns once it is there. Left out, the conversation is held in writing until voice is started.
@@ -11946,10 +11946,10 @@ pub struct SessionFilter {
 ///Who the session's memories are about. Without a user id nothing is recalled or stored, which is the case for a call with nobody identified on it.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default, PartialEq)]
 pub struct SessionMemory {
-    ///Separates two deployments sharing one memory account.
+    ///Tells apart two deployments that share one memory account. A device may set it or leave it out. It only narrows what is recalled: it does not keep the user's other memories out of reach.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub app_id: ::std::option::Option<::std::string::String>,
-    ///The caller's own labels, which narrow recall further. They cannot widen it: a filter is applied alongside the user id, never instead of it.
+    ///Your own labels, which narrow recall further. A filter never widens recall, because it is applied together with the user id. A device may set it or leave it out, so it does not keep a user's memories apart. To keep memories apart by group, such as workspaces, name a different user id for each group from your backend.
     #[serde(
         default,
         skip_serializing_if = ":: std :: collections :: BTreeMap::is_empty"

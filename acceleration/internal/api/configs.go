@@ -15,6 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -37,9 +40,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-// errNoConfigs is what the config and skill paths say on a deployment without a database.
-// They are stored rather than computed, so there is nothing to serve without one.
-var errNoConfigs = notConfigured("agent configs are not available: no database configured")
+var errNoConfigs = apierr.ErrNoConfigs
 
 // errPluginsRetired, errPluginEventsRetired and errMCPServersRetired refuse a save that still
 // names what connectors replaced. A request's unknown fields are ignored (openapi.go), so
@@ -597,11 +598,8 @@ func (s *Server) deleteSkill(ctx context.Context, request *deleteSkillRequest) (
 // errUnknownConfig and errUnknownSkill are what a caller is told about a resource that is not
 // theirs, which is the same thing they are told about one that never existed.
 var (
-	errUnknownConfig = APIError{
-		Type: ErrorTypeNotFound, Code: codeAgentConfigNotFound,
-		Message: "no such agent config",
-	}
-	errUnknownSkill = APIError{Type: ErrorTypeNotFound, Code: codeSkillNotFound, Message: "no such skill"}
+	errUnknownConfig = apierr.ErrUnknownConfig
+	errUnknownSkill  = APIError{Type: ErrorTypeNotFound, Code: codeSkillNotFound, Message: "no such skill"}
 )
 
 // errAgentNameTaken and errSkillNameTaken are a create or a rename to a name that another
@@ -1630,13 +1628,7 @@ func storedConfig(request AgentConfigRequest, customerID string) store.AgentConf
 
 // greetingOf is the text and mode a greeting is stored as. Left out, there is none.
 func greetingOf(greeting *Greeting) (string, string) {
-	if greeting == nil {
-		return "", store.GreetingExact
-	}
-	if greeting.Mode == nil || *greeting.Mode == "" {
-		return greeting.Text, store.GreetingExact
-	}
-	return greeting.Text, string(*greeting.Mode)
+	return agentconfig.GreetingOf(greeting)
 }
 
 // greetingFrom renders a stored greeting for the wire, nil when the agent has none.
@@ -1803,10 +1795,7 @@ func skillOf(skill store.Skill) Skill {
 // optional carries a string only when there is one, which is how an unset field stays
 // unset on the way back out.
 func optional(text string) *string {
-	if text == "" {
-		return nil
-	}
-	return &text
+	return schema.Optional(text)
 }
 
 // registerConfigs declares the operations served in configs.go.
@@ -2026,7 +2015,7 @@ type AgentConfigRequest struct {
 	Channels           *AgentChannels           `json:"channels,omitempty" doc:"Lines this agent answers on besides Stream Chat: a WhatsApp number, a number to text, an iMessage line. Each must be connected with POST /v1/agents/channels."`
 	Sandbox            *Sandbox                 `json:"sandbox,omitempty"`
 	SandboxOptions     *SandboxOptions          `json:"sandbox_options,omitempty"`
-	Search             *string                  `json:"search,omitempty" doc:"What the agent finds out today's answers with, as a provider/model or a capability shortcut. Empty leaves the default, and a deployment that routes no search offers the tool to nobody either way."`
+	Search             *string                  `json:"search,omitempty" doc:"The model that the agent searches the web with, as a provider/model or a shortcut such as search-fast. Send none to give the agent no search tool. If you do not send it, the agent uses search-fast."`
 	Image              *string                  `json:"image,omitempty" doc:"What the agent draws pictures with, as a provider/model or a capability shortcut such as image-fast. Naming one offers a text agent with a Chat channel the generate_image tool, whose pictures are drawn after the turn and posted into the conversation when ready, billed like POST /v1/image/generations. Empty offers no such tool: unlike search there is no default."`
 	Skills             *[]string                `json:"skills,omitempty" doc:"Skill names, either the customer's own or one of the built-in think, recall and explain. Omit for the built-in set."`
 	Sts                *string                  `json:"sts,omitempty" doc:"A speech-to-speech target: one native audio model that hears the caller and speaks back. Naming one makes the agent native, and stt, tts and llm are then not used. Omitted on a new voice config with no cascade settings (stt, tts, llm, llm_fallbacks, keyterms, floor_control, guardrail), it defaults to sts-fast where available. An empty string explicitly selects the cascade."`
@@ -2238,18 +2227,7 @@ func reviewOf(stored string, review *AgentReview) string {
 	return override(stored, review.Instructions)
 }
 
-// ResumeHistory is how a conversation is handed back to the model when a session carries
-// it on.
-type ResumeHistory struct {
-	IncludeTools  *bool `json:"include_tools,omitempty" doc:"Hand each reply back with the tool calls it made and what they returned, as they were recorded, so a resumed agent knows what it already looked up and does not run its tools again. Over max_characters the oldest results are replaced with [result trimmed] before any turn is left out, and the conversation's first message is kept. A reply whose calls were not recorded, have been removed with their session or redacted under a retention setting is handed back as text. Results are replayed as recorded: credentials redacted and any result over 8 KB cut to its first 2048 characters. False turns off what a broader level turned on. Off by default."`
-	MaxMessages   *int  `json:"max_messages,omitempty" minimum:"1" maximum:"100" doc:"How many turns are handed back, newest first. Tool calls and their results are not turns. Omitted is 100."`
-	MaxCharacters *int  `json:"max_characters,omitempty" minimum:"1000" maximum:"400000" doc:"How many characters are handed back, tool calls and results included: about four to a token. The whole of it is sent, and billed, with the first reply after the conversation is resumed, and is cached from then on by models that cache, so keep it well inside the model's context window. Omitted is 60000."`
-}
-
-func (*ResumeHistory) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "How a conversation is handed back to the model when a session carries it on."
-	return schema
-}
+type ResumeHistory = schema.ResumeHistory
 
 // episodeCardsOf is the mode a config's two columns store: episode_cards_on is on, whatever
 // episode_cards_record says, as the previous release reads it.
@@ -2271,15 +2249,7 @@ func setEpisodeCards(config *store.AgentConfig, mode EpisodeCardsMode) {
 // resumeHistoryOr writes the fields a caller sent over stored: a field left out keeps
 // what is stored.
 func resumeHistoryOr(stored store.ResumeHistory, sent *ResumeHistory) store.ResumeHistory {
-	if sent == nil {
-		return stored
-	}
-	if sent.IncludeTools != nil {
-		stored.IncludeTools = sent.IncludeTools
-	}
-	stored.MaxMessages = override(stored.MaxMessages, sent.MaxMessages)
-	stored.MaxCharacters = override(stored.MaxCharacters, sent.MaxCharacters)
-	return stored
+	return agentconfig.ResumeHistoryOr(stored, sent)
 }
 
 // renderedResumeHistory renders stored settings for the wire, and nothing for the default.

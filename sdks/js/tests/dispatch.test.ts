@@ -46,7 +46,7 @@ describe("Dispatch", () => {
 
     assert.equal(connection.query.get("capacity"), "2");
     assert.equal(connection.query.get("customer_id"), "local");
-    assert.equal(dispatch.workerId, "worker_7");
+    assert.equal(dispatch.state.getLatestValue().workerId, "worker_7");
 
     dispatch.stop();
     await running;
@@ -212,7 +212,7 @@ describe("Dispatch", () => {
     connection.send({ type: "call", call_id: "call_1" });
     await connection.next();
 
-    assert.equal(answered[0]?.callType, "default");
+    assert.equal(answered[0]?.callType, "agent", "the type the router places its calls as");
     assert.deepEqual(answered[0]?.custom, {});
     assert.equal(answered[0]?.at, undefined);
 
@@ -252,13 +252,13 @@ describe("Dispatch", () => {
     await settle();
 
     assert.equal(held.length, 2, "the second call was not waiting behind the first");
-    assert.equal(dispatch.active, 2);
+    assert.equal(dispatch.state.getLatestValue().activeCount, 2);
 
     for (const finish of held) {
       finish();
     }
     await settle();
-    assert.equal(dispatch.active, 0);
+    assert.equal(dispatch.state.getLatestValue().activeCount, 0);
 
     dispatch.stop();
     await running;
@@ -533,7 +533,7 @@ describe("Dispatch", () => {
     await settle();
 
     assert.equal(held.length, 2, "the second call was waiting behind the first");
-    assert.equal(dispatch.active, 2);
+    assert.equal(dispatch.state.getLatestValue().activeCount, 2);
 
     for (const finish of held) {
       finish();
@@ -544,6 +544,52 @@ describe("Dispatch", () => {
 
     dispatch.stop();
     await running;
+  });
+
+  it("sends the result of a hosted call still running when stop is asked, since the model waits on it", async () => {
+    let finish: (() => void) | undefined;
+    api.tools.register({
+      name: "slow",
+      description: "Takes a while",
+      run: () => new Promise<string>((resolve) => (finish = () => resolve("done"))),
+    });
+    const dispatch = new Dispatch({ client: api }).host(api);
+
+    const running = dispatch.run();
+    const connection = await router.socket();
+    connection.send({ type: "tool_call", id: "call_1", name: "slow", arguments: "" });
+    await settle();
+    dispatch.stop();
+    await settle();
+    finish?.();
+
+    assert.deepEqual(await connection.next(), { type: "tool_result", tool_call_id: "call_1", id: "call_1", output: "done" });
+    await running;
+  });
+
+  it("gives up on a hosted call that outlasts the stop's grace, and cancels it", async () => {
+    let cancelled = false;
+    api.tools.register({
+      name: "stuck",
+      description: "Never answers",
+      run: (_input, context) =>
+        new Promise<string>((_resolve, reject) =>
+          context.signal.addEventListener("abort", () => {
+            cancelled = true;
+            reject(new Error("cancelled"));
+          }),
+        ),
+    });
+    const dispatch = new Dispatch({ client: api }).host(api);
+
+    const running = dispatch.run();
+    const connection = await router.socket();
+    connection.send({ type: "tool_call", id: "call_1", name: "stuck", arguments: "" });
+    await settle();
+    dispatch.stop({ graceMs: 20 });
+
+    await running;
+    assert.equal(cancelled, true);
   });
 
   it("tells the router what the client's tools onError says of a hosted tool's failure", async () => {

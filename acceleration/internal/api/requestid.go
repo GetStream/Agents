@@ -9,6 +9,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -23,13 +24,8 @@ const RequestIDHeader = "X-Request-Id"
 // request logs.
 const maxRequestIDLength = 128
 
-type requestIDContextKey struct{}
-
 // RequestIDFrom returns the identifier withRequestID gave the request.
-func RequestIDFrom(ctx context.Context) string {
-	id, _ := ctx.Value(requestIDContextKey{}).(string)
-	return id
-}
+func RequestIDFrom(ctx context.Context) string { return reqctx.RequestIDFrom(ctx) }
 
 // withRequestID gives every request an identifier and answers with it.
 //
@@ -43,7 +39,7 @@ func withRequestID(next http.Handler) http.Handler {
 			id = uuid.NewString()
 		}
 		w.Header().Set(RequestIDHeader, id)
-		ctx := context.WithValue(r.Context(), requestIDContextKey{}, id)
+		ctx := reqctx.WithRequestID(r.Context(), id)
 		// The connector audit rows the request causes, such as a refresh, name it too.
 		ctx = core.WithCorrelation(ctx, core.Correlation{RequestID: id})
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -63,13 +59,15 @@ func validRequestID(id string) bool {
 }
 
 // requestFailure is the error behind a request's answer, left for withRequestLog to report:
-// the answer itself is deliberately vaguer than the error. It also holds the name of the
-// operation that served the request (nameOperation), the app of a hook it verified
-// (loggedHook) and why the socket it upgraded to closed (recordClose).
+// the answer itself is deliberately vaguer than the error. It also holds what else the access
+// line says about the request: the name of the operation that served it (nameOperation), the
+// connector it is about (nameConnector), the app of a hook it verified (loggedHook) and why the
+// socket it upgraded to closed (recordClose).
 type requestFailure struct {
 	err       error
 	trace     string
 	operation string
+	connector string
 	app       string
 	closed    socketEnd
 }
@@ -80,6 +78,14 @@ type requestFailureContextKey struct{}
 func nameOperation(ctx context.Context, name string) {
 	if failure, ok := ctx.Value(requestFailureContextKey{}).(*requestFailure); ok {
 		failure.operation = name
+	}
+}
+
+// nameConnector names the connector the request is about for the access line. Pass the id of a
+// connector the router found, never an id the caller sent, which could hold a secret.
+func nameConnector(ctx context.Context, id string) {
+	if failure, ok := ctx.Value(requestFailureContextKey{}).(*requestFailure); ok {
+		failure.connector = id
 	}
 }
 

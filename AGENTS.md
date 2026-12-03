@@ -21,6 +21,20 @@ Work happens on the `main` branch here, and the agents docs live in getstream.io
 | `sdks/go/` | The Go SDK, released from `main` as `sdks/go/vX.Y.Z`. `go.work` ties the Go modules together. See the `sdk-go` skill |
 | `performance_benchmark/` | Load benchmark: ramps real WebRTC callers against the router's mock models until it breaks |
 
+## Go
+
+For any change to Go code or Go tests in this repository, use the `go` skill
+(`.claude/skills/go/SKILL.md`) first. Also read the file for what you change, by its full path:
+
+- An error, or the text of one (an `APIError`, a socket error frame, a tool result that a model
+  reads, an error stored for a later read): `.claude/skills/go/errors.md`.
+- A table, a column, a query, a model, a repository or a Redis key: `.claude/skills/go/store.md`.
+- A log line, or a value that you log: `.claude/skills/go/logging.md`.
+- A goroutine or background work: `.claude/skills/go/async.md`.
+- What an HTTP request accepts (a request field, a struct tag, a `Resolve` rule), or a
+  description of the API (a `doc:` tag, the summary of an operation): `.claude/skills/go/api.md`.
+- A test: `.claude/skills/go-testing/SKILL.md`, and also the file above for what the test checks.
+
 ## SDK changes
 
 When you need to make an SDK change start by only changing Go
@@ -47,6 +61,11 @@ That serves the router on `:8080`, with Postgres 19 on `:55432` and Redis on `:5
 in the `vision-agents_pgdata19` volume. Rerun it after router changes so you never test an old
 build. Those two ports are also what the standalone `va-pg` and `va-redis` containers use, so
 stop those first if they are running.
+
+Never rename the default project: the data lives in `vision-agents_pgdata19`. For a second,
+isolated stack (its own containers, volume and `<name>-router` image), use
+`docker compose -p <name>` with `ROUTER_PUBLISH_PORT`, `USAGE_PUBLISH_PORT`,
+`POSTGRES_PUBLISH_PORT` and `REDIS_PUBLISH_PORT` set in the shell; see DEVELOPMENT.md.
 
 Postgres 16 data in the old `vision-agents_pgdata` volume is not read by the 19 image. To keep
 it, dump it with a 16 server and restore it into the new one before starting the router:
@@ -99,11 +118,13 @@ The router serves its API with [chi](https://github.com/go-chi/chi) and [Huma](h
 The Go structs are the source of truth: `acceleration/api/openapi.yaml` is rendered from them and
 is never edited by hand.
 
-- Declare an operation with `register` (`internal/api/validate.go`, not `huma.Register`) in the file
-  for its resource, with its request and response bodies as Go structs beside it. `internal/api/policies.go` is the example to copy.
+- A new operation is a controller: read `acceleration/internal/api/AGENTS.md`. The operations
+  still in `package api` use `register` (the function in `internal/api/validate.go`, not
+  `huma.Register`), as `internal/api/policies.go` does; do not add new ones that way.
 - Describe fields with `doc:` tags and constrain them with `minimum:`, `enum:`, `readOnly:` and
   the rest, so what validates a request is also what documents it. A type's own description goes
   in a `TransformSchema` method, and a named string enum in a `Schema` method using `namedEnum`.
+  Write each description as "Descriptions" in `.claude/skills/go/api.md` tells.
 - Validate input as `internal/api/validate.go` describes, in this order:
   - The request is a struct. A required field (the body) is a value, an optional one a pointer;
     never a pointer tagged `required:"true"`, and never a `nil` check in a handler.
@@ -117,22 +138,32 @@ is never edited by hand.
     `Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error` method on the request type
     (`huma.ResolverWithPath`). Build its errors with `invalid(prefix, "field", "message", value)`,
     a `*huma.ErrorDetail` located at the field, and keep the Resolve free of stored state: what
-    only a store can decide stays in the handler. A refusal that needs its own status or code is
-    returned from `Resolve` as an `APIError`.
+    only a store can decide stays in the handler. The message follows "Messages for a caller" in
+    `.claude/skills/go/errors.md`. A refusal that needs its own status or code is returned from
+    `Resolve` as an `APIError`.
   - Never `UnmarshalJSON` (or `SkipValidateBody`) to validate: a type that keeps raw JSON to be
     read later has its `Resolve` read it.
   - Changing a tag changes `openapi.yaml` and so every SDK. A rule that would add `minLength`
     or the like to a published field is a `Resolve` when the spec must not move.
-  - `TestRequestsFollowTheValidationRules` fails on a `serverside` field that nil cannot say, a
-    `serverside` tag whose value is not `"true"`, a pointer body tagged `required`, and `SkipValidateBody`.
-- Fail with an `APIError` (`internal/api/apierror.go`): `invalidRequest(...)`, `notFound(...)`
+  - `TestRequestsFollowTheValidationRules` and `TestRequestStructsFollowTheValidationRules` fail on a
+    `serverside` field that nil cannot say, a `serverside` tag whose value is not `"true"`, a pointer
+    body tagged `required`, and `SkipValidateBody`.
+- Fail with an `APIError` (`internal/api/apierror.go`, which wraps the constructors in `internal/api/apierr`): `invalidRequest(...)`, `notFound(...)`
   and their siblings, whose type decides the status. A failure answered from several places is
   an `APIError` value of its own, named `errX` (`errUnknownConfig`, `errNoSessions`, built with
   `notConfigured(...)` for a feature the deployment lacks), returned as is: one code, one status,
   everywhere. Every failure is the `{"error": {"message", "type", "code",
   "doc_url"}}` envelope; any other error an operation returns is a 500 saying only "something went
   wrong", logged with its stack. A request that fails validation is a 400 `validation_failed`.
-- An operation is server-side only unless it sets `Extensions: {"x-client-accessible": true}`.
+  Write the message and select the code as "Messages for a caller" in
+  `.claude/skills/go/errors.md` tells. In short: a code tells the caller what to do, and one code
+  has one status. An existing error keeps its code and status unless the task says to change them. A resource in the path that does not exist is a 404 `not_found` (only
+  `session_not_found` keeps its own code). An incorrect field is a 400 `validation_failed`. A
+  socket error frame carries `error`, `code`, `error_type` and `doc_url`, and the `error` field of
+  a resource has an `error_code` field next to it. The envelope is different from the error of
+  Stream Chat on purpose: do not change it to match Chat.
+- An operation is server-side only unless it sets `Extensions: {"x-client-accessible": true}`
+  (a controller: `Access: endpoint.AccessClientAccessible` in its `Spec`).
 - List endpoints page by cursor. Read the `pagination` skill
   (`.claude/skills/pagination/SKILL.md`) before adding one or a `limit` parameter.
 - After changing an operation, run `go run ./cmd/openapi` in `acceleration/`, then regenerate the
@@ -146,7 +177,7 @@ is never edited by hand.
 
 There is no hand-written spec any more: every operation, socket included, is declared in Go.
 
-The JavaScript SDK is its own npm package, checked with node 22 and no runtime dependencies:
+The JavaScript SDK is its own npm package, checked with node 22, with one runtime dependency (`@stream-io/state-store`):
 
 ```bash
 cd sdks/js
@@ -222,10 +253,6 @@ For a security review of the router's API or of the clusters it runs on, read th
 skill (`.claude/skills/security/SKILL.md`).
 
 ## Testing
-
-For Go tests, read the `go-testing` skill (`.claude/skills/go-testing/SKILL.md`) first: testify
-suites, the shared `RouterSuite` for integration tests, and how to wait for async writes.
-Before you write Go, read the `go` skill (`.claude/skills/go/SKILL.md`): errors, logging, spans and comments.
 
 Before you run more than one coding agent at once (parallel PRs, reviewers, fixers), read the
 `parallel-agents` skill (`.claude/skills/parallel-agents/SKILL.md`): test databases, migration

@@ -978,7 +978,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			KnowledgeNamespace: spec.KnowledgeNamespace,
 			ScreenKnowledge:    m.options.Policies.KnowledgeScreen(m.options.Classifier),
 			Search:             m.options.Search,
-			SearchTarget:       spec.SearchTarget,
+			SearchTarget:       spec.searchTarget(),
 			Draws:              m.drawer(spec, conv),
 			ImageTarget:        spec.ImageTarget,
 			Guardrail:          screening,
@@ -2369,7 +2369,17 @@ func (m *Manager) readsOutsideText(ctx context.Context, spec Spec) (bool, error)
 // searching reports whether this session can find out what is true now. Unlike a handbook
 // today is not scoped to a customer, so all this asks is that something routes the search.
 func (m *Manager) searching(spec Spec) bool {
-	return m.options.Search != nil && spec.SearchTarget != ""
+	return m.options.Search != nil && spec.searchTarget() != ""
+}
+
+// searchTarget is the target this session searches with, or empty for an agent that named
+// noSearch. The name stays on the spec, so that normalising it again does not put the
+// default back.
+func (s Spec) searchTarget() string {
+	if s.SearchTarget == noSearch {
+		return ""
+	}
+	return s.SearchTarget
 }
 
 // guardrail builds what screens this session's turns, or nil where the agent declared no
@@ -2967,14 +2977,17 @@ func (s Spec) keepsDialOut(onLine bool) bool {
 	return !deviceToolsSwitch.Applies(s.CustomerID, "session tools")
 }
 
-// callersTool is agent.Options.CallersTool for a session spec opened: the device's own tools
-// when a device opened it, and none when the backend did, whose tools are its own systems.
-func (s *Session) callersTool(spec Spec) func(string) bool {
+// callersTool is agent.Options.CallersTool for a session spec opened: the device's own tools,
+// and any result handed back from an earlier session, when a device opened it; none when the
+// backend did, whose tools are its own systems.
+func (s *Session) callersTool(spec Spec) func(string, bool) bool {
 	if !spec.openedByDevice() {
 		return nil
 	}
-	return func(name string) bool {
-		return s.devicesTool(name) && deviceToolsSwitch.Applies(spec.CustomerID, "transfer")
+	// Why: a result handed back from an earlier session of the conversation may be of a tool
+	// the device declared there and not here, which this session never heard of (CHA-7328).
+	return func(name string, handedBack bool) bool {
+		return (handedBack || s.devicesTool(name)) && deviceToolsSwitch.Applies(spec.CustomerID, "transfer")
 	}
 }
 

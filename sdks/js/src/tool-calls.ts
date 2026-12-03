@@ -1,7 +1,9 @@
 import type { Schemas } from "./client.js";
+import type { Turn } from "./conversation.js";
 import { nested, number, text, type Frame } from "./socket.js";
+import type { SessionState, ToolCall } from "./state-types.js";
 
-/** One tool call as the session last reported it, whichever process runs it. */
+/** A tool call as the router describes it in a `tool_call.*` frame. */
 export type ToolCallState = Schemas["ToolCallState"];
 
 /** `in_progress`, `waiting` for a person's approval, `success`, `failed` or `cancelled`. */
@@ -10,67 +12,24 @@ export type ToolCallStatus = Schemas["ToolCallStatus"];
 const frameTypes: ReadonlySet<string> = new Set(["tool_call.started", "tool_call.progress", "tool_call.finished"]);
 
 /**
- * The session's tool calls by `tool_call_id`, in the order they started, each as the session
- * last reported it: `session.toolCalls`. Finished calls stay, with how they ended.
- *
- * Fed beside `events()`, like `session.state`. `get` and `subscribe` are bound, and the map is
- * the same object until a call changes:
+ * The tool calls `turn` made, in the order it called them, each as the session last reported
+ * it: what a view under a reply shows, read from `session.state` outside React, where
+ * `useTurnToolCalls` does it. Empty for a participant's turn, and for one that called nothing.
  *
  * ```ts
- * const calls = useSyncExternalStore(session.toolCalls.subscribe, session.toolCalls.get);
+ * const { turns, toolCalls } = session.state.getLatestValue();
+ * for (const turn of turns) render(turn, turnToolCalls({ toolCalls }, turn));
  * ```
  */
-export class ToolCalls {
-  private snapshot: ReadonlyMap<string, ToolCallState> = new Map();
-  private readonly byTurn = new Map<string, readonly ToolCallState[]>();
-  private readonly listeners = new Set<() => void>();
-
-  /** Every call so far. */
-  readonly get = (): ReadonlyMap<string, ToolCallState> => this.snapshot;
-
-  /**
-   * The calls one agent turn made, in the order they started: the ones to show under that
-   * turn's message. The same array until one of them changes.
-   */
-  readonly forTurn = (turnId: string): readonly ToolCallState[] => {
-    let calls = this.byTurn.get(turnId);
-    if (calls === undefined) {
-      calls = Object.freeze([...this.snapshot.values()].filter((call) => call.turn_id === turnId));
-      this.byTurn.set(turnId, calls);
-    }
-    return calls;
-  };
-
-  /** Calls `listener` whenever a call changes. It returns what stops it. */
-  readonly subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  };
-
-  /** @internal Folds one frame off the session's socket in. Frames about no call's state leave it alone. */
-  observe(frame: Frame): void {
-    const state = toolCallStateOf(frame);
-    if (state === undefined) {
-      return;
-    }
-    const next = new Map(this.snapshot);
-    next.set(state.tool_call_id, state);
-    this.snapshot = next;
-    this.byTurn.delete(state.turn_id);
-    for (const listener of [...this.listeners]) {
-      try {
-        listener();
-      } catch (cause) {
-        // The session's socket is read on this call, and one listener's mistake must not
-        // stop it. Reported the way a DOM event listener's is, without the others missing out.
-        queueMicrotask(() => {
-          throw cause;
-        });
-      }
+export function turnToolCalls(state: Pick<SessionState, "toolCalls">, turn: Turn): readonly ToolCall[] {
+  const calls: ToolCall[] = [];
+  for (const step of turn.steps ?? []) {
+    const call = step.kind === "tool_call" ? state.toolCalls.get(step.id) : undefined;
+    if (call) {
+      calls.push(call);
     }
   }
+  return calls;
 }
 
 /** The state a `tool_call.*` frame carries, or undefined for any other frame. */

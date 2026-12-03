@@ -1,4 +1,4 @@
-import type { AgentActivity, AgentChat, AgentChatMessage } from "./agent-chat.js";
+import type { AgentActivity, AgentChat, AgentChatMessage, AgentChatState } from "./agent-chat.js";
 import {
   branchErrorOf,
   onRewound,
@@ -8,7 +8,7 @@ import {
   type SupportBranch,
 } from "./branches.js";
 import type { Schemas } from "./client.js";
-import { RouterError } from "./errors.js";
+import { AgentBranchError, RouterError } from "./errors/index.js";
 import { messageField } from "./message-field.js";
 import type { ImageSource, UIAction } from "./responses.js";
 import type { Session } from "./session.js";
@@ -27,6 +27,10 @@ export interface AgentTransportActivity {
 
 /** Where the transport tells the conversation what it holds. */
 export interface AgentTransportFeed<Message> {
+  /**
+   * The controller's own. The transport feeds it from `connect` until what `connect` returned is
+   * called, rather than by this, which a controller may only set once `connect` has returned.
+   */
   readonly isConnected: boolean;
   updateMessages(messages: readonly Message[]): void;
   updateHasOlderMessages(hasOlderMessages: boolean): void;
@@ -66,35 +70,6 @@ export interface AgentTransport<Message> {
    */
   switchBranch?: (message: Message, to: "previous" | "next", signal?: AbortSignal) => Promise<void>;
 }
-
-/**
- * Why a regenerate, an edit, a question or a ‹ i/n › switch couldn't go through, in words to
- * show the person. `cause` is the router's error, when it was one.
- */
-export class AgentBranchError extends Error {
-  /**
-   * The router's code, or one of the transport's own: `not_branchable` for a message without a
-   * place among alternatives, one from before branches, one typed during a call, or one somebody
-   * else wrote; `branch_switched` for a question, a regenerate or an edit that was not sent
-   * because the page came to show another version than the one it was asked on before it went.
-   */
-  readonly code: BranchErrorCode | "not_branchable" | "branch_switched";
-
-  constructor(code: BranchErrorCode | "not_branchable" | "branch_switched", cause?: unknown) {
-    super(BRANCH_ERROR_TEXT[code], cause === undefined ? undefined : { cause });
-    this.name = "AgentBranchError";
-    this.code = code;
-  }
-}
-
-const BRANCH_ERROR_TEXT: Record<BranchErrorCode | "not_branchable" | "branch_switched", string> = {
-  not_branchable:
-    "This message is from before replies could be regenerated or edited, or was written during a call, so it can't be branched",
-  branch_switched: "Another version of the conversation was shown before this could be sent, so it wasn't: send it again",
-  branch_limit_reached: "This conversation can't be regenerated or edited any more: continue in a new chat",
-  branch_too_long: "This version of the conversation is too long to continue from: continue in a new chat",
-  branch_unavailable: "This version of the conversation is no longer available",
-};
 
 /** The ids of the states Stream Chat's AI indicator reports, which the AI components read. */
 export const AGENT_ACTIVITY_STATES = {
@@ -166,7 +141,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
   chat: AgentChat<M>,
   options: AgentChatTransportOptions<M, Message>,
 ): Required<AgentTransport<Message>> {
-  const reasoningText = (messageId: string, stepId: string) => chat.reasoning.get(messageId, stepId);
+  const reasoningText = (messageId: string, stepId: string) => chat.reasoningText(messageId, stepId);
   const workingText = options.workingText ?? defaultWorkingText;
   // What the latest question went out with, which asking it again keeps: its photos, what the
   // person did in a reply's UI, and how long the model may think.
@@ -176,11 +151,6 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
   let view: View<M> = LIVE;
   // Bumped by each switch and each send, so a switch that finishes after either shows nothing.
   let switches = 0;
-  // What a regenerate, an edit or an activation of this device hid. The channel drops them too,
-  // but stream-chat 9 says nothing when it does, so the feed would show them until its next event.
-  // A hidden message never comes back under its id: one brought back is sent again as a new one.
-  // An id the channel no longer holds is forgotten, so this holds no more than the channel does.
-  const hidden = new Set<string>();
   // The response the latest regenerate or edit went through, by the message it targets, which
   // its retry targets again though the first attempt may have hidden it: the one replaced while
   // it is asked, then the one that took its place, which a retry under a fresh request id, after
@@ -196,15 +166,8 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
     }
   };
 
-  /** The channel's messages without what this device hid. */
-  const visible = (): readonly M[] => {
-    const { messages } = chat.state.getLatestValue();
-    return hidden.size > 0 ? messages.filter((message) => !hidden.has(message.id)) : messages;
-  };
-
   /** What the conversation shows: the channel's messages, or another version from where they part. */
-  const shown = (messages: readonly M[]): readonly M[] => {
-    const kept = hidden.size > 0 ? messages.filter((message) => !hidden.has(message.id)) : messages;
+  const shown = (kept: readonly M[]): readonly M[] => {
     if (view.kind === "live") {
       return kept;
     }
@@ -235,30 +198,14 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
   };
 
   /**
-   * Runs a regenerate, an edit or an activation, and drops from the feed what it hid of the
-   * messages shown before it went, at once, as the session drops them from the channel.
+   * Runs a regenerate, an edit or an activation. What it hid has left the channel, and so the
+   * conversation, by the time it returns: the session drops it as the router answers.
    */
   const rewinding = async (run: () => Promise<RewoundTo | undefined>): Promise<void> => {
-    const before = visible();
-    let to: RewoundTo | undefined;
     try {
-      to = await run();
+      await run();
     } catch (error) {
       throw branchError(error);
-    }
-    const at = to ? before.findIndex((message) => message.id === to.message_id) : -1;
-    // Against what the channel holds, hidden messages included: what `before` holds is without
-    // them, and pruning against it would bring back what is still to be hidden.
-    const held = new Set(chat.state.getLatestValue().messages.map((message) => message.id));
-    for (const id of hidden) {
-      if (!held.has(id)) {
-        hidden.delete(id);
-      }
-    }
-    if (to && at >= 0) {
-      for (const message of before.slice(to.inclusive ? at : at + 1)) {
-        hidden.add(message.id);
-      }
     }
     refresh();
   };
@@ -381,7 +328,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
     connect(feed) {
       // The same message for each Stream message that didn't change, so only the messages an
       // update touched are made, and shown, afresh.
-      let adapted = new WeakMap<M, Message>();
+      const adapted = new WeakMap<M, Message>();
       const adapt = (message: M) => {
         let made = adapted.get(message);
         if (made === undefined) {
@@ -407,11 +354,8 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
         fed = next;
         feed.updateMessages(made);
       };
-      const again = () => {
-        if (feed.isConnected) {
-          render(chat.state.getLatestValue().messages);
-        }
-      };
+      // Told until it is disconnected, which takes it out of `refreshes`.
+      const again = () => render(chat.state.getLatestValue().messages);
       sources.add(lookup);
       refreshes.add(again);
       // A rewind of the channel, from any device, shows the channel's own version again.
@@ -443,21 +387,24 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
           .catch(() => undefined);
       };
       let previous:
-        | { messages: readonly M[]; reasoningVersion: number; activity: AgentActivity | undefined; hasOlderMessages: boolean }
+        | { messages: readonly M[]; reasoning: AgentChatState<M>["reasoning"]; activity: AgentActivity | undefined; hasOlderMessages: boolean }
         | undefined;
+      // Fed from the first value on, whatever `feed.isConnected` says yet: a controller that says
+      // it is connected only once `connect` returns would otherwise miss the conversation as it
+      // stood, and nothing would tell it again until the conversation next changed.
       const stop = chat.state.subscribe((state) => {
-        if (!feed.isConnected) {
+        if (disconnected) {
           return;
         }
         follow(state.session);
-        const thought = previous !== undefined && previous.reasoningVersion !== state.reasoningVersion;
+        const before = previous?.reasoning;
+        const thought = before !== undefined && before !== state.reasoning;
         if (thought) {
-          // More of a reply's thinking arrived: that reply alone is shown afresh.
-          const reply = state.messages.find((message) => message.id === state.reasoningMessageId);
-          if (reply) {
-            adapted.delete(reply);
-          } else {
-            adapted = new WeakMap();
+          // More of a reply's thinking arrived: only the replies it arrived for are shown afresh.
+          for (const message of state.messages) {
+            if (state.reasoning[message.id] !== before[message.id]) {
+              adapted.delete(message);
+            }
           }
         }
         const failedChanged = (previous?.activity?.kind === "failed") !== (state.activity?.kind === "failed");
@@ -472,7 +419,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
         }
         previous = {
           messages: state.messages,
-          reasoningVersion: state.reasoningVersion,
+          reasoning: state.reasoning,
           activity: state.activity,
           hasOlderMessages: state.hasOlderMessages,
         };
@@ -646,7 +593,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
         refresh();
         return;
       }
-      const channel = visible();
+      const channel = chat.state.getLatestValue().messages;
       const forkId = forkOf(channel, first.id, view, source);
       if (forkId === undefined) {
         throw new Error("The message isn't in the conversation shown");

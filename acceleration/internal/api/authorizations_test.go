@@ -32,6 +32,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/resolver"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/slackapps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
@@ -65,6 +66,8 @@ type AuthorizationsSuite struct {
 	endpointRefused atomic.Pointer[error]
 	// clientKeys, when set, are the data keys the scheme's client lookup opens secrets with.
 	clientKeys atomic.Pointer[appkeys.Keys]
+	// definitionReads counts the reads of one connector's definitions.
+	definitionReads *definitionReads
 }
 
 func TestAuthorizationsSuite(t *testing.T) {
@@ -110,6 +113,8 @@ func (s *AuthorizationsSuite) SetupSuite() {
 	s.mcpEventsOn = true
 	s.logged = &lockedLog{}
 	s.logs = s.logged
+	s.definitionReads = &definitionReads{}
+	s.queryHooks = append(s.queryHooks, s.definitionReads)
 	s.RouterSuite.SetupSuite()
 }
 
@@ -1191,7 +1196,197 @@ func (s *AuthorizationsSuite) TestAConsentWithoutAClientNamesEveryWayToGiveSlack
 		"and the refresh token of an app configuration token a workspace admin generates in Slack's app settings", failure.Message)
 	s.Equal(codeNoOAuthClient, failure.Code)
 	s.Equal(ErrorType(ErrorTypeInvalidRequest), failure.Type)
-	s.Equal(errorDocs+codeNoOAuthClient, failure.DocURL)
+	s.Equal("https://getstream.io/agents/docs/api/errors/#no_oauth_client", failure.DocURL)
+}
+
+// Defect: a consent refused for want of an OAuth client logged as a bare no_oauth_client, so the
+// log says neither which connector it was nor why.
+func (s *AuthorizationsSuite) TestAConsentWithoutAClientLogsItsConnectorAndWhy() {
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	id := s.utils.uuid()
+
+	status, answer := s.refusedConsent("slack_bot", id)
+
+	s.Equal(http.StatusBadRequest, status)
+	line := s.logged.accessLine(s.T(), id)
+	s.Contains(line, " error_code=no_oauth_client ")
+	s.Contains(line, " connector=slack_bot ")
+	s.Contains(line, ` error="no OAuth client is set for the connector" `)
+	s.NotContains(answer, "no OAuth client is set for the connector", "the caller's answer is as it was")
+}
+
+// Defect: the answer's message logged, which quotes what the provider said.
+func (s *AuthorizationsSuite) TestAConsentWhoseRegistrationIsRefusedLogsNothingOfTheProvidersAnswer() {
+	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.RefusedRegistration)
+	for _, registration := range []string{"customer, dcr", "dcr"} {
+		connector := s.connectorRegistering(registration, "")
+		id := s.utils.uuid()
+
+		_, answer := s.refusedConsent(connector, id)
+
+		s.Require().Contains(answer, "scope is required", registration)
+		line := s.logged.accessLine(s.T(), id)
+		s.Contains(line, " connector="+connector+" ")
+		s.Contains(line, ` error="the provider did not register an OAuth client" `)
+		s.NotContains(line, "scope is required")
+	}
+}
+
+// Defect: an id, a scheme or an input as the caller sent it on the access line, where a token
+// pasted in the wrong field would be kept.
+func (s *AuthorizationsSuite) TestARefusedConnectionLogsNothingTheCallerSent() {
+	connector := s.connectorRegistering("customer", "")
+	sent := strings.ReplaceAll(s.utils.uuid(), "-", "")
+	owner := map[string]any{"type": "app"}
+	for name, refused := range map[string]struct {
+		body      map[string]any
+		connector string
+		reason    string
+	}{
+		"connector": {map[string]any{"connector_id": sent, "owner": owner}, "", "no such connector"},
+		"scheme": {map[string]any{"connector_id": connector, "owner": owner, "auth_scheme": sent}, connector,
+			"the connector's manifest refused the auth_scheme or an input"},
+		"input": {map[string]any{"connector_id": connector, "owner": owner, "inputs": map[string]string{sent: sent}}, connector,
+			"the connector's manifest refused the auth_scheme or an input"},
+		"owner": {map[string]any{"connector_id": connector, "owner": map[string]any{"type": "app", "user_id": sent}}, "",
+			"the owner is not one a connection can have"},
+	} {
+		id := s.utils.uuid()
+
+		status, payload := s.serverClient.with(RequestIDHeader, id).call(http.MethodPost, "/v1/agents/connections", refused.body)
+
+		s.Require().Equal(http.StatusBadRequest, status, name+": "+string(payload))
+		line := s.logged.accessLine(s.T(), id)
+		s.Contains(line, `error="`+refused.reason+`"`, name)
+		s.NotContains(line, sent, name)
+		if refused.connector == "" {
+			s.NotContains(line, " connector=", name)
+		} else {
+			s.Contains(line, " connector="+refused.connector+" ", name)
+		}
+	}
+}
+
+// Defect: a connection refused for a scheme it cannot be made with logged no reason, so the log
+// does not say whether the caller left the scheme out or named one the deployment lacks.
+func (s *AuthorizationsSuite) TestAConnectionRefusedForItsSchemeLogsWhy() {
+	connector := s.connectorAllowingTwoSchemes()
+	for scheme, reason := range map[string]string{
+		"":       "auth_scheme is required",
+		"bearer": "this deployment does not have the auth_scheme",
+	} {
+		id := s.utils.uuid()
+		body := map[string]any{"connector_id": connector, "owner": map[string]any{"type": "app"}}
+		if scheme != "" {
+			body["auth_scheme"] = scheme
+		}
+
+		status, payload := s.serverClient.with(RequestIDHeader, id).call(http.MethodPost, "/v1/agents/connections", body)
+
+		s.Require().Equal(http.StatusBadRequest, status, string(payload))
+		line := s.logged.accessLine(s.T(), id)
+		s.Contains(line, ` error="`+reason+`" `, scheme)
+		s.Contains(line, " connector="+connector+" ", scheme)
+	}
+}
+
+// Defect: a consent the connection's own scheme cannot start (a return_url the router refuses, a
+// scheme the deployment no longer registers, a scheme that needs no consent) logged no reason.
+func (s *AuthorizationsSuite) TestAConsentRefusedBeforeTheProviderLogsWhy() {
+	s.connectors.Schemes["bearer"] = bearer.New()
+	s.T().Cleanup(func() { delete(s.connectors.Schemes, "bearer") })
+	connector := s.connectorAllowingTwoSchemes()
+	var made Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		map[string]any{"connector_id": connector, "owner": map[string]any{"type": "app"}, "auth_scheme": "bearer"}, &made))
+	consent := "/v1/agents/connections/" + made.ID + "/authorizations"
+	refuse := func(body any) string {
+		id := s.utils.uuid()
+		status, payload := s.serverClient.with(RequestIDHeader, id).call(http.MethodPost, consent, body)
+		s.Require().Equal(http.StatusBadRequest, status, string(payload))
+		line := s.logged.accessLine(s.T(), id)
+		s.Contains(line, " connector="+connector+" ")
+		return line
+	}
+
+	s.Contains(refuse(map[string]any{"return_url": "ftp://x"}), ` error="the return_url is not one a consent may return to" `)
+	s.Contains(refuse(nil), ` error="the auth_scheme needs no consent" `)
+	delete(s.connectors.Schemes, "bearer")
+	s.Contains(refuse(nil), ` error="this deployment does not have the auth_scheme" `)
+}
+
+// Defect: the connector of a connection the caller may not reach, named on the access line, tells
+// another user or another app which connector a connection it was not given is to.
+func (s *AuthorizationsSuite) TestAConnectionTheCallerMayNotReachNamesNoConnector() {
+	alice, bob := s.data.createUser(), s.data.createUser()
+	connector := s.connector("")
+	var bobs Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(bob).do(http.MethodPost,
+		"/v1/agents/connections", userOwned(connector, bob), &bobs))
+	for _, route := range []struct{ method, path string }{
+		{http.MethodPost, "/authorizations"}, {http.MethodGet, ""}, {http.MethodDelete, ""}, {http.MethodGet, "/proxy/x"},
+		{http.MethodPost, "/validate"}, {http.MethodGet, "/tools"}, {http.MethodGet, "/invocations"},
+	} {
+		for name, caller := range map[string]*testClient{
+			"another user": s.serverClient.actingFor(alice), "another app": s.data.backendOfAnotherApp(),
+			"a device": alice, "no user": s.serverClient,
+		} {
+			id := s.utils.uuid()
+
+			status, _ := caller.with(RequestIDHeader, id).call(route.method, "/v1/agents/connections/"+bobs.ID+route.path, nil)
+
+			s.GreaterOrEqual(status, http.StatusBadRequest, name+route.path)
+			line := s.logged.accessLine(s.T(), id)
+			s.NotContains(line, connector, name+" "+route.method+route.path)
+			s.NotContains(line, " connector=", name+" "+route.method+route.path)
+		}
+	}
+}
+
+// Defect: the reason of a manifest's own refusal logged, which quotes the authorization server's
+// metadata the manifest was built from.
+func (s *AuthorizationsSuite) TestAConsentTheAuthorizationServerCannotStartLogsNothingItSaid() {
+	said := strings.ReplaceAll(s.utils.uuid(), "-", "")
+	var issuer *httptest.Server
+	issuer = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer": issuer.URL, "authorization_endpoint": issuer.URL + "/authorize", "token_endpoint": issuer.URL + "/token",
+			"response_types_supported": []string{"code"}, "code_challenge_methods_supported": []string{"S256"},
+			"token_endpoint_auth_methods_supported": []string{said},
+		})
+	}))
+	s.T().Cleanup(issuer.Close)
+	connector := "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(strings.Replace(s.fakeManifest(connector, 1, "customer", ""),
+		"endpoints:\n", "endpoints:\n  issuer: "+issuer.URL+"\n", 1)))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	s.putClient(connector, s.provider.ClientSecret)
+	id := s.utils.uuid()
+
+	_, answer := s.refusedConsent(connector, id)
+
+	s.Require().Contains(answer, said, "the answer quotes the server")
+	line := s.logged.accessLine(s.T(), id)
+	s.NotContains(line, said)
+	s.Contains(line, ` error="the connector's endpoints or its authorization server cannot start a consent" `)
+}
+
+// Defect: the message of a refusal the proxy answers by hand, which can quote the provider, logged
+// as the access line's error.
+func (s *AuthorizationsSuite) TestAProxyRefusalLogsItsConnectorAndNoMessage() {
+	connection := s.connection("")
+	id := s.utils.uuid()
+
+	status, answer := s.serverClient.with(RequestIDHeader, id).call(http.MethodGet, "/v1/agents/connections/"+connection+"/proxy/x", nil)
+
+	s.Equal(http.StatusConflict, status)
+	s.Require().Contains(string(answer), "connect it before calling the provider")
+	line := s.logged.accessLine(s.T(), id)
+	s.Contains(line, " connector=custom_fake")
+	s.NotContains(line, "connect it before calling the provider")
 }
 
 // TestAConsentWithoutAClientNamesOnlyTheWaysItsConnectorLists (AI-1357): a connector that
@@ -1291,6 +1486,20 @@ func (s *AuthorizationsSuite) TestAChatConsentWithoutAClientNamesProviderAppOnly
 	s.Require().Error(err)
 	s.NotContains(err.Error(), "provider-app", "a public URL that is not https")
 	s.Contains(err.Error(), "oauth-client")
+}
+
+// Defect: the Warn line of a consent begun from the chat logged the answer's message, which
+// quotes what the provider refused a registration with.
+func (s *AuthorizationsSuite) TestAChatConsentIsLoggedByItsReasonNotWhatTheProviderSaid() {
+	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.RefusedRegistration)
+	connector := s.connectorRegistering("dcr", "")
+	request := session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: connector, UserID: "chat-user"}
+
+	_, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(), request)
+
+	s.Require().Error(err)
+	s.Contains(err.Error(), "scope is required", "the session is still given the provider's words")
+	s.Equal("the provider did not register an OAuth client", core.LoggedError(err))
 }
 
 // TestAConsentWithoutAClientForAPublicClientAsksForNoSecret (AI-1357): PUT oauth-client
@@ -1475,6 +1684,27 @@ func (s *AuthorizationsSuite) consentFailure(connector string) (int, ErrorDetail
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
 	return status, answered.Error
+}
+
+// refusedConsent is consentFailure with the consent's request under requestID, and its answer whole.
+func (s *AuthorizationsSuite) refusedConsent(connector, requestID string) (int, string) {
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	status, payload := s.serverClient.with(RequestIDHeader, requestID).
+		call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+	return status, string(payload)
+}
+
+// connectorAllowingTwoSchemes is a connector of the app's own that allows oauth2_code and bearer,
+// so a connection to it must say which.
+func (s *AuthorizationsSuite) connectorAllowingTwoSchemes() string {
+	id := "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(strings.Replace(s.fakeManifest(id, 1, "customer", ""),
+		"schemes: [oauth2_code]", "schemes: [oauth2_code, bearer]", 1)))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	return id
 }
 
 // putClient is the app's backend putting the fake's preregistered client as its own for
@@ -1863,6 +2093,21 @@ func (l *lockedLog) lines(message, connection string) []string {
 	return found
 }
 
+// accessLine is the access line of the request sent under requestID. It is logged once the answer
+// is written, so it is waited for.
+func (l *lockedLog) accessLine(t *testing.T, requestID string) string {
+	var found string
+	require.Eventually(t, func() bool {
+		for line := range strings.Lines(l.String()) {
+			if strings.Contains(line, "served a request") && strings.Contains(line, "request_id="+requestID) {
+				found = line
+			}
+		}
+		return found != ""
+	}, 5*time.Second, 5*time.Millisecond, "no access line for "+requestID)
+	return found
+}
+
 // line is the one line of l with message that names connection.
 func (l *lockedLog) line(t *testing.T, message, connection string) string {
 	found := l.lines(message, connection)
@@ -1889,6 +2134,7 @@ func loopbackOrPublic(ctx context.Context, raw string) error {
 // reachable, as ROUTER_PUBLIC_URL unset leaves it.
 type AuthorizationsWithoutAPublicURLSuite struct {
 	RouterSuite
+	logged *lockedLog
 }
 
 func TestAuthorizationsWithoutAPublicURLSuite(t *testing.T) {
@@ -1896,6 +2142,8 @@ func TestAuthorizationsWithoutAPublicURLSuite(t *testing.T) {
 }
 
 func (s *AuthorizationsWithoutAPublicURLSuite) SetupSuite() {
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.connectors = core.Registry{Schemes: map[string]core.Scheme{oauth2code.Name: namedScheme(oauth2code.Name)}}
 	s.RouterSuite.SetupSuite()
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
@@ -1918,6 +2166,21 @@ func (s *AuthorizationsWithoutAPublicURLSuite) TestAConsentIsRefusedWhenItStarts
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT count(*) FROM connector_authorization_attempts WHERE connection_id = ?", created.ID).Scan(&attempts))
 	s.Zero(attempts, "no attempt waits for a callback that could never arrive")
+}
+
+// Defect: a consent refused because the router does not know where it is reachable logged as a
+// bare not_configured, with no connector and no reason.
+func (s *AuthorizationsWithoutAPublicURLSuite) TestARefusedConsentLogsItsConnectorAndWhy() {
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned("linear"), &created))
+	id := s.utils.uuid()
+
+	status, _ := s.serverClient.with(RequestIDHeader, id).call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+
+	s.Equal(http.StatusBadRequest, status)
+	line := s.logged.accessLine(s.T(), id)
+	s.Contains(line, " connector=linear ")
+	s.Contains(line, ` error="the deployment has no public URL for consents" `)
 }
 
 func (s *AuthorizationsWithoutAPublicURLSuite) TestAConnectorShowsNoRedirectURI() {

@@ -36,7 +36,7 @@ const modelOwner = "deepseek-ai/"
 // defaultModel is used when the caller names no model.
 const defaultModel = "DeepSeek-V4-Flash-0731"
 
-// efforts are what the chat template accepts once thinking is on.
+// efforts are what the chat template accepts. A request naming one turns thinking on.
 var efforts = []string{"low", "medium", "high"}
 
 // Options configures the provider.
@@ -72,9 +72,8 @@ func New(options Options) (*openaicompat.LLM, error) {
 		options.BaseURL = defaultBaseURL
 	}
 
-	model := llm.Capabilities{StreamsReasoning: options.Thinking}
+	model := llm.Capabilities{StreamsReasoning: options.Thinking, ReasoningEfforts: efforts, ThinksOnlyWhenAsked: !options.Thinking}
 	if options.Thinking {
-		model.ReasoningEfforts = efforts
 		model.DefaultEffort = options.ReasoningEffort
 	}
 
@@ -101,9 +100,10 @@ func New(options Options) (*openaicompat.LLM, error) {
 // takes its thinking switch inside chat_template_kwargs; Pro exposes top-level thinking
 // and reasoning_effort fields. Keeping this distinction here prevents a model-specific
 // payload from leaking into router aliases or callers.
-func requestFields(model string, thinking bool) func(llm.ResponseParams, string) map[string]any {
+func requestFields(model string, configured bool) func(llm.ResponseParams, string) map[string]any {
 	if strings.Contains(model, "DeepSeek-V4-Pro-0813") {
 		return func(_ llm.ResponseParams, effort string) map[string]any {
+			thinking := configured || effort != ""
 			fields := map[string]any{"thinking": map[string]any{"type": map[bool]string{false: "disabled", true: "enabled"}[thinking]}}
 			if effort != "" {
 				fields["reasoning_effort"] = effort
@@ -112,7 +112,7 @@ func requestFields(model string, thinking bool) func(llm.ResponseParams, string)
 		}
 	}
 	return func(_ llm.ResponseParams, effort string) map[string]any {
-		args := map[string]any{"thinking": thinking}
+		args := map[string]any{"thinking": configured || effort != ""}
 		if effort != "" {
 			args["reasoning_effort"] = effort
 		}

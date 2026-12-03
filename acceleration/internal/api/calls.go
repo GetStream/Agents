@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -43,9 +45,7 @@ var errChannelOfAnother = invalidRequest("agent_id names a conversation this cus
 // nobody is still on, which is the same bet the Python examples make.
 const listenerTokenValidity = time.Hour
 
-// defaultCallType is what a call is joined as when nothing said otherwise. It matches the
-// session default, which is what created the call in the first place.
-const defaultCallType = "agent"
+const defaultCallType = callapp.DefaultCallType
 
 // listCalls returns the calling customer's calls, newest first.
 func (s *Server) listCalls(ctx context.Context, request *listCallsRequest) (*listCallsResponse, error) {
@@ -297,7 +297,7 @@ func (s *Server) createCallToken(ctx context.Context, request *createCallTokenRe
 		}
 	}
 	bound, err := s.streamForApp(ctx, customerID, pin, false)
-	if failure, refused := refusal(err, callElsewhere, callReadOnly); refused {
+	if failure, refused := callRefusal(err, callElsewhere, callReadOnly); refused {
 		return nil, failure
 	}
 	if err != nil {
@@ -358,7 +358,7 @@ func (s *Server) createChatToken(ctx context.Context, request *createChatTokenRe
 	}
 
 	bound, err := s.agentStream(ctx, customerID, agentID)
-	if failure, refused := refusal(err,
+	if failure, refused := callRefusal(err,
 		"that agent's conversation is kept in a Stream app this customer no longer acts in",
 		"that agent's conversation is kept in the router's shared Stream app, where this app no longer mints tokens"); refused {
 		return nil, failure
@@ -510,17 +510,7 @@ func (s *Server) getCallTranscript(ctx context.Context, request *getCallTranscri
 // Stream app, or no app for this customer, is not an error: it is ok false, and the path
 // says what it cannot do.
 func (s *Server) streamFor(ctx context.Context, customerID string) (streamapp.Bound, bool, error) {
-	if s.stream == nil {
-		return streamapp.Bound{}, false, nil
-	}
-	bound, err := s.stream.For(ctx, customerID)
-	if errors.Is(err, streamapp.ErrNoIdentity) {
-		return streamapp.Bound{}, false, nil
-	}
-	if err != nil {
-		return streamapp.Bound{}, false, err
-	}
-	return bound, true, nil
+	return s.stream.OptionalFor(ctx, customerID)
 }
 
 // errNoStream is a deployment with no Stream app, or none for the customer.
@@ -552,9 +542,9 @@ func elsewhere(err error) bool {
 	return errors.Is(err, streamapp.ErrStreamAppMoved) || errors.Is(err, streamapp.ErrStreamAppDisconnected)
 }
 
-// refusal is what work pinned to an app answers when nothing is to be minted for it: no
+// callRefusal is what work pinned to an app answers when nothing is to be minted for it: no
 // Stream app at all, an app the customer left, or one it may only read there.
-func refusal(err error, left, readOnly string) (APIError, bool) {
+func callRefusal(err error, left, readOnly string) (APIError, bool) {
 	switch {
 	case errors.Is(err, errNoStream):
 		return errNoStreamKeys, true
@@ -1373,19 +1363,7 @@ type CallTokenRequest struct {
 	UserName *string `json:"user_name,omitempty" doc:"The name the other participants see. Defaults to the user id."`
 }
 
-// CallUsage What the call spent, summed over every request it made. Counted once the call is over, so it is absent while one is still running. Requests that failed are included: a model that read the prompt and then fell over is still billed for it.
-type CallUsage struct {
-	CachedInputTokens int64 `json:"cached_input_tokens" doc:"The part of those prompts a provider served from its own cache."`
-	CostMicros        int64 `json:"cost_micros" doc:"Millionths of a dollar, priced from the providers' configured rates."`
-	InputTokens       int64 `json:"input_tokens" doc:"Every prompt the models read, the cached part included."`
-	OutputTokens      int64 `json:"output_tokens" doc:"Everything the models generated, reasoning included."`
-	Requests          int64 `json:"requests" doc:"How many calls to a model it took, transcription and speech included."`
-}
-
-func (*CallUsage) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "What the call spent, summed over every request it made. Counted once the call is over, so it is absent while one is still running. Requests that failed are included: a model that read the prompt and then fell over is still billed for it."
-	return schema
-}
+type CallUsage = schema.CallUsage
 
 // CallTokens What a call's models read and wrote, summed over every request, with what their prompts were made of.
 type CallTokens struct {

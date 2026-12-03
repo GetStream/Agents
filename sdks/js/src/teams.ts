@@ -1,6 +1,6 @@
 import { checkTeam } from "./backend.js";
 import type { Client, Schemas } from "./client.js";
-import { ConfigurationError, RouterError } from "./errors.js";
+import { ConfigurationError, RouterError } from "./errors/index.js";
 import type { LimitInterval, SpendLimits } from "./spend-limits.js";
 import { amountOf, type Amount } from "./usd.js";
 

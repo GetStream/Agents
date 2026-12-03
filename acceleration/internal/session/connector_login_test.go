@@ -263,6 +263,31 @@ func (s *ConnectorLoginSuite) TestALoginWhoseEndpointIsRefusedLogsWhy() {
 	s.Contains(logged.String(), "that resolves: the test's reason")
 }
 
+// refusedWithReason is an error whose message quotes the provider and whose log text is the
+// router's own, as an api.APIError with a reason is.
+type refusedWithReason struct{}
+
+func (refusedWithReason) Error() string      { return "the provider said: secret-from-the-provider" }
+func (refusedWithReason) LoggedText() string { return "the router's own reason" }
+
+func (s *ConnectorLoginSuite) TestAChatConsentRefusedWithAReasonLogsTheReasonNotTheMessage() {
+	manager := s.managerWith(fixtureRequestTimeout)
+	var logged bytes.Buffer
+	manager.logger = slog.New(slog.NewTextHandler(&logged, nil))
+	d, _, _, err := s.attachWithConsentsOn(manager, s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
+	s.Require().NoError(err)
+	d.logins.consents = func(context.Context, ConsentRequest) (Consent, error) {
+		return Consent{}, refusedWithReason{}
+	}
+
+	s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+
+	s.Contains(logged.String(), "could not begin a consent in the conversation")
+	s.Contains(logged.String(), "connector=crm")
+	s.Contains(logged.String(), "the router's own reason")
+	s.NotContains(logged.String(), "secret-from-the-provider")
+}
+
 // TestALoginWithNoneChosenStillAsksWhenTheCallerHasTwoAccounts: with two connected, which one
 // the session uses is the person's to say, so the login asks rather than picks.
 func (s *ConnectorLoginSuite) TestALoginWithNoneChosenStillAsksWhenTheCallerHasTwoAccounts() {

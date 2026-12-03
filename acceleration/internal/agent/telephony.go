@@ -373,6 +373,29 @@ func (t toolTold) Unwrap() error { return t.err }
 // match, a read because what it read may no longer be so, a write because it may have been
 // undone or used up by the call in between.
 func answeredSinceCaller(history []llm.Message, call llm.ToolCall, connected []string) (string, bool) {
+	earlier, _, repeated := repeatedResult(history, call, connected)
+	return earlier, repeated
+}
+
+// answeredBefore is answeredSinceCaller over the agent's history. A repeat of a result handed
+// back in a restored history (RestoreHistory) is handed back too: its result is that result's
+// words under the new call's id, run in no session this agent can tell the tools of, so it is
+// no more a source of a number to transfer to than the result it repeats (CHA-7533,
+// Options.CallersTool, which is where the CHA-7261 switch decides whether that counts).
+func (a *Agent) answeredBefore(call llm.ToolCall) (string, bool) {
+	earlier, id, repeated := repeatedResult(harness.WithoutNotes(a.History()), call, a.connected())
+	if repeated && call.ID != "" {
+		a.mu.Lock()
+		if a.handedBack[id] {
+			a.handedBack[call.ID] = true
+		}
+		a.mu.Unlock()
+	}
+	return earlier, repeated
+}
+
+// repeatedResult is answeredSinceCaller with the id of the call whose result it returns.
+func repeatedResult(history []llm.Message, call llm.ToolCall, connected []string) (string, string, bool) {
 	same := func(other llm.ToolCall) bool {
 		return other.Name == call.Name && fillsIn(other.Arguments, call.Arguments)
 	}
@@ -386,16 +409,16 @@ func answeredSinceCaller(history []llm.Message, call llm.ToolCall, connected []s
 			if slices.ContainsFunc(history[j].ToolCalls, func(asked llm.ToolCall) bool {
 				return asked.ID == history[i].ToolCallID && same(asked)
 			}) {
-				return history[i].Content, true
+				return history[i].Content, history[i].ToolCallID, true
 			}
 		}
 		// A call is taken as a change unless its name says it only reads, which can only
 		// cost a call that was not needed.
 		if changedState(history, i) {
-			return "", false
+			return "", "", false
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 // routerStatuses are the statuses only the router answers a connector call it held back with
@@ -703,7 +726,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	} else if requested.Call.Name == confirmTool && a.offersConfirm() {
 		ran = true
 		parts, confirmed, err = a.confirm(ctx, requested.Call)
-	} else if earlier, repeated := answeredSinceCaller(harness.WithoutNotes(a.History()), requested.Call, a.connected()); repeated {
+	} else if earlier, repeated := a.answeredBefore(requested.Call); repeated {
 		parts = llm.TextParts(alreadyCalled + earlier)
 	} else if refused, again := refusedBefore(harness.WithoutNotes(a.History()), requested.Call); again {
 		parts = llm.TextParts(alreadyRefused + refused + tryOtherValues)
@@ -1033,6 +1056,19 @@ func notOffered(name string) error {
 	return harness.Correctable(fmt.Errorf("%s is not one of your tools. Use only the tools you were given", name))
 }
 
+// transferCallersTool is Options.CallersTool for a transfer's number, nil when Destinations
+// are set: a transfer then goes to a destination by name, never to a number a tool gave.
+func (a *Agent) transferCallersTool() func(id, name string) bool {
+	callers := a.options.CallersTool
+	if len(a.options.Destinations) > 0 || callers == nil {
+		return nil
+	}
+	a.mu.Lock()
+	handedBack := maps.Clone(a.handedBack)
+	a.mu.Unlock()
+	return func(id, name string) bool { return callers(name, handedBack[id]) }
+}
+
 // refusedTransfer reports whether a transfer to this number must be refused. When it must,
 // it returns the text to tell the model and true. With Destinations it always returns false,
 // because a transfer then names a destination and never a number.
@@ -1046,7 +1082,7 @@ func (a *Agent) refusedTransfer(record []llm.Message, call llm.ToolCall, told st
 		to, unsourced := unsourcedTransfer(nil, call, a.options.OperatorInstructions, nil)
 		return outsideTransferResult(to), unsourced
 	}
-	to, unsourced := unsourcedTransfer(record, call, told, a.options.CallersTool)
+	to, unsourced := unsourcedTransfer(record, call, told, a.transferCallersTool())
 	return unsourcedTransferResult(to), unsourced
 }
 

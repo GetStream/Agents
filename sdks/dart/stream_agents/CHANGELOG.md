@@ -1,18 +1,156 @@
-## Upcoming
+## 0.8.0
 
-🔄 Changed
+Released with the repository's v0.8.0.
 
+💥 Breaking
+
+- The user is set on the client rather than built into it. `StreamAgents(...)` and `Backend(...)`
+  take no `userId` or `token`: build the client once, then `setUser(StreamUser(id:, name:,
+  image:), token:)` names the user, `setGuest(guest)` acts as a guest and `clearUser()` signs
+  out. `withUser` and `withGuest` are removed. `StreamCredentials.userId` is now `user.id`, and
+  `Backend.userId` is `backend.user?.id`. A request, a chat or a call with no user set, or on a
+  Stream client connected as somebody else, is a `StateError` rather than an `ArgumentError`.
+- The HTTP client is the `Backend`'s: `Backend(httpClient:)` takes it, `StreamAgents(httpClient:)`
+  hands it on, and `StreamAgents.withBackend(backend)` no longer takes one. `close()` closes it
+  when the SDK made it.
+- `GuestUser` is now `Guest`, and `guestUser` takes its name, custom and `fresh` as a
+  `GuestOptions` value: `guestUser(options: GuestOptions(name: 'Ada'), store: store)`.
+- `AgentImage.detail` is an `ImageDetail` (`auto`, `low`, `high`) rather than a string:
+  `detail: 'high'` is now `detail: ImageDetail.high`.
+- `AgentSession.rewind` is removed: call `session.responses.rewind`.
+- `AgentSession.interim` is removed, with nothing in its place: no session asks for
+  `hearing` events while somebody is part way through saying something.
+- `ResponseItem.sessionId` is removed: read items through `session.responses`, whose
+  `sessionId` names the session.
+- The constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`, and
+  `Backend`'s `headers`, `requestUri`, `give`, `shared`, `disconnectStream` and `anonymous`,
+  are `@internal`. Open sessions with `sessions.create`, `chat`, `voice` and `attach`, and hand
+  Stream clients over with `useChat` and `useVideo`.
+- `Backend.token` is private: the token provider is still passed as `token:`, and
+  `streamCredentials()` hands over a fetched token.
+- `Sessions.agent` is private: it is the name passed to `agents.agent(name)`.
+- `VoiceCallView` and `AgentVideoView` are removed: the package ships no widgets. Draw the
+  call's controls over `voice.state` with `setMuted`, `setCameraEnabled` and `end`, and call
+  `voice.join()` yourself. Render the call's video from `VoiceState.call` with
+  `stream_video_flutter`, added to the app's own dependencies.
+- `AgentsException` has a fifth case, `GuestRenewalException`: a guest's token not renewed for
+  them, because they were signed out or replaced meanwhile, or the router answered with somebody
+  new. A `switch` over every case needs one more.
+- `VoiceState.isJoining` and `isEnded` are removed. A join is under way until `voice.join()`
+  returns; after `leave` or `end`, `join` joins nothing and sets `VoiceState.failure` to a
+  `StateError` saying why.
+- `VoiceSession.setMuted` before the call is joined is kept, and `join` turns the microphone on
+  only if not muted. It was dropped before, and `join` always turned the microphone on.
+- `VoiceSession.setMuted` while the call is being joined reaches the call as soon as it is joined.
+  It was dropped before.
+- A `VoiceSession` whose session ends while the call is joined, closed from another screen or
+  ended by the router, leaves the call, and `VoiceState.failure` is a `StateError` saying so.
+- `VoiceSession.join` once its session has ended joins nothing, and sets `VoiceState.failure` to
+  a `StateError` saying so. It joined the call before.
+- A `VoiceSession` whose session socket dropped while the call is joined keeps the call, since
+  the agent may still be on it, and `VoiceState.failure` is the session's failure. A join, mute
+  or camera change that works keeps it.
 - `sessions.create` opens the session and follows it, as `chat` and `voice` do: it returns an
   `AgentSession` once the socket is open, and answers the device's tools. It returned a `Session`
   row before; read that as `session.session`. `chat` and `voice` are now `sessions.create` with
   `startVoice` false and true.
+- `responses.create` takes the question back out of `conversation` only when the router refused
+  it (a `RouterException` with a 4xx) or it never left the device: the token provider failed,
+  also when asked again after a 401, or no connection could be opened. After a 5xx, or a
+  connection lost once the question was on its way, the question stays, since the turn may
+  have started and its answer may still arrive. In a browser, or with an `httpClient` that
+  reads the question before connecting or sends a copy of it, every network failure of the
+  question's own request keeps it. It was taken back on any failure before.
+- A line heard on a call that repeats the one before it is shown, so "yes" said twice shows
+  twice. Only the echo of a question typed here is skipped.
+- `Conversation.said` clears `failure`, as the next reply and the next line heard already did.
+- Any `Exception` the HTTP client throws, a failed TLS handshake or an app-supplied client's own
+  included, is a `TransportException` with it as `cause`, except a `FormatException` for a
+  request it would not build, such as a header value with a newline. Only a `ClientException`
+  or a timeout was before; the rest reached the caller as they were. An `Error` an
+  app-supplied client throws still does, and takes the question back.
+- A request that got no answer within 30 seconds, and that the HTTP client had not started
+  sending, is never sent later, and its question is taken back.
+- `voice` follows the session and declares its tools whatever `SessionOptions.watch` says.
+- `session.close()` no longer throws when the router is out of reach or refuses: it lets go of
+  everything here, then tells the router as a best effort. A session whose socket did not carry
+  the close, one the router ended or that did not hang up within 5 seconds included, is stopped
+  with a request once an opening under way is over. It waits at most 15 seconds for the opening
+  and 30 for the request, a token provider that never answers included. Closing a deleted
+  session sends nothing.
+- `sessions.create`, `chat` and `voice` stop the session when its socket cannot open for any
+  reason, such as the token provider throwing, not only when the router refuses it.
+- `RouterException.isServerSideOnly` is true only for a 403 with code `server_side_only`; a
+  suspended account or an app that admits no guests is a 403 that is not.
+- A socket the router closes with no code ends the session normally: `failure` stays null, as
+  for 1000.
+- An empty, `.` or `..` id throws an `ArgumentError` before anything is sent.
+- A tool call's `duration` is zero when `duration_ms` is no number a `Duration` holds, rather
+  than throwing; `LiveReasoning` ignores a window at an offset no thinking could reach.
+- The session socket's URL carries `X-Stream-Client`, so the router counts it under the SDK.
+- `AgentsException` has a sixth case, `FellBehindException`, so a `switch` over it with no
+  `default` needs it. A listener of `session.events()` that falls 256 events behind reads the
+  ones it holds, in order, and then gets a `FellBehindException` (`events` says how many) where
+  its stream used to end as though the conversation had. The session goes on, and `events()`
+  again reads what comes next.
+- `responses.items(responseId: '')` and `unwind(responseId: '')` throw an `ArgumentError`
+  before anything is sent. An empty id is a turn the router named none for (an incognito or
+  speech-to-speech session, or the retry of a request id already taken), and it used to read
+  every turn in the session as that one's. Read `items()` with no id for the whole session, or
+  follow `session.events()`.
+
+🔄 Changed
+
+- `session.start()` - a socket the router refused leaves the session as it was: the conversation
+  does not end, `connection` stays not started with no `failure`, `events()` listeners stay, and
+  calling `start()` again tries again. `say`, `interrupt` and the other commands throw a
+  `StateError` meanwhile, as before `start()`, where they threw a `SocketClosedException`.
+  Before, it ended the conversation and every later `start()` threw the same error. A refused
+  socket is dialled once more with a fresh token before `start()` throws, since an expired token
+  is the likeliest reason for it.
+- `session.on(kind, handler)` calls its handler for every event of its kind, however far a
+  paused subscription fell behind, where it used to stop once 256 events of any kind waited.
+- `forgetGuest` also clears the user, so signing a guest out is one call, and `Backend.forgetGuest`
+  does the same. It also disconnects the Stream Chat and Video clients the SDK connected for them.
+  A guest from the store set again afterwards keeps the token they came with.
+- `StreamCredentials` and `Guest` never print their token: `toString()` shows who they are and
+  `[redacted]`.
+- `Guest` equality also compares `name`, `custom` and `expiresAt`, not only `id` and `token`.
+- `StreamUser` with an empty id, and `Guest` with an empty id or token, fail an assert where
+  they are made. A stored guest with either empty is unreadable, so a new one is minted.
+- `StreamCredentials` are equal when the key, the user and the token are, so a renewed token is
+  a new credential. They were equal only to themselves.
+- `useChat` and `useVideo` keep the app's client whoever `setUser` names next. A client connected
+  as somebody other than the user set, or still connected once no user is set, is refused by
+  `session.chat()` and `VoiceSession.join()` rather than when it is handed over.
 
 ✅ Added
 
+- `FellBehindException` - what a listener of `session.events()` that fell 256 events behind
+  gets after the events it held.
+- `StreamUser` - the user's id, name and image. Stream Chat and Stream Video show the name and
+  picture.
+- `setUser`, `setGuest` and `clearUser` - change who one `StreamAgents` (or `Backend`) acts for
+  while the app runs, such as on sign-in and sign-out. `Backend.user` is who it acts for.
+  Signing out with `clearUser`, or `setUser` with another user, disconnects the Stream Chat and
+  Video clients the SDK connected for the last user, and `session.chat()` or `voice.join()` still
+  waiting on one throws a `StateError`; a new token for the same user keeps them.
+- `GuestOptions` - a new guest's name and custom data, and `fresh` to mint one whatever is
+  remembered.
+- `Backend(httpClient:)` - the HTTP client the router is asked over; one passed in is the app's
+  and is never closed.
+- `Backend.close()` - closes the HTTP client, if the `Backend` made it.
+- `StreamUser` equality - equal when the id, the name and the image are.
+- `ToolCall.run` - whether this device is the one to run a tool call; every watcher of a session
+  is sent every call.
+- `ImageDetail` - how closely the model looks at an `AgentImage`: `auto`, `low` or `high`.
+- `agents.attach(sessionId, start: false)` - returns before the socket opens, so a screen can
+  show the conversation's channel meanwhile; `session.start()` then opens it.
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go
   through `responses.create`, and `say`, `interrupt`, `events` and `addTools` throw a
   `StateError` saying so.
-
+- `session.detach()` - closes this device's socket and leaves the session running, for a
+  screen following a conversation something else holds.
 - `StreamAgents.scheduledTasks` - list, change, pause, resume and delete the user's scheduled tasks.
 - `session.interrupt(requestId:)` - stops only the reply answering that request.
 - `session.say(text, interrupt: true)` - stops what the agent is saying first.
@@ -22,6 +160,34 @@
   while it runs, such as "Comparing 40 flights", otherwise its display title, such as "Checking
   the weather", falling back to the tool's name.
 - `session.toolCallsForTurn(turnId)` - the calls one agent turn made, to show under its message.
+- `session.shownToolCall(messages, toolCallId)` - the tool call the agent's own reply in the
+  channel shows waiting for this user, for `decideShown`. A card another member posted, or one
+  asking somebody else, is never read, so its arguments never reach a tool on this device.
+- `ShownToolCall.writtenBy` and `targetUserId` - who wrote the message showing the call, and
+  whom its step waits for. `writtenBy` is required. `decideShown` throws an `ArgumentError`, and
+  sends and runs nothing, for a call written by anybody but `Session.agentId` or waiting for
+  another user than `backend.user`, and a `StateError` on a session whose `agentId` is empty.
+- `ConnectorScopeRequired.authorizationUrl` - what an app opens to finish a connector step-up, in
+  a session opened with a `returnUrl` in the app's own scheme.
+
+🐞 Fixed
+
+- `session.start()` - off the web, a router that cannot be reached throws a `TransportException`
+  and can be started again. It threw the platform's own exception, the session never started,
+  and `chat` and `voice` left the session they had opened running on the router; they now stop
+  it, as for a refused socket.
+- A guest from `guestUser(store:)` kept working only a day: once the router refused their token,
+  every request failed until the app restarted, and asking for the guest again sent the expired
+  token. `setGuest` now renews the token through the store when the router refuses it, a guest
+  from a store asks for guests anonymously with the refresh secret, and two renewals at once
+  spend the secret once.
+- A guest signed out with `forgetGuest`, or replaced by a fresh guest, while their token was
+  being renewed was written back to the store, so the next launch signed them in again. The
+  renewal now leaves the store as it is, and the request or `guestUser` call it was for throws a
+  `GuestRenewalException`, which `VoiceSession.join` reports in `VoiceState.failure`.
+- Once the token expired, the Stream Chat and Video clients the SDK built each renewed it, the
+  second throwing away the token the first had just been handed. The second now takes it, so an
+  expiry costs one renewal (for a guest, one refresh secret) rather than two.
 
 ## 0.7.0
 

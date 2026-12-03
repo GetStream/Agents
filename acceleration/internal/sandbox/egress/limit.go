@@ -14,35 +14,35 @@ import (
 // net/socket/client_socket_pool_manager.cc: g_socket_soft_cap_per_pool, set_max_sockets_per_proxy_chain).
 const maxTunnels = 256
 
-// sandboxTunnels counts each sandbox's open tunnels by its proxy credential, which is the
-// sandbox's own: the broker makes one per sandbox, where a session's sandboxes share its id.
+// sandboxTunnels counts each sandbox's open tunnels. It keys the count by Record.owner, which is
+// the sandbox's id, so every run of a sandbox shares one count.
 type sandboxTunnels struct {
 	max  int
 	mu   sync.Mutex
 	open map[string]int
 }
 
-// hold takes one of credential's tunnels, or says false when it holds max already.
-func (s *sandboxTunnels) hold(credential string) bool {
+// hold takes one of owner's tunnels, or says false when it holds max already.
+func (s *sandboxTunnels) hold(owner string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.open[credential] >= s.max {
+	if s.open[owner] >= s.max {
 		return false
 	}
-	s.open[credential]++
+	s.open[owner]++
 	return true
 }
 
-// release gives one of credential's tunnels back. A sandbox with none open leaves the map, so it
+// release gives one of owner's tunnels back. A sandbox with none open leaves the map, so it
 // holds only the sandboxes with a tunnel open now.
-func (s *sandboxTunnels) release(credential string) {
+func (s *sandboxTunnels) release(owner string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.open[credential] <= 1 {
-		delete(s.open, credential)
+	if s.open[owner] <= 1 {
+		delete(s.open, owner)
 		return
 	}
-	s.open[credential]--
+	s.open[owner]--
 }
 
 // heldConn is the sandbox's end of a tunnel, which holds one of the sandbox's tunnels until it is
@@ -54,9 +54,9 @@ type heldConn struct {
 	once    sync.Once
 }
 
-// held is conn holding one of credential's tunnels, which a hold took.
-func (s *sandboxTunnels) held(conn net.Conn, credential string) net.Conn {
-	return &heldConn{Conn: conn, release: func() { s.release(credential) }}
+// held wraps conn so that closing it gives back the sandbox's tunnel that a hold took.
+func (s *sandboxTunnels) held(conn net.Conn, owner string) net.Conn {
+	return &heldConn{Conn: conn, release: func() { s.release(owner) }}
 }
 
 // Close gives the tunnel back, once however many times it is called: io.Closer leaves a second

@@ -1007,3 +1007,47 @@ func (s *CartesiaSuite) TestAFailedWriteWithASuccessfulRedialReportsNothing() {
 		}
 	}
 }
+
+func (s *CartesiaSuite) TestTimestampsFrameEmitsWordTimings() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider := s.newTTS(Options{BaseURL: fake.baseURL()})
+	defer provider.Close()
+
+	ctx, cancel := context.WithTimeout(s.T().Context(), 5*time.Second)
+	defer cancel()
+	s.Require().NoError(provider.Start(ctx))
+	conn := fake.accept()
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello world.", Final: true}))
+	gen := s.generations(conn, 1)[0]
+	s.True(gen.AddTimestamps, "Cartesia synthesis must request word timestamps")
+
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"type":       typeTimestamps,
+		"context_id": "u1",
+		"word_timestamps": map[string]any{
+			"words": []string{"Hello", "world."},
+			"start": []float64{0.0, 0.42},
+			"end":   []float64{0.38, 0.85},
+		},
+	}))
+	s.Require().NoError(conn.WriteJSON(map[string]any{"type": typeDone, "context_id": "u1", "done": true}))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	var got []tts.WordTiming
+	for _, ev := range events {
+		if wt, ok := ev.(tts.WordTimings); ok {
+			s.Equal("u1", wt.SynthesisID)
+			got = append(got, wt.Words...)
+		}
+	}
+	s.Require().Equal([]tts.WordTiming{
+		{Word: "Hello", StartMs: 0, EndMs: 380},
+		{Word: "world.", StartMs: 420, EndMs: 850},
+	}, got)
+}

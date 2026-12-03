@@ -86,7 +86,9 @@ type ProxySuite struct {
 	// addresses are every host and port the proxy dialed.
 	addresses []string
 
-	session, credential, placeholder string
+	// sandboxID is the Sandbox of the record SetupTest and allow give credential, so the limits
+	// count the test's tunnels by it and not by the credential.
+	session, sandboxID, credential, placeholder string
 }
 
 func TestProxySuite(t *testing.T) {
@@ -122,8 +124,9 @@ func (s *ProxySuite) SetupTest() {
 	s.logs = &lockedBuffer{}
 	s.token, s.failure, s.asked, s.handed, s.read, s.addresses, s.answer = "", nil, 0, nil, nil, nil, ""
 	s.connect("gho_first-token-of-the-connection")
-	s.session, s.credential, s.placeholder = "session-"+uuid.NewString(), egress.NewCredential(), "va_ph_"+uuid.NewString()
-	s.put(s.credential, egress.Record{Session: s.session, Grants: []egress.Grant{s.grant(s.placeholder, "api.github.test")}})
+	s.session, s.sandboxID, s.credential, s.placeholder = "session-"+uuid.NewString(), "sandbox-"+uuid.NewString(), egress.NewCredential(),
+		"va_ph_"+uuid.NewString()
+	s.put(s.credential, egress.Record{Session: s.session, Sandbox: s.sandboxID, Grants: []egress.Grant{s.grant(s.placeholder, "api.github.test")}})
 	s.proxy = httptest.NewServer(s.newProxy(s.store))
 	s.T().Cleanup(s.proxy.Close)
 }
@@ -905,7 +908,7 @@ func (s *ProxySuite) TestAHostOutsideTheGrantsIsRefusedAndNeverReached() {
 
 // allow puts the test's record again with the grant for api.github.test and allowed.
 func (s *ProxySuite) allow(allowed ...string) {
-	s.put(s.credential, egress.Record{Session: s.session, Grants: []egress.Grant{s.grant(s.placeholder, "api.github.test")},
+	s.put(s.credential, egress.Record{Session: s.session, Sandbox: s.sandboxID, Grants: []egress.Grant{s.grant(s.placeholder, "api.github.test")},
 		Allowed: allowed})
 }
 

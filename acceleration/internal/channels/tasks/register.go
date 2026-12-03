@@ -1,7 +1,7 @@
-package tasks
+package channelstasks
 
 import (
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Deps supplies the handler dependencies for channels tasks.
@@ -10,8 +10,8 @@ type Deps struct {
 }
 
 // Register binds channels async task handlers to reg.
-func Register(reg *async.Registry, deps Deps) {
+func Register(reg *tasks.Registry, deps Deps) {
 	if deps.Processor != nil {
-		async.Register(reg, &AnswerMessageHandler{Processor: deps.Processor})
+		tasks.Register(reg, &AnswerMessageHandler{Processor: deps.Processor})
 	}
 }

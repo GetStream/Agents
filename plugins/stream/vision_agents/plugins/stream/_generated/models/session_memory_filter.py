@@ -12,8 +12,9 @@ T = TypeVar("T", bound="SessionMemoryFilter")
 
 @_attrs_define
 class SessionMemoryFilter:
-    """The caller's own labels, which narrow recall further. They cannot widen it: a filter is applied alongside the user
-    id, never instead of it.
+    """Your own labels, which narrow recall further. A filter never widens recall, because it is applied together with the
+    user id. A device may set it or leave it out, so it does not keep a user's memories apart. To keep memories apart by
+    group, such as workspaces, name a different user id for each group from your backend.
 
     """
 

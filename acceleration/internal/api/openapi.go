@@ -16,6 +16,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/apispec"
 )
 
@@ -217,14 +222,16 @@ func init() {
 }
 
 // withoutRefusedValues is errs as an answer or the request log may repeat them. A detail names
-// the value it refused. The value of a secret is the secret, and for a field missing or
-// unexpected the value is the whole object around it, whatever else it carries. Only a single
-// value at a field that is not a secret, and short enough to read, is repeated back.
+// the value it refused. The value of a secret is the secret, for a field missing or
+// unexpected the value is the whole object around it, and for the body as a whole (of a
+// content type not read, JSON of the wrong type, or text that does not parse) it is the body,
+// whatever else they carry. Only a single value at a field that is not a secret, and short
+// enough to read, is repeated back.
 func withoutRefusedValues(errs []error) []error {
 	kept := make([]error, 0, len(errs))
 	for _, err := range errs {
 		var detail *huma.ErrorDetail
-		if errors.As(err, &detail) && (detail.Value == nil || strings.Contains(strings.ToLower(detail.Location), "secret") || !scalar(detail.Value) || long(detail.Value)) {
+		if errors.As(err, &detail) && (detail.Value == nil || detail.Location == "body" || strings.Contains(strings.ToLower(detail.Location), "secret") || !scalar(detail.Value) || long(detail.Value)) {
 			kept = append(kept, errors.New(detail.Message+" ("+detail.Location+")"))
 			continue
 		}
@@ -259,50 +266,17 @@ func scalar(value any) bool {
 // namedEnum declares a string enum as a schema of its own, where a Huma enum tag would
 // repeat the values inline on every field using it, and returns the reference to it.
 func namedEnum(registry huma.Registry, name, description string, values ...string) *huma.Schema {
-	enum := make([]any, 0, len(values))
-	for _, value := range values {
-		enum = append(enum, value)
-	}
-	schema := &huma.Schema{Type: huma.TypeString, Description: description, Enum: enum}
-	schema.PrecomputeMessages()
-	registry.Map()[name] = schema
-	return &huma.Schema{Ref: "#/components/schemas/" + name}
+	return schema.NamedEnum(registry, name, description, values...)
 }
 
-// optionalParam is a query parameter a request may leave out. Huma takes no pointer for one,
-// and a handler still needs to tell absent from the zero value.
+// optionalParam is a query parameter a request may leave out (schema.OptionalParam), under
+// the name this package's handlers read it by.
 type optionalParam[T any] struct {
-	Value T
-	Set   bool
-}
-
-func (o optionalParam[T]) Schema(registry huma.Registry) *huma.Schema {
-	schema := huma.SchemaFromType(registry, reflect.TypeFor[T]())
-	schema.Nullable = false
-	// A Go int is documented as a plain integer, which clients have always been generated
-	// from; int64 says so itself.
-	if reflect.TypeFor[T]().Kind() == reflect.Int {
-		schema.Format = ""
-	}
-	return schema
-}
-
-func (o *optionalParam[T]) Receiver() reflect.Value {
-	return reflect.ValueOf(o).Elem().Field(0)
-}
-
-func (o *optionalParam[T]) OnParamSet(set bool, _ any) {
-	o.Set = set
+	schema.OptionalParam[T]
 }
 
 // ptr is the value when the request named one, and nil when it left it out.
-func (o optionalParam[T]) ptr() *T {
-	if !o.Set {
-		return nil
-	}
-	value := o.Value
-	return &value
-}
+func (o optionalParam[T]) ptr() *T { return o.Ptr() }
 
 // itemLimit is a length bound on the items of an array, which a struct tag can only put on
 // the array itself.
@@ -313,12 +287,7 @@ func itemLimit(length int) *int {
 // errorResponse is a failure an operation describes in words of its own, answered in the
 // Error shape every other failure is.
 func errorResponse(description string) *huma.Response {
-	return &huma.Response{
-		Description: description,
-		Content: map[string]*huma.MediaType{
-			"application/json": {Schema: &huma.Schema{Ref: "#/components/schemas/ErrorResponse"}},
-		},
-	}
+	return humabind.ErrorResponse(description)
 }
 
 // newAPI registers every operation declared in Go on router, and returns the API whose
@@ -360,7 +329,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	// against a newer spec sends them.
 	config.AllowAdditionalPropertiesByDefault = true
 
-	api := humachi.New(router, config)
+	api := humabind.New(humachi.New(router, config), validators...)
 	// First, so a request its next middleware refuses still names its operation.
 	api.UseMiddleware(nameHumaOperation)
 	api.UseMiddleware(s.requireStaffKey(api))
@@ -394,10 +363,10 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerConversations(api)
 	s.registerCampaigns(api)
 	s.registerCampaignContacts(api)
-	s.registerSimulations(api)
+	simulations.Register(api, s.simulationDeps())
 	s.registerCalls(api)
 	s.registerReviews(api)
-	s.registerSessionCreate(api)
+	sessions.Register(api, s.sessionDeps())
 	s.registerRuns(api)
 	s.registerGuests(api)
 	s.registerSessions(api)
@@ -429,6 +398,26 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerManage(api)
 	s.registerPriceLists(api)
 	return api
+}
+
+// deps is what this server's controllers run on.
+func (s *Server) deps() deps.Container {
+	return deps.New(deps.Options{
+		Sessions:  s.sessions,
+		Store:     s.store,
+		Stream:    s.stream,
+		UserTeams: s.userTeams,
+		Tasks:     s.tasks,
+		Logger:    s.logger,
+	})
+}
+
+func (s *Server) sessionDeps() sessions.Deps {
+	return sessions.NewDeps(s.deps(), s.audioFloor)
+}
+
+func (s *Server) simulationDeps() simulations.Deps {
+	return simulations.NewDeps(s.deps(), s.simulations)
 }
 
 // requireCustomer answers a request nobody authenticated with a 401 before its input is

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:stream_chat/stream_chat.dart' as stream;
@@ -5,22 +6,16 @@ import 'package:stream_agents/src/core/core.dart';
 
 const _kind = 'chat';
 
+/// The furthest offset a window of thinking is read at: past any round a model writes.
+const _furthest = 0x7fffffff;
+
 /// The app's own Stream Chat client.
 extension ChatClients on StreamAgents {
-  /// Hands over the app's own Stream Chat client, so every conversation opens on it rather
-  /// than on a second one. Connecting it, as the agents' `userId`, stays the app's job, and
-  /// [disconnect] leaves it alone.
-  void useChat(stream.StreamChatClient client) {
-    final connected = client.state.currentUser?.id;
-    if (connected != null && connected != backend.userId) {
-      throw ArgumentError(
-        'the chat client is connected as $connected but these agents are for '
-        '${backend.userId}: connect it as the same user, or the conversation is somebody '
-        'else\'s',
-      );
-    }
-    backend.give(_kind, client);
-  }
+  /// Hands over the app's own Stream Chat client, so every conversation opens on it.
+  ///
+  /// It is kept whoever [setUser] names next. Connecting it, as the user [setUser] names, stays
+  /// the app's job, and [disconnect] leaves it alone.
+  void useChat(stream.StreamChatClient client) => backend.give(_kind, client);
 }
 
 /// The Stream Chat channel a conversation is kept in.
@@ -30,7 +25,9 @@ extension SessionChat on AgentSession {
   /// It opens on the client handed over with `useChat`, or else on one built here and
   /// connected with the agents' key, user and token, which every session then shares. A text
   /// or voice session keeps one unless it is incognito; asking an incognito one is a
-  /// [StateError].
+  /// [StateError], and so is no user set, or a client connected as somebody other than the user
+  /// `setUser` named: the conversation is not theirs. So is a built client disconnected while it
+  /// opens, by signing out, another user or [StreamAgents.disconnect].
   Future<stream.Channel> chat() async {
     final cid = session.conversationId;
     final colon = cid.indexOf(':');
@@ -45,7 +42,84 @@ extension SessionChat on AgentSession {
       open: (credentials) => _connect(backend, credentials),
       disconnect: (client) => client.dispose(),
     );
+    final connected = client.state.currentUser?.id;
+    final user = backend.user;
+    // With nobody set, a client still connected is the last user's, who signed out.
+    if (connected != null && connected != user?.id) {
+      throw StateError(
+        'the chat client is connected as $connected but '
+        '${user == null ? 'no user is set' : 'setUser named ${user.id}'}: connect it as the '
+        'user setUser names, or the conversation is somebody else\'s',
+      );
+    }
     return client.channel(cid.substring(0, colon), id: cid.substring(colon + 1));
+  }
+
+  /// Tool call [toolCallId] as the newest reply the agent wrote among [messages] shows it
+  /// waiting for this person, ready for [AgentSession.decideShown], or null when none does.
+  ///
+  /// Only a message whose author is the session's agent, [Session.agentId], counts, and only an
+  /// `ai_tool_call` step still `awaiting_approval` that asks the user [Backend.user] is, or
+  /// nobody in particular. Anybody in the channel can post a message carrying a tool call step,
+  /// so the name and arguments an allowed call runs with are read from the agent's own reply,
+  /// never from whichever card was tapped. Null too for a step that names no tool, and when
+  /// the session names no agent or the backend no user.
+  ///
+  /// [messages] are the channel's, oldest first, as Stream Chat keeps them.
+  ShownToolCall? shownToolCall(List<stream.Message> messages, String toolCallId) {
+    final agentId = session.agentId;
+    final userId = backend.user?.id;
+    if (agentId.isEmpty || userId == null) {
+      return null;
+    }
+    for (final message in messages.reversed) {
+      if (message.user?.id != agentId) {
+        continue;
+      }
+      for (final attachment in message.attachments) {
+        // Stream Chat lifts a step's `id` out of the attachment's custom data.
+        final step = {'id': attachment.id, ...attachment.extraData};
+        if (attachment.rawType != 'ai_tool_call' ||
+            step['id'] != toolCallId ||
+            step['status'] != 'awaiting_approval') {
+          continue;
+        }
+        if (step['target_user_id'] case final String target
+            when target.isNotEmpty && target != userId) {
+          continue;
+        }
+        // A step that names no tool is no call to answer.
+        final name = step['name'];
+        if (name is! String || name.isEmpty) {
+          continue;
+        }
+        final runtime = message.extraData['support_runtime'];
+        return ShownToolCall(
+          id: toolCallId,
+          name: name,
+          writtenBy: agentId,
+          targetUserId: switch (step['target_user_id']) {
+            final String target => target,
+            _ => '',
+          },
+          // Kept as JSON on the step, and left off one too long to show.
+          arguments: switch (step['arguments']) {
+            final Map<String, Object?> value => jsonEncode(value),
+            final List<Object?> value => jsonEncode(value),
+            _ => null,
+          },
+          requestId: switch (runtime) {
+            {'command_id': final String id} => id,
+            _ => '',
+          },
+          turnId: switch (runtime) {
+            {'turn_id': final String id} => id,
+            _ => '',
+          },
+        );
+      }
+    }
+    return null;
   }
 }
 
@@ -66,12 +140,15 @@ final class LiveReasoning {
   String? operator [](({String message, String step}) key) => _steps[key]?.text;
 
   /// Reads the window a live update carries, if it carries one.
+  ///
+  /// Any member of the channel can write their own message's extra data, so a window at an
+  /// offset no thinking could reach, one that is not a whole number from 0 up, is ignored.
   void read(stream.Message message) {
     if (message.extraData['reasoning'] case {
       'id': final String id,
       'offset': final num offset,
       'text': final String text,
-    }) {
+    } when offset.isFinite && offset == offset.truncate() && offset >= 0 && offset <= _furthest) {
       _add(text, offset.toInt(), (message: message.id, step: id));
     }
   }
@@ -120,8 +197,12 @@ final class LiveUI {
   bool observe(Conversation conversation) {
     var changed = false;
     for (final turn in conversation.turns) {
-      if (!turn.speaker.isAgent || turn.ui == null) continue;
-      final next = turn.ui!;
+      if (!turn.speaker.isAgent) continue;
+      final next = turn.ui;
+      if (next == null) {
+        if (_byTurn.remove(turn.id) != null) changed = true;
+        continue;
+      }
       if (_byTurn[turn.id] != next) {
         _byTurn[turn.id] = next;
         changed = true;
@@ -209,12 +290,17 @@ final class LiveUI {
 Future<stream.StreamChatClient> _connect(Backend backend, StreamCredentials credentials) async {
   final client = stream.StreamChatClient(credentials.apiKey);
   String? unused = credentials.token;
+  final renew = backend.streamTokenRenewer(credentials.token);
   try {
-    await client.connectUserWithProvider(stream.User(id: credentials.userId), (_) async {
-      final token = unused ?? (await backend.streamCredentials(refresh: true)).token;
-      unused = null;
-      return token;
-    });
+    final user = credentials.user;
+    await client.connectUserWithProvider(
+      stream.User(id: user.id, name: user.name, image: user.image),
+      (_) async {
+        final token = unused ?? await renew();
+        unused = null;
+        return token;
+      },
+    );
   } catch (_) {
     await client.dispose();
     rethrow;

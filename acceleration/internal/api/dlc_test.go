@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -1406,18 +1407,31 @@ func (s *DLCSuite) TestOnlyStreamStaffReviewUseCases() {
 	s.Equal(http.StatusUnauthorized, wrong.do(http.MethodGet, "/v1/ops/use-cases", nil, nil))
 
 	sent := s.submitted()
-	var queue ReviewQueue
-	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodGet, "/v1/ops/use-cases?limit=200", nil, &queue))
+	// The queue is shared by every app on the database, so the use case may be on a later page.
+	// maxQueuePages is far above what a test database holds: 200 to a page.
+	const maxQueuePages = 100
 	found := false
-	for _, item := range queue.Items {
-		if item.Id == sent.Id {
-			found = true
-			s.Equal(s.customerID(), item.CustomerId)
-			s.Require().NotNil(item.BusinessProfile)
-			s.Equal("Acme Inc", item.BusinessProfile.LegalBusinessName)
+	cursor := ""
+	for pages := 0; ; pages++ {
+		s.Require().Less(pages, maxQueuePages, "the staff queue does not end")
+		var queue ReviewQueue
+		s.Require().Equal(http.StatusOK, s.staff.do(http.MethodGet,
+			"/v1/ops/use-cases?limit=200&cursor="+url.QueryEscape(cursor), nil, &queue))
+		for _, item := range queue.Items {
+			if item.Id == sent.Id {
+				found = true
+				s.Equal(s.customerID(), item.CustomerId)
+				s.Require().NotNil(item.BusinessProfile)
+				s.Equal("Acme Inc", item.BusinessProfile.LegalBusinessName)
+			}
 		}
+		if !queue.HasMore {
+			break
+		}
+		s.Require().NotNil(queue.NextCursor)
+		cursor = *queue.NextCursor
 	}
-	s.True(found || queue.HasMore, "a submitted use case waits in the queue")
+	s.True(found, "a submitted use case waits in the queue")
 }
 
 func (s *DLCSuite) TestAUseCaseHandedBackIsEditedAndSubmittedAgain() {

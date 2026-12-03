@@ -67,6 +67,8 @@ const (
 	// with no skills to hand over: a small model offered skills hands over the tool calls
 	// it should be making itself.
 	noSubagent = "none"
+	// noSearch is the search an agent names to go without the search tool.
+	noSearch = "none"
 	// The model the flow controller runs on. A non-thinking fast model, since deciding who
 	// holds the floor is a small classification the caller waits through on every turn.
 	defaultControllerTarget = "llm-flow"
@@ -1698,7 +1700,7 @@ func (s *Session) StopVoice(ctx context.Context) error {
 
 // swap moves the conversation onto a new agent, on the call or in writing, and closes the
 // one that held it. The new agent is joined before anything changes, so a call that cannot
-// be joined leaves the session as it was.
+// be joined leaves the session as it was, as does a session that begins to close meanwhile.
 func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 	moved, err := s.move(ctx)
 	if err != nil {
@@ -1736,8 +1738,20 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 	}
 
 	old := s.current()
+	// Counted under s.mu, where Close marks the session closing before it waits on running:
+	// Close then waits for the agent built here, or this swap builds none.
+	s.mu.Lock()
+	closing := s.state == Closing || s.state == Ended
+	if !closing {
+		s.running.Add(1)
+	}
+	s.mu.Unlock()
+	if closing {
+		return stack.Wrap(errors.New("session: the session has ended"))
+	}
 	fresh, err := s.build(ctx, next)
 	if err != nil {
+		s.running.Done()
 		return stack.Wrap(err)
 	}
 	if voice && s.supersede != nil {
@@ -1760,7 +1774,6 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 	if shouldGreet && run != nil {
 		run.holdGreeting(s.sayGreeting(ctx, fresh, next))
 	}
-	s.running.Add(1)
 	go s.consume(fresh, transcript, run)
 	if err := fresh.Join(context.WithoutCancel(ctx)); err != nil {
 		_ = fresh.Close()
@@ -1770,7 +1783,18 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 		s.sayGreeting(ctx, fresh, next)()
 	}
 
-	s.held.Store(fresh)
+	// Stored under s.mu, where Close marks the session closing before it closes the agent
+	// that holds it: Close closes this agent, or this swap does.
+	s.mu.Lock()
+	closing = s.state == Closing || s.state == Ended
+	if !closing {
+		s.held.Store(fresh)
+	}
+	s.mu.Unlock()
+	if closing {
+		_ = fresh.Close()
+		return stack.Wrap(errors.New("session: the session has ended"))
+	}
 	// The agent that left is gone with the run it was on: the new one has not left.
 	s.agentLeft.Store(false)
 	// A run's joins and Joined arrive while it joins, before it is stored, so the old run is
@@ -1975,14 +1999,19 @@ func (s *Session) Describe(ctx context.Context, labels Labels) {
 
 // HoldTool keeps a call running when the caller talks over the agent, which a call to an
 // interruptible tool would not, and tells every watcher which happened first: ToolHeld, or
-// the call's cancel when it is not running any more.
-func (s *Session) HoldTool(id string) bool {
+// the call's cancel when it is not running any more. The cancel of a call the session knows
+// names it by its whole id, as its tool_call did, so its runner can match it; one it does not
+// know is named by echoed, id as the watcher's frame is repeated back.
+func (s *Session) HoldTool(id, echoed string) bool {
 	name, waiting := s.tools.nameOf(id)
 	if waiting && s.current().HoldTool(id) {
 		s.broadcast(ToolHeld{ID: id})
 		return true
 	}
-	s.broadcast(ToolCall{ID: id, Name: name, Cancel: true})
+	if waiting {
+		echoed = id
+	}
+	s.broadcast(ToolCall{ID: echoed, Name: name, Cancel: true})
 	return false
 }
 
@@ -2164,7 +2193,14 @@ func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presenc
 		s.observeTurn(event, &lost)
 		s.remember(event)
 		s.record(event)
-		s.broadcast(event)
+		// The left event of an agent the session no longer uses (after a swap, or a refused voice
+		// start) is only logged, even if it arrives after Close began, since a watcher reads a
+		// left as the conversation ending and the conversation goes on with the current agent.
+		if _, left := event.(agent.Left); left && s.current() != held {
+			s.recordLog(event)
+		} else {
+			s.broadcast(event)
+		}
 		s.trackToolCall(event)
 		s.name(event)
 	}

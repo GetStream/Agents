@@ -40,7 +40,9 @@ func documentHandWritten(api huma.API) {
 		Summary: "Watch the conversation and answer the model's tool calls",
 		Description: "A WebSocket, which OpenAPI cannot describe past the upgrade. Frames are JSON objects " +
 			"carrying a `type` and the fields of that event.\n" +
-			"The server sends what the conversation did: `joined`, `heard`, `responding`, " +
+			"The server sends what the conversation did: `joined` (on_call: whether the agent is on the " +
+			"session's call, false for one holding the conversation in writing; sent again each time voice " +
+			"starts or stops, and the only frame that says it did), `heard`, `responding`, " +
 			"`response_delta`, `reasoning_delta` (turn_id and text: the next piece of the model's thinking " +
 			"on a written reply, never spoken), `responded` (pending_work remains true while tools or delegated work " +
 			"are outstanding), `said` (a line the agent says as written rather than asking the model, " +
@@ -159,7 +161,9 @@ func documentHandWritten(api huma.API) {
 			"uncertain writes. Ordinary status watchers should leave this disabled. Persistent text " +
 			"command recovery is unchanged.\n" +
 			"The client sends `tool_result` to answer a `tool_call`, and `say`, `respond`, " +
-			"`interrupt` (optionally naming a `request_id`) or `close` to act on the session. A " +
+			"`interrupt` (optionally naming a `request_id`) or `close` to act on the session. `say` " +
+			"is server-side only. From an end user's device the socket answers with an `error` " +
+			"(`context` `command`), says nothing and stays open. A " +
 			"session's instructions are its agent config's, so there is no command to change them. " +
 			"A `tool_call` is the only frame that must be answered: everything else is a " +
 			"report. It carries `id`, `name`, `arguments`, `turn_id`, `session_id`, `user` (`id` " +
@@ -181,8 +185,9 @@ func documentHandWritten(api huma.API) {
 			"One no call waits for (answered already, cancelled, timed out, naming another call, or a " +
 			"call of a durable command without its `request_id` and `turn_id`) is answered with " +
 			"`tool_result_ignored`: the `tool_call_id`, `request_id` and `turn_id` it was sent with, " +
-			"each left out when it was and each cut to its first 128 bytes, and `reason`, a sentence " +
-			"saying why; the socket stays open. Every watcher is sent both. A result sent in the " +
+			"each left out when it was and each cut to its first 128 bytes but a `tool_call_id` the " +
+			"session still waits on, which is sent whole, and `reason`, a sentence saying why; the " +
+			"socket stays open. Every watcher is sent both. A result sent in the " +
 			"moment its call times out may be taken and lost without either. A result from a watcher " +
 			"that does not run a call still waiting for it is dropped without a word, since the " +
 			"watcher that runs it answers. Once the call waits no longer, a result from any watcher, " +
@@ -191,14 +196,16 @@ func documentHandWritten(api huma.API) {
 			"While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) " +
 			"to keep the call going when the caller talks over the agent, which would otherwise " +
 			"cancel a call to an `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it " +
-			"was held, or `tool_cancel` when the call had already stopped. " +
+			"was held, or `tool_cancel` when the call had already stopped, its `id` the call's whole id, " +
+			"or the first 128 bytes of the one sent when the session knows no such call. " +
 			"An explicit `interrupt` still cancels a held call. It may also send `tool_update` " +
 			"(`tool_call_id`, `text`, `verbatim`, `custom`) to say how the call is going: the agent tells a " +
 			"voice caller in its own words once nobody is talking, and a persistent conversation " +
 			"shows `text` as the summary of the call's step until it ends. On speech-to-speech, " +
 			"OpenAI Realtime, Gemini 3.1 Flash Live and Gemini 3.8 Live are told while the call is open; " +
 			"other models only report it. With `verbatim` true, " +
-			"the agent says or posts `text` as written instead. A newer update replaces one not yet " +
+			"the agent says or posts `text` as written instead. From an end user's device `verbatim` " +
+			"is ignored, so the update is handled as one without it. A newer update replaces one not yet " +
 			"said, and a call's result replaces both. `custom`, an object, replaces the call's `custom` " +
 			"in its `ToolCallState`; an update with `custom` and no `text` changes nothing else and " +
 			"is not said. Every watcher is sent `tool_updated` (`id`, " +
@@ -219,10 +226,11 @@ func documentHandWritten(api huma.API) {
 			"minutes, it is not sent and the model is told so. It needs no `tool_result`. " +
 			"A `tool_approval` no call waits for (answered already, stopped, or naming another " +
 			"`request_id` or `turn_id`) is answered with `tool_approval_ignored`: the " +
-			"`tool_call_id`, `request_id` and `turn_id` it was sent with, each left out when it was, " +
-			"and `reason`, a sentence saying why; the socket stays open. Every watcher is sent it. " +
-			"The call of a durable command answered with its `request_id` and no `turn_id` is " +
-			"answered so too, its `reason` naming the missing `turn_id`. A call outside a durable " +
+			"`tool_call_id`, `request_id` and `turn_id` it was sent with, each left out when it was " +
+			"and each cut to its first 128 bytes but a `tool_call_id` the session still waits on, " +
+			"which is sent whole, and `reason`, a sentence saying why; the socket stays open. Every " +
+			"watcher is sent it. The call of a durable command answered with its `request_id` and no " +
+			"`turn_id` is answered so too, its `reason` naming the missing `turn_id`. A call outside a durable " +
 			"command waits for its `tool_result`, so an approval sent before it without a " +
 			"`request_id` gets no answer.\n" +
 			"`tool_result.output` is a string, or an array of parts `[{type: text|image_url, ...}]`. " +
@@ -234,7 +242,7 @@ func documentHandWritten(api huma.API) {
 			"replies. Frames are never attached automatically to conversational turns.\n" +
 			"A watcher that may lose its connection, such as to the router restarting, asks for a " +
 			"resumable socket with `resumable=true`. Its first frame is `resumed`, and every frame " +
-			"after it except `hearing` carries a `cursor`. To reconnect, open the socket again with " +
+			"after it except `hearing` and `healthcheck` carries a `cursor`. To reconnect, open the socket again with " +
 			"the same credentials and `cursor` set to the last one received: the frames sent after " +
 			"it are sent again, then the live ones. A session keeps its last 256 frames for this, " +
 			"for as long as it is held: a persistent text session until 5 minutes after its last " +
@@ -249,8 +257,20 @@ func documentHandWritten(api huma.API) {
 			"with 1012 (service restart) rather than 1000, which is the cue to reconnect. A socket " +
 			"relayed from another node closes with 1011 (the relay to the session ended) when the " +
 			"watcher the node running the session held for it is given back while the session goes " +
-			"on: a resumable socket can reconnect to go on watching. A socket " +
-			"that does not ask to resume is sent the frames and the close it always was.",
+			"on, or when that node has not been heard from for 90 seconds (it is asked every 30, so " +
+			"the socket closes within 2 minutes of the node going away): a resumable socket can " +
+			"reconnect to go on watching. A socket that does not ask to resume is sent no `resumed` " +
+			"and no `cursor`, and a session stopped on the router's way down closes it with 1000; a " +
+			"relayed one is still closed with 1011 as above, which ends it.\n" +
+			"A browser answers the router's WebSocket pings without telling the page, so a page " +
+			"whose network went away without a close cannot tell its socket is dead until TCP gives " +
+			"up, minutes later. A watcher that asks with `healthcheck=true` is sent " +
+			"`{\"type\": \"healthcheck\", \"interval_ms\": 10000}` every `interval_ms` from when it " +
+			"opens, whatever else it is sent. A healthcheck carries no `cursor` and is never sent again " +
+			"to a socket that resumes. A router from before healthchecks ignores `healthcheck=true`, so " +
+			"a client starts watching only once its first healthcheck arrives. From then on, a client " +
+			"that has read no frame for two or three intervals treats the socket as gone: it closes " +
+			"it and opens it again, with `cursor` when it asked to resume.",
 		Parameters: []*huma.Param{
 			{Name: "id", In: "path", Description: "The session, as returned when it was created.", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "interim", In: "query", Description: "Also send `hearing` frames, which are the words as they are revised.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
@@ -260,6 +280,7 @@ func documentHandWritten(api huma.API) {
 			{Name: "resumable", In: "query", Description: "Send `resumed` first and a `cursor` on every frame after it, so the socket can be resumed.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
 			{Name: "cursor", In: "query", Description: "Resume after this frame's `cursor`, sending again what came after it. Implies `resumable`.", Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "request_id", In: "query", Description: "A command to report the receipt of in `resumed`, for a watcher that was waiting on it.", Schema: &huma.Schema{Type: huma.TypeString}},
+			{Name: "healthcheck", In: "query", Description: "Send a `healthcheck` frame every `interval_ms`, so a client that cannot see the WebSocket pings, such as a browser, can tell its socket is dead.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
 		},
 		Responses: map[string]*huma.Response{
 			"101": {Description: "The socket is open"},

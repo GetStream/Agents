@@ -41,6 +41,32 @@ class ConversationTest {
     }
 
     @Test
+    fun `a socket that missed frames finishes the reply in flight unless the question is still being answered`() {
+        val streaming = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"response_delta","turn_id":"t1","text":"Let me"}""",
+        )
+        // Whether the reply is finished, by what the socket carrying on says.
+        val cases = mapOf(
+            """{"type":"resumed","cursor":"c9","complete":false}""" to true,
+            """{"type":"resumed","cursor":"c9","complete":false,"command":{"request_id":"q1","state":"completed"}}""" to true,
+            """{"type":"resumed","cursor":"c9","complete":false,"command":{"request_id":"q1","state":"failed"}}""" to true,
+            """{"type":"resumed","cursor":"c9","complete":false,"command":{"request_id":"q1","state":"cancelled"}}""" to true,
+            """{"type":"resumed","cursor":"c9","complete":false,"command":{"request_id":"q1","state":"interrupted"}}""" to true,
+            """{"type":"resumed","cursor":"c9","complete":false,"command":{"request_id":"q1","state":"running"}}""" to false,
+            """{"type":"resumed","cursor":"c9","complete":true}""" to false,
+            """{"type":"resumed","cursor":"c9","complete":true,"command":{"request_id":"q1","state":"completed"}}""" to false,
+        )
+
+        for ((frame, finished) in cases) {
+            val resumed = streaming.after(frame)
+            assertEquals(finished, resumed.turns.last().isDone, frame)
+            assertEquals(if (finished) Conversation.State.Idle else Conversation.State.Responding, resumed.state, frame)
+            assertEquals("Let me", resumed.turns.last().text, frame)
+        }
+    }
+
+    @Test
     fun `a delta for a turn nobody saw begin still lands`() {
         val conversation = Conversation().after("""{"type":"response_delta","turn_id":"t9","text":"mid"}""")
 
@@ -57,6 +83,43 @@ class ConversationTest {
         )
 
         assertEquals(listOf("Sure."), conversation.turns.map { it.text })
+    }
+
+    /**
+     * On a call a line the agent says as written, its greeting above all, comes as `said` in
+     * place of `responded`, and is the agent's turn like any reply.
+     */
+    @Test
+    fun `a line the agent says as written is its turn`() {
+        val conversation = Conversation().after(
+            """{"type":"said","turn_id":"say-1764500000000000001","text":"Hi, this is the travel desk. Where to?","purpose":"greeting"}""",
+            """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"Lisbon"}""",
+            """{"type":"said","turn_id":"say-1764500000000000002","text":"One moment."}""",
+        )
+
+        assertEquals(listOf("Hi, this is the travel desk. Where to?", "Lisbon", "One moment."), conversation.turns.map { it.text })
+        assertEquals(listOf(true, false, true), conversation.turns.map { it.isAgent })
+        assertEquals("say-1764500000000000001", conversation.turns.first().id)
+        assertEquals(listOf(true, true), conversation.turns.filter { it.isAgent }.map { it.isDone })
+    }
+
+    /**
+     * A line the voice would not say is cut off before any of it is heard, and is taken out
+     * again, as the router takes it out of what the model was told. One cut off once it was
+     * being heard stays, as a reply cut off does.
+     */
+    @Test
+    fun `a line nobody heard is taken back, and one cut off stays`() {
+        val conversation = Conversation().after(
+            """{"type":"said","turn_id":"say-1","text":"Hi, this is the travel desk.","purpose":"greeting"}""",
+            """{"type":"interrupted","turn_id":"say-1","participant":{}}""",
+            """{"type":"said","turn_id":"say-2","text":"Our hours are nine to five."}""",
+            """{"type":"speaking","turn_id":"say-2","synthesis_id":"s1","text":"Our hours are nine to five.","at":"2026-11-30T10:00:00Z","delay_ms":0}""",
+            """{"type":"interrupted","turn_id":"say-2","participant":{"id":"p1","user_id":"u1","name":"Alice"},"synthesis_id":"s1","heard_ms":800}""",
+        )
+
+        assertEquals(listOf("Our hours are nine to five."), conversation.turns.map { it.text })
+        assertTrue(conversation.turns.single().isDone)
     }
 
     @Test
@@ -78,6 +141,114 @@ class ConversationTest {
             .after("""{"type":"heard","participant":{},"text":"what are your hours"}""")
 
         assertEquals(1, conversation.turns.size)
+    }
+
+    @Test
+    fun `a line said twice on a call is shown twice`() {
+        val conversation = Conversation().after(
+            """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"yes"}""",
+            """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"yes"}""",
+        )
+
+        assertEquals(listOf("yes", "yes"), conversation.turns.map { it.text })
+    }
+
+    @Test
+    fun `a typed question is heard back once, and saying it again is shown`() {
+        val conversation = Conversation()
+            .said("yes")
+            .after(
+                """{"type":"heard","participant":{},"text":"yes"}""",
+                """{"type":"heard","participant":{},"text":"yes"}""",
+            )
+
+        assertEquals(listOf("yes", "yes"), conversation.turns.map { it.text })
+    }
+
+    @Test
+    fun `questions typed on a call before they are heard back show once each`() {
+        for (replyBetween in listOf(true, false)) {
+            var conversation = Conversation()
+                .said("what are your hours")
+                .said("and on sundays")
+                .after(heardTyped("what are your hours"))
+            if (replyBetween) conversation = conversation.after(respondingTo("what are your hours", "t1"))
+            conversation = conversation.after(heardTyped("and on sundays"))
+            if (!replyBetween) conversation = conversation.after(respondingTo("what are your hours", "t1"))
+            conversation = conversation.after(respondingTo("and on sundays", "t2"))
+
+            assertEquals(
+                listOf("what are your hours", "and on sundays"),
+                conversation.turns.filterNot { it.isAgent }.map { it.text },
+                "the reply to the first ${if (replyBetween) "before" else "after"} the second is heard back",
+            )
+        }
+    }
+
+    /**
+     * What the person did in a card goes to the router with their words, and it hears back and
+     * answers both, the note after a blank line. That is still the question typed.
+     */
+    @Test
+    fun `a question carrying what the person did in a card is still the one typed`() {
+        val told = """Book Kaneo\n\n(They did this in the openui UI of your earlier reply \"Two tables are free tonight.\": book, with {\"place\":\"kaneo\"})"""
+        for (onACall in listOf(true, false)) {
+            var conversation = Conversation().said("Book Kaneo")
+            if (onACall) conversation = conversation.after(heardTyped(told))
+            conversation = conversation.after(
+                respondingTo(told, "t1"),
+                """{"type":"responded","turn_id":"t1","text":"Booked."}""",
+                """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"Book Kaneo"}""",
+            )
+
+            assertEquals(
+                listOf("Book Kaneo", "Book Kaneo"),
+                conversation.turns.filterNot { it.isAgent }.map { it.text },
+                if (onACall) "heard back on a call" else "answered in writing",
+            )
+        }
+    }
+
+    @Test
+    fun `the same words typed twice on a call show twice`() {
+        val conversation = Conversation()
+            .said("yes")
+            .said("yes")
+            .after(
+                heardTyped("yes"),
+                respondingTo("yes", "t1"),
+                heardTyped("yes"),
+                respondingTo("yes", "t2"),
+            )
+
+        assertEquals(listOf("yes", "yes"), conversation.turns.filterNot { it.isAgent }.map { it.text })
+    }
+
+    @Test
+    fun `a question answered in writing is not taken for the same words said on a call later`() {
+        val conversation = Conversation()
+            .said("yes")
+            .after(
+                respondingTo("yes", "t1"),
+                """{"type":"responded","turn_id":"t1","text":"Booked."}""",
+            )
+            .said("thanks")
+            .after(
+                respondingTo("thanks", "t2"),
+                """{"type":"responded","turn_id":"t2","text":"Anytime."}""",
+                """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"yes"}""",
+            )
+
+        assertEquals(listOf("yes", "thanks", "yes"), conversation.turns.filterNot { it.isAgent }.map { it.text })
+    }
+
+    @Test
+    fun `a question asked is not shown twice when the router echoes it, and one taken back is gone`() {
+        val asked = Conversation().asked("q1", "what are your hours")
+
+        assertEquals(1, asked.after("""{"type":"heard","participant":{},"text":"what are your hours"}""").turns.size)
+        assertEquals(emptyList(), asked.takenBack("q1").turns)
+        assertEquals(Conversation(), asked.takenBack("q1"))
     }
 
     @Test
@@ -103,6 +274,405 @@ class ConversationTest {
     }
 
     @Test
+    fun `a reply with work still to come leaves the skills working`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"delegated","task_id":"k1","skill":"lookup_order","prompt":"","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"Let me look that up."}""",
+        )
+
+        assertEquals(Conversation.State.Working(listOf("lookup_order")), conversation.state)
+        assertEquals(false, conversation.turns.single().isDone)
+    }
+
+    @Test
+    fun `after the reply only the last task settling has the agent answer`() {
+        val replied = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"delegated","task_id":"k1","skill":"think","turn_id":"t1"}""",
+            """{"type":"delegated","task_id":"k2","skill":"recall","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment."}""",
+        )
+
+        val first = replied.after("""{"type":"task_settled","task_id":"k1","skill":"think","text":"done","error":""}""")
+        assertEquals(Conversation.State.Working(listOf("recall")), first.state)
+
+        val last = first.after("""{"type":"task_settled","task_id":"k2","skill":"recall","text":"done","error":""}""")
+        assertEquals(Conversation.State.Responding, last.state)
+    }
+
+    /**
+     * A reply whose tools are still to come is not over: the agent is answering until the turn
+     * that carries it on is done, whatever is said meanwhile, so an indicator does not go off in
+     * between. That turn beginning is the reply done, or a view showing each turn would show it
+     * being written for ever.
+     */
+    @Test
+    fun `a reply with work still to come is answered until the turn that carries it on is done`() {
+        var conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment.","time_to_first_token_ms":0}""",
+        )
+        assertEquals(Conversation.State.Responding, conversation.state)
+        assertEquals(false, conversation.turns.last().isDone)
+
+        conversation = conversation.after("""{"type":"hearing","participant":{"id":"p1","user_id":"u1","name":""},"text":"thanks","language":"en"}""")
+        assertEquals(Conversation.State.Listening, conversation.state)
+        conversation = conversation.after("""{"type":"heard","participant":{"id":"p1","user_id":"u1","name":""},"text":"Thanks.","language":"en"}""")
+        assertEquals(Conversation.State.Responding, conversation.state, "said while the tools ran")
+
+        conversation = conversation.after("""{"type":"responding","turn_id":"t2","prompt":""}""")
+        assertEquals(listOf(true, false), conversation.turns.filter { it.isAgent }.map { it.isDone })
+        assertEquals(Conversation.State.Responding, conversation.state)
+
+        conversation = conversation.after(
+            """{"pending_work":false,"type":"responded","turn_id":"t2","text":"Booked.","time_to_first_token_ms":900}""",
+        )
+        assertEquals(listOf(true, true), conversation.turns.filter { it.isAgent }.map { it.isDone })
+        assertEquals(Conversation.State.Idle, conversation.state)
+    }
+
+    /**
+     * A reply whose tools the router stopped, as when the person stopped the reply while they
+     * ran, is carried on by no turn: it ends once none of its calls is left.
+     */
+    @Test
+    fun `a reply whose calls were all stopped ends`() {
+        val replied = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            call("c1", "refund", "in_progress"),
+            call("c2", "search", "in_progress"),
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"","time_to_first_token_ms":0}""",
+        )
+
+        val one = replied.after(call("c1", "refund", "cancelled", finished = true))
+        assertEquals(Conversation.State.Responding, one.state, "a call of the reply is still running")
+        assertEquals(false, one.turns.last().isDone)
+
+        val both = one.after(call("c2", "search", "cancelled", finished = true))
+        assertEquals(Conversation.State.Idle, both.state)
+        assertTrue(both.turns.last().isDone)
+    }
+
+    /**
+     * A call the person declined is not stopped but answered, by the model in a turn of its own,
+     * so its reply stays open when it is the last of its calls to end.
+     */
+    @Test
+    fun `a reply whose last call the person declined stays open`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            call("c1", "refund", "waiting"),
+            call("c2", "search", "in_progress"),
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"","time_to_first_token_ms":0}""",
+            call("c2", "search", "success", finished = true),
+            call("c1", "refund", "cancelled", finished = true, extra = ""","rejected_at":"2026-11-19T10:00:08Z","error":"declined""""),
+        )
+
+        assertEquals(Conversation.State.Responding, conversation.state)
+        assertEquals(false, conversation.turns.last().isDone)
+    }
+
+    /**
+     * Calls the router stopped before the reply said its work was to come leave nothing to carry
+     * it on, as a call stopped after it does.
+     */
+    @Test
+    fun `a reply whose calls were all stopped before it was responded ends`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            call("c1", "refund", "in_progress"),
+            call("c2", "search", "in_progress"),
+            call("c1", "refund", "cancelled", finished = true),
+            call("c2", "search", "cancelled", finished = true),
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"","time_to_first_token_ms":0}""",
+        )
+
+        assertEquals(Conversation.State.Idle, conversation.state)
+        assertTrue(conversation.turns.last().isDone)
+        val next = conversation.after("""{"type":"responding","turn_id":"t2","prompt":""}""")
+        assertEquals(listOf(true, false), next.turns.map { it.isDone }, "nothing was owed to end")
+    }
+
+    @Test
+    fun `a reply responded with one of its calls still running stays open after another was stopped`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            call("c1", "refund", "in_progress"),
+            call("c2", "search", "in_progress"),
+            call("c1", "refund", "cancelled", finished = true),
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"","time_to_first_token_ms":0}""",
+        )
+
+        assertEquals(Conversation.State.Responding, conversation.state)
+        assertEquals(false, conversation.turns.last().isDone)
+    }
+
+    /**
+     * A `responding` for a turn already here, delivered again or after an early frame started the
+     * turn, is that turn: no second copy. Delivered again for the owed turn itself, it carries
+     * nothing on.
+     */
+    @Test
+    fun `a responding delivered again keeps one turn and leaves what is owed`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment.","time_to_first_token_ms":0}""",
+            """{"type":"responding","turn_id":"t2","prompt":""}""",
+            """{"type":"response_delta","turn_id":"t2","text":"Booked"}""",
+            """{"type":"responding","turn_id":"t2","prompt":""}""",
+            """{"type":"response_delta","turn_id":"t2","text":"."}""",
+        )
+
+        assertEquals(listOf("t1", "t2"), conversation.turns.map { it.id })
+        assertEquals("Booked.", conversation.turns.last().text)
+
+        val owing = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment.","time_to_first_token_ms":0}""",
+            """{"type":"responding","turn_id":"t1"}""",
+        )
+        assertEquals(1, owing.turns.size)
+        assertEquals(false, owing.turns.single().isDone, "still owed its work")
+        assertEquals(Conversation.State.Responding, owing.state)
+    }
+
+    @Test
+    fun `a responding after early thinking began the turn keeps one turn`() {
+        val conversation = Conversation().after(
+            """{"type":"reasoning_delta","turn_id":"t1","text":"Hmm"}""",
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"response_delta","turn_id":"t1","text":"Two meetings"}""",
+            """{"pending_work":false,"type":"responded","turn_id":"t1","text":"Two meetings.","time_to_first_token_ms":0}""",
+        )
+
+        val turn = conversation.turns.single()
+        assertEquals("Two meetings.", turn.text)
+        assertTrue(turn.isDone)
+        assertEquals(1, turn.steps.size)
+        assertEquals(Conversation.State.Idle, conversation.state)
+    }
+
+    /**
+     * The turn carrying an owed reply on can begin with its thinking or a call before its
+     * `responding`, and is still the one that carries it on.
+     */
+    @Test
+    fun `a responding after early thinking ends the reply owed its work`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment.","time_to_first_token_ms":0}""",
+            """{"type":"reasoning_delta","turn_id":"t2","text":"Booking"}""",
+            """{"type":"responding","turn_id":"t2","prompt":""}""",
+        )
+
+        assertEquals(listOf("t1", "t2"), conversation.turns.map { it.id })
+        assertEquals(listOf(true, false), conversation.turns.map { it.isDone })
+        assertEquals(Conversation.State.Responding, conversation.state)
+
+        val done = conversation.after(
+            """{"pending_work":false,"type":"responded","turn_id":"t2","text":"Booked.","time_to_first_token_ms":0}""",
+        )
+        assertEquals(listOf(true, true), done.turns.map { it.isDone })
+        assertEquals(Conversation.State.Idle, done.state)
+    }
+
+    @Test
+    fun `a responding after an early call ends the reply owed its work`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment.","time_to_first_token_ms":0}""",
+            """{"type":"tool_call.started","tool_call_id":"c9","tool":"search","turn_id":"t2","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0}""",
+            """{"type":"responding","turn_id":"t2","prompt":""}""",
+            """{"type":"tool_call.finished","tool_call_id":"c9","tool":"search","turn_id":"t2","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":0}""",
+            """{"pending_work":false,"type":"responded","turn_id":"t2","text":"Found it.","time_to_first_token_ms":0}""",
+        )
+
+        assertEquals(listOf("t1", "t2"), conversation.turns.map { it.id })
+        assertEquals(listOf(true, true), conversation.turns.map { it.isDone })
+        assertEquals(Conversation.State.Idle, conversation.state)
+    }
+
+    /** A `responding` delivered again for a turn already done carries on no reply owed since. */
+    @Test
+    fun `a responding delivered again for a done turn ends nothing owed`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"pending_work":false,"type":"responded","turn_id":"t1","text":"Hi.","time_to_first_token_ms":0}""",
+            """{"type":"responding","turn_id":"t2"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t2","text":"One moment.","time_to_first_token_ms":0}""",
+            """{"type":"responding","turn_id":"t1"}""",
+        )
+
+        assertEquals(listOf("t1", "t2"), conversation.turns.map { it.id })
+        assertEquals(listOf(true, false), conversation.turns.map { it.isDone }, "still owed its work")
+        assertEquals(Conversation.State.Responding, conversation.state)
+    }
+
+    /**
+     * The model failing ends a reply still owed its work, since nothing more of it comes, and the
+     * agent is no longer on it. Another part failing, such as a call's hearing, ends nothing.
+     */
+    @Test
+    fun `the model failing ends a reply still owed its work`() {
+        val replied = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment.","time_to_first_token_ms":0}""",
+        )
+
+        val heardFailing = replied.after("""{"type":"error","context":"stt","error":"no audio"}""")
+        assertEquals(false, heardFailing.turns.last().isDone)
+        assertEquals(Conversation.State.Responding, heardFailing.state)
+
+        val failed = heardFailing.after("""{"type":"error","context":"llm","error":"the model timed out"}""")
+        assertTrue(failed.turns.last().isDone)
+        assertEquals("One moment.", failed.turns.last().text)
+        assertEquals(Conversation.State.Idle, failed.state)
+    }
+
+    /**
+     * Nothing carries on a reply still owed its work once the agent left, or once a socket that
+     * missed the end of it settles every reply in flight: neither keeps it owed.
+     */
+    @Test
+    fun `the agent leaving or a resumed socket that missed frames lets go of a reply still owed`() {
+        val replied = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment.","time_to_first_token_ms":0}""",
+        )
+
+        val left = replied.after("""{"type":"left","at":"2026-09-02T17:05:00Z"}""")
+        assertEquals(Conversation.State.Ended, left.state)
+        assertEquals(Conversation(left.turns, Conversation.State.Ended), left, "nothing is kept owed")
+
+        val resumed = replied.after("""{"type":"resumed","cursor":"c9","complete":false}""")
+        assertEquals(Conversation.State.Idle, resumed.state)
+        assertTrue(resumed.turns.last().isDone)
+        assertEquals(Conversation(resumed.turns, Conversation.State.Idle), resumed, "nothing is kept owed")
+    }
+
+    /**
+     * `joined` says whether the agent is on the call each time voice starts or stops, wherever it
+     * was started or stopped; one from a router that does not say changes nothing. Voice stopping
+     * carries the conversation on in writing, so nothing ends.
+     */
+    @Test
+    fun `joined says whether the agent is on the call`() {
+        val on = Conversation().after("""{"type":"joined","at":"2026-09-02T17:00:00Z","on_call":true}""")
+        assertTrue(on.isOnCall)
+
+        val unsaid = on.after("""{"type":"joined","at":"2026-09-02T17:01:00Z"}""")
+        assertTrue(unsaid.isOnCall, "a router that does not say")
+        assertEquals(on, unsaid)
+
+        val off = unsaid.after("""{"type":"joined","at":"2026-09-02T17:05:00Z","on_call":false}""")
+        assertEquals(false, off.isOnCall)
+        assertEquals(Conversation.State.Idle, off.state)
+    }
+
+    /**
+     * The session a request's answer brings back was read when the request arrived, so a `joined`
+     * read since it was sent says more lately whether the agent is on the call. An answer to a
+     * request sent after that `joined` says so itself.
+     */
+    @Test
+    fun `a joined read since a request was sent outranks its answer`() {
+        val onCall = Conversation().onCall(true)
+        val asked = onCall.onCallReports
+
+        val conversation = onCall.after("""{"type":"joined","at":"2026-09-02T17:05:00Z","on_call":false}""")
+
+        assertEquals(false, conversation.isOnCall(answering = "agent:s1", askedAfter = asked))
+        assertTrue(conversation.isOnCall(answering = "agent:s1", askedAfter = conversation.onCallReports))
+        assertEquals(false, conversation.isOnCall(answering = "", askedAfter = conversation.onCallReports))
+    }
+
+    /** A `tool_call.*` frame of turn `t1`, as `frameOf` writes one. */
+    private fun call(id: String, tool: String, status: String, finished: Boolean = false, extra: String = ""): String =
+        """{"type":"tool_call.${if (finished) "finished" else "started"}","tool_call_id":"$id","tool":"$tool","turn_id":"t1","status":"$status","started_at":"2026-11-19T10:00:03Z","duration_ms":0$extra}"""
+
+    @Test
+    fun `two tasks of one skill are told apart by task`() {
+        val both = Conversation().after(
+            """{"type":"delegated","task_id":"k1","skill":"lookup_order"}""",
+            """{"type":"delegated","task_id":"k2","skill":"lookup_order"}""",
+        )
+        assertEquals(Conversation.State.Working(listOf("lookup_order", "lookup_order")), both.state)
+
+        // A request of the same skill refused before it was handed over has no task, and settles
+        // neither of them.
+        val one = both.after(
+            """{"type":"task_settled","task_id":"k1","skill":"lookup_order","text":"done","error":""}""",
+            """{"type":"task_cancelled","task_id":"","skill":"lookup_order","reason":"refused"}""",
+        )
+        assertEquals(Conversation.State.Working(listOf("lookup_order")), one.state)
+
+        assertEquals(Conversation.State.Responding, one.after("""{"type":"task_settled","task_id":"k2","skill":"lookup_order"}""").state)
+    }
+
+    @Test
+    fun `a cancelled task takes only itself away`() {
+        val working = Conversation().after(
+            """{"type":"delegated","task_id":"k1","skill":"think"}""",
+            """{"type":"delegated","task_id":"k2","skill":"recall"}""",
+        )
+
+        val unknown = working.after("""{"type":"task_cancelled","task_id":"k9","skill":"think","reason":"superseded"}""")
+        assertEquals(Conversation.State.Working(listOf("think", "recall")), unknown.state)
+
+        val cancelled = unknown.after("""{"type":"task_cancelled","task_id":"k2","skill":"recall","reason":"superseded"}""")
+        assertEquals(Conversation.State.Working(listOf("think")), cancelled.state)
+    }
+
+    @Test
+    fun `somebody talking while skills work leaves them working`() {
+        val working = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"delegated","task_id":"k1","skill":"lookup_order","turn_id":"t1"}""",
+            """{"type":"hearing"}""",
+        )
+        assertEquals(Conversation.State.Listening, working.state)
+
+        val heard = working.after(
+            """{"type":"interrupted","turn_id":"t1"}""",
+            """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":"Alice"},"text":"and the other one?"}""",
+        )
+        assertEquals(Conversation.State.Working(listOf("lookup_order")), heard.state)
+    }
+
+    @Test
+    fun `skills a restarted router lost are let go`() {
+        val resumed = Conversation().after(
+            """{"type":"delegated","task_id":"k1","skill":"lookup_order","turn_id":"t1"}""",
+            """{"type":"resumed","cursor":"c9","complete":false}""",
+        )
+        assertEquals(Conversation.State.Idle, resumed.state)
+
+        // Nothing will settle the task, so the next reply leaves the agent waiting, not working.
+        val replied = resumed.after(
+            """{"type":"responding","turn_id":"t2"}""",
+            """{"type":"responded","turn_id":"t2","text":"Anything else?"}""",
+        )
+        assertEquals(Conversation.State.Idle, replied.state)
+    }
+
+    @Test
+    fun `skills still working when the agent leaves are let go`() {
+        val left = Conversation().after(
+            """{"type":"delegated","task_id":"k1","skill":"lookup_order","turn_id":"t1"}""",
+            """{"type":"left","at":"2026-09-02T17:05:00Z"}""",
+        )
+        assertEquals(Conversation.State.Ended, left.state)
+
+        // The agent moving between a call and writing sends `left`, and the conversation goes on.
+        val replied = left.after(
+            """{"type":"responding","turn_id":"t2"}""",
+            """{"type":"responded","turn_id":"t2","text":"Anything else?"}""",
+        )
+        assertEquals(Conversation.State.Idle, replied.state)
+    }
+
+    @Test
     fun `the conversation ends when the agent leaves`() {
         val conversation = Conversation().after("""{"type":"left","at":"2026-09-02T17:05:00Z"}""")
 
@@ -113,7 +683,33 @@ class ConversationTest {
     fun `a reported failure is kept rather than thrown`() {
         val conversation = Conversation().after("""{"type":"error","context":"tts","error":"the voice is unknown"}""")
 
-        assertEquals("the voice is unknown", conversation.failure)
+        val failure = assertIs<AgentsException.Reported>(conversation.failure)
+        assertEquals("", failure.code)
+        assertEquals("tts", failure.context, "which part of the agent failed")
+        assertEquals("the voice is unknown", failure.message)
+    }
+
+    @Test
+    fun `a reported failure always says something`() {
+        mapOf(
+            """{"type":"error","context":"tts","error":"the voice is unknown"}""" to "the voice is unknown",
+            """{"type":"error","context":"llm","code":"rate_limited"}""" to
+                "the agent reported a failure in llm (rate_limited)",
+            """{"type":"error","code":"prompt_injection"}""" to "the agent reported a failure (prompt_injection)",
+            """{"type":"error"}""" to "the agent reported a failure",
+        ).forEach { (frame, said) ->
+            assertEquals(said, Conversation().after(frame).failure?.message, frame)
+        }
+    }
+
+    @Test
+    fun `a question asked after a failure puts it behind it`() {
+        val failed = Conversation().after("""{"type":"error","context":"llm","error":"overloaded"}""")
+
+        val asked = failed.said("Again?")
+
+        assertNull(asked.failure)
+        assertEquals("Again?", asked.turns.single().text)
     }
 
     @Test
@@ -125,7 +721,7 @@ class ConversationTest {
         )
 
         assertEquals(Conversation.State.Idle, conversation.state)
-        assertEquals("the model is overloaded", conversation.failure)
+        assertEquals("the model is overloaded", conversation.failure?.message)
         assertEquals(listOf("Let me"), conversation.turns.map { it.text })
         assertTrue(conversation.turns.single().isDone)
     }
@@ -160,7 +756,7 @@ class ConversationTest {
             assertTrue(turn.isDone)
             assertEquals(false, assertIs<TurnStep.Reasoning>(turn.steps.single()).isStreaming)
             assertEquals(Conversation.State.Idle, failed.state)
-            assertEquals("the model is overloaded", failed.failure)
+            assertEquals("the model is overloaded", failed.failure?.message)
             assertEquals(false, TurnMessage.messages(failed, userId = "jlahey", isConnected = true).single().isGenerating)
         }
 
@@ -189,7 +785,7 @@ class ConversationTest {
 
         assertEquals(answered.turns, failed.turns)
         assertEquals(Conversation.State.Idle, failed.state)
-        assertEquals("late", failed.failure)
+        assertEquals("late", failed.failure?.message)
     }
 
     @Test
@@ -212,24 +808,74 @@ class ConversationTest {
     }
 
     @Test
-    fun `the speech model failing ends the turn too`() {
+    fun `the speech model failing leaves the reply going`() {
         val conversation = Conversation().after(
             """{"type":"responding","turn_id":"t1"}""",
             """{"type":"error","context":"sts","error":"the session dropped"}""",
         )
 
+        assertEquals(Conversation.State.Responding, conversation.state)
+        assertEquals(false, conversation.turns.single().isDone)
+        assertEquals("the session dropped", conversation.failure?.message)
+    }
+
+    /**
+     * The model failing ends every reply still open, not only the latest, since nothing more of
+     * any of them comes; somebody talking meanwhile is still listened to.
+     */
+    @Test
+    fun `the model failing ends every open reply and leaves somebody talking listened to`() {
+        val conversation = Conversation().after(
+            """{"type":"reasoning_delta","turn_id":"t1","text":"Hmm"}""",
+            """{"type":"responding","turn_id":"t2"}""",
+            """{"type":"response_delta","turn_id":"t2","text":"Two meetings"}""",
+            """{"type":"hearing","participant":{"id":"p1","user_id":"u1","name":""},"text":"wait","language":"en"}""",
+            """{"type":"error","context":"llm","error":"the model timed out"}""",
+        )
+
+        assertEquals(listOf(true, true), conversation.turns.map { it.isDone })
+        assertEquals("Two meetings", conversation.turns.last().text)
+        assertEquals(Conversation.State.Listening, conversation.state)
+    }
+
+    /** Nothing says a reply goes on after an error naming no part, so it ends as the model failing does. */
+    @Test
+    fun `an error naming no part ends the open replies`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"response_delta","turn_id":"t1","text":"One moment."}""",
+            """{"type":"error","error":"could not read the frame"}""",
+        )
+
         assertEquals(Conversation.State.Idle, conversation.state)
+        assertTrue(conversation.turns.single().isDone)
+        assertEquals("One moment.", conversation.turns.single().text)
+        assertEquals("could not read the frame", conversation.failure?.message)
     }
 
     @Test
-    fun `the model failing while skills work ends the turn`() {
+    fun `the model failing while skills work ends the turn and leaves them working`() {
         val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
             """{"type":"delegated","task_id":"k1","skill":"lookup_order","turn_id":"t1"}""",
             """{"type":"error","context":"llm","error":"the model is overloaded"}""",
         )
 
+        assertEquals(Conversation.State.Working(listOf("lookup_order")), conversation.state)
+        assertEquals(true, conversation.turns.single().isDone)
+        assertEquals("the model is overloaded", conversation.failure?.message)
+        val settled = conversation.after("""{"type":"task_settled","task_id":"k1","skill":"lookup_order","text":"done","error":""}""")
+        assertEquals(Conversation.State.Responding, settled.state)
+    }
+
+    @Test
+    fun `the model failing with no skills working leaves the agent waiting`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"error","context":"llm","error":"the model is overloaded"}""",
+        )
+
         assertEquals(Conversation.State.Idle, conversation.state)
-        assertEquals("the model is overloaded", conversation.failure)
     }
 
     @Test
@@ -246,7 +892,7 @@ class ConversationTest {
 
         assertEquals(Conversation.State.Responding, responding.state)
         assertEquals(false, responding.turns.single().isDone)
-        assertEquals("the voice is unknown", responding.failure)
+        assertEquals("the voice is unknown", responding.failure?.message)
         assertEquals(Conversation.State.Working(listOf("think")), working.state)
     }
 
@@ -258,7 +904,7 @@ class ConversationTest {
         )
 
         assertEquals(Conversation.State.Ended, conversation.state)
-        assertEquals("agent: not joined", conversation.failure)
+        assertEquals("agent: not joined", conversation.failure?.message)
     }
 
     @Test
@@ -277,27 +923,20 @@ class ConversationTest {
     }
 
     @Test
-    fun `a failure lasts until the agent hears, answers or speaks`() {
+    fun `a failure lasts until the agent starts answering`() {
         val failed = Conversation().after("""{"type":"error","context":"stt","error":"the transcriber is gone"}""")
 
         val stillFailed = failed.after(
             """{"type":"hearing","participant":{"id":"p1","user_id":"u1","name":""},"text":"wh","language":"en"}""",
+            """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":""},"text":"hello","language":"en"}""",
             """{"type":"response_delta","turn_id":"t1","text":"Hi"}""",
+            """{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"root = Card([])\n"}""",
             """{"type":"responded","turn_id":"t1","text":"Hi"}""",
+            """{"type":"spoke","turn_id":"t1","synthesis_id":"s1","characters":5,"audio_duration_ms":400,"time_to_first_byte_ms":90}""",
             """{"type":"interrupted","turn_id":"t1"}""",
         )
-        assertEquals("the transcriber is gone", stillFailed.failure)
-    }
-
-    @Test
-    fun `hearing someone clears the failure`() {
-        val conversation = Conversation().after(
-            """{"type":"error","context":"stt","error":"the transcriber is gone"}""",
-            """{"type":"heard","participant":{"id":"p1","user_id":"u1","name":""},"text":"hello","language":"en"}""",
-        )
-
-        assertNull(conversation.failure)
-        assertEquals(listOf("hello"), conversation.turns.map { it.text })
+        assertEquals("the transcriber is gone", stillFailed.failure?.message)
+        assertEquals("hello", stillFailed.turns.first().text)
     }
 
     @Test
@@ -305,18 +944,6 @@ class ConversationTest {
         val conversation = Conversation().after(
             """{"type":"error","context":"llm","error":"the model is overloaded"}""",
             """{"type":"responding","turn_id":"t2","participant":{"id":"","user_id":"","name":""},"prompt":"hi"}""",
-        )
-
-        assertNull(conversation.failure)
-        assertEquals(Conversation.State.Responding, conversation.state)
-    }
-
-    @Test
-    fun `speaking clears the failure`() {
-        val conversation = Conversation().after(
-            """{"type":"responding","turn_id":"t1"}""",
-            """{"type":"error","context":"tts","error":"the voice is unknown"}""",
-            """{"type":"spoke","turn_id":"t1","synthesis_id":"s1","characters":5,"audio_duration_ms":400,"time_to_first_byte_ms":90}""",
         )
 
         assertNull(conversation.failure)
@@ -340,7 +967,7 @@ class ConversationTest {
         val after = before.after("""{"type":"astonished","turn_id":"t1","degree":11}""")
 
         assertEquals(before, after)
-        assertNull(event("""{"type":"astonished"}""").kind)
+        assertEquals(AgentEvent.Kind("astonished"), event("""{"type":"astonished"}""").kind)
     }
 
     @Test
@@ -649,7 +1276,7 @@ class ConversationTest {
         val writing = Conversation().after(
             """{"type":"responding","turn_id":"t1"}""",
             """{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"root = Card([hdr"}""",
-        ).copy(failure = "the voice is unknown")
+        ).copy(failure = AgentsException.Reported("", "tts", "the voice is unknown"))
 
         val conversation = writing.after("""{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"])\n"}""")
 
@@ -690,6 +1317,29 @@ class ConversationTest {
     }
 
     @Test
+    fun `a turn's tool calls are its tool steps in the order called, each as last reported`() {
+        val conversation = Conversation().after(
+            """{"type":"heard","turn_id":"p1","text":"Lisbon?"}""",
+            """{"type":"responding","turn_id":"t1","prompt":"Lisbon?"}""",
+            """{"type":"reasoning_delta","turn_id":"t1","text":"The weather tool knows."}""",
+            """{"type":"tool_call.started","tool_call_id":"call_1","tool":"weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0}""",
+            """{"type":"tool_call.started","tool_call_id":"call_2","tool":"calendar","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:05Z","duration_ms":0}""",
+            """{"type":"tool_call.finished","tool_call_id":"call_1","tool":"weather","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":3000}""",
+            """{"type":"responding","turn_id":"t2","prompt":"And tomorrow?"}""",
+            """{"type":"reasoning_delta","turn_id":"t2","text":"Same again."}""",
+        )
+
+        val (person, first, second) = conversation.turns
+        assertEquals(listOf("call_1", "call_2"), first.toolCalls.map { it.id })
+        assertEquals(
+            listOf(AgentEvent.ToolCallState.Status.Success, AgentEvent.ToolCallState.Status.InProgress),
+            first.toolCalls.map { it.status },
+        )
+        assertEquals(emptyList(), second.toolCalls)
+        assertEquals(emptyList(), person.toolCalls)
+    }
+
+    @Test
     fun `a written reply's thinking and tool calls are its steps, in the order they happened`() {
         val start = Instant.fromEpochSeconds(1_000)
         fun at(seconds: Double) = start + (seconds * 1000).toLong().milliseconds
@@ -699,12 +1349,18 @@ class ConversationTest {
             .at(at(2.0), """{"type":"reasoning_delta","turn_id":"t1","text":"Lisbon's weather."}""")
             .at(at(2.5), """{"type":"response_delta","turn_id":"t1","text":"Let me look. "}""")
             .at(at(2.75), """{"type":"reasoning_delta","turn_id":"t1","text":"The weather tool knows."}""")
+            // The router sends each call's tool_started, tool_updated and tool_ran beside its
+            // tool_call.* state, as here; only the state is a step, so nothing shows twice.
             .at(at(3.0), """{"type":"tool_started","tool_call_id":"call_1","tool":"weather","turn_id":"t1","started_at":"2026-11-19T10:00:03Z"}""")
+            .at(at(3.0), """{"type":"tool_call.started","tool_call_id":"call_1","tool":"weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0,"display_title":"Checking the weather"}""")
             .at(at(4.0), """{"type":"tool_updated","id":"call_1","turn_id":"t1","tool":"weather","text":"Reading the forecast","verbatim":false}""")
-            .at(at(4.0), """{"type":"tool_updated","id":"call_1","turn_id":"t1","tool":"weather","text":"One moment.","verbatim":true}""")
+            .at(at(4.0), """{"type":"tool_call.progress","tool_call_id":"call_1","tool":"weather","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":1000,"display_title":"Checking the weather","progress":"Reading the forecast"}""")
             .at(at(5.0), """{"type":"tool_started","tool_call_id":"call_2","tool":"calendar","turn_id":"t1","started_at":"2026-11-19T10:00:05Z"}""")
+            .at(at(5.0), """{"type":"tool_call.started","tool_call_id":"call_2","tool":"calendar","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:05Z","duration_ms":0}""")
             .at(at(6.0), """{"type":"tool_ran","tool_call_id":"call_1","turn_id":"t1","tool":"weather","arguments":"{}","result":"24","files":null,"error":""}""")
+            .at(at(6.0), """{"type":"tool_call.finished","tool_call_id":"call_1","tool":"weather","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":3000,"display_title":"Checking the weather","progress":"Reading the forecast"}""")
             .at(at(7.0), """{"type":"tool_ran","tool_call_id":"call_2","turn_id":"t1","tool":"calendar","arguments":"{}","result":"","files":null,"error":"calendar unreachable"}""")
+            .at(at(7.0), """{"type":"tool_call.finished","tool_call_id":"call_2","tool":"calendar","turn_id":"t1","status":"failed","started_at":"2026-11-19T10:00:05Z","duration_ms":2000,"error":"calendar unreachable"}""")
             .at(at(7.0), """{"pending_work":true,"type":"responded","turn_id":"t1","text":"Let me look.","time_to_first_token_ms":0}""")
 
         val first = conversation.turns.single()
@@ -712,11 +1368,21 @@ class ConversationTest {
             listOf(
                 TurnStep.Reasoning("r1", isStreaming = false, "They want Lisbon's weather.", at(0.0), 2.5.seconds),
                 TurnStep.Reasoning("r2", isStreaming = false, "The weather tool knows.", at(2.5), 0.5.seconds),
-                TurnStep.ToolCall("call_1", "weather", TurnStep.ToolCall.Status.Completed, "Reading the forecast", at(3.0), 3.seconds),
-                TurnStep.ToolCall("call_2", "calendar", TurnStep.ToolCall.Status.Failed, "", at(5.0), 2.seconds),
             ),
-            first.steps,
+            first.steps.take(2),
         )
+        assertEquals(listOf("r1", "r2", "call_1", "call_2"), first.steps.map { it.id })
+        val weather = assertIs<TurnStep.ToolCall>(first.steps[2])
+        val calendar = assertIs<TurnStep.ToolCall>(first.steps[3])
+        assertEquals(at(3.0), weather.at)
+        assertEquals("weather", weather.call.tool)
+        assertEquals(AgentEvent.ToolCallState.Status.Success, weather.call.status)
+        assertEquals("Checking the weather", weather.call.title, "a finished call shows what it did, not its last progress")
+        assertEquals("Reading the forecast", weather.call.progress)
+        assertEquals(3000, weather.call.durationMs)
+        assertEquals(AgentEvent.ToolCallState.Status.Failed, calendar.call.status)
+        assertEquals("calendar unreachable", calendar.call.error)
+        assertEquals(2000, calendar.call.durationMs)
         assertEquals(false, first.isDone, "its tools' result is answered in a turn of its own")
 
         conversation = conversation
@@ -725,6 +1391,7 @@ class ConversationTest {
             .at(at(10.0), """{"type":"response_delta","turn_id":"t2","text":"Sunny and 24°C."}""")
             .at(at(11.0), """{"pending_work":false,"type":"responded","turn_id":"t2","text":"Sunny and 24°C.","time_to_first_token_ms":900}""")
 
+        assertTrue(conversation.turns.first().isDone, "the turn that carries it on began")
         val second = conversation.turns.last()
         assertEquals(listOf("r1"), second.steps.map { it.id })
         assertTrue(second.isDone)
@@ -766,38 +1433,31 @@ class ConversationTest {
         assertTrue(conversation.turns.single().isDone)
     }
 
+    /**
+     * A call's later frames for a turn this never saw begin, as when it started watching partway
+     * through, start no empty turn of their own.
+     */
     @Test
-    fun `a tool update says how the call is going, but words to say and other calls change nothing`() {
+    fun `a call's later frames for a turn never seen start no turn`() {
+        val conversation = Conversation().after(
+            """{"type":"tool_call.progress","tool_call_id":"c1","tool":"search","turn_id":"t0","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":900,"progress":"Reading 3 pages"}""",
+            """{"type":"tool_call.finished","tool_call_id":"c1","tool":"search","turn_id":"t0","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":1200}""",
+        )
+
+        assertEquals(emptyList(), conversation.turns)
+    }
+
+    /** Only a call's `tool_call.*` state is its step: the frames sent beside it show nothing. */
+    @Test
+    fun `a call shows as its state, not as the frames sent beside it`() {
         val conversation = Conversation().after(
             """{"type":"responding","turn_id":"t1"}""",
             """{"type":"tool_started","tool_call_id":"call_1","tool":"search","turn_id":"t1","started_at":"2026-11-19T10:00:03Z"}""",
             """{"type":"tool_updated","id":"call_1","turn_id":"t1","tool":"search","text":"Reading 3 pages","verbatim":false}""",
-            """{"type":"tool_updated","id":"call_1","turn_id":"t1","tool":"search","text":"One moment.","verbatim":true}""",
-            """{"type":"tool_updated","id":"call_9","turn_id":"t1","tool":"search","text":"Elsewhere","verbatim":false}""",
-            """{"type":"tool_updated","id":"call_1","turn_id":"t1","tool":"search","text":"","verbatim":false}""",
-        )
-
-        val call = assertIs<TurnStep.ToolCall>(conversation.turns.single().steps.single())
-        assertEquals("Reading 3 pages", call.summary)
-        assertEquals(TurnStep.ToolCall.Status.Running, call.status)
-        assertEquals(AgentEvent.Kind.ToolUpdated, event("""{"type":"tool_updated","id":"c"}""").kind)
-        assertEquals(AgentEvent.Kind.ReasoningDelta, event("""{"type":"reasoning_delta","turn_id":"t1","text":"x"}""").kind)
-    }
-
-    @Test
-    fun `a tool's update after it ran, and a call started twice, change nothing`() {
-        val ran = Conversation().after(
-            """{"type":"responding","turn_id":"t1"}""",
-            """{"type":"tool_started","tool_call_id":"call_1","tool":"search","turn_id":"t1","started_at":"2026-11-19T10:00:03Z"}""",
             """{"type":"tool_ran","tool_call_id":"call_1","turn_id":"t1","tool":"search","error":""}""",
         )
 
-        val after = ran.after(
-            """{"type":"tool_updated","id":"call_1","turn_id":"t1","tool":"search","text":"Late","verbatim":false}""",
-            """{"type":"tool_started","tool_call_id":"call_1","tool":"search","turn_id":"t1","started_at":"2026-11-19T10:00:03Z"}""",
-        )
-
-        assertEquals(ran.turns, after.turns)
+        assertEquals(emptyList(), conversation.turns.single().steps)
     }
 
     @Test
@@ -826,13 +1486,14 @@ class ConversationTest {
         val conversation = Conversation().after(
             """{"type":"responding","turn_id":"t1"}""",
             """{"type":"reasoning_delta","turn_id":"t1","text":"Search."}""",
-            """{"type":"tool_started","tool_call_id":"r1","tool":"search","turn_id":"t1","started_at":"2026-11-19T10:00:03Z"}""",
-            """{"type":"tool_ran","tool_call_id":"r1","turn_id":"t1","tool":"search","error":""}""",
+            """{"type":"tool_call.started","tool_call_id":"r1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0}""",
+            """{"type":"tool_call.progress","tool_call_id":"r1","tool":"search","turn_id":"t1","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":200,"progress":"Reading 3 pages"}""",
+            """{"type":"tool_call.finished","tool_call_id":"r1","tool":"search","turn_id":"t1","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":400,"progress":"Reading 3 pages"}""",
         )
 
         val steps = conversation.turns.single().steps
-        assertEquals(listOf("r1", "r1"), steps.map { it.id })
-        assertEquals(TurnStep.ToolCall.Status.Completed, assertIs<TurnStep.ToolCall>(steps[1]).status)
+        assertEquals(listOf("r1", "r1"), steps.map { it.id }, "the call once, beside the round of thinking")
+        assertEquals(AgentEvent.ToolCallState.Status.Success, assertIs<TurnStep.ToolCall>(steps[1]).call.status)
     }
 
     @Test
@@ -850,7 +1511,29 @@ class ConversationTest {
         assertEquals("", turn.text)
         assertNull(turn.ui)
         assertEquals(listOf("r1"), turn.steps.map { it.id })
-        assertEquals("refused", conversation.failure)
+        val failure = assertIs<AgentsException.Reported>(conversation.failure)
+        assertEquals("prompt_injection", failure.code, "a program branches on the code, not the words")
+        assertEquals("llm", failure.context)
+        assertEquals("refused", failure.message)
+    }
+
+    @Test
+    fun `a reply the screen could not check loses what it streamed, as a refused one does`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"reasoning_delta","turn_id":"t1","text":"Reading the page."}""",
+            """{"type":"response_delta","turn_id":"t1","text":"The page says to "}""",
+            """{"type":"ui_delta","turn_id":"t1","format":"openui","mode":"full","delta":"root = Card([])\n"}""",
+            """{"code":"prompt_injection_unchecked","context":"llm","error":"what the agent read could not be checked for prompt injection in time, so its answer was held: try the request again","type":"error"}""",
+            """{"pending_work":false,"type":"responded","turn_id":"t1","text":""}""",
+        )
+
+        val turn = conversation.turns.single()
+        assertEquals("", turn.text)
+        assertNull(turn.ui)
+        assertTrue(turn.isDone)
+        assertEquals(listOf("r1"), turn.steps.map { it.id })
+        assertEquals("prompt_injection_unchecked", assertIs<AgentsException.Reported>(conversation.failure).code)
     }
 
     @Test
@@ -866,3 +1549,11 @@ class ConversationTest {
 }
 
 private fun Conversation.at(at: Instant, frame: String): Conversation = reduce(event(frame), at)
+
+/** A typed question heard back, as the router writes it: its participant is the typed caller. */
+private fun heardTyped(text: String): String =
+    """{"type":"heard","participant":{"id":"caller","user_id":"","name":""},"text":"$text","language":""}"""
+
+/** The reply to [prompt] beginning, as the router writes it. */
+private fun respondingTo(prompt: String, turn: String): String =
+    """{"type":"responding","turn_id":"$turn","participant":{"id":"caller","user_id":"","name":""},"prompt":"$prompt"}"""

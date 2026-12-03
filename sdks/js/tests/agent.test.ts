@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -10,7 +10,6 @@ import {
   Client,
   ConfigurationError,
   Edge,
-  USER_KEY,
   daytona,
   userIdOf,
   type ConnectorDeclaration,
@@ -21,6 +20,7 @@ import {
 import { loadFolder } from "../src/node.js";
 import { inPage } from "./device.js";
 import { TestRouter } from "./router.js";
+import { USER_KEY } from "../src/agent.js";
 
 // The sync body of a connector entry with neither sandbox nor require_approval, probed on
 // 8e132bd37, before agent.yaml read either.
@@ -665,6 +665,34 @@ describe("Agent", () => {
         assert.equal("image" in bare, false, "a bare image: says nothing, as in Go and Python");
       });
 
+      it("sends agent.yaml's tool groups as written, an empty list that removes them included", async () => {
+        const grouped = await syncedFrom(
+          [
+            "name: jean",
+            "tools:",
+            "  - name: crew",
+            "    loading: full",
+            "    tools: [get_my_schedule, find_coverage]",
+            "  - name: orders",
+            "    tools: [lookup_order]",
+            "    output_retention: 12h",
+            "",
+          ].join("\n"),
+        );
+        const regrouped = await syncedFrom("name: jean\ntools:\n  - name: crew\n    tools: [get_my_schedule]\n");
+        const emptied = await syncedFrom("name: jean\ntools: []\n");
+        const unsaid = await syncedFrom("name: jean\n");
+
+        assert.deepEqual(grouped["tools"], [
+          { name: "crew", loading: "full", tools: ["get_my_schedule", "find_coverage"] },
+          { name: "orders", tools: ["lookup_order"], output_retention: "12h" },
+        ]);
+        assert.deepEqual(emptied["tools"], [], "an empty list is how a file removes the stored groups");
+        assert.equal("tools" in unsaid, false, "a file that names none leaves the stored groups");
+        assert.notEqual(grouped["hash"], regrouped["hash"], "a changed group would not sync again");
+        assert.notEqual(emptied["hash"], unsaid["hash"], "removing the groups would not sync");
+      });
+
       it("sends sandbox and require_approval from agent.yaml on each binding that sets them", async () => {
         router.serve("GET", "/v1/agents/connections", { body: { items: [connection("conn-1", "company")], has_more: false } });
 
@@ -936,6 +964,25 @@ describe("Agent", () => {
       const last = router.requestsTo("POST", "/v1/agents/sync").at(-1);
       assert.equal(recorded.hash, (last?.body as Schemas["SyncAgentRequest"]).hash);
       assert.match(recorded.synced_at, /^\d{4}-\d\d-\d\dT/);
+    });
+
+    it("never writes the sync stamp through a link, so a sync cannot overwrite a file outside the directory", async () => {
+      const stored = { id: "cfg_1", name: "jean", created_at: "2026-01-01T00:00:00Z", sync_hash: "" };
+      router.serve("POST", "/v1/agents/sync", { body: { unchanged: false, config: stored } });
+      const base = await mkdtemp(join(tmpdir(), "vision-agents-"));
+      const root = join(base, "jean");
+      await mkdir(root);
+      await writeFile(join(root, "agent.yaml"), "name: jean\n");
+      const outside = join(base, "outside.txt");
+      await writeFile(outside, "keep me\n");
+      await symlink(outside, join(root, ".agent_sync"));
+      const loaded = await loadFolder(root);
+
+      await new Agent({ folder: loaded, client: api }).sync();
+      await new Agent({ folder: loaded, client: api }).sync();
+
+      assert.equal(await readFile(outside, "utf8"), "keep me\n");
+      assert.equal(router.requestsTo("POST", "/v1/agents/sync").length, 2, "with no stamp of its own, each sync is sent");
     });
 
     describe("ui_instructions", () => {
