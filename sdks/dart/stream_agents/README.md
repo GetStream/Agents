@@ -233,8 +233,9 @@ await voice.join();
 ```
 
 `voice.call`, `voice.isMuted`, `voice.isCameraEnabled` and `voice.failure` are `LiveValue`s: the
-call once joined, whether the device is muted, whether the camera is on, and why joining failed.
-The app draws the call's controls over them, with `setMuted`, `setCameraEnabled` and `end`.
+call once joined, whether the device is muted, whether the camera is on, and why joining or a
+change failed. The app draws the call's controls over them, with `setMuted`, `setCameraEnabled`
+and `end`.
 `voice.session` is the `AgentSession`, with the same transcript as a written conversation. To show
 the agent while it talks, use `AIVoiceGlowView` or `AIVoiceWaveView` from `stream_chat_flutter_ai`.
 

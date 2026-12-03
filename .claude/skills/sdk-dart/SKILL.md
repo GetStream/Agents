@@ -234,8 +234,8 @@ by `close()` when the SDK made it) and mints guests itself (`Backend.guest`), wh
 ## Views
 
 The SDK ships no widgets, as Swift and Kotlin ship no views: the call's controls and its video
-are the app's, drawn over `voice.isMuted`, `voice.isCameraEnabled`, `voice.failure` and `voice.call`. A conversation is shown with
-Stream Chat's AI components, and
+are the app's, drawn over `voice.isMuted`, `voice.isCameraEnabled`, `voice.failure` and
+`voice.call`. A conversation is shown with Stream Chat's AI components, and
 [`flutter_demo`](../../../examples/voice_agents/flutter_demo) is where that composition lives and
 is kept working. What the router writes is what it renders:
 

@@ -8,10 +8,10 @@
 
 🔄 Changed
 
-- `VoiceSession.leave` and `end` keep `isMuted` as it was; they set it to false.
-- A `VoiceSession` join that works clears `failure`; it set it to the session's failure.
-- A `VoiceSession` mute or camera change that works leaves `failure` as it is; it set it to the
-  session's failure.
+- `VoiceSession.leave` and `end` keep `isMuted` as it was. In 0.8.0 they set it to false.
+- A `VoiceSession` join that works clears `failure`. In 0.8.0 it set it to the session's failure.
+- A `VoiceSession` mute or camera change that works leaves `failure` as it is. In 0.8.0 it set it
+  to the session's failure.
 
 ## 0.8.0
 

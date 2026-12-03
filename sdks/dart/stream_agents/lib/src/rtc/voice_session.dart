@@ -103,7 +103,8 @@ final class VoiceSession {
   /// rather than thrown, so a join that nobody awaits still reports why it failed. A session
   /// that ended normally while the call was joined leaves the call, and this is a [StateError]
   /// saying so. One whose socket dropped keeps the call, since the agent may still be on it, and
-  /// this is the session's [AgentSession.failure], even when the socket dropped before the join.
+  /// this is the session's [AgentSession.failure]. A socket that dropped before a join is shown
+  /// again just after the join clears it.
   LiveValue<Object?> get failure => _failure;
 
   /// Joins the call from this device.
