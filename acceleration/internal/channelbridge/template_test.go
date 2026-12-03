@@ -40,10 +40,20 @@ func (s *TemplateAnswersSuite) TestTheLastPageHasNoNext() {
 
 // A next page on Graph's own host over HTTPS is followed as Meta wrote it.
 func (s *TemplateAnswersSuite) TestANextPageOnGraphIsFollowed() {
-	next, err := nextPage([]byte(`{"paging": {"next": "https://graph.facebook.com/v25.0/1/message_templates?after=MjQZD&name=a"}}`))
+	next, err := nextPage([]byte(`{"paging": {"next": "https://graph.facebook.com/v25.0/1/message_templates?name=a&after=MjQZD%3D"}}`))
 
 	s.Require().NoError(err)
-	s.Equal("https://graph.facebook.com/v25.0/1/message_templates?after=MjQZD&name=a", next)
+	s.Equal("https://graph.facebook.com/v25.0/1/message_templates?name=a&after=MjQZD%3D", next)
+}
+
+// A token in a next page's query is dropped, since the client sends its own in a header and an
+// error that names the URL would hold it. Defect caught: page 2 times out and the error, the log
+// and the model's tool result hold the line's token.
+func (s *TemplateAnswersSuite) TestATokenInANextPageIsDropped() {
+	next, err := nextPage([]byte(`{"paging": {"next": "https://graph.facebook.com/v25.0/1/message_templates?access_token=synthetic-token&after=MjQZD"}}`))
+
+	s.Require().NoError(err)
+	s.Equal("https://graph.facebook.com/v25.0/1/message_templates?after=MjQZD", next)
 }
 
 // The line's token goes with the next page, so a next page anywhere but Graph over HTTPS is
