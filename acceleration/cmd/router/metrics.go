@@ -47,7 +47,7 @@ func serveMetrics(addr string, overlap bool, logger *slog.Logger) (stop, handOve
 	server := &http.Server{Addr: addr, Handler: slowclient.UnreadBodies(mux, bodyTimeout), ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout: idleTimeout}
 	logger.Info("serving metrics", "address", addr, "setting", "metrics_addr")
-	// Read here, since a test shortens it while the goroutine below may still be running.
+	// We copy sendTimeout into a local first, since a test shortens it while the goroutine below may still be running.
 	sendTimeout := sendTimeout
 	go func() {
 		// A router taking over finds the address held until the one before it starts

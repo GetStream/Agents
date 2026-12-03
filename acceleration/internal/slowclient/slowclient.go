@@ -13,11 +13,13 @@ import (
 	"time"
 )
 
-// Listener gives each connection listener accepts a send timeout. A write to the client fails once it has waited
-// timeout with no byte taken, and the server then closes the connection. The clock starts when a write starts and
-// starts again each time the client takes some bytes, so a client that reads slowly but steadily gets the whole
-// answer, and a connection with nothing to write (an SSE stream between events, an idle WebSocket) is never cut.
-// The timer keeps running after a handler hijacks the connection.
+// Listener gives each connection it accepts a send timeout. A write fails once it has waited timeout and the client
+// took none of its bytes, and the server then closes the connection. The clock restarts each time the client takes
+// some bytes, so a client that keeps reading gets the whole answer unless it frees buffer space less often than once
+// per timeout: a client that stops reading for that long is cut, and so is one slow enough that its buffer opens only
+// in large steps (about 6-10 KB/s at 60 s on Linux with a 6 MB receive buffer, see sendTimeout in cmd/router). A
+// connection with nothing to write, such as an SSE stream between events or an idle WebSocket, is never cut. The timer
+// keeps running after a handler hijacks the connection.
 func Listener(listener net.Listener, timeout time.Duration) net.Listener {
 	return timedListener{Listener: listener, timeout: timeout}
 }
@@ -35,9 +37,9 @@ func (l timedListener) Accept() (net.Conn, error) {
 	return &sendTimeout{Conn: conn, timeout: l.timeout}, nil
 }
 
-// sendTimeout is a connection whose writes fail once one waits timeout with no byte taken. A reader that frees space
-// only in large steps (a TLS client, some TCP stacks) can be cut sooner, even while it reads, since a write sees
-// progress only when space opens.
+// sendTimeout wraps a connection so that a write fails once it has waited timeout with no byte taken. A client that
+// frees buffer space only in large steps (a TLS client, some TCP stacks) can be cut early even while it reads, since a
+// write sees progress only when space opens.
 type sendTimeout struct {
 	net.Conn
 	timeout time.Duration
@@ -59,8 +61,8 @@ func (c *sendTimeout) Write(p []byte) (int, error) {
 		c.mu.Unlock()
 		n, err := c.Conn.Write(p[written:])
 		written += n
-		// The client took some bytes before the deadline, so the rest gets a timeout of its own. When the deadline was
-		// the one set on the connection, it has passed, and the next try fails at once.
+		// The client took some bytes before the deadline, so the rest of the write gets a fresh timeout. If the
+		// deadline that passed was one set on the connection, the next attempt fails at once.
 		if n > 0 && errors.Is(err, os.ErrDeadlineExceeded) {
 			continue
 		}
@@ -92,13 +94,13 @@ func (c *sendTimeout) CloseWrite() error {
 }
 
 // UnreadBodies limits how long the server waits for the rest of a request body that its handler did not read, such as
-// the body of a request the handler refused. net/http reads up to 256 KiB of that body so the connection can serve the
-// next request, and nothing limits how long that read waits. UnreadBodies gives the connection a read deadline of wait
-// once the handler returns, so a body that stops arriving holds the connection for wait at most: the answer goes out,
-// and the connection is closed once the wait is over. A body that arrives within wait is read and thrown away as
-// before, and its connection is kept. A handler that read its body to the end leaves the connection as it is, since
-// net/http then watches it for the client going away, and a read deadline there would cancel the connection's context
-// and every later request on it.
+// the body of a request it refused. net/http reads up to 256 KiB of that body so the connection can serve the next
+// request, and nothing limits how long that read waits. Once the handler returns, UnreadBodies sets a read deadline of
+// wait on the connection. A body that stops arriving then holds the connection for wait at most: the answer goes out
+// and the connection is closed. A body that arrives within wait is read and thrown away, and the connection is kept.
+// When the handler read the body to the end, UnreadBodies sets no deadline, since net/http is then watching the
+// connection for the client going away, and a read deadline there would cancel the connection's context and every
+// later request on it.
 func UnreadBodies(next http.Handler, wait time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ContentLength == 0 {
@@ -106,10 +108,10 @@ func UnreadBodies(next http.Handler, wait time.Duration) http.Handler {
 			return
 		}
 		controller := http.NewResponseController(w)
-		// By default net/http reads the rest of the body when the answer's first bytes go out, which an answer larger than
-		// its 4 KiB buffer does before the handler returns. In full duplex it reads it once the handler has returned,
-		// under the deadline below. A body longer than it would read is left as it is: net/http closes its connection
-		// without reading it.
+		// net/http normally reads the rest of the body when the first bytes of the answer go out, which for an answer
+		// larger than its 4 KiB buffer is before the handler returns. Full duplex moves that read to after the handler
+		// returns, where the deadline below applies. We turn it on only for a body of at most 256 KiB, since net/http
+		// closes the connection without reading a longer one.
 		if r.ContentLength <= maxUnreadBody {
 			_ = controller.EnableFullDuplex()
 		}

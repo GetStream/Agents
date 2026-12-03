@@ -141,21 +141,28 @@ var release string
 // A variable so a test can shorten it; nothing else assigns it.
 var idleTimeout = 10 * time.Minute
 
-// sendTimeout closes a connection of the API, peer, pprof, metrics and health servers when a write of an answer waits
-// this long with the client taking none of its bytes. It is nginx's send_timeout default, which also times the wait
-// between two writes rather than the whole answer
-// (https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout). A streamed answer whose client keeps
-// reading, and an SSE stream or a WebSocket that is idle between messages, keep going however long they last.
+// sendTimeout closes a connection when the client takes none of the bytes of an answer for this long. It applies to
+// the API, peer, pprof, metrics and health servers. It is nginx's send_timeout default
+// (https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout), and like nginx's it times each wait between
+// two writes, not the whole answer. An idle SSE stream and an idle WebSocket are never cut, and neither is a client
+// that reads fast enough to free buffer space within the timeout, however long its answer lasts.
 //
-// A variable so a test can shorten it; nothing else assigns it.
+// A client is cut when it frees no space for the whole timeout. That includes a client that stops reading for that
+// long, such as a paused audio player, and a very slow one: on Linux a receive buffer that has grown to 6 MB opens its
+// window again only once 1/16 of it is free, so the server sees progress in steps of about 384-576 KB, and at 60 s a
+// client slower than about 6-10 KB/s is cut. With the default 128 KB buffer a step is about 8 KB. Measured with the
+// timeout at 3 s, a server behind slowclient.Listener and a client in another container on a bridge network: a client
+// reading 192 KiB/s was not cut and one reading 128 KiB/s was, after 12 s.
+//
+// A test shortens it, and nothing else assigns it.
 var sendTimeout = 60 * time.Second
 
-// bodyTimeout is how long the same servers wait for the rest of a request body that the handler did not read, such as
-// the body of a request it refused, before they close the connection. It is nginx's client_body_timeout default
-// (https://nginx.org/en/docs/http/ngx_http_core_module.html#client_body_timeout). Here it times the whole read of at
-// most 256 KiB that net/http makes, which a client that has sent its body already finishes at once.
+// bodyTimeout is how long the same servers wait for the rest of a request body that the handler did not read (for
+// example a request it refused) before they close the connection. It is nginx's client_body_timeout default
+// (https://nginx.org/en/docs/http/ngx_http_core_module.html#client_body_timeout). It covers the whole read of at most
+// 256 KiB that net/http makes, and a client that already sent its body finishes that read at once.
 //
-// A variable so a test can shorten it; nothing else assigns it.
+// A test shortens it, and nothing else assigns it.
 var bodyTimeout = 60 * time.Second
 
 const (
