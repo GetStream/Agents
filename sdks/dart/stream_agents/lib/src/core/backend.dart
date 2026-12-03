@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 import 'package:meta/meta.dart';
@@ -255,29 +256,31 @@ final class Backend {
     }
   }
 
-  /// What every request carries.
-  ///
-  /// `Stream-Auth-Type: jwt` declares a device, and is sent even to an open router, which
-  /// would otherwise take a caller with no proxy in front of it for a backend. The key travels
-  /// in the query instead, where both Stream's proxy and the router read it.
-  ///
-  /// `X-Stream-Client` names this SDK and its release, which the router counts its requests
-  /// under, and [userAgent] names them again for its request log. A socket carries neither: it
-  /// has only its query, which names the SDK instead.
+  /// WebSocket subprotocol negotiated with the router.
+  static const String wsProtocol = 'stream-agents.v1';
+
+  /// WebSocket subprotocol prefix carrying the JWT.
+  static const String wsAuthPrefix = 'stream-auth.';
+
+  /// Builds an unsigned noauth JWT with `alg` unset (`{"typ":"JWT"}`) and an empty signature.
+  static String unsignedToken({required String appId, String? userId}) {
+    String b64(Object value) => base64Url.encode(utf8.encode(jsonEncode(value))).replaceAll('=', '');
+    final claims = <String, Object>{
+      'kind': (userId != null && userId.isNotEmpty) ? 'authenticated' : 'anonymous',
+      'app_id': appId,
+      if (userId != null && userId.isNotEmpty) 'user_id': userId,
+    };
+    return '${b64(const {'typ': 'JWT'})}.${b64(claims)}.';
+  }
+
+  /// What every request carries: `Authorization: Bearer <jwt>`, `X-Stream-Client`, and [userAgent].
   @internal
   Future<Map<String, String>> headers() async {
-    if (_byCustomer) {
-      return {
-        'X-Customer-Id': customerId,
-        'Stream-Auth-Type': 'jwt',
-        'X-Stream-Client': streamClient,
-        'User-Agent': ?userAgent,
-        if (user case final user?) 'X-Stream-User-Id': user.id,
-      };
-    }
+    final token = _byCustomer
+        ? unsignedToken(appId: customerId, userId: user?.id)
+        : await _token();
     return {
-      'Authorization': 'Bearer ${await _token()}',
-      'Stream-Auth-Type': 'jwt',
+      'Authorization': 'Bearer $token',
       'X-Stream-Client': streamClient,
       'User-Agent': ?userAgent,
     };
@@ -298,40 +301,27 @@ final class Backend {
     );
   }
 
-  /// The URL of a socket under the router, credentials included.
-  ///
-  /// In the query because a browser WebSocket cannot set headers, and one URL shape for every
-  /// platform is worth more than keeping a token out of a URL the VM could have avoided.
-  ///
-  /// By customer id the socket declares a device as `stream-auth-type=jwt`, without which a
-  /// router with no proxy in front takes it for a backend and never asks it to run this
-  /// device's tools. By key the token also goes as `authorization` with `stream-auth-type=jwt`,
-  /// which is how Stream's proxy reads a socket's credential: it refuses one carrying only
-  /// `token`. The router itself reads `token` and ignores both.
-  ///
-  /// `X-Stream-Client` names this SDK in the query, since the handshake cannot carry the header.
+  /// The WebSocket subprotocols for a socket handshake: `stream-agents.v1` and `stream-auth.<jwt>`.
+  @internal
+  Future<List<String>> socketProtocols() async {
+    final token = _byCustomer
+        ? unsignedToken(appId: customerId, userId: user?.id)
+        : await _token();
+    return [wsProtocol, '$wsAuthPrefix$token'];
+  }
+
+  /// The URL of a socket under the router (`?api_key=` when using an API key, never a token).
   Future<Uri> socketUri(String path, [Map<String, String> query = const {}]) async {
     _requirePath(path);
-    final Map<String, String> credentials;
-    if (_byCustomer) {
-      credentials = {
-        'customer_id': customerId,
-        if (user case final user?) 'user_id': user.id,
-        'stream-auth-type': 'jwt',
-      };
-    } else {
-      final token = await _token();
-      credentials = {
-        'api_key': apiKey,
-        'token': token,
-        'authorization': token,
-        'stream-auth-type': 'jwt',
-      };
-    }
+    final params = <String, String>{
+      ...query,
+      if (!_byCustomer) 'api_key': apiKey,
+      'X-Stream-Client': streamClient,
+    };
     return url.replace(
       scheme: url.scheme == 'https' ? 'wss' : 'ws',
       path: _join(url.path, path),
-      queryParameters: {...query, ...credentials, 'X-Stream-Client': streamClient},
+      queryParameters: params,
     );
   }
 

@@ -55,7 +55,10 @@ final readonly class Connections
      */
     public function authorize(string $id, AuthorizeOptions $options = new AuthorizeOptions()): Authorization
     {
-        $body = new AuthorizationRequest(returnUrl: self::set($options->returnUrl));
+        $body = new AuthorizationRequest(
+            email: self::set($options->email),
+            returnUrl: self::set($options->returnUrl),
+        );
         return Authorization::fromArray(Json::asObject($this->as(self::set($options->userId))->post('/v1/agents/connections/{id}/authorizations', ['id' => $id], body: $body->toArray())));
     }
 

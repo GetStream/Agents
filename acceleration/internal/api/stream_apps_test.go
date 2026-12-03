@@ -10,8 +10,6 @@ import (
 	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
-	"github.com/golang-jwt/jwt/v5"
-
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -202,7 +200,7 @@ func (s *StreamAppsSuite) TestAGuestSeenAgainAsAGuestIsStillMintedAgain() {
 	s.useApp(s.numberedApp(id))
 	s.own = s.giveApp(s.customerID(), id, "own-key")
 	seen := s.guestSeenInAToken()
-	s.signedIn(jwt.MapClaims{"user_id": seen, "role": "guest"}, auth.AuthTypeJWT, guest, seen).
+	s.signedIn(auth.KindGuest, seen, guest).
 		do(http.MethodGet, "/v1/agents/calls", nil, nil)
 
 	var again GuestUser

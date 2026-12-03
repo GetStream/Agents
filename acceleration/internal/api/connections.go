@@ -12,7 +12,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -421,7 +420,7 @@ func (s *Server) listConnections(ctx context.Context, request *listConnectionsRe
 		// here, so a device, which actingUser also names nobody for, never does.
 		everyUser = ownerID == "" && ServerSideFrom(ctx)
 		if ownerID == "" && !everyUser {
-			return nil, invalidRequest("owner_type user lists the connections of the user this backend acts for: name them with " + auth.UserHeader)
+			return nil, invalidRequest("owner_type user lists the connections of the user this backend acts for: name them in the JWT user_id claim")
 		}
 	}
 	cursor, err := decodeCursor[store.ConnectionPosition](&request.Cursor)
@@ -748,7 +747,7 @@ func ownerOf(ctx context.Context, owner ConnectionOwner) (string, error) {
 		// The user is the one the backend acts for, never one the body names alone: the
 		// body is the caller's to write, the acting user is the principal's.
 		if acting := actingUser(ctx); acting == "" || acting != userID {
-			return "", stack.Wrap(errors.New("owner.user_id must be the user this backend acts for, named by " + auth.UserHeader))
+			return "", stack.Wrap(errors.New("owner.user_id must be the user this backend acts for, named in the JWT user_id claim"))
 		}
 		return userID, nil
 	default:

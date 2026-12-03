@@ -29,6 +29,9 @@ final readonly class Backend
     public const string API_KEY_ENV = 'STREAM_API_KEY';
     public const string API_SECRET_ENV = 'STREAM_API_SECRET';
     public const string AUTHENTICATE_ENV = 'STREAM_ACCELERATION_AUTHENTICATE';
+    public const string API_KEY_PARAM = 'api_key';
+    public const string WS_PROTOCOL = 'stream-agents.v1';
+    public const string WS_AUTH_PROTOCOL_PREFIX = 'stream-auth.';
 
     /** Short, because a token is minted per request. */
     private const int TOKEN_VALIDITY_SECONDS = 3600;
@@ -218,19 +221,25 @@ final readonly class Backend
             throw new ConfigurationException('a user token has to be valid for some seconds');
         }
         $team = $team === '' ? null : $team;
-        return self::sign(['user_id' => $userId, ...UsageCategories::claims($team, UsageCategories::checked($team, $usageCategories))], $this->apiSecret, $validitySeconds);
+        return self::sign(['kind' => 'authenticated', 'user_id' => $userId, ...UsageCategories::claims($team, UsageCategories::checked($team, $usageCategories))], $this->apiSecret, $validitySeconds);
     }
 
     /**
-     * What every request and every socket handshake carries.
-     *
-     * Minted per call, so a worker idle longer than a token lasts does not wake up holding an
-     * expired one.
+     * What every request and every socket handshake carries (`Authorization: Bearer <jwt>`).
      *
      * @return array<string, string>
      */
     public function headers(): array
     {
+        return ['Authorization' => 'Bearer ' . $this->requestToken()];
+    }
+
+    /**
+     * The JWT sent in `Authorization: Bearer <jwt>` (HTTP) and `Sec-WebSocket-Protocol` (WS).
+     */
+    public function requestToken(): string
+    {
+        $effectiveUser = $this->onBehalfOf !== '' ? $this->onBehalfOf : $this->userId;
         if ($this->apiKey === '') {
             if ($this->customerId === '') {
                 throw new ConfigurationException(
@@ -238,43 +247,46 @@ final readonly class Backend
                     . ' for a router that trusts one, or apiKey with apiSecret or a token',
                 );
             }
-            return ['X-Customer-Id' => $this->customerId, ...$this->userHeader(), ...$this->categoryHeader()];
+            $claims = ['kind' => 'server', 'app_id' => $this->customerId, ...$this->categoryClaims()];
+            if ($effectiveUser !== '') {
+                $claims['user_id'] = $effectiveUser;
+            }
+            return self::unsigned($claims);
         }
         if ($this->apiSecret === '' && $this->token === '') {
             throw new ConfigurationException('apiKey needs the secret it belongs to, or a token minted with it');
         }
-
-        if ($this->authenticate) {
-            // `jwt` whoever the token is for: the proxy works out the caller from the token it
-            // verified, and refuses a request that claims to be `server`.
-            return [
-                'api_key' => $this->apiKey,
-                'stream-auth-type' => 'jwt',
-                'Authorization' => 'Bearer ' . $this->proxyToken(),
-                ...($this->onBehalfOf !== '' ? ['X-Stream-User-Id' => $this->onBehalfOf] : []),
-            ];
+        if ($this->token !== '') {
+            return $this->token;
         }
-
-        $headers = ['X-Api-Key' => $this->apiKey];
-        if ($this->apiSecret !== '') {
-            $headers['Authorization'] = 'Bearer ' . self::sign(['server' => true, ...$this->categoryClaims()], $this->apiSecret);
-            $headers['Stream-Auth-Type'] = 'server';
-            return [...$headers, ...$this->userHeader(), ...$this->categoryHeader()];
+        $claims = ['kind' => 'server', ...$this->categoryClaims()];
+        if ($effectiveUser !== '') {
+            $claims['user_id'] = $effectiveUser;
         }
-        $headers['Authorization'] = 'Bearer ' . $this->token;
-        $headers['Stream-Auth-Type'] = 'jwt';
-        return $headers;
+        return self::sign($claims, $this->apiSecret);
     }
 
     /**
-     * The WebSocket URL for a path. The credentials are in the headers, not here: a server
-     * can send headers on a handshake, which the query string only exists to work around.
+     * Builds an unsigned noauth JWT with `alg` unset (`{"typ":"JWT"}`) and an empty signature.
+     *
+     * @param array<string, mixed> $claims
+     */
+    public static function unsigned(array $claims): string
+    {
+        return self::base64url(Json::encode(['typ' => 'JWT'])) . '.' . self::base64url(Json::encode($claims)) . '.';
+    }
+
+    /**
+     * The WebSocket URL for a path, including `?api_key=` when using an API key.
      *
      * @param array<string, string> $query
      */
     public function socketUrl(string $path, array $query = []): string
     {
         $url = preg_replace('#^http#', 'ws', $this->url) . $path;
+        if ($this->apiKey !== '') {
+            $query[self::API_KEY_PARAM] = $this->apiKey;
+        }
         return $query === [] ? $url : $url . '?' . http_build_query($query);
     }
 

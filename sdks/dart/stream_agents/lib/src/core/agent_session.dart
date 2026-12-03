@@ -238,6 +238,7 @@ final class AgentSession {
     // Read before the token is: a refusal is dialled again only while they are still the one
     // set.
     final sentFor = _backend.user?.id;
+    final protocols = await _backend.socketProtocols();
     final uri = await _backend.socketUri('/v1/agents/sessions/${Uri.encodeComponent(id)}/events', {
       // Decisions arrive several times a second and are for somebody watching a call, not
       // for an app holding one.
@@ -246,11 +247,15 @@ final class AgentSession {
     if (_phase != _Phase.connecting) {
       return null;
     }
-    final socket = _socket = SessionSocket(uri);
+    final socket = _socket = SessionSocket(uri, protocols: protocols);
     try {
       return await socket.open();
     } on TransportException catch (error) {
-      final sent = {'Authorization': 'Bearer ${uri.queryParameters['token']}'};
+      final token = protocols
+          .where((p) => p.startsWith(Backend.wsAuthPrefix))
+          .map((p) => p.substring(Backend.wsAuthPrefix.length))
+          .firstOrNull;
+      final sent = {if (token != null) 'Authorization': 'Bearer $token'};
       if (redialled ||
           error.cause is! RefusedUpgrade ||
           _phase != _Phase.connecting ||

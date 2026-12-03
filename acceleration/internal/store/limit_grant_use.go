@@ -134,9 +134,9 @@ WITH sent AS (
     SELECT * FROM unnest(?::bigint[], ?::text[], ?::text[], ?::uuid[], ?::bigint[]) AS s (grant_id, customer_id, organization_id, usage_id, micros)
 ), granted AS (
     SELECT s.grant_id, s.usage_id, s.micros,
-        g.organization_id IN (s.organization_id, coalesce(ao.organization_id, s.customer_id)) AND g.app_id IN ('', s.customer_id) AS owned
+        g.organization_id IN (s.organization_id, coalesce(ap.organization_id, s.customer_id)) AND g.app_id IN ('', s.customer_id) AS owned
     FROM sent s
-    LEFT JOIN app_organizations ao ON ao.app_id = s.customer_id
+    LEFT JOIN apps ap ON ap.id = s.customer_id
     JOIN limit_grants g ON g.id = s.grant_id
     WHERE NOT coalesce(`+grantEndedBefore+`, false)
 ), counted AS (

@@ -19,8 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
-
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -228,7 +226,7 @@ func (s *ConnectionProxySuite) TestTheProviderGetsTheRequestAsItCameWithTheConne
 	s.Equal(body, got.Body)
 	s.True(got.Header.Get("X-Provider-Key") == key, "the provider got the connection's key")
 	s.Equal("kept", got.Header.Get("X-Custom"))
-	for _, name := range []string{"Authorization", auth.APIKeyHeader, auth.AuthTypeHeader, auth.UserHeader, "X-Hop", "X-Forwarded-For", "Proxy-Authorization"} {
+	for _, name := range []string{"Authorization", "X-Hop", "X-Forwarded-For", "Proxy-Authorization"} {
 		s.Empty(got.Header.Values(name), name)
 	}
 }
@@ -238,11 +236,9 @@ func (s *ConnectionProxySuite) TestTheProviderGetsTheRequestAsItCameWithTheConne
 // escaped on the wire as well, since the router reads names unescaped.
 func (s *ConnectionProxySuite) TestNoneOfTheRoutersCredentialsOrCallerNamesReachTheProvider() {
 	id := s.connected(s.connector(""), bearer.Name)
-	router := []string{"Authorization", auth.APIKeyHeader, auth.AuthTypeHeader, auth.OrganizationHeader,
-		auth.AppHeader, auth.CustomerHeader, auth.UserHeader, auth.EmailHeader, auth.ServerTokenHeader, auth.ServerTokenKeyHeader,
-		auth.HookAppHeader}
+	router := []string{"Authorization", auth.HookAppHeader}
 	extra := http.Header{}
-	for _, name := range router[3:] {
+	for _, name := range router[1:] {
 		extra.Set(name, "router-"+name)
 	}
 
@@ -324,10 +320,10 @@ func (s *ConnectionProxySuite) TestAnErrorAnswerToACallWithOnlyPlainHeadersIsLog
 
 	response, answer := s.sendRaw(s.serverClient, http.MethodGet, proxy(id, echoNotFoundPath), "",
 		http.Header{"Accept": {"application/json"}, "Accept-Language": {"en"},
-			"User-Agent": {"probe/1 +https://docs.example/bot?q=1"}, auth.ServerTokenHeader: {serverToken}})
+			"User-Agent": {"probe/1 +https://docs.example/bot?q=1"}, auth.HookAppHeader: {serverToken}})
 
 	s.Equal(http.StatusNotFound, response.StatusCode)
-	s.Empty(s.echoed(answer).Header.Values(auth.ServerTokenHeader), "the provider did not get the router's server token")
+	s.Empty(s.echoed(answer).Header.Values(auth.HookAppHeader), "the provider did not get the router's hook header")
 	line := s.logged.line(s.T(), "a direct call's provider answered with an error", id)
 	s.Contains(line, `provider_body="{\"method\":\"GET\",\"path\":\"[redacted]\",\"query\":\"\",`)
 	s.Contains(line, `\"Accept-Language\":[\"en\"],\"Authorization\":\"[redacted]\",\"User-Agent\":[\"probe/1`)
@@ -1019,7 +1015,7 @@ func (s *ConnectionProxySuite) connectedInAnotherApp(id string) (*testClient, st
 	mine := s.app
 	defer func() { s.app = mine }()
 	s.app = s.data.createApp()
-	backend := s.signedIn(jwt.MapClaims{"server": true}, auth.AuthTypeServer, server, "")
+	backend := s.signedIn(auth.KindServer, "", server)
 	s.storeConnectorAs(id, "endpoints:\n  api_base: "+s.echo.URL+"/base\nschemes: [bearer]\n")
 	var created Connection
 	s.Require().Equal(http.StatusCreated, backend.do(http.MethodPost, "/v1/agents/connections",

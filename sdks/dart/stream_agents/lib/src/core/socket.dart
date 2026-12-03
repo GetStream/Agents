@@ -17,9 +17,10 @@ import 'errors.dart';
 /// idempotent and the protocol has nothing to resume from, so replaying after a reconnect
 /// would duplicate turns and tool results. The stream ends and the caller decides.
 final class SessionSocket {
-  SessionSocket(this.uri);
+  SessionSocket(this.uri, {this.protocols = const []});
 
   final Uri uri;
+  final List<String> protocols;
   WebSocket? _socket;
   bool _closing = false;
 
@@ -35,7 +36,7 @@ final class SessionSocket {
     if (_socket != null) {
       throw StateError('the socket is already open');
     }
-    final connecting = WebSocket.connect(uri);
+    final connecting = WebSocket.connect(uri, protocols: protocols);
     final WebSocket socket;
     try {
       socket = await connecting.timeout(_opening);

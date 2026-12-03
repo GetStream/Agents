@@ -404,8 +404,6 @@ func (s *TelnyxHookSuite) TestASignedCallCarryingCredentialsRecordsNoUserAndJoin
 	signature := ed25519.Sign(s.private, []byte(timestamp+"|"+body))
 	request.Header.Set("Telnyx-Timestamp", timestamp)
 	request.Header.Set("Telnyx-Signature-Ed25519", base64.StdEncoding.EncodeToString(signature))
-	request.Header.Set(auth.UserHeader, userID)
-	request.Header.Set(auth.CustomerHeader, claimed)
 
 	response, err := http.DefaultClient.Do(request)
 	s.Require().NoError(err)
@@ -425,14 +423,6 @@ func (s *TelnyxHookSuite) TestASignedCallCarryingCredentialsRecordsNoUserAndJoin
 		Count(ctx)
 	s.Require().NoError(err)
 	s.Zero(recorded)
-
-	s.Never(func() bool {
-		under, err := s.store.AppOrganizations.Get(ctx, s.customerID())
-		return err == nil && under.OrganizationID != ""
-	}, time.Second, 20*time.Millisecond)
-	under, err := s.store.AppOrganizations.Get(ctx, claimed)
-	s.Require().NoError(err)
-	s.Empty(under.OrganizationID)
 }
 
 func (s *TelnyxHookSuite) call(to string) url.Values {

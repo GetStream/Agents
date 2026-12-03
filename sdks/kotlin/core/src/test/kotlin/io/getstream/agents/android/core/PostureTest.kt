@@ -128,7 +128,8 @@ class PostureTest {
             accessible.none { (method, path) -> method == arrived.method && path.matches(arrived.path) }
         }
         assertEquals(emptyList(), refused.map { "${it.method} ${it.path}" }, "server-side only")
-        assertTrue(router.requests.all { it.header("Stream-Auth-Type") == "jwt" })
+        assertTrue(router.requests.all { it.header("Stream-Auth-Type") == null })
+        assertTrue(router.requests.all { it.header("Authorization")?.startsWith("Bearer ") == true })
     }
 }
 

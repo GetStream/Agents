@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/websocket"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -217,7 +216,7 @@ func (s *SessionConnectorsSuite) TestAGuestGoingByTheUsersIdCannotAnswerThroughT
 	step := s.awaitingApprovalOn(held.events)
 	path := "/v1/agents/conversations/agent:" + held.id + "/tool_approvals"
 	answer := map[string]any{"tool_call_id": step["id"], "request_id": held.request, "allowed": true}
-	impostor := s.signedIn(jwt.MapClaims{"user_id": s.client.userID, "role": "guest"}, auth.AuthTypeJWT, guest, s.client.userID)
+	impostor := s.signedIn(auth.KindGuest, s.client.userID, guest)
 
 	s.Equal(http.StatusForbidden, impostor.do(http.MethodPost, path, answer, nil))
 	s.Equal(held.before, s.provider.Hits(fakeprovider.PathMCP))

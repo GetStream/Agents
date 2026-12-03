@@ -13,6 +13,8 @@ final readonly class AuthorizationRequest
     public function __construct(
         // The app's own page the browser goes back to when the consent ends, with connection_id and status added to i...
         public ?string $returnUrl = null,
+        // The email address the end user signs in with, checked against the provider account on a connector that sets...
+        public ?string $email = null,
     ) {
     }
 
@@ -23,6 +25,7 @@ final readonly class AuthorizationRequest
     {
         return new self(
             returnUrl: array_key_exists('return_url', $data) && $data['return_url'] !== null ? Json::string($data, 'return_url') : null,
+            email: array_key_exists('email', $data) && $data['email'] !== null ? Json::string($data, 'email') : null,
         );
     }
 
@@ -36,6 +39,9 @@ final readonly class AuthorizationRequest
         $out = [];
         if ($this->returnUrl !== null) {
             $out['return_url'] = $this->returnUrl;
+        }
+        if ($this->email !== null) {
+            $out['email'] = $this->email;
         }
         return $out;
     }

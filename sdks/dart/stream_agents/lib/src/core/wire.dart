@@ -99,7 +99,6 @@ final class HttpWire implements Wire {
       request.headers.addAll(
         anonymously
             ? const {
-                'Stream-Auth-Type': 'anonymous',
                 'X-Stream-Client': streamClient,
                 'User-Agent': ?userAgent,
               }

@@ -257,11 +257,10 @@ import Testing
         url: URL(string: "http://localhost:8080")!, customerID: "acme")
 
     @Test func everyRequestSaysItComesFromADevice() async throws {
-        // Without this the router treats a caller with no proxy in front of it as a backend,
-        // which would hand a phone the paths that rewrite an agent.
         let headers = try await backend.headers()
-        #expect(headers["Stream-Auth-Type"] == "jwt")
-        #expect(headers["X-Customer-Id"] == "acme")
+        #expect(headers["Stream-Auth-Type"] == nil)
+        #expect(headers["X-Customer-Id"] == nil)
+        #expect(headers["Authorization"]?.hasPrefix("Bearer ") == true)
         #expect(headers["X-Stream-Client"] == "stream-agents-swift-v\(Backend.version)")
     }
 
@@ -291,7 +290,7 @@ import Testing
 
         let headers = try await backend.headers()
         #expect(headers["Authorization"] == "Bearer t1")
-        #expect(headers["Stream-Auth-Type"] == "jwt")
+        #expect(headers["Stream-Auth-Type"] == nil)
         #expect(headers["X-Stream-Client"] == "stream-agents-swift-v\(Backend.version)")
         #expect(headers["X-Customer-Id"] == nil)
     }
@@ -353,11 +352,11 @@ import Testing
         #expect(await router.requests.map { $0.headers["Authorization"] } == ["Bearer first", "Bearer second"])
     }
 
-    @Test func aSocketURLSwitchesSchemeAndCarriesTheCustomer() {
+    @Test func aSocketURLSwitchesSchemeForLocalRouter() {
         let url = backend.socketURL(
             path: "/v1/agents/sessions/s1/events", query: ["decisions": "false"])
 
-        #expect(url.absoluteString == "ws://localhost:8080/v1/agents/sessions/s1/events?customer_id=acme&decisions=false")
+        #expect(url.absoluteString == "ws://localhost:8080/v1/agents/sessions/s1/events?decisions=false")
     }
 
     @Test func aSocketURLCarriesTheKeyButNeverTheToken() {
@@ -374,10 +373,11 @@ import Testing
         backend.setUser(User(id: "jlahey"), token: "t1")
 
         let headers = try await backend.headers()
-        #expect(headers["X-Customer-Id"] == "acme")
-        #expect(headers["X-Stream-User-Id"] == "jlahey")
-        #expect(headers["Authorization"] == nil)
-        #expect(backend.socketURL(path: "/v1/agents/sessions/s1/events").query == "customer_id=acme")
+        #expect(headers["X-Customer-Id"] == nil)
+        #expect(headers["X-Stream-User-Id"] == nil)
+        #expect(headers["Authorization"]?.hasPrefix("Bearer ") == true)
+        #expect(headers["Authorization"] != "Bearer t1")
+        #expect(backend.socketURL(path: "/v1/agents/sessions/s1/events").query == nil)
         #expect(try await backend.streamCredentials() == StreamCredentials(apiKey: "key", user: User(id: "jlahey"), token: "t1"))
     }
 

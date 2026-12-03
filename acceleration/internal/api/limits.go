@@ -376,12 +376,12 @@ type subjectUsagesResponse struct {
 	Body []SubjectUsage `nullable:"false"`
 }
 
-func (s *Server) registerLimits(api huma.API) {
+func (s *Server) registerLimits(appAPI, manageAPI huma.API) {
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
 	serverSide := "\n\nServer-side only: one server-side credential of any app changes every limit of its " +
 		"organization, and a request that is not server-side, reads included, answers 403 " +
 		"server_side_only."
-	staff := "\n\nStream staff only, for support: it needs the manage key, and is audited with source " +
+	staff := "\n\nStream staff only, for support: requires a management JWT with scope `manage`, and is audited with source " +
 		"manage. A limit staff write is the customer's like any other, and the customer can change it."
 	created := map[string]*huma.Response{"201": {Description: "The limit was created"}}
 	op := func(id, method, path, summary, description string, extra ...int) huma.Operation {
@@ -401,14 +401,14 @@ func (s *Server) registerLimits(api huma.API) {
 
 	list := op("listLimits", http.MethodGet, "/v1/spend/limits", "List the organization's spend limits",
 		"Every limit of the caller's organization, by id, with what each can spend once its parents are counted.")
-	register(api, list, func(ctx context.Context, request *ListLimitsParams) (*limitPageResponse, error) {
+	register(appAPI, list, func(ctx context.Context, request *ListLimitsParams) (*limitPageResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.listLimits(ctx, organization, request)
 	})
-	register(api, manage(list), func(ctx context.Context, request *manageListLimitsRequest) (*limitPageResponse, error) {
+	register(manageAPI, manage(list), func(ctx context.Context, request *manageListLimitsRequest) (*limitPageResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -425,7 +425,7 @@ func (s *Server) registerLimits(api huma.API) {
 		http.StatusConflict)
 	create.DefaultStatus = http.StatusCreated
 	create.Responses = created
-	register(api, create, func(ctx context.Context, request *createLimitRequest) (*createdLimitResponse, error) {
+	register(appAPI, create, func(ctx context.Context, request *createLimitRequest) (*createdLimitResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
@@ -434,7 +434,7 @@ func (s *Server) registerLimits(api huma.API) {
 	})
 	manageCreate := manage(create)
 	manageCreate.Responses = created
-	register(api, manageCreate, func(ctx context.Context, request *manageCreateLimitRequest) (*createdLimitResponse, error) {
+	register(manageAPI, manageCreate, func(ctx context.Context, request *manageCreateLimitRequest) (*createdLimitResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -446,14 +446,14 @@ func (s *Server) registerLimits(api huma.API) {
 	})
 
 	get := op("getLimit", http.MethodGet, "/v1/spend/limits/{limit_id}", "Read a spend limit", "One limit of the caller's organization.")
-	register(api, get, func(ctx context.Context, request *limitIDRequest) (*limitResponse, error) {
+	register(appAPI, get, func(ctx context.Context, request *limitIDRequest) (*limitResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.getLimit(ctx, organization, request.LimitId)
 	})
-	register(api, manage(get), func(ctx context.Context, request *limitIDRequest) (*limitResponse, error) {
+	register(manageAPI, manage(get), func(ctx context.Context, request *limitIDRequest) (*limitResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -463,14 +463,14 @@ func (s *Server) registerLimits(api huma.API) {
 	update := op("updateLimit", http.MethodPatch, "/v1/spend/limits/{limit_id}", "Change a spend limit's amount or note",
 		"Only the amount and the note change. A higher amount is held to the parents' as a new limit is "+
 			"(400 limit_above_parent). The router that wrote it holds to it at once, every other within 5 s.")
-	register(api, update, func(ctx context.Context, request *updateLimitRequest) (*limitResponse, error) {
+	register(appAPI, update, func(ctx context.Context, request *updateLimitRequest) (*limitResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.updateLimit(ctx, organization, request.LimitId, request.Body, audit)
 	})
-	register(api, manage(update), func(ctx context.Context, request *updateLimitRequest) (*limitResponse, error) {
+	register(manageAPI, manage(update), func(ctx context.Context, request *updateLimitRequest) (*limitResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -481,7 +481,7 @@ func (s *Server) registerLimits(api huma.API) {
 		"The subject is no longer held to it; a default at a level above takes over where there is one.")
 	remove.DefaultStatus = http.StatusNoContent
 	remove.Responses = map[string]*huma.Response{"204": {Description: "The limit was deleted"}}
-	register(api, remove, func(ctx context.Context, request *limitIDRequest) (*struct{}, error) {
+	register(appAPI, remove, func(ctx context.Context, request *limitIDRequest) (*struct{}, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
@@ -490,7 +490,7 @@ func (s *Server) registerLimits(api huma.API) {
 	})
 	manageRemove := manage(remove)
 	manageRemove.Responses = remove.Responses
-	register(api, manageRemove, func(ctx context.Context, request *limitIDRequest) (*struct{}, error) {
+	register(manageAPI, manageRemove, func(ctx context.Context, request *limitIDRequest) (*struct{}, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -506,14 +506,14 @@ func (s *Server) registerLimits(api huma.API) {
 			"one app or once per subject, so every list has one value or one per subject. One subject "+
 			"answers a list of one. Spend is read from the usage records, so it is what admission counts "+
 			"within a few seconds.")
-	register(api, read, func(ctx context.Context, request *LimitUsageParams) (*subjectUsagesResponse, error) {
+	register(appAPI, read, func(ctx context.Context, request *LimitUsageParams) (*subjectUsagesResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.limitUsage(ctx, organization, s.billedOrganization(ctx), request)
 	})
-	register(api, manage(read), func(ctx context.Context, request *manageLimitUsageRequest) (*subjectUsagesResponse, error) {
+	register(manageAPI, manage(read), func(ctx context.Context, request *manageLimitUsageRequest) (*subjectUsagesResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -526,14 +526,14 @@ func (s *Server) registerLimits(api huma.API) {
 			"invoices still show everything. Work recorded just before the reset that reaches the usage "+
 			"records after it counts after it, which can refuse a few seconds of in-flight spend. A subject "+
 			"with no limit answers 404 no_limit.")
-	register(api, reset, func(ctx context.Context, request *resetLimitUsageRequest) (*subjectUsageResponse, error) {
+	register(appAPI, reset, func(ctx context.Context, request *resetLimitUsageRequest) (*subjectUsageResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.resetLimitUsage(ctx, organization, s.billedOrganization(ctx), request.Body, audit)
 	})
-	register(api, manage(reset), func(ctx context.Context, request *manageResetLimitUsageRequest) (*subjectUsageResponse, error) {
+	register(manageAPI, manage(reset), func(ctx context.Context, request *manageResetLimitUsageRequest) (*subjectUsageResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -558,9 +558,6 @@ func (s *Server) limitsCaller(ctx context.Context) (string, store.LimitAudit, er
 	}
 	organization := OrganizationFrom(ctx)
 	if organization != "" {
-		if err := s.recordOrganization(ctx, customerID, organization); err != nil {
-			return "", store.LimitAudit{}, err
-		}
 		return organization, LimitAuditOf(ActorFrom(ctx), RequestIDFrom(ctx), customerID), nil
 	}
 	shared, err := s.sharedID(ctx, customerID)
@@ -574,22 +571,10 @@ func (s *Server) limitsCaller(ctx context.Context) (string, store.LimitAudit, er
 }
 
 // sharedID reports whether an app a request names no organization for has the id of an
-// organization it is not in: one with Members, the app not among them. It reads Postgres, so an
-// organization counts as soon as an app of it is recorded.
+// organization it is not in: one with Members, the app not among them.
 func (s *Server) sharedID(ctx context.Context, app string) (bool, error) {
-	members, err := s.store.AppOrganizations.Members(ctx, app)
+	members, err := s.store.Apps.Members(ctx, app)
 	return len(members) > 0 && !slices.Contains(members, app), err
-}
-
-// recordOrganization records an app in the organization its request names when it is recorded in
-// another or in none, so that sharedID knows the organization before it reads or writes a limit.
-// Enforcer.Join records it in the background, and once per router.
-func (s *Server) recordOrganization(ctx context.Context, app, organization string) error {
-	owners, err := s.store.AppOrganizations.OrganizationsOf(ctx, []string{app})
-	if err != nil || owners[app] == organization {
-		return err
-	}
-	return s.store.AppOrganizations.Upsert(ctx, &store.AppOrganization{AppID: app, OrganizationID: organization})
 }
 
 // billedOrganization reports whether the caller's organization is one the usage service bills,
@@ -598,11 +583,7 @@ func (s *Server) billedOrganization(ctx context.Context) bool { return Organizat
 
 // checkLimitApps answers errNoSuchApp for a subject in an app the organization does not hold,
 // so no caller reads another organization's spend or writes a limit, a reset or a grant on its
-// apps. The caller's own app is its organization's whatever is recorded, which a request that
-// names another organization can change meanwhile (recordOrganization, Enforcer.Join). An app in
-// no organization (billed false) holds only itself: an organization whose id is the same as the
-// app's is another customer's. The apps a read names, up to maxUsageSubjects, are looked up
-// together.
+// apps.
 func (s *Server) checkLimitApps(ctx context.Context, organization string, billed bool, refs ...usage.SubjectRef) error {
 	own, _ := CustomerFrom(ctx)
 	var named []string
@@ -618,7 +599,7 @@ func (s *Server) checkLimitApps(ctx context.Context, organization string, billed
 	if !billed {
 		return errNoSuchApp
 	}
-	owners, err := s.store.AppOrganizations.OrganizationsOf(ctx, named)
+	owners, err := s.store.Apps.OrganizationsOf(ctx, named)
 	if err != nil {
 		return err
 	}

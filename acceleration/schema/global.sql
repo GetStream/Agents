@@ -115,13 +115,6 @@ TABLE app_data_keys
     CONSTRAINT app_data_keys_pkey PRIMARY KEY (customer_id, version)
     CONSTRAINT app_data_keys_version_check CHECK ((version >= 1))
 
-TABLE app_organizations
-    app_id text NOT NULL
-    organization_id text NOT NULL
-    seen_at timestamp with time zone NOT NULL
-    CONSTRAINT app_organizations_pkey PRIMARY KEY (app_id)
-    CREATE INDEX app_organizations_organization_idx ON public.app_organizations USING btree (organization_id)
-
 TABLE apps
     created_at timestamp with time zone NOT NULL DEFAULT now()
     id text NOT NULL
@@ -1068,17 +1061,11 @@ TABLE opt_outs
     CREATE INDEX opt_outs_customer_idx ON public.opt_outs USING btree (customer_id, created_at DESC, id DESC)
     CREATE UNIQUE INDEX opt_outs_recipient_idx ON public.opt_outs USING btree (customer_id, recipient, channel) WHERE (revoked_at IS NULL)
 
-TABLE organization_tiers
-    organization_id text NOT NULL
-    seen_at timestamp with time zone NOT NULL
-    tier text NOT NULL
-    CONSTRAINT organization_tiers_pkey PRIMARY KEY (organization_id)
-    CONSTRAINT organization_tiers_tier_check CHECK ((tier <> ''::text))
-
 TABLE organizations
     created_at timestamp with time zone NOT NULL DEFAULT now()
     id text NOT NULL
     name text NOT NULL
+    tier text NOT NULL DEFAULT ''::text
     CONSTRAINT organizations_pkey PRIMARY KEY (id)
 
 TABLE phone_number_orders

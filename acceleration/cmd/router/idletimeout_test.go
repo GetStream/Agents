@@ -118,6 +118,7 @@ func (s *IdleTimeoutSuite) TestEveryListenerClosesAnIdleConnection() {
 	s.T().Cleanup(func() { idleTimeout = previous })
 
 	settings := config.Defaults()
+	settings.Development = true
 	settings.Auth.Mode = string(auth.NoAuth)
 	settings.Limits.Mode = config.LimitsOff
 	listeners := []struct {

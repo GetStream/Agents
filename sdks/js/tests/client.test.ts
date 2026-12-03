@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { Client, ConfigurationError, RouterError, SocketClosedError, StreamAgentsError } from "../src/index.js";
-import { TestRouter } from "./router.js";
+import { TestRouter, bearerClaimsOf, type Received } from "./router.js";
 
 describe("Client", () => {
   let router: TestRouter;
@@ -104,19 +104,21 @@ describe("Client", () => {
 
     await api.post("/v1/agents/sessions", { body: { start_voice: true, title: "demo" } });
 
-    assert.equal(router.last.headers["x-customer-id"], "local");
+    assert.equal(bearerClaimsOf(router.last.headers)["app_id"], "local");
     assert.equal(router.last.headers["content-type"], "application/json");
     assert.deepEqual(router.last.body, { start_voice: true, title: "demo" });
   });
 
-  it("names the end user in the query to a router reached by customer id", async () => {
+  it("names the end user in the noauth JWT for a local router", async () => {
     const acting = new Client({ url: router.url, customerId: "local", userId: "ana" });
     router.serve("GET", "/v1/agents/configs", { body: [] });
 
     await acting.get("/v1/agents/configs");
 
-    assert.equal(router.last.query.get("user_id"), "ana");
-    assert.equal(router.last.headers["x-customer-id"], "local");
+    const claims = bearerClaimsOf(router.last.headers);
+    assert.equal(claims["app_id"], "local");
+    assert.equal(claims["user_id"], "ana");
+    assert.equal(router.last.headers["x-customer-id"], undefined);
     assert.equal(router.last.headers["x-stream-user-id"], undefined);
   });
 

@@ -23,10 +23,12 @@ pub const DEFAULT_URL: &str = "https://accelerate.gcp.stream-io-api.com";
 /// How long a token minted here lasts. Short, because one is minted per request.
 pub const TOKEN_VALIDITY_SECONDS: u64 = 60 * 60;
 
-/// Where a caller the proxy is not in front of names its usage categories, its team among
-/// them as `team:<name>`, joined with commas. Behind the proxy they are claims on the token,
-/// and the proxy deletes the header.
-pub const USAGE_CATEGORIES_HEADER: &str = "X-Stream-Usage-Categories";
+/// WebSocket subprotocol negotiated with the router.
+pub const WS_PROTOCOL: &str = "stream-agents.v1";
+/// WebSocket subprotocol prefix carrying the JWT.
+pub const WS_AUTH_PROTOCOL_PREFIX: &str = "stream-auth.";
+/// Query parameter carrying the public API key.
+pub const API_KEY_PARAM: &str = "api_key";
 
 /// A team is a usage category of its own, `team:<name>`, which is why a team's name is
 /// shorter than a category's and has no `:`.
@@ -299,23 +301,10 @@ impl Backend {
         !self.api_secret.is_empty() || (self.api_key.is_empty() && !self.customer_id.is_empty())
     }
 
-    /// What every request and socket handshake carries.
-    ///
-    /// Minted per call, so a client left idle longer than a token lasts does not wake up
-    /// holding an expired one. A server socket sends headers rather than the query string a
-    /// browser has to use.
+    /// What every request and socket handshake carries (`Authorization: Bearer <jwt>`).
     pub fn headers(&self) -> Result<Vec<(&'static str, String)>> {
-        let mut headers = self.credentials()?;
-        if !self.acting_for.is_empty() {
-            headers.push(("X-Stream-User-Id", self.acting_for.clone()));
-        }
-        if !self.authenticate && (self.team.is_some() || !self.usage_categories.is_empty()) {
-            let mut named = self.usage_categories.clone();
-            named.extend(self.team.iter().map(|team| format!("{TEAM_PREFIX}{team}")));
-            named.sort();
-            headers.push((USAGE_CATEGORIES_HEADER, named.join(",")));
-        }
-        Ok(headers)
+        let token = self.request_token()?;
+        Ok(vec![("Authorization", format!("Bearer {token}"))])
     }
 
     /// `claims` with this client's team and usage categories, for a token signed here.
@@ -323,66 +312,64 @@ impl Backend {
         with_usage(claims, self.team.as_deref(), &self.usage_categories)
     }
 
-    fn credentials(&self) -> Result<Vec<(&'static str, String)>> {
+    /// The JWT sent in `Authorization: Bearer <jwt>` (HTTP) and `Sec-WebSocket-Protocol` (WS).
+    pub fn request_token(&self) -> Result<String> {
         if self.api_key.is_empty() {
-            return Ok(vec![("X-Customer-Id", self.customer_id.clone())]);
-        }
-
-        if self.authenticate {
-            // `jwt` whoever the token is for: the proxy works out the caller from the token it
-            // verified, and refuses a request that claims `server` for itself.
-            return Ok(vec![
-                ("api_key", self.api_key.clone()),
-                ("stream-auth-type", "jwt".into()),
-                ("Authorization", format!("Bearer {}", self.proxy_token()?)),
-            ]);
-        }
-
-        let mut headers = vec![("X-Api-Key", self.api_key.clone())];
-        if !self.api_secret.is_empty() {
-            headers.push((
-                "Authorization",
-                format!(
-                    "Bearer {}",
-                    sign(self.claimed(json!({"server": true})), &self.api_secret)?
-                ),
-            ));
-            headers.push(("Stream-Auth-Type", "server".into()));
-            if !self.user_id.is_empty() {
-                headers.push(("X-Stream-User-Id", self.user_id.clone()));
+            let mut claims = json!({"kind": "server", "app_id": self.customer_id});
+            let acting = if !self.acting_for.is_empty() {
+                self.acting_for.as_str()
+            } else {
+                self.user_id.as_str()
+            };
+            if !acting.is_empty() {
+                claims["user_id"] = json!(acting);
             }
-            return Ok(headers);
+            return Ok(unsigned(self.claimed(claims)));
         }
-        headers.push(("Authorization", format!("Bearer {}", self.token)));
-        headers.push(("Stream-Auth-Type", "jwt".into()));
-        Ok(headers)
-    }
 
-    /// The WebSocket URL for a path on the router.
-    pub fn socket_url(&self, path: &str) -> String {
-        if let Some(rest) = self.url.strip_prefix("https://") {
-            return format!("wss://{rest}{path}");
-        }
-        if let Some(rest) = self.url.strip_prefix("http://") {
-            return format!("ws://{rest}{path}");
-        }
-        format!("{}{path}", self.url)
-    }
-
-    /// The token the proxy is given, which names a user where there is one: the proxy has
-    /// no header to read a backend's choice of user from.
-    fn proxy_token(&self) -> Result<String> {
         if !self.token.is_empty() {
             return Ok(self.token.clone());
         }
-        if !self.user_id.is_empty() {
-            return sign(
-                self.claimed(json!({"user_id": self.user_id})),
-                &self.api_secret,
-            );
+
+        let mut claims = json!({"kind": "server"});
+        let acting = if !self.acting_for.is_empty() {
+            self.acting_for.as_str()
+        } else {
+            self.user_id.as_str()
+        };
+        if !acting.is_empty() {
+            claims["user_id"] = json!(acting);
         }
-        sign(self.claimed(json!({"server": true})), &self.api_secret)
+        sign(self.claimed(claims), &self.api_secret)
     }
+
+    /// The WebSocket URL for a path on the router, including `?api_key=` when using an API key.
+    pub fn socket_url(&self, path: &str) -> String {
+        let base = if let Some(rest) = self.url.strip_prefix("https://") {
+            format!("wss://{rest}{path}")
+        } else if let Some(rest) = self.url.strip_prefix("http://") {
+            format!("ws://{rest}{path}")
+        } else {
+            format!("{}{path}", self.url)
+        };
+        if self.api_key.is_empty() {
+            return base;
+        }
+        let sep = if base.contains('?') { '&' } else { '?' };
+        let encoded = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair(API_KEY_PARAM, &self.api_key)
+            .finish();
+        format!("{base}{sep}{encoded}")
+    }
+}
+
+/// Builds an unsigned noauth JWT with `alg` unset (`{"typ":"JWT"}`) and an empty signature.
+pub fn unsigned(claims: Value) -> String {
+    format!(
+        "{}.{}.",
+        URL_SAFE_NO_PAD.encode(br#"{"typ":"JWT"}"#),
+        URL_SAFE_NO_PAD.encode(claims.to_string())
+    )
 }
 
 /// Signs a Stream token, HS256, valid for [`TOKEN_VALIDITY_SECONDS`].

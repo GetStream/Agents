@@ -170,9 +170,12 @@ final class ClientTest extends TestCase
         $client->get('/v1/agents/configs');
 
         $sent = $this->router->received()[0];
-        self::assertSame('examples', $sent->headers['x-customer-id']);
-        self::assertSame('ada', $sent->headers['x-stream-user-id']);
-        self::assertArrayNotHasKey('authorization', $sent->headers);
+        self::assertArrayNotHasKey('x-customer-id', $sent->headers);
+        self::assertArrayNotHasKey('x-stream-user-id', $sent->headers);
+        $claims = self::claims($sent->headers['authorization']);
+        self::assertSame('server', $claims['kind']);
+        self::assertSame('examples', $claims['app_id']);
+        self::assertSame('ada', $claims['user_id']);
     }
 
     public function testSecretSignsAServerToken(): void
@@ -183,12 +186,13 @@ final class ClientTest extends TestCase
         $client->get('/v1/agents/configs');
 
         $sent = $this->router->received()[0];
-        self::assertSame('key', $sent->headers['x-api-key']);
-        self::assertSame('server', $sent->headers['stream-auth-type']);
+        self::assertSame('key', $sent->params()['api_key']);
+        self::assertArrayNotHasKey('x-api-key', $sent->headers);
+        self::assertArrayNotHasKey('stream-auth-type', $sent->headers);
         [$head, $payload, $signature] = explode('.', substr($sent->headers['authorization'], strlen('Bearer ')));
         $expected = rtrim(strtr(base64_encode(hash_hmac('sha256', "{$head}.{$payload}", 'secret', true)), '+/', '-_'), '=');
         self::assertSame($expected, $signature);
-        self::assertTrue(Json::asObject(Json::decode((string) base64_decode(strtr($payload, '-_', '+/'), true)))['server']);
+        self::assertSame('server', Json::asObject(Json::decode((string) base64_decode(strtr($payload, '-_', '+/'), true)))['kind']);
     }
 
     public function testATokenIsSentAsJwt(): void
@@ -201,7 +205,8 @@ final class ClientTest extends TestCase
         $sent = $this->router->received()[0];
         self::assertSame('/v1/agents/sessions/ses_1', $sent->path);
         self::assertSame('Bearer tok', $sent->headers['authorization']);
-        self::assertSame('jwt', $sent->headers['stream-auth-type']);
+        self::assertSame('key', $sent->params()['api_key']);
+        self::assertArrayNotHasKey('stream-auth-type', $sent->headers);
     }
 
     public function testBehindTheProxyTheCredentialIsSpelledItsWay(): void
@@ -212,8 +217,8 @@ final class ClientTest extends TestCase
         $client->get('/v1/agents/configs');
 
         $sent = $this->router->received()[0];
-        self::assertSame('key', $sent->headers['api_key']);
-        self::assertSame('jwt', $sent->headers['stream-auth-type']);
+        self::assertSame('key', $sent->params()['api_key']);
+        self::assertArrayNotHasKey('stream-auth-type', $sent->headers);
         self::assertArrayNotHasKey('x-api-key', $sent->headers);
     }
 
@@ -226,11 +231,12 @@ final class ClientTest extends TestCase
         (new Client($backend->onBehalfOf('ada')))->get('/v1/agents/configs');
 
         [$acting, $behalf] = $this->router->received();
+        self::assertSame('server', self::claims($acting->headers['authorization'])['kind']);
         self::assertSame('ada', self::claims($acting->headers['authorization'])['user_id']);
         self::assertArrayNotHasKey('x-stream-user-id', $acting->headers);
-        self::assertTrue(self::claims($behalf->headers['authorization'])['server']);
-        self::assertArrayNotHasKey('user_id', self::claims($behalf->headers['authorization']));
-        self::assertSame('ada', $behalf->headers['x-stream-user-id']);
+        self::assertSame('server', self::claims($behalf->headers['authorization'])['kind']);
+        self::assertSame('ada', self::claims($behalf->headers['authorization'])['user_id']);
+        self::assertArrayNotHasKey('x-stream-user-id', $behalf->headers);
     }
 
     // Catches onBehalfOf routed through the helper that drops the backend's own user: base kept it
@@ -241,7 +247,7 @@ final class ClientTest extends TestCase
 
         (new Client(new Backend(url: $this->router->url, apiKey: 'key', apiSecret: 'secret', userId: 'bob')->onBehalfOf('')))->get('/v1/agents/configs');
 
-        self::assertSame('bob', $this->router->received()[0]->headers['x-stream-user-id']);
+        self::assertSame('bob', self::claims($this->router->received()[0]->headers['authorization'])['user_id']);
     }
 
     // Catches a device backend's onBehalfOf building a server-side backend instead of refusing.
@@ -260,8 +266,9 @@ final class ClientTest extends TestCase
         (new Client(new Backend(url: $this->router->url, customerId: 'examples')->onBehalfOf('ada')))->get('/v1/agents/configs');
 
         $sent = $this->router->received()[0];
-        self::assertSame('examples', $sent->headers['x-customer-id']);
-        self::assertSame('ada', $sent->headers['x-stream-user-id']);
+        $claims = self::claims($sent->headers['authorization']);
+        self::assertSame('examples', $claims['app_id']);
+        self::assertSame('ada', $claims['user_id']);
     }
 
     public function testWithNoProxyTheTeamAndCategoriesAreAHeaderAndClaims(): void
@@ -273,10 +280,13 @@ final class ClientTest extends TestCase
         (new Client(new Backend(url: $this->router->url, apiKey: 'key', apiSecret: 'secret', team: 'finance', usageCategories: $categories)))->get('/v1/agents/configs');
 
         [$customer, $keyed] = $this->router->received();
-        self::assertSame('cost-center.7,project:onboarding,team:finance', $customer->headers['x-stream-usage-categories']);
-        self::assertSame('cost-center.7,project:onboarding,team:finance', $keyed->headers['x-stream-usage-categories']);
+        self::assertArrayNotHasKey('x-stream-usage-categories', $customer->headers);
+        self::assertArrayNotHasKey('x-stream-usage-categories', $keyed->headers);
+        $cClaims = self::claims($customer->headers['authorization']);
+        self::assertSame('finance', $cClaims['team']);
+        self::assertSame(['cost-center.7', 'project:onboarding'], $cClaims['usage_categories']);
         $claims = self::claims($keyed->headers['authorization']);
-        self::assertTrue($claims['server']);
+        self::assertSame('server', $claims['kind']);
         self::assertSame('finance', $claims['team']);
         self::assertSame(['cost-center.7', 'project:onboarding'], $claims['usage_categories']);
     }
@@ -307,7 +317,7 @@ final class ClientTest extends TestCase
 
         $sent = $this->router->received()[0];
         self::assertArrayNotHasKey('x-stream-usage-categories', $sent->headers);
-        self::assertSame(['iat', 'exp', 'server'], array_keys(self::claims($sent->headers['authorization'])));
+        self::assertSame(['iat', 'exp', 'kind'], array_keys(self::claims($sent->headers['authorization'])));
     }
 
     public function testAUserTokenNamesTheTeamAndCategories(): void

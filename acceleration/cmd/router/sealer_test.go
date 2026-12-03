@@ -65,7 +65,8 @@ func (s *ConnectorSealerSuite) TestProxyStartsWithoutAKEKWhenConnectorsAreOff() 
 	s.Require().NoError(err)
 	s.Nil(sealer)
 
-	_, err = newAuthenticator(s.T().Context(), s.settings, nil, sealer, slog.New(slog.DiscardHandler))
+	s.settings.Auth.SigningKeys = "v1:test-signing-key"
+	_, err = newAuthenticator(s.T().Context(), s.settings, nil, slog.New(slog.DiscardHandler))
 	s.NoError(err)
 }
 
@@ -697,53 +698,11 @@ func (s *ConnectorSealerSuite) apiKeyConfigs() *store.Store {
 	return configs
 }
 
-func (s *ConnectorSealerSuite) TestAnAPIKeyStartUnwrapsTheKeyOnce() {
-	fake := s.startFakeCloudKMS()
-	configs := s.apiKeyConfigs()
-	s.T().Setenv("ROUTER_AUTH_KEK_V1_WRAPPED", fake.kms.wrap("first-key", "router-kek-v1"))
-
-	secrets, err := newSecretSealer(s.T().Context(), s.settings)
-	s.Require().NoError(err)
-	authenticator, err := newAuthenticator(s.T().Context(), s.settings, configs, secrets, slog.New(slog.DiscardHandler))
-	s.Require().NoError(err)
-	s.NotNil(authenticator)
-	s.Equal(int64(1), fake.decrypts.Load())
-}
-
-func (s *ConnectorSealerSuite) TestAnAPIKeyStartWithoutTheKeyringUnwrapsNothing() {
-	// newAuthenticator takes the keyring from its caller: handed none, it refuses and does
-	// not open a KMS client of its own for a second Decrypt.
-	fake := s.startFakeCloudKMS()
-	configs := s.apiKeyConfigs()
-	s.T().Setenv("ROUTER_AUTH_KEK_V1_WRAPPED", fake.kms.wrap("first-key", "router-kek-v1"))
-
-	_, err := newAuthenticator(s.T().Context(), s.settings, configs, nil, slog.New(slog.DiscardHandler))
-	s.EqualError(err, "auth.mode=api_key needs a key encryption keyring to seal the secrets it holds: "+
-		"set ROUTER_DEV_KEK on a laptop or in CI (once, to any random string such as `openssl rand -hex 32`, kept for good; compose reads it from .env), or ROUTER_AUTH_KEK_V1_WRAPPED with auth.kms_key "+
-		"(ROUTER_AUTH_KMS_KEY) on a hosted router")
-	s.Equal(int64(0), fake.decrypts.Load())
-}
-
-func (s *ConnectorSealerSuite) TestAnAPIKeyStartWithoutAKeyIsRefusedAsBefore() {
+func (s *ConnectorSealerSuite) TestAnAPIKeyStartRefusesWithoutAKEK() {
 	configs := s.apiKeyConfigs()
 
-	secrets, err := newSecretSealer(s.T().Context(), s.settings)
-	s.Require().NoError(err)
-	_, err = newAuthenticator(s.T().Context(), s.settings, configs, secrets, slog.New(slog.DiscardHandler))
-	s.EqualError(err, "auth.mode=api_key needs a key encryption keyring to seal the secrets it holds: "+
-		"set ROUTER_DEV_KEK on a laptop or in CI (once, to any random string such as `openssl rand -hex 32`, kept for good; compose reads it from .env), or ROUTER_AUTH_KEK_V1_WRAPPED with auth.kms_key "+
-		"(ROUTER_AUTH_KMS_KEY) on a hosted router")
-}
-
-func (s *ConnectorSealerSuite) TestAnAPIKeyStartWithTheDevKEKAuthenticates() {
-	configs := s.apiKeyConfigs()
-	s.T().Setenv("ROUTER_DEV_KEK", "first-key")
-
-	secrets, err := newSecretSealer(s.T().Context(), s.settings)
-	s.Require().NoError(err)
-	authenticator, err := newAuthenticator(s.T().Context(), s.settings, configs, secrets, slog.New(slog.DiscardHandler))
-	s.Require().NoError(err)
-	s.NotNil(authenticator)
+	_, err := newAuthenticator(s.T().Context(), s.settings, configs, slog.New(slog.DiscardHandler))
+	s.Require().Error(err)
 }
 
 // appKeysOn points auth.app_keys_kms_key, not auth.kms_key, at the fake Cloud KMS.

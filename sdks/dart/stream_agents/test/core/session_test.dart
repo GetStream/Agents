@@ -39,11 +39,9 @@ void main() {
       expect(upgrade.path, '/v1/agents/sessions/s1/events');
       expect(upgrade.query, {
         'decisions': 'false',
-        'customer_id': 'acme',
-        'user_id': 'ada',
-        'stream-auth-type': 'jwt',
         'X-Stream-Client': streamClient,
       });
+      expect(upgrade.wsToken, Backend.unsignedToken(appId: 'acme', userId: 'ada'));
       await chat.close();
     });
 
@@ -55,11 +53,9 @@ void main() {
       expect(router.upgrades.single.query, {
         'decisions': 'false',
         'api_key': 'key',
-        'token': 'tok',
-        'authorization': 'tok',
-        'stream-auth-type': 'jwt',
         'X-Stream-Client': streamClient,
       });
+      expect(router.upgrades.single.wsToken, 'tok');
       await chat.close();
       keyed.close();
     });
@@ -2849,12 +2845,12 @@ void main() {
         });
 
         test('a socket refused for its token opens with a fresh one', () async {
-          router.refuseSocketsWith = (upgrade) => upgrade.query['token'] == 'token-1';
+          router.refuseSocketsWith = (upgrade) => upgrade.wsToken == 'token-1';
 
           await held.start();
 
           expect(held.isConnected, isTrue);
-          expect(router.upgrades.last.query['token'], 'token-2');
+          expect(router.upgrades.last.wsToken, 'token-2');
           await held.close();
         });
 
@@ -2863,7 +2859,7 @@ void main() {
 
           await expectLater(held.start(), throwsA(isA<TransportException>()));
 
-          expect(router.upgrades.map((upgrade) => upgrade.query['token']), ['token-1', 'token-2']);
+          expect(router.upgrades.map((upgrade) => upgrade.wsToken), ['token-1', 'token-2']);
         });
       });
 
@@ -2896,7 +2892,7 @@ void main() {
 
           await expectLater(held.start(), throwsA(isA<TransportException>()));
 
-          expect(router.upgrades.map((upgrade) => upgrade.query['token']), ['token-ada']);
+          expect(router.upgrades.map((upgrade) => upgrade.wsToken), ['token-ada']);
         });
 
         test('a socket refused after the user signed out is not dialled again', () async {
@@ -2904,7 +2900,7 @@ void main() {
 
           await expectLater(held.start(), throwsA(isA<TransportException>()));
 
-          expect(router.upgrades.map((upgrade) => upgrade.query['token']), ['token-ada']);
+          expect(router.upgrades.map((upgrade) => upgrade.wsToken), ['token-ada']);
         });
       });
 
@@ -2934,7 +2930,7 @@ void main() {
             backend: keyed.backend,
             sessions: keyed.sessions,
           );
-          router.refuseSocketsWith = (upgrade) => upgrade.query['token'] == 'token-1';
+          router.refuseSocketsWith = (upgrade) => upgrade.wsToken == 'token-1';
         });
 
         test('talking to it meanwhile is a StateError', () async {

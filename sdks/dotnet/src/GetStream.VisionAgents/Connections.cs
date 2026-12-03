@@ -22,6 +22,9 @@ public sealed record AuthorizeOptions
     /// </summary>
     public string? ReturnUrl { get; init; }
 
+    /// <summary>The end user's email address for connectors that verify owner_email.</summary>
+    public string? Email { get; init; }
+
     /// <summary>The user the connection belongs to. Null is an app connection.</summary>
     public string? UserId { get; init; }
 }
@@ -86,7 +89,11 @@ public sealed class Connections
     /// <exception cref="ConfigurationException">The id is empty.</exception>
     public Task<Authorization> AuthorizeAsync(string id, AuthorizeOptions? options = null, CancellationToken cancellationToken = default) =>
         SendAsync(options?.UserId, client => client.PostAsync<Authorization>($"{Path(id)}/authorizations",
-            new AuthorizationRequest { ReturnUrl = VisionAgentsClient.Blank(options?.ReturnUrl) }, cancellationToken));
+            new AuthorizationRequest
+            {
+                ReturnUrl = VisionAgentsClient.Blank(options?.ReturnUrl),
+                Email = VisionAgentsClient.Blank(options?.Email),
+            }, cancellationToken));
 
     /// <summary>
     /// One connection of the user's, or of the app's when no user is given. Another user's is

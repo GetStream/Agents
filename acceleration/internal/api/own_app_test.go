@@ -63,10 +63,8 @@ func (s *RouterSuite) forwarded(apiKey string) {
 }
 
 // vouched marks a hook from an app as the gateway marks one whose signature it checked.
-func vouched(request *http.Request, app int64, apiKey string) {
+func vouched(request *http.Request, app int64, _ string) {
 	request.Header.Set(auth.HookAppHeader, strconv.FormatInt(app, 10))
-	request.Header.Set(auth.ServerTokenKeyHeader, apiKey)
-	request.Header.Set(auth.ServerTokenHeader, appToken(jwt.MapClaims{"exp": time.Now().Add(24 * time.Hour).Unix()}))
 }
 
 func appToken(claims jwt.MapClaims) string {

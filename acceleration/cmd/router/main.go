@@ -595,20 +595,8 @@ func connectorSchemeConfig(settings config.Config, clients oauth2code.ClientLook
 	}
 }
 
-// errAPIKeyNeedsKeyring is the refusal of an api_key start with no keyring: the one
-// loadKeyring gave before newAuthenticator took the keyring from newSecretSealer.
-var errAPIKeyNeedsKeyring = errors.New("auth.mode=" + string(auth.APIKey) + " needs a key encryption " +
-	"keyring to seal the secrets it holds: " + setAKeyring)
-
 // newAuthenticator builds the authenticator the deployment's mode asks for.
-//
-// api_key needs both a store to look keys up in and the key that unseals their secrets, and
-// says which is missing rather than starting and refusing every request for a reason only
-// visible in a 401.
-//
-// secrets is the keyring newSecretSealer built, so a start unwraps its keys once; nil
-// refuses api_key, and the keyring is never read again here.
-func newAuthenticator(ctx context.Context, settings config.Config, configs *store.Store, secrets *auth.Sealer, logger *slog.Logger) (auth.Authenticator, error) {
+func newAuthenticator(ctx context.Context, settings config.Config, configs *store.Store, logger *slog.Logger) (auth.Authenticator, error) {
 	mode, err := auth.ParseMode(settings.Auth.Mode)
 	if err != nil {
 		return nil, err
@@ -617,15 +605,23 @@ func newAuthenticator(ctx context.Context, settings config.Config, configs *stor
 	switch mode {
 	case auth.NoAuth:
 		logger.Warn("running without authentication: anyone who can reach this router can "+
-			"read and spend any customer's account, and every one of them is treated as "+
-			"that customer's own backend, so nothing but a laptop should run this way",
+			"read and spend any customer's account, so nothing but a laptop should run this way",
 			"mode", auth.NoAuth, "set", "auth.mode")
-		return auth.New(mode, nil)
+		return auth.New(auth.Options{
+			Mode:        mode,
+			Development: settings.Development,
+		})
 	case auth.Proxy:
-		logger.Warn("authenticating nothing: the caller is whoever the headers in front of "+
-			"this router say, so only a proxy that overwrites them should be able to reach it",
-			"mode", auth.Proxy, "set", "auth.mode", "proxy_declares_kind", settings.Auth.ProxyDeclaresKind)
-		return auth.NewProxy(auth.ProxyOptions{DeclaresKind: settings.Auth.ProxyDeclaresKind}), nil
+		keys, err := auth.ParseKeySet(settings.Auth.SigningKeys)
+		if err != nil {
+			return nil, fmt.Errorf("auth.signing_keys: %w", err)
+		}
+		logger.Info("authenticating via gateway-signed HS256 JWTs",
+			"mode", auth.Proxy, "signing_keys", keys.Len())
+		return auth.New(auth.Options{
+			Mode:        mode,
+			SigningKeys: keys,
+		})
 	case auth.Custom:
 		return nil, fmt.Errorf("auth.mode=%s has no authenticator in this binary: a deployment "+
 			"answering for itself embeds the module and passes api.WithAuthenticator", auth.Custom)
@@ -635,13 +631,14 @@ func newAuthenticator(ctx context.Context, settings config.Config, configs *stor
 		return nil, fmt.Errorf("auth.mode=%s needs postgres.dsn, because that is where the keys are",
 			auth.APIKey)
 	}
-	if secrets == nil {
-		// newSecretSealer leaves it nil only when no key is set, so this is the refusal
-		// the keyring would give, without opening a second KMS client for it.
-		return nil, errAPIKeyNeedsKeyring
+	sealer, err := loadKeyring(ctx, settings, fmt.Sprintf("auth.mode=%s needs", auth.APIKey))
+	if err != nil {
+		return nil, err
 	}
-
-	return auth.New(mode, configs.APIKeys.Lookup(secrets))
+	return auth.New(auth.Options{
+		Mode:   mode,
+		Lookup: configs.APIKeys.Lookup(sealer),
+	})
 }
 
 func run(settings config.Config, logger *slog.Logger) error {
@@ -1447,7 +1444,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		sessions.HostTools(workers)
 	}
 
-	authenticator, err := newAuthenticator(ctx, settings, configs, secrets, logger)
+	authenticator, err := newAuthenticator(ctx, settings, configs, logger)
 	if err != nil {
 		return err
 	}
@@ -1532,7 +1529,11 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	if err := twiliosig.CheckAuthToken(settings.Twilio.WebhookAuthToken); err != nil {
 		return err
 	}
-	logger.Info("management API, /v1/manage", "on", settings.Auth.ManageKey != "", "setting", "ROUTER_AUTH_MANAGE_KEY")
+	manageKeys, err := auth.ParseKeySet(settings.Auth.ManageKeys)
+	if err != nil {
+		return fmt.Errorf("auth.manage_keys: %w", err)
+	}
+	logger.Info("management API, /v1/manage", "on", !manageKeys.Empty(), "setting", "ROUTER_AUTH_MANAGE_KEYS")
 
 	documents := api.NewDocumentReader(extract.Options{Logger: logger})
 	defer documents.Close()
@@ -1564,7 +1565,6 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		Streams:               streams,
 		AudioFloor:            floor,
 		Stream:                streamClients,
-		ProxyDeclaresKind:     settings.Auth.ProxyDeclaresKind,
 		HookSecret:            settings.Stream.APISecret,
 		TelnyxPublicKey:       telnyxPublicKey,
 		ChatInboundKeys:       chatInboundKeys,
@@ -1574,9 +1574,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		Simulations:           simulations,
 		DLC:                   registrations,
 		Gate:                  dlcGate,
-		OpsKey:                settings.Auth.OpsKey,
-		ManageKey:             settings.Auth.ManageKey,
-		ActivityKeys:          []string{settings.Auth.ActivityKey, settings.Auth.ActivityKeyPrevious},
+		ManageKeys:            manageKeys,
 		Dispatch:              workers,
 		Quota:                 limiter,
 		RunsPerApp:            settings.Runs.ConcurrentPerApp,

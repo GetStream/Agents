@@ -22,9 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
@@ -75,42 +73,6 @@ func (s *StreamAppsCLISuite) TestStreamAppsActsWithATokenUnderTheAppsDataKey() {
 
 	s.Require().NoError(err)
 	s.Equal(token, acted)
-}
-
-// TestARunningRouterKeepsAForwardedTokenUnderTheAppsDataKey: run() hands the data keys to the
-// Stream clients. With sealing on, the token the gateway forwards with a request is kept under
-// the app's data key. Clients without the data keys would keep it under the router's key.
-func (s *RouterStartSuite) TestARunningRouterKeepsAForwardedTokenUnderTheAppsDataKey() {
-	stream := chattest.NewServer(s.T())
-	stream.SetAppFor("deploy-key", chattest.App{ID: 1})
-	settings := s.settings
-	settings.Addr = freeAddress(s.T())
-	settings.Auth.Mode, settings.Auth.ProxyDeclaresKind = string(auth.Proxy), true
-	settings.Limits.Mode = config.LimitsOff
-	settings.Stream = config.Stream{APIKey: "deploy-key", APISecret: "deploy-secret", BaseURL: stream.URL,
-		Tenancy: config.TenancyApp, AppID: 1, MintURL: "http://gateway-internal:8082", MintToken: "the-routers-bearer"}
-	setDevKEK(s.T(), "stream tokens wiring key")
-	serveFakeCloudKMS(s.T())
-	settings.Auth.AppKeysKMSKey, settings.Auth.AppKeysSeal = testKMSKey, true
-	s.start(settings)
-	app := 1_000_000_000 + rand.Int64N(8_000_000_000)
-	token, err := forwardedToken()
-	s.Require().NoError(err)
-
-	request, err := http.NewRequest(http.MethodGet, "http://"+settings.Addr+"/v1/agents/skills", nil)
-	s.Require().NoError(err)
-	request.Header.Set(auth.AppHeader, streamapp.CustomerOf(app))
-	request.Header.Set(auth.AuthTypeHeader, auth.AuthTypeServer)
-	request.Header.Set(auth.ServerTokenHeader, token)
-	request.Header.Set(auth.ServerTokenKeyHeader, "forwarded-key")
-	response, err := http.DefaultClient.Do(request)
-	s.Require().NoError(err)
-	s.Require().NoError(response.Body.Close())
-
-	kept, err := s.db.StreamAppTokens.Get(s.ctx, app)
-	s.Require().NoError(err)
-	s.Equal(new(1), kept.DataKeyVersion, "the token is kept under the app's data key")
-	s.Zero(kept.KEKVersion)
 }
 
 // keepTokenUnderDataKey keeps the gateway's token for a new app under the app's data key and

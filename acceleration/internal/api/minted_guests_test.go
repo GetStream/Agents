@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
-
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -375,8 +373,8 @@ func (s *MintedGuestsSuite) TestWhileAGuestsRowCannotBeReadAnAppThatAdmitsGuests
 	s.failQueries("(minted OR")
 
 	s.Equal(http.StatusInternalServerError, s.lists(guest))
-	s.Equal(http.StatusInternalServerError, s.lists(s.behindProxy(guest.userID, auth.AuthTypeJWT)))
-	s.Equal(http.StatusOK, s.lists(s.behindProxy(guest.userID, auth.AuthTypeServer)))
+	s.Equal(http.StatusInternalServerError, s.lists(s.behindProxy(guest.userID, auth.KindAuthenticated)))
+	s.Equal(http.StatusOK, s.lists(s.behindProxy(guest.userID, auth.KindServer)))
 
 	s.failing.value.Store(nil)
 	s.Equal(http.StatusOK, s.lists(guest))
@@ -407,7 +405,7 @@ func (s *MintedGuestsSuite) TestWhileSettingsCannotBeReadAnAppTakesGuestsAsItsKe
 func (s *MintedGuestsSuite) TestBehindAProxyAMintedGuestIsAnsweredA500WhileSettingsCannotBeRead() {
 	s.closedToGuests()
 	minted, own := s.recordedGuest().userID, guestPrefix+"app-"+s.utils.uuid()
-	guest, other, backend := s.behindProxy(minted, auth.AuthTypeJWT), s.behindProxy(own, auth.AuthTypeJWT), s.behindProxy(minted, auth.AuthTypeServer)
+	guest, other, backend := s.behindProxy(minted, auth.KindAuthenticated), s.behindProxy(own, auth.KindAuthenticated), s.behindProxy(minted, auth.KindServer)
 	s.failQueries(`"ap"."settings"`)
 
 	status, body := guest.call(http.MethodPost, "/v1/agents/sessions/query", SessionQuery{})
@@ -451,11 +449,11 @@ func (s *MintedGuestsSuite) TestAnAppThatTurnsGuestsBackOnServesANewOneWithinThe
 	s.closedToGuests()
 	_, err := s.configs.Apps.GetSettings(context.Background(), s.customerID())
 	s.Require().NoError(err)
-	s.Require().Equal(http.StatusForbidden, s.lists(s.behindProxy(s.recordedGuest().userID, auth.AuthTypeJWT)))
+	s.Require().Equal(http.StatusForbidden, s.lists(s.behindProxy(s.recordedGuest().userID, auth.KindAuthenticated)))
 
 	s.admitGuests()
 
-	next := s.behindProxy(s.mintedGuest().userID, auth.AuthTypeJWT)
+	next := s.behindProxy(s.mintedGuest().userID, auth.KindAuthenticated)
 	s.Eventually(func() bool { return s.lists(next) == http.StatusOK }, settleFor, 20*time.Millisecond)
 }
 
@@ -494,36 +492,41 @@ func (s *MintedGuestsSuite) TestAGuestByRoleIsAdmittedAsTheirKeySays() {
 	s.Equal(http.StatusOK, s.lists(s.data.createGuest()))
 }
 
-// behindProxy is a client of a second router, one behind a proxy that declares kinds, as the user.
-func (s *MintedGuestsSuite) behindProxy(userID, kind string) *testClient {
+// behindProxy is a client of a second router, one behind a proxy, as the user.
+func (s *MintedGuestsSuite) behindProxy(userID string, kind auth.Kind) *testClient {
 	router, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) {
-		o.Auth, o.AuthMode, o.ProxyDeclaresKind = auth.NewProxy(auth.ProxyOptions{DeclaresKind: true}), auth.Proxy, true
+		keys, err := auth.ParseKeySet(suiteProxyKeyID + ":" + suiteProxySigningKey)
+		s.Require().NoError(err)
+		proxyAuth, err := auth.New(auth.Options{Mode: auth.Proxy, SigningKeys: keys})
+		s.Require().NoError(err)
+		o.Auth, o.AuthMode = proxyAuth, auth.Proxy
 	})
-	header := http.Header{}
-	header.Set(auth.AppHeader, s.customerID())
-	header.Set(auth.UserHeader, userID)
-	header.Set(auth.AuthTypeHeader, kind)
-	return (&testClient{suite: &s.RouterSuite, header: header, userID: userID}).on(router)
+	token := s.proxiedToken(auth.TokenClaims{Kind: kind, UserID: userID})
+	return (&testClient{
+		suite:  &s.RouterSuite,
+		header: http.Header{"Authorization": {"Bearer " + token}},
+		userID: userID,
+	}).on(router)
 }
 
 func (s *MintedGuestsSuite) TestAnAppThatTakesNoGuestsRefusesTheOnesTheRouterMintedBehindAProxy() {
 	s.closedToGuests()
 	guest := s.recordedGuest().userID
 
-	s.Equal(http.StatusForbidden, s.lists(s.behindProxy(guest, auth.AuthTypeJWT)))
-	s.Equal(http.StatusOK, s.lists(s.behindProxy(guest, auth.AuthTypeServer)))
-	s.Equal(http.StatusOK, s.lists(s.behindProxy(s.utils.uuid(), auth.AuthTypeJWT)))
-	s.Equal(http.StatusOK, s.lists(s.behindProxy(guestPrefix+"app-"+s.utils.uuid(), auth.AuthTypeJWT)))
+	s.Equal(http.StatusForbidden, s.lists(s.behindProxy(guest, auth.KindAuthenticated)))
+	s.Equal(http.StatusOK, s.lists(s.behindProxy(guest, auth.KindServer)))
+	s.Equal(http.StatusOK, s.lists(s.behindProxy(s.utils.uuid(), auth.KindAuthenticated)))
+	s.Equal(http.StatusOK, s.lists(s.behindProxy(guestPrefix+"app-"+s.utils.uuid(), auth.KindAuthenticated)))
 }
 
 func (s *MintedGuestsSuite) TestAMintedGuestIsServedBehindAProxyByAnAppThatAdmitsGuests() {
-	s.Equal(http.StatusOK, s.lists(s.behindProxy(s.recordedGuest().userID, auth.AuthTypeJWT)))
+	s.Equal(http.StatusOK, s.lists(s.behindProxy(s.recordedGuest().userID, auth.KindAuthenticated)))
 }
 
 func (s *MintedGuestsSuite) TestAMintedGuestsSessionsAreKeptAsAnAuthenticatedUsers() {
 	guest := s.mintedGuest()
 	opened := guest.createSession(textSession(nil))
-	sameIDByRole := s.signedIn(jwt.MapClaims{"user_id": guest.userID, "role": "guest"}, auth.AuthTypeJWT, user, guest.userID)
+	sameIDByRole := s.signedIn(auth.KindGuest, guest.userID, user)
 
 	s.Equal(opened.Id, guest.getSession(opened.Id).Id)
 	s.Equal(http.StatusNotFound, sameIDByRole.do(http.MethodGet, "/v1/agents/sessions/"+opened.Id, nil, nil))
@@ -562,8 +565,8 @@ func (s *MintedGuestsSuite) TestAMintedGuestAnImportBroughtIsAGuestInEitherKindO
 
 			_, err := s.store.GlobalDB().ExecContext(context.Background(), `UPDATE apps SET settings = '{"allow_guest": false}' WHERE id = ?`, s.customerID())
 			s.Require().NoError(err)
-			s.Equal(http.StatusForbidden, s.lists(s.behindProxy(guest.userID, auth.AuthTypeJWT)))
-			s.Equal(http.StatusOK, s.lists(s.behindProxy(account.userID, auth.AuthTypeJWT)))
+			s.Equal(http.StatusForbidden, s.lists(s.behindProxy(guest.userID, auth.KindAuthenticated)))
+			s.Equal(http.StatusOK, s.lists(s.behindProxy(account.userID, auth.KindAuthenticated)))
 		})
 	}
 }

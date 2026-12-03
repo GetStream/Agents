@@ -60,7 +60,8 @@ func (s *ForwarderSuite) TestAForwardTheDestinationRefusesIsCountedRefusedUnderI
 	forwarder, record := s.countingForwarder(target.Client())
 	customer := s.destinationOf(forwarder, target.URL)
 	organization := "org-" + rand.Text()
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: customer, OrganizationID: organization}))
+	s.Require().NoError(s.store.Organizations.Ensure(s.ctx, organization))
+	s.Require().NoError(s.store.Apps.Upsert(s.ctx, &store.App{ID: customer, OrganizationID: organization, Name: customer}))
 
 	row := s.forwardedOnce(forwarder, record, customer)
 

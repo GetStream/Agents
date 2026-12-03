@@ -19,6 +19,10 @@ final readonly class GuestUserRequest
         public ?string $name = null,
         // The refresh_secret this guest was last handed, sent with their id once their token has expired. Spent by be...
         public ?string $refreshSecret = null,
+        // The app to mint the guest in when called unauthenticated behind a proxy. Ignored when authenticated.
+        public ?string $appId = null,
+        // The organization owning the app when called unauthenticated behind a proxy. Ignored when authenticated.
+        public ?string $organizationId = null,
     ) {
     }
 
@@ -32,6 +36,8 @@ final readonly class GuestUserRequest
             id: array_key_exists('id', $data) && $data['id'] !== null ? Json::string($data, 'id') : null,
             name: array_key_exists('name', $data) && $data['name'] !== null ? Json::string($data, 'name') : null,
             refreshSecret: array_key_exists('refresh_secret', $data) && $data['refresh_secret'] !== null ? Json::string($data, 'refresh_secret') : null,
+            appId: array_key_exists('app_id', $data) && $data['app_id'] !== null ? Json::string($data, 'app_id') : null,
+            organizationId: array_key_exists('organization_id', $data) && $data['organization_id'] !== null ? Json::string($data, 'organization_id') : null,
         );
     }
 
@@ -54,6 +60,12 @@ final readonly class GuestUserRequest
         }
         if ($this->refreshSecret !== null) {
             $out['refresh_secret'] = $this->refreshSecret;
+        }
+        if ($this->appId !== null) {
+            $out['app_id'] = $this->appId;
+        }
+        if ($this->organizationId !== null) {
+            $out['organization_id'] = $this->organizationId;
         }
         return $out;
     }

@@ -1201,17 +1201,25 @@ func (s *GuestsProxiedSuite) TestCallersTheProxyNamesNobodyForShareTheProxysAddr
 	s.Equal(http.StatusTooManyRequests, status)
 }
 
-// viaProxy is an anonymous caller of the app as the proxy forwards it, going by user, or by
-// nobody when user is empty.
-func (s *GuestsProxiedSuite) viaProxy(user string) *testClient {
-	header := http.Header{}
-	header.Set(auth.AppHeader, s.customerID())
-	header.Set(auth.OrganizationHeader, s.app.organization.ID)
-	header.Set(auth.AuthTypeHeader, auth.AuthTypeAnonymous)
-	if user != "" {
-		header.Set(auth.UserHeader, user)
+// viaProxy is a caller of the app as the proxy forwards it (HS256 proxy JWT).
+// When userID is non-empty the caller is authenticated; when empty it is anonymous.
+func (s *GuestsProxiedSuite) viaProxy(userID string) *testClient {
+	kind := auth.KindAnonymous
+	if userID != "" {
+		kind = auth.KindAuthenticated
 	}
-	return &testClient{suite: &s.RouterSuite, header: header}
+	tok := s.proxiedToken(auth.TokenClaims{
+		Kind:           kind,
+		UserID:         userID,
+		AppID:          s.customerID(),
+		OrganizationID: s.app.organization.ID,
+	})
+	return &testClient{
+		suite:  &s.RouterSuite,
+		header: http.Header{"Authorization": {"Bearer " + tok}},
+		token:  tok,
+		userID: userID,
+	}
 }
 
 // awayFromTheHour waits out the last minute of a clock hour, so the guests a test mints next
@@ -1282,7 +1290,7 @@ func (s *GuestsSuite) recordGuest() string {
 // itself: recorded as its guest, though the router never minted it.
 func (s *RouterSuite) guestSeenInAToken() string {
 	id := "visitor-" + s.utils.uuid()
-	s.signedIn(jwt.MapClaims{"user_id": id, "role": "guest"}, auth.AuthTypeJWT, guest, id).
+	s.signedIn(auth.KindGuest, id, guest).
 		do(http.MethodGet, "/v1/agents/calls", nil, nil)
 	seen, err := s.store.Users.GetGuest(context.Background(), s.customerID(), id)
 	s.Require().NoError(err, "the call is what records the guest")
@@ -1314,9 +1322,9 @@ func (s *GuestsSuite) claim(guest, account string) ClaimGuestResult {
 	return claimed
 }
 
-// asGuest is a client holding a guest's token for the id, as the app signs one: it says the role.
+// asGuest is a client holding a guest's token for the id, as the app signs one.
 func (s *GuestsSuite) asGuest(id string) *testClient {
-	return s.signedIn(jwt.MapClaims{"user_id": id, "role": "guest"}, auth.AuthTypeJWT, guest, id)
+	return s.signedIn(auth.KindGuest, id, guest)
 }
 
 // claimsOf is what the guest's token says.
@@ -1327,10 +1335,13 @@ func (s *GuestsSuite) claimsOf(minted GuestUser) jwt.MapClaims {
 	return claims
 }
 
-// holding is a client whose token says what the guest's does. The suite's Stream app has another
-// secret than its API key, so the token itself is signed again.
+// holding is a client whose router token reflects the role of the minted guest's token.
 func (s *GuestsSuite) holding(minted GuestUser) *testClient {
-	return s.signedIn(s.claimsOf(minted), auth.AuthTypeJWT, guest, minted.Id)
+	claims := s.claimsOf(minted)
+	if role, _ := claims["role"].(string); role == "guest" {
+		return s.signedIn(auth.KindGuest, minted.Id, guest)
+	}
+	return s.signedIn(auth.KindAuthenticated, minted.Id, user)
 }
 
 // conversationOfAGuestSeenInAToken is a guest of the app's own token, in a Stream app of its own,

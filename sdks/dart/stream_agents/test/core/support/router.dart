@@ -17,6 +17,16 @@ final class Arrived {
   Map<String, String> get query => uri.queryParameters;
   Object? get json => body.isEmpty ? null : jsonDecode(body);
   String? header(String name) => headers.value(name);
+  String? get wsToken {
+    final proto = headers.value('Sec-WebSocket-Protocol') ?? '';
+    for (final part in proto.split(',')) {
+      final trimmed = part.trim();
+      if (trimmed.startsWith('stream-auth.')) {
+        return trimmed.substring('stream-auth.'.length);
+      }
+    }
+    return null;
+  }
 }
 
 /// An answer to script for a route.
@@ -120,7 +130,13 @@ final class TestRouter {
         return;
       }
       await holdUpgrades;
-      final socket = TestSocket(await WebSocketTransformer.upgrade(request));
+      final socket = TestSocket(
+        await WebSocketTransformer.upgrade(
+          request,
+          protocolSelector: (protocols) =>
+              protocols.contains('stream-agents.v1') ? 'stream-agents.v1' : null,
+        ),
+      );
       happened.add('upgraded');
       _open.add(socket);
       return;

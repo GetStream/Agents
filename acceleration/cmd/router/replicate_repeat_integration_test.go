@@ -19,7 +19,6 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
@@ -122,7 +121,7 @@ func (s *ReplicateRepeatSuite) serveSource(w http.ResponseWriter, r *http.Reques
 // with --full when full is, on a deployment whose retention is retention.
 func (s *ReplicateRepeatSuite) onceWithin(as string, full bool, retention time.Duration) error {
 	args := []string{"--from", s.server.URL, "--api-key", sourceKey, "--api-secret", sourceSecret,
-		"--source-auth", auth.AuthTypeServer, "--once", "--poll", "1ms"}
+		"--source-auth", "server", "--once", "--poll", "1ms"}
 	if as != "" {
 		args = append(args, "--as", as)
 	}
@@ -142,7 +141,7 @@ func (s *ReplicateRepeatSuite) once(as string, full bool) error {
 }
 
 func (s *ReplicateRepeatSuite) deployment() *deployment {
-	return &deployment{url: s.server.URL, key: sourceKey, secret: sourceSecret, authType: auth.AuthTypeServer, client: s.server.Client()}
+	return &deployment{url: s.server.URL, key: sourceKey, secret: sourceSecret, authType: "server", client: s.server.Client()}
 }
 
 // copiedBefore is a first copy of acme made by a run that saved no cursor, with numbers 1 and 2,

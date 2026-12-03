@@ -14,7 +14,6 @@ import (
 	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -826,7 +825,7 @@ func (s *ChatEpisodesSuite) TestTheUsersOwnTokenOpensASessionThatReadsTheirChatC
 	}{
 		{"her own token", anya, true},
 		{"Bob's token", s.data.createUser(), false},
-		{"a guest token naming her", s.signedIn(jwt.MapClaims{"user_id": s.user, "role": "guest"}, auth.AuthTypeJWT, guest, s.user), false},
+		{"a guest token naming her", s.signedIn(auth.KindGuest, s.user, guest), false},
 		{"an anonymous caller as her", s.data.claiming(s.user), false},
 		{"the backend", s.serverClient, false},
 		{"the backend naming her", s.serverClient.actingFor(anya), false},

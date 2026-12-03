@@ -784,7 +784,7 @@ func (s *StoreSuite) TestUnownedUsageIsTheWaitingRowsOfAppsWithNoOrganization() 
 	s.waiting("app", s.base.Add(-time.Hour), func(r *Request) { r.ToShip = false })
 	s.waiting("app", s.base.Add(-time.Hour), func(r *Request) { r.OrganizationID = "org" })
 	s.waiting("joined", s.base, nil)
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: "joined", OrganizationID: "org"}))
+	s.member("joined", "org")
 
 	unowned, err := s.store.Requests.UnownedUsage(s.ctx)
 

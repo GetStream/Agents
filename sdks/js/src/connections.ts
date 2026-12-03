@@ -31,6 +31,8 @@ export interface AuthorizationOptions extends ConnectionUser {
    * `status` added to its query. Left out, it goes back to the dashboard.
    */
   readonly returnUrl?: string;
+  /** Optional owner email checked against connector domain rules. */
+  readonly email?: string;
 }
 
 /** Which connections `list` reads. */
@@ -85,9 +87,13 @@ export class Connections {
    * origin and post it `handoff_token`; the attempt ends at `expires_at`.
    */
   async authorize(id: string, options: AuthorizationOptions = {}): Promise<Authorization> {
+    const body = {
+      ...(options.returnUrl ? { return_url: options.returnUrl } : {}),
+      ...(options.email ? { email: options.email } : {}),
+    };
     return this.as(options.userId).post("/v1/agents/connections/{id}/authorizations", {
       path: { id: named(id) },
-      ...(options.returnUrl ? { body: { return_url: options.returnUrl } } : {}),
+      ...(Object.keys(body).length > 0 ? { body } : {}),
     });
   }
 

@@ -54,8 +54,12 @@ final class Socket
         }
         $backend = $client->backend;
         $url = $backend->socketUrl($path, array_map(self::queryValue(...), $query));
-        // Credentials go in headers. A server-side token in a query string ends up in access logs.
-        $handshake = new WebsocketHandshake($url, self::named($backend->headers()));
+        $headers = $backend->headers();
+        $token = $backend->requestToken();
+        if ($token !== '') {
+            $headers['Sec-WebSocket-Protocol'] = \GetStream\VisionAgents\Backend::WS_PROTOCOL . ', ' . \GetStream\VisionAgents\Backend::WS_AUTH_PROTOCOL_PREFIX . $token;
+        }
+        $handshake = new WebsocketHandshake($url, self::named($headers));
         $operation = "GET {$path}";
         try {
             return new self(self::connector()->connect($handshake, new TimeoutCancellation($timeout)));

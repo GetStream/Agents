@@ -84,7 +84,7 @@ func (s *ConnectorProviderAppsSuite) SetupSuite() {
 	s.publicURL = providerAppPublicURL
 	s.RouterSuite.SetupSuite()
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
-	s.staff = &testClient{suite: &s.RouterSuite, header: http.Header{opsKeyHeader: {suiteOpsKey}}, kind: noCredential}
+	s.staff = s.staffClient()
 }
 
 func (s *ConnectorProviderAppsSuite) SetupTest() {
@@ -668,5 +668,5 @@ func providerAppPath(connector string) string {
 }
 
 func operatorAppPath(customer string) string {
-	return "/v1/ops/customers/" + customer + "/connectors/slack_bot/provider-app"
+	return "/v1/manage/apps/" + customer + "/connectors/slack_bot/provider-app"
 }

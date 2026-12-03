@@ -48,11 +48,7 @@ func (s *PriceListsSuite) SetupSuite() {
 
 func (s *PriceListsSuite) SetupTest() {
 	s.useApp(s.data.createApp())
-	s.staff = &testClient{suite: &s.RouterSuite, kind: noCredential, header: http.Header{
-		manageKeyHeader: {suiteManageKey},
-		actorIDHeader:   {"staff:" + s.utils.uuid()},
-		actorNameHeader: {"Ada"},
-	}}
+	s.staff = s.manageClient("manage", "staff:"+s.utils.uuid(), "Ada")
 }
 
 // token is twelve characters of [a-f0-9] no other test has, for a name or an item: the random

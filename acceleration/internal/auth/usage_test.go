@@ -12,67 +12,98 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The key, the tier and the usage categories every usage row is named by.
+const proxyUsageSecret = "proxy-usage-secret"
 
-const usageKey, usageSecret = "vak_live_0123456789abcdef00000000", "vas_live_s3cret"
-
-func keyedForUsage(t *testing.T) Authenticator {
+func keyedForUsage(t *testing.T) (Authenticator, string, string) {
 	t.Helper()
-	authenticator, err := New(APIKey, lookupOf(usageKey, App{OrganizationID: "org-1", AppID: "app-1", Secret: usageSecret}))
+	keyID, secret := mustCredential(t)
+	authenticator, err := New(Options{
+		Mode: APIKey,
+		Lookup: func(_ context.Context, key string) (App, error) {
+			if key != keyID {
+				return App{}, ErrUnauthenticated
+			}
+			return App{
+				OrganizationID: "org-1",
+				AppID:          "app-1",
+				Secret:         secret,
+			}, nil
+		},
+	})
 	require.NoError(t, err)
-	return authenticator
+	return authenticator, keyID, secret
 }
 
-func keyedRequest(t *testing.T, claims jwt.MapClaims) *http.Request {
+func keyedRequest(t *testing.T, keyID, secret string, claims jwt.MapClaims) *http.Request {
 	t.Helper()
-	r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-	r.Header.Set(APIKeyHeader, usageKey)
-	r.Header.Set("Authorization", "Bearer "+signedClaims(t, usageSecret, claims))
-	return r
-}
-
-func proxiedRequest(categories string) *http.Request {
-	r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-	r.Header.Set(AppHeader, "42")
-	r.Header.Set(OrganizationHeader, "7")
-	r.Header.Set(AuthTypeHeader, AuthTypeJWT)
-	r.Header.Set(UserHeader, "user-1")
-	r.Header.Set(APIKeyIDHeader, "key-a")
-	r.Header.Set(TierHeader, "tier-a")
-	if categories != "" {
-		r.Header.Set(UsageCategoriesHeader, categories)
+	if _, ok := claims["exp"]; !ok {
+		claims["exp"] = time.Now().Add(time.Hour).Unix()
 	}
+	if _, ok := claims["kind"]; !ok {
+		claims["kind"] = string(KindAuthenticated)
+	}
+	tok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
+	require.NoError(t, err)
+	r := httptest.NewRequest(http.MethodGet, "/v1/calls?api_key="+keyID, nil)
+	r.Header.Set("Authorization", "Bearer "+tok)
 	return r
 }
 
-func TestTheProxyNamesTheKeyTierAndCategories(t *testing.T) {
-	principal, err := NewProxy(ProxyOptions{DeclaresKind: true}).Authenticate(context.Background(),
-		proxiedRequest("project:onboarding,team:finance"))
+func proxyAuthForUsage(t *testing.T) Authenticator {
+	t.Helper()
+	keys, err := ParseKeySet("k1:" + proxyUsageSecret)
+	require.NoError(t, err)
+	a, err := New(Options{Mode: Proxy, SigningKeys: keys})
+	require.NoError(t, err)
+	return a
+}
+
+func proxiedRequest(t *testing.T, categories []string) *http.Request {
+	t.Helper()
+	tok, err := SignTokenHS256("k1", proxyUsageSecret, TokenClaims{
+		Kind:            KindAuthenticated,
+		OrganizationID:  "7",
+		AppID:           "42",
+		UserID:          "user-1",
+		UsageCategories: categories,
+		ExpiresAt:       time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	r := httptest.NewRequest(http.MethodGet, "/v1/calls?api_key=key-a", nil)
+	r.Header.Set("Authorization", "Bearer "+tok)
+	return r
+}
+
+func TestTheProxyNamesTheKeyAndCategories(t *testing.T) {
+	principal, err := proxyAuthForUsage(t).Authenticate(context.Background(),
+		proxiedRequest(t, []string{"project:onboarding", "team:finance"}))
 
 	require.NoError(t, err)
 	require.Equal(t, "key-a", principal.APIKey)
-	require.Equal(t, "tier-a", principal.OrganizationTier)
 	require.Equal(t, []string{"project:onboarding", "team:finance"}, principal.UsageCategories)
 }
 
 func TestAProxyNamingNoCategoriesNamesNone(t *testing.T) {
-	principal, err := NewProxy(ProxyOptions{DeclaresKind: true}).Authenticate(context.Background(), proxiedRequest(""))
+	principal, err := proxyAuthForUsage(t).Authenticate(context.Background(), proxiedRequest(t, nil))
 
 	require.NoError(t, err)
 	require.Nil(t, principal.UsageCategories)
 }
 
 func TestAKeyedRequestNamesItsKey(t *testing.T) {
-	principal, err := keyedForUsage(t).Authenticate(context.Background(), keyedRequest(t, jwt.MapClaims{"user_id": "user-1"}))
+	a, keyID, priv := keyedForUsage(t)
+	principal, err := a.Authenticate(context.Background(), keyedRequest(t, keyID, priv, jwt.MapClaims{"user_id": "user-1"}))
 
 	require.NoError(t, err)
-	require.Equal(t, usageKey, principal.APIKey)
-	require.Empty(t, principal.OrganizationTier, "only the proxy names a tier")
+	require.Equal(t, keyID, principal.APIKey)
 }
 
 func TestATokensCategoriesAndTeamAreRead(t *testing.T) {
-	principal, err := keyedForUsage(t).Authenticate(context.Background(), keyedRequest(t, jwt.MapClaims{
-		"user_id": "user-1", "usage_categories": []string{"project:onboarding", "project:onboarding"}, "team": "finance",
+	a, keyID, priv := keyedForUsage(t)
+	principal, err := a.Authenticate(context.Background(), keyedRequest(t, keyID, priv, jwt.MapClaims{
+		"user_id":          "user-1",
+		"usage_categories": []string{"project:onboarding", "project:onboarding"},
+		"team":             "finance",
 	}))
 
 	require.NoError(t, err)
@@ -80,7 +111,8 @@ func TestATokensCategoriesAndTeamAreRead(t *testing.T) {
 }
 
 func TestATeamAmongATokensCategoriesIsRefused(t *testing.T) {
-	_, err := keyedForUsage(t).Authenticate(context.Background(), keyedRequest(t, jwt.MapClaims{
+	a, keyID, priv := keyedForUsage(t)
+	_, err := a.Authenticate(context.Background(), keyedRequest(t, keyID, priv, jwt.MapClaims{
 		"user_id": "user-1", "usage_categories": []string{"Team:finance"},
 	}))
 
@@ -88,33 +120,19 @@ func TestATeamAmongATokensCategoriesIsRefused(t *testing.T) {
 	require.ErrorContains(t, err, "use the team claim")
 }
 
-func TestAnEndUserCannotNameCategoriesInTheHeader(t *testing.T) {
-	r := keyedRequest(t, jwt.MapClaims{"user_id": "user-1"})
-	r.Header.Set(UsageCategoriesHeader, "project:free")
-
-	principal, err := keyedForUsage(t).Authenticate(context.Background(), r)
-
+func TestNoauthNamesItselfAndCategories(t *testing.T) {
+	tok, err := UnsignedToken(TokenClaims{
+		Kind:            KindServer,
+		AppID:           "examples",
+		UsageCategories: []string{"project:local"},
+	})
 	require.NoError(t, err)
-	require.Nil(t, principal.UsageCategories, "a device's header is a claim its backend never signed")
-}
-
-func TestABackendNamesItsCategoriesInTheHeader(t *testing.T) {
-	r := keyedRequest(t, jwt.MapClaims{"server": true})
-	r.Header.Set(AuthTypeHeader, AuthTypeServer)
-	r.Header.Set(UsageCategoriesHeader, "team:finance, project:onboarding")
-
-	principal, err := keyedForUsage(t).Authenticate(context.Background(), r)
-
-	require.NoError(t, err)
-	require.Equal(t, []string{"project:onboarding", "team:finance"}, principal.UsageCategories)
-}
-
-func TestNoauthNamesItself(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-	r.Header.Set(CustomerHeader, "examples")
-	r.Header.Set(UsageCategoriesHeader, "project:local")
+	r.Header.Set("Authorization", "Bearer "+tok)
 
-	principal, err := open{}.Authenticate(context.Background(), r)
+	a, err := New(Options{Mode: NoAuth, Development: true})
+	require.NoError(t, err)
+	principal, err := a.Authenticate(context.Background(), r)
 
 	require.NoError(t, err)
 	require.Equal(t, NoAuthKey, principal.APIKey)
@@ -122,20 +140,24 @@ func TestNoauthNamesItself(t *testing.T) {
 }
 
 func TestInvalidCategoriesAreRefused(t *testing.T) {
-	_, err := NewProxy(ProxyOptions{DeclaresKind: true}).Authenticate(context.Background(), proxiedRequest("project onboarding"))
+	_, err := proxyAuthForUsage(t).Authenticate(context.Background(), proxiedRequest(t, []string{"project onboarding"}))
 
 	require.ErrorIs(t, err, ErrInvalidUsageCategories)
 }
 
-// Defect: an authenticator that answers a category error with an empty principal, so the
-// refusal names no app on its access line and is counted under none.
 func TestACategoryRefusalNamesTheAppItsCredentialProved(t *testing.T) {
+	noauth, err := New(Options{Mode: NoAuth, Development: true})
+	require.NoError(t, err)
+	localTok, err := UnsignedToken(TokenClaims{
+		Kind:            KindServer,
+		AppID:           "examples",
+		UsageCategories: []string{"project local"},
+	})
+	require.NoError(t, err)
 	local := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-	local.Header.Set(CustomerHeader, "examples")
-	local.Header.Set(UsageCategoriesHeader, "project local")
-	backend := keyedRequest(t, jwt.MapClaims{"server": true})
-	backend.Header.Set(AuthTypeHeader, AuthTypeServer)
-	backend.Header.Set(UsageCategoriesHeader, "project local")
+	local.Header.Set("Authorization", "Bearer "+localTok)
+
+	keyed, keyID, priv := keyedForUsage(t)
 
 	for _, tc := range []struct {
 		name          string
@@ -143,12 +165,11 @@ func TestACategoryRefusalNamesTheAppItsCredentialProved(t *testing.T) {
 		r             *http.Request
 		want          Principal
 	}{
-		{"noauth", open{}, local, Principal{AppID: "examples", APIKey: NoAuthKey}},
-		{"proxy", NewProxy(ProxyOptions{DeclaresKind: true}), proxiedRequest("project onboarding"),
+		{"noauth", noauth, local, Principal{AppID: "examples", APIKey: NoAuthKey}},
+		{"proxy", proxyAuthForUsage(t), proxiedRequest(t, []string{"project onboarding"}),
 			Principal{OrganizationID: "7", AppID: "42", APIKey: "key-a"}},
-		{"token claim", keyedForUsage(t), keyedRequest(t, jwt.MapClaims{"user_id": "user-1", "usage_categories": []string{"Team:x"}}),
-			Principal{OrganizationID: "org-1", AppID: "app-1", APIKey: usageKey}},
-		{"backend header", keyedForUsage(t), backend, Principal{OrganizationID: "org-1", AppID: "app-1", APIKey: usageKey}},
+		{"token claim", keyed, keyedRequest(t, keyID, priv, jwt.MapClaims{"user_id": "user-1", "usage_categories": []string{"Team:x"}}),
+			Principal{OrganizationID: "org-1", AppID: "app-1", APIKey: keyID}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			principal, err := tc.authenticator.Authenticate(context.Background(), tc.r)
@@ -159,21 +180,14 @@ func TestACategoryRefusalNamesTheAppItsCredentialProved(t *testing.T) {
 	}
 }
 
-// Defect: categories read before the token is verified (from its claims unchecked, or from the
-// header of a request whose token fails), so a forged credential is refused under the key's app
-// as a 400 instead of as unauthenticated, naming no app.
 func TestACategoryRefusalNeedsAVerifiedToken(t *testing.T) {
+	keyed, keyID, secret := keyedForUsage(t)
+	_, otherSecret := mustCredential(t)
 	signed := func(method jwt.SigningMethod, key any, claims jwt.MapClaims) *http.Request {
-		r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		r.Header.Set(APIKeyHeader, usageKey)
+		r := httptest.NewRequest(http.MethodGet, "/v1/calls?api_key="+keyID, nil)
 		token, err := jwt.NewWithClaims(method, claims).SignedString(key)
 		require.NoError(t, err)
 		r.Header.Set("Authorization", "Bearer "+token)
-		return r
-	}
-	inTheHeader := func(r *http.Request) *http.Request {
-		r.Header.Set(AuthTypeHeader, AuthTypeServer)
-		r.Header.Set(UsageCategoriesHeader, "project local")
 		return r
 	}
 	future, past := time.Now().Add(time.Hour).Unix(), time.Now().Add(-time.Hour).Unix()
@@ -183,21 +197,15 @@ func TestACategoryRefusalNeedsAVerifiedToken(t *testing.T) {
 		name string
 		r    *http.Request
 	}{
-		{"wrong secret, claim", signed(jwt.SigningMethodHS256, []byte("vas_live_not_the_secret"),
-			jwt.MapClaims{"user_id": "user-1", "usage_categories": badClaim, "exp": future})},
-		{"wrong secret, header", inTheHeader(signed(jwt.SigningMethodHS256, []byte("vas_live_not_the_secret"),
-			jwt.MapClaims{"server": true, "exp": future}))},
-		{"expired, claim", signed(jwt.SigningMethodHS256, []byte(usageSecret),
-			jwt.MapClaims{"user_id": "user-1", "usage_categories": badClaim, "exp": past})},
-		{"expired, header", inTheHeader(signed(jwt.SigningMethodHS256, []byte(usageSecret),
-			jwt.MapClaims{"server": true, "exp": past}))},
-		{"alg none, claim", signed(jwt.SigningMethodNone, jwt.UnsafeAllowNoneSignatureType,
-			jwt.MapClaims{"usage_categories": badClaim, "exp": future})},
-		{"alg none, header", inTheHeader(signed(jwt.SigningMethodNone, jwt.UnsafeAllowNoneSignatureType,
-			jwt.MapClaims{"server": true, "exp": future}))},
+		{"wrong key", signed(jwt.SigningMethodHS256, []byte(otherSecret),
+			jwt.MapClaims{"kind": "authenticated", "user_id": "user-1", "usage_categories": badClaim, "exp": future})},
+		{"expired", signed(jwt.SigningMethodHS256, []byte(secret),
+			jwt.MapClaims{"kind": "authenticated", "user_id": "user-1", "usage_categories": badClaim, "exp": past})},
+		{"alg none", signed(jwt.SigningMethodNone, jwt.UnsafeAllowNoneSignatureType,
+			jwt.MapClaims{"kind": "authenticated", "user_id": "user-1", "usage_categories": badClaim, "exp": future})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			principal, err := keyedForUsage(t).Authenticate(context.Background(), tc.r)
+			principal, err := keyed.Authenticate(context.Background(), tc.r)
 
 			require.ErrorIs(t, err, ErrUnauthenticated)
 			require.NotErrorIs(t, err, ErrInvalidUsageCategories)
@@ -212,21 +220,21 @@ func TestMoreThanTenCategoriesAreRefused(t *testing.T) {
 		eleven[i] = "project:" + string(rune('a'+i))
 	}
 
-	_, err := NewProxy(ProxyOptions{DeclaresKind: true}).Authenticate(context.Background(), proxiedRequest(strings.Join(eleven, ",")))
+	_, err := proxyAuthForUsage(t).Authenticate(context.Background(), proxiedRequest(t, eleven))
 
 	require.ErrorIs(t, err, ErrInvalidUsageCategories)
 }
 
 func TestTwoTeamsAreRefused(t *testing.T) {
-	_, err := NewProxy(ProxyOptions{DeclaresKind: true}).Authenticate(context.Background(), proxiedRequest("team:finance,Team:sales"))
+	_, err := proxyAuthForUsage(t).Authenticate(context.Background(), proxiedRequest(t, []string{"team:finance", "Team:sales"}))
 
 	require.ErrorIs(t, err, ErrInvalidUsageCategories)
 	require.ErrorContains(t, err, "more than one team")
 }
 
 func TestATeamOverFiftyNineCharactersIsRefused(t *testing.T) {
-	// team:<name> is a category, which is at most 64 characters.
-	_, err := keyedForUsage(t).Authenticate(context.Background(), keyedRequest(t, jwt.MapClaims{
+	a, keyID, priv := keyedForUsage(t)
+	_, err := a.Authenticate(context.Background(), keyedRequest(t, keyID, priv, jwt.MapClaims{
 		"user_id": "user-1", "team": strings.Repeat("f", 60),
 	}))
 
@@ -235,9 +243,10 @@ func TestATeamOverFiftyNineCharactersIsRefused(t *testing.T) {
 }
 
 func TestATeamOfFiftyNineCharactersIsRead(t *testing.T) {
+	a, keyID, priv := keyedForUsage(t)
 	team := strings.Repeat("f", 59)
 
-	principal, err := keyedForUsage(t).Authenticate(context.Background(), keyedRequest(t, jwt.MapClaims{
+	principal, err := a.Authenticate(context.Background(), keyedRequest(t, keyID, priv, jwt.MapClaims{
 		"user_id": "user-1", "team": team,
 	}))
 

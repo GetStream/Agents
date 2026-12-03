@@ -13,6 +13,7 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -70,9 +71,30 @@ const newGuestsPrefix = "guests:new:"
 // to a caller that proves it is that guest (returningGuest); any other caller naming an id is
 // minted a new guest, exactly as if it had named none.
 func (s *Server) createGuestUser(ctx context.Context, request *createGuestUserRequest) (*createGuestUserResponse, error) {
+	body := GuestUserRequest{}
+	if request.Body != nil {
+		body = *request.Body
+	}
 	customerID, ok := CustomerFrom(ctx)
 	if !ok {
-		return nil, errMissingCustomer
+		appID := strings.TrimSpace(value(body.AppId))
+		if appID == "" {
+			return nil, errMissingCustomer
+		}
+		customerID = appID
+		orgID := strings.TrimSpace(value(body.OrganizationId))
+		ctx = reqctx.WithIdentity(ctx, reqctx.Identity{
+			OrganizationID: orgID,
+			AppID:          appID,
+			Caller: routing.Caller{
+				IP: CallerFrom(ctx).IP,
+			},
+			Kind: auth.KindAnonymous,
+		})
+		ctx = routing.WithAttribution(ctx, routing.Attribution{
+			OrganizationID: orgID,
+			CallerKind:     routing.CallerAnonymous,
+		})
 	}
 	// A suspended organization may do no work at all, and a guest is only minted to do some.
 	// Its money is not asked: a guest costs nothing, and an organization out of credit still
@@ -89,11 +111,6 @@ func (s *Server) createGuestUser(ctx context.Context, request *createGuestUserRe
 	}
 	if !mintable {
 		return nil, errNoStreamKeys
-	}
-
-	body := GuestUserRequest{}
-	if request.Body != nil {
-		body = *request.Body
 	}
 
 	// Asked before the guest is minted rather than after. A token handed out by an app that
@@ -512,8 +529,8 @@ func conversationChannel(cid string) string {
 	return id
 }
 
-// registerGuests declares the operations served in guests.go.
-func (s *Server) registerGuests(api huma.API) {
+// registerCreateGuest declares POST /v1/agents/guests (allows unauthenticated callers).
+func (s *Server) registerCreateGuest(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "createGuestUser",
 		Method:      http.MethodPost,
@@ -527,11 +544,9 @@ func (s *Server) registerGuests(api huma.API) {
 			"for an existing guest goes only to the app's backend, to the guest's own still-valid " +
 			"token, or to the refresh_secret the guest was last handed; any other caller naming an id " +
 			"is minted a new guest.\n" +
-			"Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a " +
-			"caller with no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its " +
-			"own guest there: it asks its backend, which mints the guest and hands the page the token " +
-			"to connect with. A router reached without that gateway also takes the call from a page " +
-			"holding only the app's key, unless the app has turned anonymous callers off. An app that has turned guests off " +
+			"Callers may invoke this endpoint authenticated (with a server or guest JWT) or " +
+			"unauthenticated with `?api_key=` (in api_key mode) or `app_id` in the request body " +
+			"(when called unauthenticated behind a proxy). An app that has turned guests off " +
 			"refuses it, and so does a suspended organization. One address may mint 60 new guests " +
 			"of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.",
 		Extensions:    map[string]any{clientAccessibleExtension: true},
@@ -543,6 +558,10 @@ func (s *Server) registerGuests(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized},
 	}, s.createGuestUser)
+}
+
+// registerClaimGuest declares POST /v1/agents/guests/claim (server-side only).
+func (s *Server) registerClaimGuest(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "claimGuestUser",
 		Method:      http.MethodPost,
@@ -614,8 +633,10 @@ type GuestUser struct {
 
 // GuestUserRequest is the GuestUserRequest schema.
 type GuestUserRequest struct {
-	Custom        *map[string]interface{} `json:"custom,omitempty"`
-	Id            *string                 `json:"id,omitempty" doc:"A guest coming back, to be given a fresh token as the same guest. Only honoured for a caller that proves it is that guest: the app's backend, the guest's own still-valid token, or the refresh_secret they were last handed. Any other caller is minted a new guest, as if no id had been sent, because a guest id is no secret: it is the author of their messages. Omitted mints a new guest."`
-	Name          *string                 `json:"name,omitempty" doc:"What to call a new guest, for a transcript a person reads later. A guest coming back keeps their name unless the app's backend renames them."`
-	RefreshSecret *string                 `json:"refresh_secret,omitempty" doc:"The refresh_secret this guest was last handed, sent with their id once their token has expired. Spent by being used. One that is wrong, already spent or handed out more than 30 days ago mints a new guest instead."`
+	AppId          *string                 `json:"app_id,omitempty" doc:"The app to mint the guest in when called unauthenticated behind a proxy. Ignored when authenticated."`
+	Custom         *map[string]interface{} `json:"custom,omitempty"`
+	Id             *string                 `json:"id,omitempty" doc:"A guest coming back, to be given a fresh token as the same guest. Only honoured for a caller that proves it is that guest: the app's backend, the guest's own still-valid token, or the refresh_secret they were last handed. Any other caller is minted a new guest, as if no id had been sent, because a guest id is no secret: it is the author of their messages. Omitted mints a new guest."`
+	Name           *string                 `json:"name,omitempty" doc:"What to call a new guest, for a transcript a person reads later. A guest coming back keeps their name unless the app's backend renames them."`
+	OrganizationId *string                 `json:"organization_id,omitempty" doc:"The organization owning the app when called unauthenticated behind a proxy. Ignored when authenticated."`
+	RefreshSecret  *string                 `json:"refresh_secret,omitempty" doc:"The refresh_secret this guest was last handed, sent with their id once their token has expired. Spent by being used. One that is wrong, already spent or handed out more than 30 days ago mints a new guest instead."`
 }

@@ -322,8 +322,8 @@ async fn limits_are_listed_page_by_page_with_the_filters_named() {
     assert_eq!(
         queries,
         [
-            "subject=api_key&app_id=1234&api_key_id=mz7kq2xa9b&interval=daily&limit=200",
-            "subject=api_key&app_id=1234&api_key_id=mz7kq2xa9b&interval=daily&limit=200&cursor=next",
+            "api_key=key&subject=api_key&app_id=1234&api_key_id=mz7kq2xa9b&interval=daily&limit=200",
+            "api_key=key&subject=api_key&app_id=1234&api_key_id=mz7kq2xa9b&interval=daily&limit=200&cursor=next",
         ]
     );
 }
@@ -428,7 +428,7 @@ async fn teams_are_listed_within_an_app_when_one_is_named() {
         .into_iter()
         .map(|seen| seen.query)
         .collect();
-    assert_eq!(queries, ["", "app_id=1234"]);
+    assert_eq!(queries, ["api_key=key", "api_key=key&app_id=1234"]);
 }
 
 #[tokio::test]
@@ -462,7 +462,7 @@ async fn a_team_with_no_limit_in_the_interval_gets_one_created() {
     assert_eq!(set.id, 4);
     assert_eq!(
         server.request(Method::GET, "/v1/spend/limits").query,
-        "subject=team&team=finance&interval=monthly&limit=200"
+        "api_key=key&subject=team&team=finance&interval=monthly&limit=200"
     );
     assert_eq!(
         server.request(Method::POST, "/v1/spend/limits").body,

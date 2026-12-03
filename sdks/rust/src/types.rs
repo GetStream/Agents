@@ -1993,6 +1993,9 @@ impl ::std::convert::TryFrom<::std::string::String> for AuthorizationKind {
 ///`AuthorizationRequest`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default, PartialEq)]
 pub struct AuthorizationRequest {
+    ///The email address the end user signs in with, checked against the provider account on a connector that sets owner_email.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub email: ::std::option::Option<::std::string::String>,
     ///The app's own page the browser goes back to when the consent ends, with connection_id and status added to its query and its own query kept: the query comes back re-encoded with its keys sorted (?a=1&a=2&b becomes ?a=1&a=2&b=&connection_id=...&status=...), and a connection_id or status already in it is replaced by the router's. The launch page then takes the handoff only from a page of this URL's origin, which opens launch_url. Absent or empty, the consent goes back to the dashboard. An absolute URL of at most 2048 bytes, whose host is ASCII (an internationalized one in punycode, xn--) and not an IPv4-mapped IPv6 address, since a browser's origin would not match it: https, or http on a loopback host (localhost, 127.0.0.0/8 or [::1]) for local development (RFC 8252 sections 7.3 and 8.3), with no user name or password, no fragment (RFC 6749 section 3.1.2) and a query of key=value pairs. A native app may instead name its own private-use scheme, in reverse domain form (RFC 8252 section 7.1), such as com.example.app:/connected, which needs no host: its launch page then takes handoff_token from its own fragment, and the callback hands the browser back to the app.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub return_url: ::std::option::Option<::std::string::String>,
@@ -6870,6 +6873,9 @@ pub struct GuestUser {
 ///`GuestUserRequest`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default, PartialEq)]
 pub struct GuestUserRequest {
+    ///The app to mint the guest in when called unauthenticated behind a proxy. Ignored when authenticated.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub app_id: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
     pub custom: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     ///A guest coming back, to be given a fresh token as the same guest. Only honoured for a caller that proves it is that guest: the app's backend, the guest's own still-valid token, or the refresh_secret they were last handed. Any other caller is minted a new guest, as if no id had been sent, because a guest id is no secret: it is the author of their messages. Omitted mints a new guest.
@@ -6878,6 +6884,9 @@ pub struct GuestUserRequest {
     ///What to call a new guest, for a transcript a person reads later. A guest coming back keeps their name unless the app's backend renames them.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub name: ::std::option::Option<::std::string::String>,
+    ///The organization owning the app when called unauthenticated behind a proxy. Ignored when authenticated.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub organization_id: ::std::option::Option<::std::string::String>,
     ///The refresh_secret this guest was last handed, sent with their id once their token has expired. Spent by being used. One that is wrong, already spent or handed out more than 30 days ago mints a new guest instead.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub refresh_secret: ::std::option::Option<::std::string::String>,
@@ -8534,14 +8543,36 @@ pub struct ManageLimitResetInput {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub user_id: ::std::option::Option<::std::string::String>,
 }
-///Who a management call is recorded as made by: the actor and the name the call named, as the audit log keeps them.
+///Who a management call is recorded as made by, as verified from its management JWT.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
 pub struct ManageStatus {
-    ///The X-Stream-Actor-Id the call named.
-    pub actor: ::std::string::String,
-    ///The X-Stream-Actor-Name it named, decoded from percent-encoding. Absent when it named none.
+    ///The actor_id claim the management JWT named.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub actor: ::std::option::Option<::std::string::String>,
+    ///The signing key id (kid) that verified the management JWT.
+    pub kid: ::std::string::String,
+    ///The actor_name claim the management JWT named.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub name: ::std::option::Option<::std::string::String>,
+    ///The scope claim carried by the management JWT.
+    pub scope: ::std::string::String,
+}
+///`ManagedApp`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct ManagedApp {
+    pub created_at: ::std::string::String,
+    pub id: ::std::string::String,
+    pub name: ::std::string::String,
+    pub organization_id: ::std::string::String,
+}
+///`ManagedOrganization`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct ManagedOrganization {
+    pub created_at: ::std::string::String,
+    pub id: ::std::string::String,
+    pub name: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub tier: ::std::option::Option<::std::string::String>,
 }
 ///`MessageContent`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
@@ -15186,6 +15217,23 @@ pub struct UpdateSipTrunkRequest {
     pub transport: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub username: ::std::option::Option<::std::string::String>,
+}
+///`UpsertAppRequest`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct UpsertAppRequest {
+    ///The app's display name.
+    pub name: ::std::string::String,
+    ///The organization this app belongs to.
+    pub organization_id: ::std::string::String,
+}
+///`UpsertOrganizationRequest`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct UpsertOrganizationRequest {
+    ///The organization's display name.
+    pub name: ::std::string::String,
+    ///The organization's billing tier.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub tier: ::std::option::Option<::std::string::String>,
 }
 ///One unit of work recorded for the organization: who it was for, what it was, how much of it there was and what it cost. What Stream pays for it is Stream's, and is not here.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]

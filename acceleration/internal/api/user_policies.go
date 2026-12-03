@@ -9,7 +9,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/transitional"
@@ -143,10 +142,10 @@ type updateCustomerPolicyRequest struct {
 	Body           Policy
 }
 
-func (s *Server) registerUserPolicies(api huma.API) {
+func (s *Server) registerUserPolicies(appAPI, manageAPI huma.API) {
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}
 	serverSide := "\n\nServer-side only: it needs a server-side token, so it cannot be reached from an end user's device."
-	register(api, huma.Operation{
+	register(appAPI, huma.Operation{
 		OperationID: "listUserPolicies",
 		Method:      http.MethodGet,
 		Path:        "/v1/policies/users",
@@ -156,7 +155,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of users"}},
 		Errors:    errs,
 	}, s.listUserPolicies)
-	register(api, huma.Operation{
+	register(appAPI, huma.Operation{
 		OperationID: "getUserPolicy",
 		Method:      http.MethodGet,
 		Path:        "/v1/policies/users/{user_id}",
@@ -167,7 +166,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The user's quota"}},
 		Errors:    errs,
 	}, s.getUserPolicy)
-	register(api, huma.Operation{
+	register(appAPI, huma.Operation{
 		OperationID: "updateUserPolicy",
 		Method:      http.MethodPut,
 		Path:        "/v1/policies/users/{user_id}",
@@ -180,7 +179,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The user's quota as it now stands"}},
 		Errors:    errs,
 	}, s.updateUserPolicy)
-	register(api, huma.Operation{
+	register(appAPI, huma.Operation{
 		OperationID:   "deleteUserPolicy",
 		Method:        http.MethodDelete,
 		Path:          "/v1/policies/users/{user_id}",
@@ -191,11 +190,11 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Errors:        errs,
 	}, s.deleteUserPolicy)
 
-	staff := "\n\nStream staff only, for support: it needs the manage key, and a write is audited with source manage. " +
+	staff := "\n\nStream staff only, for support: requires a management JWT with scope `manage`, and a write is audited with source manage. " +
 		"An app or a user of an app that is not the organization's answers 404, as does an organization id " +
 		"that is not the one in the path."
-	manageErrs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound}
-	register(api, huma.Operation{
+	manageErrs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
+	register(manageAPI, huma.Operation{
 		OperationID: "getCustomerPolicy",
 		Method:      http.MethodGet,
 		Path:        customerPolicyPath,
@@ -206,7 +205,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Responses:   map[string]*huma.Response{"200": {Description: "The policy"}},
 		Errors:      manageErrs,
 	}, s.getCustomerPolicy)
-	register(api, huma.Operation{
+	register(manageAPI, huma.Operation{
 		OperationID: "updateCustomerPolicy",
 		Method:      http.MethodPut,
 		Path:        customerPolicyPath,
@@ -277,7 +276,7 @@ func refuseReservedActingFor(ctx context.Context, endpoint string) (APIError, bo
 	if !ServerSideFrom(ctx) {
 		return APIError{}, false
 	}
-	return refuseReservedNewly(ctx, endpoint, "the user acted for ("+auth.UserHeader+" or ?"+auth.UserParam+"=)", CallerFrom(ctx).UserID)
+	return refuseReservedNewly(ctx, endpoint, "the user acted for (user_id claim)", CallerFrom(ctx).UserID)
 }
 
 // reservedIDsSwitch turns on refusing a reserved user id in the places CHA-7277 added: the
@@ -475,7 +474,7 @@ func (s *Server) customerScope(ctx context.Context, organizationID string, scope
 
 // checkOrganizationApp answers unknown for an app that is not the organization's.
 func (s *Server) checkOrganizationApp(ctx context.Context, organizationID, appID string, unknown APIError) error {
-	in, err := s.store.AppOrganizations.Holds(ctx, organizationID, appID)
+	in, err := s.store.Apps.Holds(ctx, organizationID, appID)
 	if err != nil {
 		return err
 	}

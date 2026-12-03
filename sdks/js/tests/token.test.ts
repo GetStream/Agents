@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { Backend, Client, ConfigurationError, RouterError, Socket, SocketClosedError, forgetGuest, type Guest, type GuestStore } from "../src/index.js";
-import { TestRouter, claimsOf } from "./router.js";
+import { TestRouter, claimsOf, wsTokenOf } from "./router.js";
 import { until } from "./stream-chat.js";
 import { signToken } from "../src/backend.js";
 
@@ -184,10 +184,10 @@ describe("a token function", () => {
     await backend.setUser("jlahey", () => tokens[asked++] ?? "");
 
     await backend.headers();
-    const url = new URL(await backend.socketURL("/v1/agents/sessions/x/events"));
+    const protocols = await backend.socketProtocols();
 
     assert.equal(asked, 2, "the first expires within the margin");
-    assert.equal(url.searchParams.get("token"), tokens[1]);
+    assert.deepEqual(protocols, ["stream-agents.v1", `stream-auth.${tokens[1]}`]);
     await backend.headers();
     assert.equal(asked, 2, "the second is kept");
   });
@@ -206,7 +206,7 @@ describe("a token function", () => {
 
     assert.equal(tokens.asked(), 2);
     assert.deepEqual(
-      router.received.map((r) => [r.headers["api_key"], r.headers["authorization"]]),
+      router.received.map((r) => [r.query.get("api_key"), r.headers["authorization"]]),
       [
         ["vak_live_x", "Bearer token-1"],
         ["vak_live_x", "Bearer token-2"],
@@ -249,7 +249,7 @@ describe("a token function", () => {
   });
 
   it("dials a refused socket once more with a fresh token", async () => {
-    router.refuseSockets((query) => query.get("token") === "token-1");
+    router.refuseSockets((_query, headers) => wsTokenOf(headers) === "token-1");
     const tokens = counting();
     const backend = new Backend({ url: router.url, apiKey: "vak_live_x" });
     await backend.setUser("jlahey", tokens.source);
@@ -259,17 +259,17 @@ describe("a token function", () => {
     const connection = await router.socket();
     const socket = await opening;
 
-    assert.equal(connection.query.get("token"), "token-2");
+    assert.equal(wsTokenOf(connection.headers), "token-2");
     assert.equal(tokens.asked(), 2);
     socket.close();
   });
 
   it("does not dial a refused socket again as somebody else once another user is set", async () => {
     const backend = new Backend({ url: router.url, apiKey: "vak_live_x" });
-    router.refuseSockets((query) => {
+    router.refuseSockets((_query, headers) => {
       // Bob signs in while Ada's socket is being refused.
       void backend.setUser("bob", async () => "bob-token");
-      return query.get("token") === "ada-token";
+      return wsTokenOf(headers) === "ada-token";
     });
     await backend.setUser("ada", async () => "ada-token");
 
@@ -434,7 +434,8 @@ describe("a guest from a store", () => {
     assert.deepEqual(renewal?.body, { id: "g1", refresh_secret: "s1" });
     // The secret is the proof: carrying the refused token, the renewal would be refused too.
     assert.equal(renewal?.headers["authorization"], undefined);
-    assert.equal(renewal?.headers["stream-auth-type"], "anonymous");
+    assert.equal(renewal?.query.get("api_key"), "vak_live_x");
+    assert.equal(renewal?.headers["stream-auth-type"], undefined);
     assert.deepEqual(
       router.requestsTo("GET", "/v1/agents/sessions/sess_1").map((r) => r.headers["authorization"]),
       ["Bearer old", "Bearer new"],

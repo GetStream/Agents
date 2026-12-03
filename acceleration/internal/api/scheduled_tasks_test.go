@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/websocket"
 	"github.com/uptrace/bun"
 
@@ -3820,8 +3819,11 @@ func (s *ScheduledTasksSuite) TestRunningATaskByHandDeliversWithoutMovingTheSche
 func (s *ScheduledTasksSuite) TestATaskRunsAsTheKeyThatScheduledIt() {
 	config := s.agentWithScheduling(nil)
 	user := s.data.createUser()
-	scheduler := s.serverClient.actingFor(user)
-	scheduler.header.Set(auth.UsageCategoriesHeader, "project:reminders")
+	scheduler := s.signedInClaims(auth.TokenClaims{
+		Kind:            auth.KindServer,
+		UserID:          user.userID,
+		UsageCategories: []string{"project:reminders"},
+	}, server)
 	var created ScheduledTask
 	s.Require().Equal(http.StatusCreated, scheduler.do(http.MethodPost, "/v1/agents/scheduled-tasks", taskRequest(config), &created))
 
@@ -4001,7 +4003,7 @@ func (s *ScheduledTasksSuite) TestADeviceNamingNobodyListsNoTasks() {
 	theirs := s.createTask(other, taskRequest(config))
 
 	var nameless ScheduledTaskPage
-	s.Require().Equal(http.StatusOK, s.signedIn(jwt.MapClaims{}, auth.AuthTypeAnonymous, anonymous, "").
+	s.Require().Equal(http.StatusOK, s.signedIn(auth.KindAnonymous, "", anonymous).
 		do(http.MethodGet, "/v1/agents/scheduled-tasks", nil, &nameless))
 	s.Empty(nameless.Items)
 

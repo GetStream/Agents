@@ -87,6 +87,7 @@ class Connections:
         *,
         return_url: Optional[str] = None,
         user_id: Optional[str] = None,
+        email: Optional[str] = None,
     ) -> Authorization:
         """Start the provider's consent for a connection: a first one for a pending
         connection, a reconnect for one connected before.
@@ -100,12 +101,13 @@ class Connections:
                 ``connection_id`` and ``status`` added to its query. None goes back to the
                 dashboard.
             user_id: The user the connection belongs to. None is an app connection.
+            email: Optional owner email checked against connector domain rules.
         """
         return await _unwrapped(
             create_authorization.asyncio(
                 _id(id),
                 client=self._client(user_id),
-                body=AuthorizationRequest(**_set(return_url=return_url)),
+                body=AuthorizationRequest(**_set(return_url=return_url, email=email)),
             ),
             f"authorizing the connection {id}",
         )

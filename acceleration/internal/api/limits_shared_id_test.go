@@ -13,9 +13,10 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// seen records app as last seen under organization.
+// seen registers app under organization.
 func (s *SelfHostedLimitsSuite) seen(app, organization string) {
-	s.Require().NoError(s.store.AppOrganizations.Upsert(context.Background(), &store.AppOrganization{AppID: app, OrganizationID: organization}))
+	s.Require().NoError(s.store.Organizations.Ensure(context.Background(), organization))
+	s.Require().NoError(s.store.Apps.Upsert(context.Background(), &store.App{ID: app, OrganizationID: organization, Name: app}))
 }
 
 // sharedID is an app in no organization and an app of the organization of the same id, as their
@@ -217,10 +218,10 @@ func (s *SelfHostedLimitsSuite) TestAnAppWithTheIdOfAnOrganizationOfTwoAppsDoesN
 func (s *SelfHostedLimitsSuite) TestAnAppNoLongerInTheOrganizationOfItsOwnIdDoesNotListLimits() {
 	own, _, id := s.sharedID()
 	s.seen(id, id)
-	cached, err := s.store.AppOrganizations.Get(context.Background(), id)
+	cached, err := s.store.Apps.OrganizationOf(context.Background(), id)
 	s.Require().NoError(err)
-	s.Require().Equal(id, cached.OrganizationID)
-	_, err = s.store.GlobalDB().NewDelete().Model((*store.AppOrganization)(nil)).Where("app_id = ?", id).Exec(context.Background())
+	s.Require().Equal(id, cached)
+	_, err = s.store.GlobalDB().NewDelete().Model((*store.App)(nil)).Where("id = ?", id).Exec(context.Background())
 	s.Require().NoError(err)
 
 	s.refusedAsManaged(own.call(http.MethodGet, "/v1/spend/limits", nil))
@@ -282,11 +283,11 @@ func (s *SelfHostedLimitsSuite) memberRecordedElsewhere(id string) (organization
 	return organization, member
 }
 
-// recorded is the organization an app is recorded under.
+// recorded is the organization an app is registered under.
 func (s *SelfHostedLimitsSuite) recorded(app string) string {
-	owners, err := s.store.AppOrganizations.OrganizationsOf(context.Background(), []string{app})
+	org, err := s.store.Apps.OrganizationOf(context.Background(), app)
 	s.Require().NoError(err)
-	return owners[app]
+	return org
 }
 
 // A router records an app under an organization once, so the record can be of one the app named
@@ -326,12 +327,12 @@ func (s *SelfHostedLimitsSuite) TestAnAppRecordedInItsOrganizationIsNotRecordedA
 	s.limitAs(organization, teamLimit(4242))
 }
 
-// Staff's write records no app, whatever its headers name.
+// Staff's write records no app.
 func (s *SelfHostedLimitsSuite) TestStaffsLimitRecordsNoApp() {
 	id, elsewhere := s.utils.uuid(), s.utils.uuid()
-	organization, member := s.memberRecordedElsewhere(id)
+	_, member := s.memberRecordedElsewhere(id)
 	s.seen(member, elsewhere)
-	staff := organization.with(manageKeyHeader, suiteManageKey).with(actorIDHeader, "staff:"+s.utils.uuid())
+	staff := s.staffClient()
 	made := teamLimit(5)
 	made["organization_id"] = id
 
@@ -368,9 +369,7 @@ func (s *SelfHostedLimitsSuite) TestALimitOfASharedIdHoldsTheAppsWorkAndTheOrgan
 func (s *SelfHostedLimitsSuite) TestStaffManageTheLimitsOfASharedId() {
 	_, organization, id := s.sharedID()
 	limit := s.limitAs(organization, teamLimit(4242))
-	staff := &testClient{suite: &s.RouterSuite, kind: noCredential, header: http.Header{
-		manageKeyHeader: {suiteManageKey}, actorIDHeader: {"staff:" + s.utils.uuid()},
-	}}
+	staff := s.staffClient()
 	named := "?organization_id=" + url.QueryEscape(id)
 
 	var page LimitPage

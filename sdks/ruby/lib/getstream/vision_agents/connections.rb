@@ -46,8 +46,9 @@ module GetStream
       # @param return_url [String] the app's page the browser goes back to when the consent
       #   ends, with connection_id and status added to its query. nil goes back to the dashboard.
       # @return [Hash] the Authorization: launch_url, handoff_token and expires_at.
-      def authorize(id, return_url: nil, user_id: nil)
-        @client.post("#{CONNECTION}/authorizations", path: { id: id }, body: { return_url: presence(return_url) },
+      def authorize(id, return_url: nil, email: nil, user_id: nil)
+        @client.post("#{CONNECTION}/authorizations", path: { id: id },
+                                                     body: { return_url: presence(return_url), email: presence(email) },
                                                      user_id: named(user_id))
       end
 

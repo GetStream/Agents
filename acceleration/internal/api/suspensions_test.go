@@ -20,11 +20,11 @@ func TestSuspensionSuite(t *testing.T) {
 
 func (s *SuspensionSuite) SetupTest() {
 	s.useApp(s.data.createApp())
-	s.staff = &testClient{suite: &s.RouterSuite, header: http.Header{opsKeyHeader: {suiteOpsKey}}, kind: noCredential}
+	s.staff = s.staffClient()
 }
 
 func (s *SuspensionSuite) path() string {
-	return "/v1/ops/customers/" + s.customerID() + "/telephony-suspension"
+	return "/v1/manage/apps/" + s.customerID() + "/telephony-suspension"
 }
 
 func (s *SuspensionSuite) suspend() {

@@ -71,6 +71,16 @@ func (a *API) With(validators ...ValidateFunc) *API {
 	}
 }
 
+// Group returns a *API backed by a huma.Group on a.API, preserving validators so group-scoped
+// Huma middlewares apply only to routes registered on the returned group while sharing one
+// OpenAPI document.
+func (a *API) Group(prefixes ...string) *API {
+	return &API{
+		API:        huma.NewGroup(a.API, prefixes...),
+		validators: slices.Clone(a.validators),
+	}
+}
+
 // RegisterOperation registers handler on api. The validators run in order before it, and the
 // first error is the answer.
 func RegisterOperation[Input, Output any](api huma.API, operation huma.Operation, validators Validators, handler func(context.Context, *Input) (*Output, error)) {

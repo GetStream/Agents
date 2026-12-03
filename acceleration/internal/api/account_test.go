@@ -38,10 +38,7 @@ func (s *AccountSuite) SetupSuite() {
 // SetupTest gives every test an organization of its own.
 func (s *AccountSuite) SetupTest() {
 	s.useApp(s.data.createApp())
-	s.staff = &testClient{suite: &s.RouterSuite, kind: noCredential, header: http.Header{
-		manageKeyHeader: {suiteManageKey},
-		actorIDHeader:   {"staff:" + s.utils.uuid()},
-	}}
+	s.staff = s.staffClient()
 }
 
 func (s *AccountSuite) organization() string { return s.app.organization.ID }

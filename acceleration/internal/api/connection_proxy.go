@@ -46,9 +46,7 @@ const maxProxyBody = 1 << 20
 // The gateway's server token for the app and its key, and the app it checked a webhook's
 // signature for (auth.ServerTokenHeader, auth.ServerTokenKeyHeader, auth.HookAppHeader), are the
 // router's as well: the token acts in the customer's Stream app (docs/stream-tenancy.md).
-var routerHeaders = []string{"Authorization", auth.APIKeyHeader, auth.AuthTypeHeader, auth.OrganizationHeader,
-	auth.AppHeader, auth.CustomerHeader, auth.UserHeader, auth.EmailHeader, auth.ServerTokenHeader, auth.ServerTokenKeyHeader,
-	auth.HookAppHeader}
+var routerHeaders = []string{"Authorization", auth.HookAppHeader}
 
 // plainHeaders are the caller's headers a direct call may forward and still have its error
 // answer's start logged: each names a format, a coding, a language or the client's software,
@@ -60,9 +58,8 @@ var routerHeaders = []string{"Authorization", auth.APIKeyHeader, auth.AuthTypeHe
 // X-Provider-Secret, may carry a secret in any form, so the line keeps no excerpt.
 var plainHeaders = []string{"Accept", "Accept-Encoding", "Accept-Language", "User-Agent"}
 
-// routerParams are the query parameters the router reads a credential and a caller from
-// (auth.credentials, auth.go:457-470, and the customer and user it names).
-var routerParams = []string{auth.APIKeyParam, auth.TokenParam, auth.CustomerParam, auth.UserParam}
+// routerParams are the query parameters the router reads a credential from.
+var routerParams = []string{auth.APIKeyParam}
 
 // hopHeaders are the hop-by-hop headers, which a proxy does not forward (RFC 9110 section
 // 7.6.1; the list is net/http/httputil's hopHeaders in go1.27, reverseproxy.go), and the

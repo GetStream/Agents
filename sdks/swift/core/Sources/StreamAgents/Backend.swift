@@ -238,18 +238,36 @@ public struct Backend: Sendable {
         await identity.disconnectBuilt()
     }
 
-    /// The headers every request and every socket handshake carries.
-    ///
-    /// `Stream-Auth-Type: jwt` says this caller is somebody's device rather than their
-    /// backend. Saying so is what makes the router refuse the paths that configure an agent,
-    /// and it is said even to a local router, which would otherwise assume a caller with no
-    /// proxy in front of it is a backend. The key travels in the query instead, where both
-    /// Stream's proxy and the router read it.
-    ///
-    /// `X-Stream-Client` names this SDK and its release, which the router counts its requests
-    /// under.
+    /// WebSocket subprotocol negotiated with the router.
+    static let wsProtocol = "stream-agents.v1"
+    /// WebSocket subprotocol prefix carrying the JWT.
+    static let wsAuthProtocolPrefix = "stream-auth."
+
+    /// Builds an unsigned noauth JWT with `alg` unset (`{"typ":"JWT"}`) and an empty signature.
+    static func unsignedToken(appID: String, userID: String?) -> String {
+        var claims: [String: String] = ["app_id": appID]
+        if let userID, !userID.isEmpty {
+            claims["kind"] = "authenticated"
+            claims["user_id"] = userID
+        } else {
+            claims["kind"] = "anonymous"
+        }
+        let header = base64URL(Data("{\"typ\":\"JWT\"}".utf8))
+        let payloadData = (try? JSONSerialization.data(withJSONObject: claims, options: [.sortedKeys])) ?? Data("{}".utf8)
+        return "\(header).\(base64URL(payloadData))."
+    }
+
+    private static func base64URL(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    /// The headers every request and every socket handshake carries:
+    /// `Authorization: Bearer <jwt>` and `X-Stream-Client`.
     func headers() async throws -> [String: String] {
-        var headers = ["Stream-Auth-Type": "jwt", "X-Stream-Client": Self.client]
+        var headers = ["X-Stream-Client": Self.client]
         if customerID.isEmpty {
             guard !apiKey.isEmpty else {
                 throw AgentsError.configuration("pass an apiKey, or a customerID for a local router")
@@ -257,17 +275,13 @@ public struct Backend: Sendable {
             headers["Authorization"] = "Bearer \(try await identity.token())"
             return headers
         }
-        headers["X-Customer-Id"] = customerID
-        if let user = identity.user {
-            headers["X-Stream-User-Id"] = user.id
-        }
+        headers["Authorization"] = "Bearer \(Self.unsignedToken(appID: customerID, userID: identity.user?.id))"
         return headers
     }
 
     /// Whether this device holds the app's key and nobody to act for yet, or acts for a guest it
-    /// has a store for, which is how a guest is asked for: `Stream-Auth-Type: anonymous` and no
-    /// token. A guest's own token is not sent, since renewing it is what the request is for once
-    /// it has expired, and the refresh secret is the proof.
+    /// has a store for, which is how a guest is asked for anonymously (`?api_key=` and no
+    /// `Authorization` header).
     var anonymous: Bool {
         guard customerID.isEmpty, !apiKey.isEmpty else { return false }
         guard let user = identity.user else { return true }
@@ -276,20 +290,15 @@ public struct Backend: Sendable {
 
     /// Drops the token a request carrying `refused` was refused for, so the next request asks
     /// the provider again, unless a fresher one was fetched since or one is being fetched.
-    /// Reports whether a retry could go any differently and should be sent: there is a provider
-    /// to ask, and it is still for `sentFor`, the id of the user the request was sent for. A
-    /// request is written for whoever sent it, so once another user is set, or none, its 401 is
-    /// final; the same user with a new token is still them.
     func expireToken(_ refused: [String: String], sentFor: String?) -> Bool {
         guard customerID.isEmpty, let authorization = refused["Authorization"] else { return false }
         return identity.expire(String(authorization.dropFirst("Bearer ".count)), sentFor: sentFor)
     }
 
-    /// The query every request and socket carries: the API key, which is the public half of
-    /// the credential. The token is never here, because a URL ends up in every log it passes.
+    /// The query every request and socket carries: `?api_key=` when authenticating with an API key.
     var credentialQuery: [URLQueryItem] {
         if customerID.isEmpty { return [URLQueryItem(name: "api_key", value: apiKey)] }
-        return [URLQueryItem(name: "customer_id", value: customerID)]
+        return []
     }
 
     /// The socket URL for a path under the router: after the path of its address, as the generated
@@ -298,9 +307,10 @@ public struct Backend: Sendable {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
         components.scheme = components.scheme == "https" ? "wss" : "ws"
         components.path += path
-        components.queryItems =
+        let items =
             credentialQuery
             + query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+        components.queryItems = items.isEmpty ? nil : items
         return components.url!
     }
 }
@@ -514,7 +524,7 @@ struct CredentialMiddleware: DefaultAPIClientMiddleware {
     ) async throws -> (Data, URLResponse) {
         if request.url.path.hasSuffix("/v1/agents/guests"), backend.anonymous {
             let answer = try await next(
-                credentialed(request, ["Stream-Auth-Type": "anonymous", "X-Stream-Client": Backend.client]))
+                credentialed(request, ["X-Stream-Client": Backend.client]))
             guard (answer.1 as? HTTPURLResponse)?.statusCode != 401 else {
                 throw AgentsError.configuration(anonymousGuestRefused)
             }

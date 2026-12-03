@@ -39,8 +39,10 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	apiauth "github.com/GetStream/Vision-Agents/acceleration/internal/api/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
@@ -86,15 +88,6 @@ import (
 
 // tracer records the spans this package opens around work a route pattern does not say.
 var tracer = tracing.Tracer("api")
-
-// CustomerHeader names the tenant directly, with no organization around it. It is what a
-// local deployment with no proxy and no keys uses, and it is read in noauth and proxy
-// modes and ignored entirely in api_key mode.
-const CustomerHeader = auth.CustomerHeader
-
-// CustomerParam carries the same identifier on the sockets, because the browser WebSocket
-// API cannot set a header.
-const CustomerParam = auth.CustomerParam
 
 // requestKeyContextKey holds the key of the app the proxy vouched for the request with.
 type requestKeyContextKey struct{}
@@ -169,10 +162,6 @@ type Options struct {
 	Stream *streamapp.Clients
 	// UserTeams reads the teams of end users. When it is nil, the server builds one from Store and Stream.
 	UserTeams *userteams.Resolver
-	// ProxyDeclaresKind is auth.proxy_declares_kind: the proxy in front says which kind of
-	// caller it verified. The server tokens it forwards are trusted only with it, since
-	// without it every caller passes as a backend.
-	ProxyDeclaresKind bool
 	// Simulations puts an agent through a conversation somebody wrote down and rules on
 	// how it went. Absent without sessions or model routing, in which case a simulation
 	// can be written down but not run.
@@ -186,14 +175,11 @@ type Options struct {
 	DLC *dlc.Service
 	// Gate is what the sandbox and opt-out paths read. Nil enforces nothing.
 	Gate *dlc.Gate
-	// OpsKey is what Stream staff's review paths are reached with. Empty turns them off.
-	OpsKey string
-	// ManageKey is what Stream staff's billing paths, under /v1/manage, are reached with.
-	// Empty turns them off: they answer 404 not_configured.
-	ManageKey string
-	// ActivityKeys are what a job reads the two activity paths with, and nothing else: the
-	// current key and the one being rotated out. An empty one is no key.
-	ActivityKeys []string
+	// ManageKeys holds the HS256 signing keys (kid -> secret) for Management API JWTs.
+	// Empty turns off /v1/manage/*: every management operation answers 404 not_configured.
+	ManageKeys auth.KeySet
+	// ManageAuth optionally overrides the Management API authenticator built from ManageKeys.
+	ManageAuth auth.ManageAuthenticator
 	// Documents reads the files a person sends with a question (createResponse files). Nil
 	// refuses them as a feature this deployment does not offer.
 	Documents *extract.Extractor
@@ -384,7 +370,6 @@ type Server struct {
 	streams            *Streams
 	audioFloor         *audiofloor.Client // nil without a chorus-asr server
 	stream             *streamapp.Clients
-	proxyDeclaresKind  bool
 	hookSecret         string
 	telnyxPublicKey    ed25519.PublicKey
 	chatInboundKeys    []ed25519.PublicKey
@@ -409,14 +394,12 @@ type Server struct {
 	corsOrigins      []string
 	publicURL        string
 	dashboardURL     string
-	channels         *channels.Service
-	dlc              *dlc.Service
-	gate             *dlc.Gate
-	opsKey           string
-	manageKey        string
-	activityKeys     []string
-	authenticator    auth.Authenticator
-	authMode         auth.Mode
+	channels      *channels.Service
+	dlc           *dlc.Service
+	gate          *dlc.Gate
+	manageAuth    auth.ManageAuthenticator
+	authenticator auth.Authenticator
+	authMode      auth.Mode
 	dataRetention    time.Duration
 	exportWritesWait time.Duration
 	exportLineWait   time.Duration
@@ -528,12 +511,11 @@ type Server struct {
 	// an hour the wall clock is not in.
 	resumedAt func() time.Time
 
-	// serverSide matches the requests the spec marks server-side only. What is registered on
-	// it is the patterns, and matching one is the answer; its handlers only name the operation
-	// (operationName).
-	serverSide *http.ServeMux
 	// operations are those of the spec by "METHOD path", for forwardedBody.
 	operations map[string]operationSummary
+	// handOpNames maps "METHOD pattern" -> operation_type for hand-written chi routes so
+	// access logs still carry operation_type when auth rejects a request before the handler runs.
+	handOpNames map[string]string
 	upgrader   websocket.Upgrader
 	popularity *popularity
 	userTeams  *userteams.Resolver
@@ -585,12 +567,15 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 
 	authenticator := options.Auth
 	if authenticator == nil {
-		// A deployment that names no mode is a local one, where the customer header is
-		// the whole of the story.
+		// A deployment that names no mode in code is a local/test one, running noauth.
 		var err error
-		if authenticator, err = auth.New(auth.NoAuth, nil); err != nil {
+		if authenticator, err = auth.New(auth.Options{Mode: auth.NoAuth, Development: true}); err != nil {
 			return nil, err
 		}
+	}
+	manageAuth := options.ManageAuth
+	if manageAuth == nil {
+		manageAuth = auth.NewManage(options.ManageKeys)
 	}
 
 	authMode := options.AuthMode
@@ -643,7 +628,6 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		streams:            options.Streams,
 		audioFloor:         options.AudioFloor,
 		stream:             options.Stream,
-		proxyDeclaresKind:  options.ProxyDeclaresKind,
 		hookSecret:         options.HookSecret,
 		telnyxPublicKey:    options.TelnyxPublicKey,
 		chatInboundKeys:    options.ChatInboundKeys,
@@ -700,13 +684,11 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		operatorApps:       options.OperatorProviderApps,
 		trusted:            options.TrustedProxies,
 		upgrader:           newUpgrader(authMode),
-		channels:           options.Channels,
-		dlc:                options.DLC,
-		gate:               options.Gate,
-		opsKey:             options.OpsKey,
-		manageKey:          options.ManageKey,
-		activityKeys:       options.ActivityKeys,
-		popularity:         newPopularity(options.Store, logger),
+		channels:   options.Channels,
+		dlc:        options.DLC,
+		gate:       options.Gate,
+		manageAuth: manageAuth,
+		popularity: newPopularity(options.Store, logger),
 		userTeams:          options.UserTeams,
 		logger:             logger,
 		release:            options.Release,
@@ -757,17 +739,13 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 	if cards, err := omnichannel.New(omnichannel.Options{Store: options.Store, Stream: options.Stream}); err == nil {
 		server.chatCards = cards
 	}
-	serverSide, err := serverSideRoutes(server.newAPI(chi.NewRouter()).OpenAPI())
-	if err != nil {
-		return nil, err
-	}
-	server.serverSide = serverSide
 
 	// The subscriptions outlive every request, so they are held against the server rather
 	// than against a context a handler brought with it. Close is what ends them.
 	background, stopBackground := context.WithCancel(context.Background())
 	server.stopBackground = stopBackground
 	if options.Relay != nil {
+		var err error
 		if server.relayed, err = server.newRelayed(background, options.Relay); err != nil {
 			stopBackground()
 			return nil, fmt.Errorf("api: subscribe to the session relay: %w", err)
@@ -856,81 +834,97 @@ func methodNotAllowed(w http.ResponseWriter, r *http.Request) {
 // customer, a telephony vendor and Stream, so those three are not in the spec at all.
 func (s *Server) Handler() http.Handler {
 	mux := chi.NewRouter()
-	mux.NotFound(func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, notFound("no such route"))
-	})
-	mux.MethodNotAllowed(methodNotAllowed)
-	handle(mux, "GET /v1/agents/logs", "ListAgentLogs", s.listAgentLogs)
-	handle(mux, "GET /v1/agents/logs/stream", "StreamAgentLogs", s.streamAgentLogs)
-	handle(mux, "GET /v1/agents/logs/{id}", "GetAgentLog", s.getAgentLog)
-	handle(mux, "GET /v1/data/export", "ExportData", s.exportData)
-	handle(mux, "POST /v1/data/import", "ImportData", s.importData)
-	handle(mux, "POST "+knowledgeFilesPath, "UploadKnowledgeFile", s.uploadKnowledgeFile)
-	handle(mux, "GET /v1/data/changes", "ListDataChanges", s.listDataChanges)
-	handle(mux, "POST "+scheduledPeerPath, "ScheduledTaskDeliver", s.deliverScheduledForPeer)
-	handle(mux, "POST "+chatInboundPeerPath, "ChatInboundAnswer", s.answerChatInboundForPeer)
-	handle(mux, "POST "+shardroute.TaskEnqueuePath, "InternalTaskEnqueue", s.acceptTaskForPeer)
-	handle(mux, "POST "+shardroute.EventDispatchPath, "InternalEventDispatch", s.acceptTaskForPeer)
-	handle(mux, "POST "+threadTurnPeerPath, "ThreadTurnAnswer", s.answerThreadTurnForPeer)
-	handle(mux, "POST "+unansweredPeerPath, "PhoneEndUnanswered", s.endUnansweredForPeer)
-	handle(mux, "POST "+machinePeerPath, "PhoneMachine", s.tellMachineForPeer)
-	handle(mux, "GET /v1/agents/sessions/{id}/events", "WatchSession", s.watchSession)
-	handle(mux, "GET /v1/agents/socket", "OpenSocketSession", s.openSocketSession)
-	handle(mux, "GET /v1/{modality}/stream", "StreamModality", s.streamModality)
-	handle(mux, "GET /v1/dispatch", "DispatchCalls", s.dispatchCalls)
-	handle(mux, "GET /v1/phone/answer/{token}", "PhoneAnswer", s.inTokenShard("", s.answerPhoneCall))
-	handle(mux, "POST /v1/phone/answer/{token}", "PhoneAnswer", s.inTokenShard("", s.answerPhoneCall))
-	handle(mux, "POST /v1/phone/status/{token}", "ReceiveCallStatus", s.inTokenShard("status", s.receiveCallStatus))
-	handle(mux, "POST /v1/phone/machine/{token}", "ReceiveCallMachine", s.inTokenShard("machine report", s.receiveCallMachine))
-	handle(mux, "POST "+phone.CallHookPath, "PhoneHook", s.receiveCallEvent)
-	handle(mux, "POST "+phone.CallHookPath+"/{app}", "PhoneHook", s.receiveCallEvent)
-	handle(mux, "POST "+telnyxCallHookPath, "ReceiveTelnyxCall", s.receiveTelnyxCall)
-	handle(mux, "POST "+telnyxEventsHookPath, "ReceiveTelnyxEvent", s.receiveTelnyxEvent)
-	handle(mux, "POST "+twilioCallHookPath, "ReceiveTwilioCall", s.receiveTwilioCall)
-	handle(mux, "POST "+twilioEventsHookPath, "ReceiveTwilioEvent", s.receiveTwilioEvent)
-	handle(mux, "POST "+chat.MessageHookPath, "ChatHook", s.receiveMessageEvent)
-	handle(mux, "POST "+chat.MessageHookPath+"/{app}", "ChatHook", s.receiveMessageEvent)
-	handle(mux, "POST "+chatInboundPath, "ReceiveChatDelivery", s.receiveChatInbound)
-	handle(mux, "GET "+connectorLaunchPath+"{id}", "GetConnectorLaunchPage", s.serveConnectorLaunch)
-	handle(mux, "POST "+connectorLaunchPath+"{id}", "HandOffConnectorLaunch", s.handOffConnectorLaunch)
-	handle(mux, "GET "+ConnectorCallbackPath, "FinishConnectorConsent", s.finishConnectorConsent)
-	handle(mux, "GET "+ConnectorClientMetadataPath, "GetConnectorClientMetadata", s.serveConnectorClientMetadata)
-	handle(mux, "POST "+connectorEventsPath+"{connector_id}", "ReceiveConnectorEvent", s.receiveConnectorEvent)
-	handle(mux, "POST "+providerAppEventsPath+"{connector_id}/{provider_app_id}", "ReceiveProviderAppEvent", s.receiveProviderAppEvent)
-	handle(mux, "GET "+providerAppEventsPath+"{connector_id}/{provider_app_id}", "AnswerProviderAppHandshake", s.answerProviderAppHandshake)
-	// With connectors off (no transports) the proxy is no route at all, as before it existed.
-	if s.connectorTransports != nil {
-		for _, method := range proxyMethods {
-			handle(mux, method+" "+connectionProxyPath+"*", "ProxyConnection"+method[:1]+strings.ToLower(method[1:]), s.proxyConnection)
-		}
+	s.mux = mux
+	s.handOpNames = map[string]string{}
+	recordHandle := func(r chi.Router, pattern, name string, handler http.HandlerFunc) {
+		s.handOpNames[pattern] = name
+		handle(r, pattern, name, handler)
 	}
-	handle(mux, "POST "+mcpevents.Path+"{token}", "ReceiveConnectionEvent", s.receiveConnectionEvent)
-	handle(mux, "GET "+channels.HookPath+"{token}", "VerifyChannelHook", s.receiveChannelMessage)
-	handle(mux, "POST "+channels.HookPath+"{token}", "ReceiveChannelMessage", s.receiveChannelMessage)
-	handle(mux, "POST "+dlc.HookPath, "ReceiveDLCReport", s.receiveDLCReport)
+	mux.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		s.withRequestLog(mux, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, notFound("no such route"))
+		})).ServeHTTP(w, r)
+	})
+	mux.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		s.withRequestLog(mux, http.HandlerFunc(methodNotAllowed)).ServeHTTP(w, r)
+	})
+
+	wrapLog := func(next http.Handler) http.Handler {
+		return s.withRequestLog(mux, next)
+	}
+	appAuth := s.appAuthMiddleware()
+
+	routes.MountRouterAPI(nil, mux, appAuth, routes.RouterAPIHandlers{
+		RegisterClientSockets: func(r chi.Router) {
+			recordHandle(r, "GET /v1/agents/sessions/{id}/events", "WatchSession", s.watchSession)
+			recordHandle(r, "GET /v1/agents/socket", "OpenSocketSession", s.openSocketSession)
+		},
+		RegisterServerStreams: func(r chi.Router) {
+			recordHandle(r, "GET /v1/agents/logs", "ListAgentLogs", s.listAgentLogs)
+			recordHandle(r, "GET /v1/agents/logs/stream", "StreamAgentLogs", s.streamAgentLogs)
+			recordHandle(r, "GET /v1/agents/logs/{id}", "GetAgentLog", s.getAgentLog)
+			recordHandle(r, "GET /v1/data/export", "ExportData", s.exportData)
+			recordHandle(r, "POST /v1/data/import", "ImportData", s.importData)
+			recordHandle(r, "POST "+knowledgeFilesPath, "UploadKnowledgeFile", s.uploadKnowledgeFile)
+			recordHandle(r, "GET /v1/data/changes", "ListDataChanges", s.listDataChanges)
+			recordHandle(r, "GET /v1/{modality}/stream", "StreamModality", s.streamModality)
+			recordHandle(r, "GET /v1/dispatch", "DispatchCalls", s.dispatchCalls)
+			// With connectors off (no transports) the proxy is no route at all, as before it existed.
+			if s.connectorTransports != nil {
+				for _, method := range proxyMethods {
+					recordHandle(r, method+" "+connectionProxyPath+"*", "ProxyConnection"+method[:1]+strings.ToLower(method[1:]), s.proxyConnection)
+				}
+			}
+		},
+	})
+
+	routes.MountPeers(mux, wrapLog, func(r chi.Router) {
+		handle(r, "POST "+scheduledPeerPath, "ScheduledTaskDeliver", s.deliverScheduledForPeer)
+		handle(r, "POST "+chatInboundPeerPath, "ChatInboundAnswer", s.answerChatInboundForPeer)
+		handle(r, "POST "+shardroute.TaskEnqueuePath, "InternalTaskEnqueue", s.acceptTaskForPeer)
+		handle(r, "POST "+shardroute.EventDispatchPath, "InternalEventDispatch", s.acceptTaskForPeer)
+		handle(r, "POST "+threadTurnPeerPath, "ThreadTurnAnswer", s.answerThreadTurnForPeer)
+		handle(r, "POST "+unansweredPeerPath, "PhoneEndUnanswered", s.endUnansweredForPeer)
+		handle(r, "POST "+machinePeerPath, "PhoneMachine", s.tellMachineForPeer)
+	})
+
+	routes.MountWebhooks(mux, wrapLog, func(r chi.Router) {
+		handle(r, "GET /v1/phone/answer/{token}", "PhoneAnswer", s.inTokenShard("", s.answerPhoneCall))
+		handle(r, "POST /v1/phone/answer/{token}", "PhoneAnswer", s.inTokenShard("", s.answerPhoneCall))
+		handle(r, "POST /v1/phone/status/{token}", "ReceiveCallStatus", s.inTokenShard("status", s.receiveCallStatus))
+		handle(r, "POST /v1/phone/machine/{token}", "ReceiveCallMachine", s.inTokenShard("machine report", s.receiveCallMachine))
+		handle(r, "POST "+phone.CallHookPath, "PhoneHook", s.receiveCallEvent)
+		handle(r, "POST "+phone.CallHookPath+"/{app}", "PhoneHook", s.receiveCallEvent)
+		handle(r, "POST "+telnyxCallHookPath, "ReceiveTelnyxCall", s.receiveTelnyxCall)
+		handle(r, "POST "+telnyxEventsHookPath, "ReceiveTelnyxEvent", s.receiveTelnyxEvent)
+		handle(r, "POST "+twilioCallHookPath, "ReceiveTwilioCall", s.receiveTwilioCall)
+		handle(r, "POST "+twilioEventsHookPath, "ReceiveTwilioEvent", s.receiveTwilioEvent)
+		handle(r, "POST "+chat.MessageHookPath, "ChatHook", s.receiveMessageEvent)
+		handle(r, "POST "+chat.MessageHookPath+"/{app}", "ChatHook", s.receiveMessageEvent)
+		handle(r, "POST "+chatInboundPath, "ReceiveChatDelivery", s.receiveChatInbound)
+		handle(r, "POST "+connectorEventsPath+"{connector_id}", "ReceiveConnectorEvent", s.receiveConnectorEvent)
+		handle(r, "POST "+providerAppEventsPath+"{connector_id}/{provider_app_id}", "ReceiveProviderAppEvent", s.receiveProviderAppEvent)
+		handle(r, "GET "+providerAppEventsPath+"{connector_id}/{provider_app_id}", "AnswerProviderAppHandshake", s.answerProviderAppHandshake)
+		handle(r, "POST "+mcpevents.Path+"{token}", "ReceiveConnectionEvent", s.receiveConnectionEvent)
+		handle(r, "GET "+channels.HookPath+"{token}", "VerifyChannelHook", s.receiveChannelMessage)
+		handle(r, "POST "+channels.HookPath+"{token}", "ReceiveChannelMessage", s.receiveChannelMessage)
+		handle(r, "POST "+dlc.HookPath, "ReceiveDLCReport", s.receiveDLCReport)
+	})
+
+	routes.MountConsent(mux, wrapLog, func(r chi.Router) {
+		handle(r, "GET "+connectorLaunchPath+"{id}", "GetConnectorLaunchPage", s.serveConnectorLaunch)
+		handle(r, "POST "+connectorLaunchPath+"{id}", "HandOffConnectorLaunch", s.handOffConnectorLaunch)
+		handle(r, "GET "+ConnectorCallbackPath, "FinishConnectorConsent", s.finishConnectorConsent)
+		handle(r, "GET "+ConnectorClientMetadataPath, "GetConnectorClientMetadata", s.serveConnectorClientMetadata)
+	})
+
 	s.operations = map[string]operationSummary{}
 	for _, operation := range specifiedOperations(s.newAPI(mux).OpenAPI()) {
 		s.operations[operation.method+" "+operation.path] = operation
 	}
-	s.mux = mux
+
 	var handler http.Handler = mux
-	// Sentry is outermost so it sees panics from every middleware below it, not
-	// only from the route handlers.
-	//
-	// Tracing sits directly inside it, so a span covers authentication and the quota
-	// as well as the handler, which is the whole of what a caller waited for.
-	//
-	// Repanic is false, which is a change in behaviour worth knowing about: this
-	// service had no recovery anywhere, so a panic in one request used to take
-	// the process down, and the router runs as a single pod -- every call it was
-	// carrying went with it. Answering that one request with a 500 and leaving
-	// the rest connected is the better trade.
-	//
-	// WaitForDelivery is false because most of what is served here is a long-
-	// lived socket; blocking the handler's return on event delivery would hold
-	// the connection open past its use. The flush in cmd/router covers shutdown.
-	served := withSentry(mux, withRequestID(withTrace(mux, withMetrics(mux, withTiming(withCORS(s.authMode,
-		s.withCustomer(s.onOwningNode(s.withCost(s.withRequestLog(mux, s.withQuota(s.withServerSide(handler))))))))))))
+	served := withSentry(mux, withRequestID(withTrace(mux, withMetrics(mux, withTiming(withCORS(s.authMode, handler))))))
 	if s.directory == nil {
 		return served
 	}
@@ -1185,7 +1179,13 @@ func (s *Server) withRequestLog(routes *chi.Mux, next http.Handler) http.Handler
 		if failure.connector != "" {
 			fields = append(fields, "connector", failure.connector)
 		}
-		fields = append(fields, s.accessFields(r, recorder, failure.operation)...)
+		opName := failure.operation
+		if opName == "" && s.handOpNames != nil {
+			if pattern := findRoute(routes, r, r.Method); pattern != "" {
+				opName = s.handOpNames[r.Method+" "+pattern]
+			}
+		}
+		fields = append(fields, s.accessFields(r, recorder, opName)...)
 		if recorder.status() >= http.StatusInternalServerError {
 			s.logger.ErrorContext(logged, "served a request", fields...)
 			return
@@ -1265,8 +1265,8 @@ func (s *Server) accessFields(r *http.Request, answered *loggedResponse, operati
 			fields = append(fields, header.field, value)
 		}
 	}
-	if declared := trimmedTo(auth.DeclaredAuthType(r), maxLoggedValue); declared != "" {
-		fields = append(fields, "stream_auth_type", declared)
+	if kind := KindFrom(r.Context()); kind != "" {
+		fields = append(fields, "caller_kind", string(kind))
 	}
 	if r.ContentLength > 0 {
 		fields = append(fields, "request_size", r.ContentLength)
@@ -1335,32 +1335,6 @@ func (l *loggedResponse) Unwrap() http.ResponseWriter {
 	return l.ResponseWriter
 }
 
-// serverSideRoutes builds the matcher for every operation an end user's device may not
-// reach, which is every operation the spec does not mark client-accessible.
-//
-// The spec's own path templates are the patterns, because OpenAPI writes a parameter as
-// {id} and so does ServeMux: a route is registered rather than translated. Matching is
-// then the same routing the generated handlers get, so an operation cannot be reached by
-// a path that spells it differently.
-//
-// An operation declaring no security at all is skipped in both directions. It is reached
-// before there is a caller to classify — the health check and the consent callback, where
-// the browser arrives from the identity provider — so there is nobody to refuse.
-func serverSideRoutes(document *huma.OpenAPI) (*http.ServeMux, error) {
-	operations := specifiedOperations(document)
-
-	routes := http.NewServeMux()
-	for _, operation := range operations {
-		// The connection proxy refuses a client-side caller itself (proxyConnection), on every
-		// path; with connectors off it is no route, and a 403 here would answer for it.
-		if operation.public || operation.open || strings.HasPrefix(operation.path, connectionProxyPath) {
-			continue
-		}
-		routes.Handle(operation.method+" "+operation.path, operationName(pascalCase(operation.id)))
-	}
-	return routes, nil
-}
-
 // handle registers handler for pattern on mux, naming its operation for the access line as a
 // huma operation is named (nameHumaOperation): with the id the spec declares for it, its first
 // letter upper-cased, or, for a route the spec leaves out, a name of its own.
@@ -1380,33 +1354,20 @@ func pascalCase(id string) string {
 	return strings.ToUpper(id[:1]) + id[1:]
 }
 
-// operationName is an entry of serverSideRoutes: serving it names the operation for the access
-// line, as its handler would have.
-type operationName string
-
-func (n operationName) ServeHTTP(_ http.ResponseWriter, r *http.Request) {
-	nameOperation(r.Context(), string(n))
-}
-
-// withServerSide refuses the generated operations only a backend may reach.
-//
-// It sits after withCustomer, because refusing a caller for what it is means having worked
-// out what it is first. The routes served by hand are in the spec too (documentHandWritten),
-// so none is open by omission.
-//
-// A caller that authenticated and asked for one of these gets a 403 rather than a 401: it
-// has already proved who it is, so there is nothing to be learned from a specific answer
-// and a caller told "unauthenticated" would go looking for a credential problem it does
-// not have. One that never authenticated is left to the handler's own 401.
-func (s *Server) withServerSide(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if named, matched := s.serverSide.Handler(r); matched != "" && s.refuseClientSide(w, r) {
-			// The operation's handler, which names it, never runs: its entry here names it.
-			named.ServeHTTP(w, r)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+// appAuthMiddleware builds the Router API auth middleware configuration for routes.MountRouterAPI.
+func (s *Server) appAuthMiddleware() *apiauth.AppAuth {
+	return &apiauth.AppAuth{
+		WrapHTTP: s.wrapAppHTTP,
+		OnOperation: func(ctx context.Context, op *huma.Operation) {
+			if op != nil {
+				nameOperation(ctx, pascalCase(op.OperationID))
+			}
+		},
+		RefuseUnauthenticated: func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, errMissingCustomer)
+		},
+		RefuseClientSide: s.refuseClientSide,
+	}
 }
 
 // refuseClientSide answers a caller that has authenticated as an end user's device and
@@ -1423,46 +1384,28 @@ func (s *Server) refuseClientSide(w http.ResponseWriter, r *http.Request) bool {
 
 var errServerSideOnly = APIError{
 	Type: ErrorTypePermission, Code: codeServerSideOnly,
-	Message: "this operation is server-side only: it needs " + auth.AuthTypeHeader + ": " +
-		auth.AuthTypeServer + " and a token carrying server: true",
+	Message: "this operation is server-side only: it requires a JWT with kind: server",
 }
 
 // statusClientClosed is what a request whose caller hung up before it was answered is counted
 // as, nginx's 499: no caller reads it.
 const statusClientClosed = 499
 
-// withCustomer lifts the authenticated principal into the request context so handlers can
-// read it without each one reaching into the raw request.
-//
-// A request that does not authenticate is passed along without one rather than refused
-// here. Every handler that needs a customer already reports a 401 when there is none, and
-// the paths that legitimately have no customer — the health check, a vendor fetching a call
-// plan, the hook Stream signs — are reached by somebody who has no key to present. Failing
-// here instead would mean keeping a list of the exceptions in two places.
-//
-// It also means one 401 for every reason authentication failed. A caller that could tell an
-// unknown key from a bad token could use the difference to find out which keys exist.
-//
-// The one failure it does answer is a caller whose level the app turns away. That caller
-// proved who it is, so there is nothing to protect by staying quiet, and the advice it
-// needs is the opposite of the advice a 401 gives: its credential is fine and this app
-// does not take guests.
-//
-// The caller is recorded for a backend too, even though a backend is charged no limit. It
-// is how a backend says which of its users it is opening a session for, so that the user's
-// own device can reach that session afterwards; what keeps the limit off it is that
-// withQuota looks at whether the caller is server-side rather than at whether there is one.
-func (s *Server) withCustomer(next http.Handler) http.Handler {
+// wrapAppHTTP authenticates Router API requests, applies tenant/guest checks, and wraps
+// forwarding, cost headers, request logging, and quota enforcement around next.
+func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handler {
+	if s.authenticator == nil {
+		return next
+	}
+	inner := s.onOwningNode(s.withCost(s.withRequestLog(s.mux, s.withQuota(next))))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Stream is not a customer, and a delivery is authenticated by its signature. Who a
-		// request to a hook claims to be is not read, so it cannot name a tenant or record
-		// one under an organization.
-		if isHook(r.URL.Path) {
-			next.ServeHTTP(w, r)
-			return
-		}
 		ctx, span := tracer.Start(r.Context(), "auth.authenticate")
 		principal, err := s.authenticator.Authenticate(ctx, r)
+		if allowAnonymous && errors.Is(err, auth.ErrUnauthenticated) && auth.ExtractBearerToken(r) == "" {
+			if anon, ok := s.authenticator.(auth.AnonymousAuthenticator); ok {
+				principal, err = anon.AuthenticateAnonymous(ctx, r)
+			}
+		}
 		span.End()
 		if errors.Is(err, auth.ErrLevelRefused) {
 			s.refuseLevel(w, r, principal)
@@ -1471,8 +1414,6 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 		// The categories are what the request's usage is counted under, so a request naming
 		// ones that break the rule is refused rather than counted under fewer.
 		if errors.Is(err, auth.ErrInvalidUsageCategories) {
-			// The credential was good, so the access line names the app and the refusal is
-			// counted under it, which shows staff the app that keeps sending bad categories.
 			ctx := reqctx.WithCustomer(r.Context(), principal.AppID)
 			ctx = reqctx.WithOrganization(ctx, principal.OrganizationID)
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
@@ -1516,23 +1457,24 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 				Kind:       principal.Kind,
 				ServerSide: principal.ServerSide,
 			})
-			ctx = context.WithValue(ctx, requestKeyContextKey{}, s.vouchedKey(r, principal))
+			ctx = context.WithValue(ctx, requestKeyContextKey{}, s.vouchedKey(principal))
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
 			ctx = context.WithValue(ctx, actorContextKey{}, actorOf(r, principal.ServerSide))
 			ctx = routing.WithAttribution(ctx, attributionOf(principal))
 			r = r.WithContext(ctx)
-			s.policies.Join(ctx, principal.AppID, principal.OrganizationID, principal.OrganizationTier)
-			recorded := recordsActingFor(principal)
-			if recorded {
+			s.policies.Join(ctx, principal.AppID, principal.OrganizationID)
+			if recordsActingFor(principal) {
 				s.recordUser(ctx, principal)
 			}
 			s.recordShard(ctx, principal)
-			if recorded {
-				s.recordEmail(ctx, principal)
-			}
-			s.keepServerToken(ctx, r, principal.AppID)
+		} else if allowAnonymous {
+			ctx := reqctx.WithIdentity(r.Context(), reqctx.Identity{
+				Caller: routing.Caller{IP: s.callerIP(r, "")},
+				Kind:   auth.KindAnonymous,
+			})
+			r = r.WithContext(ctx)
 		}
-		next.ServeHTTP(w, r)
+		inner.ServeHTTP(w, r)
 	})
 }
 
@@ -1598,10 +1540,9 @@ func (s *Server) guestAdmitted(ctx context.Context, principal auth.Principal) (b
 // caller's is a name nobody checked, so it is not, as recordUser does not keep it either.
 func attributionOf(principal auth.Principal) routing.Attribution {
 	attribution := routing.Attribution{
-		OrganizationID:   principal.OrganizationID,
-		OrganizationTier: principal.OrganizationTier,
-		APIKey:           principal.APIKey,
-		UsageCategories:  principal.UsageCategories,
+		OrganizationID:  principal.OrganizationID,
+		APIKey:          principal.APIKey,
+		UsageCategories: principal.UsageCategories,
 	}
 	switch principal.Kind {
 	case auth.KindServer:
@@ -1619,30 +1560,12 @@ func attributionOf(principal auth.Principal) routing.Attribution {
 	return attribution
 }
 
-// keepServerToken holds the server token the proxy forwarded for the caller's app. Only a
-// proxy that declares kinds is believed to write it, rather than pass on a caller's own.
-// A failure is logged: the request is served with whatever token was held before.
-func (s *Server) keepServerToken(ctx context.Context, r *http.Request, customer string) {
-	if s.stream == nil || s.authMode != auth.Proxy || !s.proxyDeclaresKind {
-		return
-	}
-	token := strings.TrimSpace(r.Header.Get(auth.ServerTokenHeader))
-	if token == "" {
-		return
-	}
-	if err := s.stream.KeepToken(ctx, customer, strings.TrimSpace(r.Header.Get(auth.ServerTokenKeyHeader)), token); err != nil {
-		s.logger.Warn("stream: could not keep the server token the proxy forwarded", "customer_id", customer, "error", err)
-	}
-}
-
-// vouchedKey is the app's key the proxy forwarded a server token with, which is the key the
-// caller used. A proxy that could not mint that token names the key it authenticated the
-// caller with instead. It is believed only where that token is, from a proxy that declares kinds.
-func (s *Server) vouchedKey(r *http.Request, principal auth.Principal) string {
-	if s.authMode != auth.Proxy || !s.proxyDeclaresKind {
+// vouchedKey is the app's key passed for usage attribution in proxy mode.
+func (s *Server) vouchedKey(principal auth.Principal) string {
+	if s.authMode != auth.Proxy {
 		return ""
 	}
-	return cmp.Or(strings.TrimSpace(r.Header.Get(auth.ServerTokenKeyHeader)), principal.APIKey)
+	return principal.APIKey
 }
 
 // recordUser writes down the end user a request is for, so an app can ask who its users
@@ -1708,38 +1631,8 @@ func (s *Server) recordShard(ctx context.Context, principal auth.Principal) {
 	}
 }
 
-// recordEmail keeps the address a backend said its user signs in with (auth.EmailHeader),
-// which a consent for a connector whose manifest sets owner_email is checked against. Only a
-// server-side caller has one (auth.Principal.Email), and store.Users.Email does nothing
-// without one or without a user, nor for the address it last wrote. A failure is logged, as
-// recordUser's is: the consent it would have served then finds no address and is refused.
-func (s *Server) recordEmail(ctx context.Context, principal auth.Principal) {
-	if s.store == nil {
-		return
-	}
-	if err := s.store.Users.Email(ctx, principal.AppID, principal.UserID, principal.Email); err != nil {
-		s.logger.Error("could not record an end user's email", "app_id", principal.AppID, "user", principal.UserID, "error", err)
-	}
-}
-
 // corsRequestHeaders are the request headers a browser may send.
-//
-// They cover both ways a caller proves itself, because one deployment's browser is not the
-// other's: reached through Stream's proxy a token arrives in Authorization with its kind
-// named in Stream-Auth-Type, while a deployment running without a proxy and without keys
-// names its tenant in X-Customer-Id instead. X-Stream-Client is what Stream's own clients
-// tag themselves with, and arrives whether or not anything here reads it.
-//
-// A preflight refuses any header it was not asked about, and the browser reports that as a
-// blocked request naming only the header, so a list covering one mode alone fails in a way
-// that looks like the origin was never allowed.
-//
-// The two actor headers are here because the dashboard is a browser app: it is the client
-// that knows which person clicked save, and the audit is only worth reading if that name
-// reaches the router.
-const corsRequestHeaders = "Authorization, " + auth.AuthTypeHeader + ", " + auth.APIKeyHeader +
-	", " + clientHeader + ", " + actorIDHeader + ", " + actorNameHeader +
-	", " + auth.UserHeader + ", " + CustomerHeader + ", Content-Type"
+const corsRequestHeaders = "Authorization, " + clientHeader + ", " + actorIDHeader + ", " + actorNameHeader + ", Content-Type"
 
 // corsMethods are the methods this API serves: every method an operation in the spec
 // uses, PATCH included for patchAgentConfig and updateScheduledTask, and OPTIONS.
@@ -2239,7 +2132,7 @@ func (s *Server) getSpend(ctx context.Context, request *getSpendRequest) (*getSp
 	if scope := request.Scope.ptr(); scope != nil && *scope == spendScopeOrganization {
 		// An app in no organization is its own.
 		if organization := OrganizationFrom(ctx); organization != "" {
-			apps, err := s.store.AppOrganizations.Apps(ctx, organization)
+			apps, err := s.store.Apps.Apps(ctx, organization)
 			if err != nil {
 				return nil, err
 			}
@@ -2777,20 +2670,23 @@ func (s *Server) registerServer(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getAgentStats)
+}
+
+func (s *Server) registerManageRollup(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "runRollup",
 		Method:      http.MethodPost,
-		Path:        "/v1/ops/stats/rollup",
+		Path:        "/v1/manage/stats/rollup",
 		Summary:     "Aggregate request rows into a rollup table",
 		Description: "Covers every modality and customer in the window, widened to whole buckets. " +
 			"Idempotent: re-running it over the same window recomputes those buckets, so a missed run " +
-			"is fixed by running it again.\n\nStream staff only: it needs the ops key.",
+			"is fixed by running it again.\n\nStream staff only: requires a management JWT with scope `manage`.",
 		Tags:     []string{staffTag},
-		Security: opsSecurity,
+		Security: manageSecurity,
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The rollup completed"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.runRollup)
 }
 

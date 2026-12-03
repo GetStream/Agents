@@ -50,6 +50,8 @@ type AuthorizeOptions struct {
 	ReturnURL string
 	// UserID is the user the connection belongs to. Empty is an app connection.
 	UserID string
+	// Email is the optional owner email checked against connector domain rules.
+	Email string
 }
 
 // ConnectionFilter is which connections List reads.
@@ -95,6 +97,7 @@ func (c *Connections) Authorize(ctx context.Context, id string, options Authoriz
 	what := "authorizing the connection " + id
 	started, err := api.CreateAuthorizationWithResponse(ctx, id, acceleration.AuthorizationRequest{
 		ReturnUrl: pointer(options.ReturnURL),
+		Email:     pointer(options.Email),
 	})
 	if err != nil {
 		return acceleration.Authorization{}, fmt.Errorf("client: %s: %w", what, err)

@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import logging
 from typing import Any, AsyncIterator, Optional
@@ -13,6 +14,13 @@ from vision_agents.core.telephony import InboundCall
 from vision_agents.plugins import stream
 
 SETTLE = 2.0
+
+
+def _jwt_claims(headers: Any) -> dict[str, Any]:
+    auth = headers.get("Authorization", "")
+    token = auth.removeprefix("Bearer ")
+    payload = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
 
 
 class Router:
@@ -867,7 +875,7 @@ class TestDispatch:
             ],
             "request_id": "request-4",
         }
-        assert headers["X-Stream-User-Id"] == "sam"
+        assert _jwt_claims(headers)["user_id"] == "sam"
 
     async def test_answering_a_session_message_asks_the_model_for_its_author(
         self, router: Router
@@ -889,8 +897,9 @@ class TestDispatch:
         [(session_id, body, headers)] = router.responses
         assert session_id == "session-9"
         assert body == {"text": "where is my order?", "request_id": "request-4"}
-        assert headers["X-Stream-User-Id"] == "sam"
-        assert headers["X-Customer-Id"] == "acme"
+        claims = _jwt_claims(headers)
+        assert claims["user_id"] == "sam"
+        assert claims["app_id"] == "acme"
 
     async def test_answering_keeps_the_server_credential(
         self, router: Router, monkeypatch: pytest.MonkeyPatch
@@ -912,8 +921,11 @@ class TestDispatch:
         assert len(body["request_id"]) == 36, (
             "a message sent without one is named afresh"
         )
-        assert headers["Stream-Auth-Type"] == "server"
-        assert headers["X-Stream-User-Id"] == "sam"
+        assert "Stream-Auth-Type" not in headers
+        assert "X-Stream-User-Id" not in headers
+        claims = _jwt_claims(headers)
+        assert claims["kind"] == "server"
+        assert claims["user_id"] == "sam"
 
     async def test_answering_a_message_no_session_holds_is_refused(
         self, router: Router

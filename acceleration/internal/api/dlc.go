@@ -20,13 +20,6 @@ import (
 // errNoDLC is what the 10DLC paths say on a deployment with nowhere to keep a registration.
 var errNoDLC = notConfigured("10DLC registration is not available: no database configured")
 
-// opsKeyHeader carries the key Stream's own staff tools review use cases with.
-const opsKeyHeader = "X-Ops-Key"
-
-// opsSecurity marks an operation as Stream staff's, reached with the ops key and no
-// customer at all.
-var opsSecurity = []map[string][]string{{"OpsKey": {}}}
-
 // maxReportBytes caps a registrar's report, which is a few hundred bytes of JSON.
 const maxReportBytes = 64 << 10
 
@@ -1080,41 +1073,43 @@ func (s *Server) registerDLC(api huma.API) {
 		Responses:   map[string]*huma.Response{"200": {Description: "The sandbox"}},
 		Errors:      customerErrors,
 	}, s.setSandboxRecipients)
+}
 
-	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict}
+func (s *Server) registerManageDLC(api huma.API) {
+	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict}
 	register(api, huma.Operation{
 		OperationID: "listUseCasesForReview",
 		Method:      http.MethodGet,
-		Path:        "/v1/ops/use-cases",
+		Path:        "/v1/manage/use-cases",
 		Summary:     "List use cases waiting on Stream",
 		Description: "Every app's use cases in one status, longest waiting first, with the profile " +
-			"each was submitted on.\n\nStream staff only: it needs the ops key.",
+			"each was submitted on.\n\nStream staff only: requires a management JWT with scope `manage`.",
 		Tags:      []string{staffTag},
-		Security:  opsSecurity,
+		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "A page of use cases"}},
 		Errors:    staffErrors,
 	}, s.listUseCasesForReview)
 	register(api, huma.Operation{
 		OperationID: "getUseCaseForReview",
 		Method:      http.MethodGet,
-		Path:        "/v1/ops/use-cases/{id}",
+		Path:        "/v1/manage/use-cases/{id}",
 		Summary:     "Get a use case to review",
-		Description: "A use case with its app, profile and history.\n\nStream staff only: it needs the ops key.",
+		Description: "A use case with its app, profile and history.\n\nStream staff only: requires a management JWT with scope `manage`.",
 		Tags:        []string{staffTag},
-		Security:    opsSecurity,
+		Security:    manageSecurity,
 		Responses:   map[string]*huma.Response{"200": {Description: "The use case"}},
 		Errors:      staffErrors,
 	}, s.getUseCaseForReview)
 	register(api, huma.Operation{
 		OperationID: "reviewUseCase",
 		Method:      http.MethodPost,
-		Path:        "/v1/ops/use-cases/{id}/review",
+		Path:        "/v1/manage/use-cases/{id}/review",
 		Summary:     "Review a submitted use case",
 		Description: "Approves, rejects or hands back a submitted use case. Approving registers the " +
 			"brand and the campaign with the vendor, which approves it in turn.\n\nStream staff " +
-			"only: it needs the ops key.",
+			"only: requires a management JWT with scope `manage`.",
 		Tags:      []string{staffTag},
-		Security:  opsSecurity,
+		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "The use case as reviewed"}},
 		Errors:    staffErrors,
 	}, s.reviewUseCase)
