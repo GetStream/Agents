@@ -233,6 +233,18 @@ func (s *StreamsSuite) TestAStartPinnedToABatchModelIsRefusedAndLeavesItsHealthA
 	}, time.Second, 50*time.Millisecond, "no start_failed row counts against the model")
 }
 
+func (s *StreamsSuite) TestALiveTranscriptionStartWhosePriorityListIsTooLongIsRefusedWithTheLimit() {
+	providers := slices.Repeat([]string{"batch/" + batchModel}, routing.MaxPriorityList+1)
+
+	read, ended := s.ending(s.start("/v1/stt/stream", frame{"target": "batch/" + batchModel, "stt": frame{"providers": providers}}))
+
+	s.Require().NotEmpty(read)
+	s.Equal("providers has 17 entries: send at most 16", read[0]["error"])
+	var closed *websocket.CloseError
+	s.Require().ErrorAs(ended, &closed)
+	s.Equal(websocket.ClosePolicyViolation, closed.Code)
+}
+
 func (s *StreamsSuite) TestAStartPinnedToABatchModelEndsAsAPolicyViolation() {
 	read, ended := s.ending(s.start("/v1/stt/stream", frame{"target": "batch/" + batchModel}))
 
