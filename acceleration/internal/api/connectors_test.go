@@ -1395,7 +1395,7 @@ func (s *ConnectorsSuite) walkList(client *testClient, q string, visit func(raw 
 func (s *ConnectorsSuite) seedBuiltIn() {
 	id := "fake" + s.suffix()
 	manifest := "id: " + id + "\nrevision: 1\nname: Fake\nendpoints:\n  mcp: https://8.8.8.8/mcp\n" +
-		"schemes: [oauth2_code]\nclient:\n  registration: [dcr]\nsources:\n  - kind: mcp\n    endpoint: mcp\n"
+		"schemes: [oauth2_code]\nclient:\n  registration: [dcr]\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(),
 		fstest.MapFS{id + ".yaml": {Data: []byte(manifest)}}))
 }

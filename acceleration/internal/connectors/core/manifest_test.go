@@ -87,7 +87,7 @@ func (s *ManifestSuite) TestAManifestWithoutSetupMarshalsWithoutIt() {
 // A source that says nothing may write, and a tool that writes sends data out; only
 // outbound: false says otherwise.
 func (s *ManifestSuite) TestASourceSendsDataOutUnlessItSaysOutboundFalse() {
-	endpoints := "endpoints:\n  mcp: https://example.com/mcp\nsources:\n  - kind: mcp\n    endpoint: mcp\n"
+	endpoints := "endpoints:\n  mcp: https://example.com/mcp\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"
 	for written, sends := range map[string]bool{"": true, "    outbound: true\n": true, "    outbound: false\n": false} {
 		parsed, err := ParseManifest(minimal("sensitive: true\n" + endpoints + written))
 		s.Require().NoError(err)
@@ -100,7 +100,7 @@ func (s *ManifestSuite) TestASourceSendsDataOutUnlessItSaysOutboundFalse() {
 // A source that offers tools that write beside ones that read sends out only the ones it does
 // not list in read_only_tools, and a source that says outbound: false sends out none.
 func (s *ManifestSuite) TestASourceSendsOutEveryToolItDoesNotListAsReadOnly() {
-	endpoints := "endpoints:\n  mcp: https://example.com/mcp\nsources:\n  - kind: mcp\n    endpoint: mcp\n" +
+	endpoints := "endpoints:\n  mcp: https://example.com/mcp\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n" +
 		"    read_only_tools: [read_doc]\n"
 	parsed, err := ParseManifest(minimal(endpoints))
 	s.Require().NoError(err)
@@ -138,13 +138,13 @@ func (s *ManifestSuite) TestAManifestSendsOutAToolAnyOfItsSourcesMaySend() {
 }
 
 func (s *ManifestSuite) TestAnEmptyReadOnlyToolIsRejected() {
-	_, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\nsources:\n  - kind: mcp\n" +
+	_, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\ntool_sources:\n  - kind: mcp\n" +
 		"    endpoint: mcp\n    read_only_tools: [read_doc, \"\"]\n"))
 	s.ErrorContains(err, "tool_sources[0].read_only_tools[1]: is empty")
 }
 
 func (s *ManifestSuite) TestAReadOnlyToolNamedTwiceIsRejected() {
-	_, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\nsources:\n  - kind: mcp\n" +
+	_, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\ntool_sources:\n  - kind: mcp\n" +
 		"    endpoint: mcp\n    read_only_tools: [read_doc, read_doc]\n"))
 	s.ErrorContains(err, `tool_sources[0].read_only_tools[1]: "read_doc" is named twice`)
 }
@@ -338,7 +338,7 @@ func (s *ManifestSuite) TestReadsAsConnectionLeavesBothManifestsAsTheyWere() {
 // A manifest that says neither marshals as it did before the fields existed, so the seeder
 // finds a stored built-in unchanged (store.sameManifest).
 func (s *ManifestSuite) TestAManifestWithoutSensitiveOrOutboundMarshalsWithoutThem() {
-	parsed, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\nsources:\n  - kind: mcp\n    endpoint: mcp\n"))
+	parsed, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"))
 	s.Require().NoError(err)
 	raw, err := json.Marshal(parsed)
 	s.Require().NoError(err)
@@ -990,7 +990,7 @@ func (s *ManifestSuite) TestAnEmptyOrNullCoveredByIsNoEntry() {
 	s.Require().NoError(err)
 	for _, value := range []string{"{}", "null"} {
 		m, err := ParseManifest([]byte(strings.Replace(string(toolSource("      - name: send\n        needs_scopes: [chat:write]\n")),
-			"tool_sources:", "  covered_by: "+value+"\nsources:", 1)))
+			"tool_sources:", "  covered_by: "+value+"\ntool_sources:", 1)))
 		s.Require().NoError(err, value)
 		got, err := json.Marshal(m)
 		s.Require().NoError(err)
@@ -1023,7 +1023,7 @@ func (s *ManifestSuite) TestAToolNeedingNoScopeIsRejected() {
 
 // headerSource is a manifest with an mcp source whose headers are extra.
 func headerSource(extra string) []byte {
-	return minimal("endpoints:\n  mcp: https://mcp.example.com/mcp\nsources:\n  - kind: mcp\n    endpoint: mcp\n    headers:\n" + extra)
+	return minimal("endpoints:\n  mcp: https://mcp.example.com/mcp\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n    headers:\n" + extra)
 }
 
 func (s *ManifestSuite) TestASourcesHeadersReachTheResolvedManifest() {

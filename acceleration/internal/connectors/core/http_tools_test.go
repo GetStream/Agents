@@ -214,7 +214,7 @@ func (s *HTTPSourceSuite) TestEveryToolIsChecked() {
 }
 
 func (s *HTTPSourceSuite) TestAnHTTPSourceParsesFromYAML() {
-	parsed, err := ParseManifest(minimal("endpoints:\n  http: https://api.example.com/v1\nsources:\n  - kind: http\n    endpoint: http\n" +
+	parsed, err := ParseManifest(minimal("endpoints:\n  http: https://api.example.com/v1\ntool_sources:\n  - kind: http\n    endpoint: http\n" +
 		"    http_tools:\n      - name: get_forecast\n        description: The forecast for a city.\n        method: GET\n        path: /forecast/{city}\n        read_only: true\n" +
 		"        parameters:\n          city: {type: string, required: true}\n"))
 	s.Require().NoError(err)
