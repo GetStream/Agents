@@ -345,7 +345,7 @@ func (a *Agent) adoptSpeculation(ready candidate, note string) (adopted bool, sp
 	}
 	a.speakingTurn = ready.ID
 	a.generating = true
-	a.toolRounds = 0
+	a.resetToolRoundsLocked()
 	a.toolReply = false
 	a.asked = options.LLM{}
 	a.sender = routing.Caller{}

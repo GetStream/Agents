@@ -1303,7 +1303,7 @@ func (s *HarnessSuite) TestATurnMadeToAnswerIsOfferedNoToolsAndToldWhy() {
 
 	s.Require().Len(s.fast.requests(), 1)
 	s.Equal("none", s.fast.requests()[0].ToolChoice, "a tool that can be called is a tool reached for")
-	s.Contains(shown(s.fast.requests()[0]), answerNow)
+	s.Contains(shown(s.fast.requests()[0]), AnswerNow)
 }
 
 func (s *HarnessSuite) TestTheNoteToAnswerSaysNothingOfTimeOrOfTheCaller() {

@@ -587,6 +587,9 @@ type Agent struct {
 	// toolRounds is how many replies to tool results have been started since the caller
 	// last spoke (maxToolRounds).
 	toolRounds int
+	// nativeRoundReply is the native reply whose calls the last counted tool round answers.
+	// All the calls of one reply are answered in one round, as the cascade answers them.
+	nativeRoundReply string
 	// heardCaller is set once a turn has come from somebody speaking rather than a typed
 	// instruction; until then replies are offered no tools.
 	heardCaller bool
@@ -2713,8 +2716,7 @@ func (a *Agent) respondAfterTool(turnID string) error {
 	a.generating = true
 	a.toolReply = false
 	a.toolRounds++
-	limit := cmp.Or(a.options.MaxToolRounds, maxToolRounds)
-	answers := limit > 0 && a.toolRounds >= limit
+	answers := a.toolRoundsSpentLocked()
 	continues := a.owedTurn
 	a.owedTurn = ""
 	instructions := a.prompted()
@@ -2784,7 +2786,7 @@ func (a *Agent) respondTurn(
 
 	a.speakingTurn = turnID
 	a.generating = true
-	a.toolRounds = 0
+	a.resetToolRoundsLocked()
 	a.toolReply = false
 	a.asked = asked
 	a.sender = sender
@@ -4592,8 +4594,7 @@ func (a *Agent) follow() error {
 	instructions := a.prompted()
 	tell := a.tellLocked(turnID, len(a.speakers))
 	asked := a.asked
-	limit := cmp.Or(a.options.MaxToolRounds, maxToolRounds)
-	spent := limit > 0 && a.toolRounds >= limit
+	spent := a.toolRoundsSpentLocked()
 	a.mu.Unlock()
 
 	// This turn is deliberately not measured. A Turn reports the wait between someone

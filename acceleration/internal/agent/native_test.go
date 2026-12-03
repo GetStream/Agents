@@ -137,6 +137,11 @@ func (s *AgentSuite) joinNativeDelegating() *nativePeer { return s.joinNativeWit
 // joinNativeWith joins a native agent over the real OpenAI adapter, with configure changing
 // its options first when given.
 func (s *AgentSuite) joinNativeWith(configure func(*Options)) *nativePeer {
+	return s.joinRealtimeWith(openairealtime.OpenAI, configure)
+}
+
+// joinRealtimeWith is joinNativeWith on vendor's realtime socket.
+func (s *AgentSuite) joinRealtimeWith(vendor openairealtime.Vendor, configure func(*Options)) *nativePeer {
 	handshake := func(conn *websocket.Conn, frames chan map[string]json.RawMessage) bool {
 		if conn.WriteJSON(map[string]any{"type": "session.created", "session": map[string]any{}}) != nil {
 			return false
@@ -150,11 +155,15 @@ func (s *AgentSuite) joinNativeWith(configure func(*Options)) *nativePeer {
 	}
 	adapter := func(url string, spec routing.Spec) (sts.STS, error) {
 		return openairealtime.New(openairealtime.Options{
-			Vendor: openairealtime.OpenAI, URL: url, APIKey: "test",
+			Vendor: vendor, URL: url, APIKey: "test",
 			Model: spec.Model, Tools: spec.Tools, Instructions: spec.STS.Instructions, InputTranscript: true,
 		})
 	}
-	return s.joinNativeOver(handshake, adapter, "openai/gpt-realtime-2", configure)
+	target := "openai/gpt-realtime-2"
+	if vendor.Provider != openairealtime.OpenAI.Provider {
+		target = vendor.Provider + "/" + vendor.Model
+	}
+	return s.joinNativeOver(handshake, adapter, target, configure)
 }
 
 // joinLiveDelegating joins a native agent over the real GPT-Live adapter, whose replies
@@ -216,12 +225,11 @@ func (s *AgentSuite) joinNativeOver(
 	config, err := routing.DefaultConfig()
 	s.Require().NoError(err)
 	speech := stsrouter.NewRegistry()
-	speech.Register("openai", func(spec routing.Spec) (sts.STS, error) {
-		return adapter("ws"+strings.TrimPrefix(server.URL, "http"), spec)
-	})
-	speech.Register("gemini", func(spec routing.Spec) (sts.STS, error) {
-		return adapter("ws"+strings.TrimPrefix(server.URL, "http"), spec)
-	})
+	for _, provider := range []string{"openai", "gemini", "xai"} {
+		speech.Register(provider, func(spec routing.Spec) (sts.STS, error) {
+			return adapter("ws"+strings.TrimPrefix(server.URL, "http"), spec)
+		})
+	}
 	router, err := stsrouter.New(stsrouter.Options{Config: config[routing.STS], Registry: speech})
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)

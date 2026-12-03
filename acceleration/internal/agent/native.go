@@ -105,6 +105,7 @@ func (a *Agent) respondNative(ctx context.Context, text string, images []llm.Ima
 		a.heardLocked(drained)
 	}
 	a.history = append(a.history, llm.Message{Role: llm.User, Content: harness.Defang(text)})
+	a.resetToolRoundsLocked()
 	a.heardText = text
 	a.nativeLastLineID = lineID
 	a.lastParticipant = caller
@@ -219,10 +220,12 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			// Any other is admitted here, under the lock a change waits on, and counted
 			// pending, so no change starts until it settles.
 			certain, known := a.nativeResponses[typed.ResponseID]
-			unsure := a.toolsChanging || (known && !certain)
 			var refusal error
-			if unsure {
+			switch {
+			case a.toolsChanging || (known && !certain):
 				refusal = harness.Correctable(fmt.Errorf("agent: the model's tools were changing as it called %s; call it again", call.Name))
+			case a.nativeRoundsOverLocked(typed.ResponseID):
+				refusal = errToolRoundsSpent
 			}
 			a.mu.Unlock()
 			requested := harness.ToolRequested{
@@ -230,10 +233,12 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 				Call:   call,
 			}
 			// Taken as it arrives, so a change of tools while it runs leaves it its approval.
-			if tool, offered := a.offeredTool(call.Name); offered && !unsure {
-				requested.Tool = tool
-			} else if !unsure {
-				refusal = notOffered(call.Name)
+			if refusal == nil {
+				if tool, offered := a.offeredTool(call.Name); offered {
+					requested.Tool = tool
+				} else {
+					refusal = notOffered(call.Name)
+				}
 			}
 			ctx, cancel := a.prepareTool(requested)
 			goroutine.Go(a.ctx, func() {
@@ -290,6 +295,7 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			a.nativeListening = false
 			a.nativeAnswerDue = !typed.Answered
 			a.heardLocked(drained)
+			a.resetToolRoundsLocked()
 			a.mu.Unlock()
 		case sts.AudioChunk:
 			a.goodbyeBegan(typed.ResponseID)

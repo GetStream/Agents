@@ -854,6 +854,23 @@ func (s *STS) SetTools(tools []llm.Tool) error {
 // Answer returns a tool's result and asks the model to carry on, which this protocol does
 // not do on its own.
 func (s *STS) Answer(callID string, output string, err error) error {
+	return s.answerCall(callID, output, err, nil)
+}
+
+// AnswersWithoutTools reports whether a reply can be asked to call no tool. It is the same
+// documented tool_choice "none" that UpdateCall asks for.
+func (s *STS) AnswersWithoutTools() bool { return s.UpdatesCalls() }
+
+// AnswerWithoutTools returns what a tool produced and asks for a reply that calls no tool.
+func (s *STS) AnswerWithoutTools(callID string, output string, err error) error {
+	if !s.AnswersWithoutTools() {
+		return stack.Wrap(sts.ErrNoToolChoice)
+	}
+	return s.answerCall(callID, output, err, &responseRequest{ToolChoice: "none"})
+}
+
+// answerCall returns what a tool produced and asks for the reply to it, as response asks.
+func (s *STS) answerCall(callID string, output string, err error, response *responseRequest) error {
 	if !s.capabilities.Tools {
 		return sts.ErrNoTools
 	}
@@ -870,7 +887,7 @@ func (s *STS) Answer(callID string, output string, err error) error {
 	}}); sendErr != nil {
 		return sendErr
 	}
-	return s.ask(clientEvent{Type: eventResponseCreate})
+	return s.ask(clientEvent{Type: eventResponseCreate, Response: response})
 }
 
 // Prompt asks the model to reply now, guided by the text.
