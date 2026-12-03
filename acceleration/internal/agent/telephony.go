@@ -1086,7 +1086,7 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 
 // errToolRoundsSpent refuses a native call made after the turn's last tool round, with the
 // note the cascade's last reply is given.
-var errToolRoundsSpent = harness.Correctable(errors.New(harness.AnswerNow))
+var errToolRoundsSpent = harness.Correctable(errors.New(strings.TrimSuffix(harness.AnswerNow, ".")))
 
 // notOffered is the refusal of a call for a tool the model was not offered. It names only the
 // tool the model asked for, since a tool the session hides must not be described to it.

@@ -223,6 +223,22 @@ func (s *AgentSuite) TestALaterCallOfTheGPTLiveBackendResponseThatSpentTheRounds
 	s.Empty(s.refusedAsSpent())
 }
 
+func (s *AgentSuite) TestTheRefusalOfACallPastTheLimitReadsAsOneSentenceEach() {
+	peer, _ := s.joinNativeLookingUp(openairealtime.XAI, 1)
+	s.chainNativeCalls(peer, 1, 1)
+
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r2"}}`)
+	s.nativeSend(peer, lookupCall("r2", "call2", "2"))
+	frame := s.nativeFrame(peer, "conversation.item.create")
+	var item struct {
+		Output string `json:"output"`
+	}
+	s.Require().NoError(json.Unmarshal(frame["item"], &item))
+
+	s.Contains(item.Output, "No more tools this turn")
+	s.NotContains(item.Output, "..", "the model was told the refusal with a doubled period")
+}
+
 // joinNativeLookingUp joins a native agent on vendor's realtime socket, offered lookup_order
 // and allowed rounds tool rounds per caller turn.
 func (s *AgentSuite) joinNativeLookingUp(vendor openairealtime.Vendor, rounds int) (*nativePeer, *stubToolRunner) {
@@ -374,7 +390,7 @@ func ordersLookedUp(runner *stubToolRunner) []string {
 func (s *AgentSuite) refusedAsSpent() []string {
 	var refused []string
 	for _, ran := range toolsRanIn(s.reported()) {
-		if ran.Err != nil && ran.Err.Error() == harness.AnswerNow {
+		if ran.Err != nil && ran.Err.Error() == errToolRoundsSpent.Error() {
 			refused = append(refused, ran.ID)
 		}
 	}
