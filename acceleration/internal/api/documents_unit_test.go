@@ -50,7 +50,7 @@ func (s *DocumentFailureSuite) TestAFileRefusedForItsNestingIsNotToldItHasTooMan
 func (s *DocumentFailureSuite) TestADamagedFileGetsAFixedMessage() {
 	pdf, err := os.ReadFile("../knowledge/extract/testdata/corrupt.pdf")
 	s.Require().NoError(err)
-	_, pdfErr := NewDocumentReader(extract.Options{}).Extract(s.T().Context(), "corrupt.pdf", pdf)
+	_, pdfErr := extract.New(extract.Options{}).Extract(s.T().Context(), "corrupt.pdf", pdf)
 	_, zipErr := extract.Detect([]byte("PK\x03\x04 this is no archive"))
 
 	for _, damaged := range []error{pdfErr, zipErr} {
