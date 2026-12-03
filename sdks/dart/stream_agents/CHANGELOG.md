@@ -17,26 +17,6 @@
   `ToolCallStatus` constants, so `running` is `inProgress` or `waiting` and `completed` is
   `success`. Its status also says when a call waits for a person (`waiting`) or was
   `cancelled`, which `running` and `failed` stood for before.
-
-🔄 Changed
-
-- A line the agent says as written, a call's greeting above all, is its turn in `conversation`,
-  finished. It was left out, so a call's transcript began with the person's answer. One cut off
-  before any of it was heard, as when the voice refused it, is taken back out.
-- A `TurnMessage` keeps a tool call's step as the router keeps it in Stream Chat: the tool's
-  `display_title`, its progress as `summary` while it runs, `cancelled` for a call that was
-  stopped or declined, with the reason it was declined as `summary`, and `duration_ms` once it
-  ended.
-
-✅ Added
-
-- `TurnUI.openUI` - the format OpenUI Lang is written in, the one whose patches are merged.
-- `Turn.toolCalls` - the tools the agent called in a turn, in order, each as the router last
-  reported it: the ones to show under that turn's message.
-- `VoiceSession.of(session)` - joins the call of a chat moved onto it with `startVoice()`, on the
-  chat's own session: no second socket, so its tools and approvals stay on one session. `leave`
-  leaves the call only and the session goes on being followed; `end` closes it. A session held
-  in writing has no call to join, and `of` throws a `StateError`.
 - `AgentEventKind`, `ToolCallStatus`, `SessionState`, `SessionMode`, `SessionModality`,
   `AgentResponseStatus`, `ResponseItemKind`, `ScheduledTaskState`, `ScheduledTaskCreatedBy`,
   `ScheduledTaskRunTrigger` and `ScheduledTaskRunState` are extension types that implement
@@ -60,6 +40,13 @@
 
 🔄 Changed
 
+- A line the agent says as written, a call's greeting above all, is its turn in `conversation`,
+  finished. It was left out, so a call's transcript began with the person's answer. One cut off
+  before any of it was heard, as when the voice refused it, is taken back out.
+- A `TurnMessage` keeps a tool call's step as the router keeps it in Stream Chat: the tool's
+  `display_title`, its progress as `summary` while it runs, `cancelled` for a call that was
+  stopped or declined, with the reason it was declined as `summary`, and `duration_ms` once it
+  ended.
 - `scheduledTasks.list` sends whatever state `ScheduledTaskQuery.state` names, one with no
   constant included, and leaves an empty one out. It used to throw an `ArgumentError` for
   `ScheduledTaskState.unknown`. A router that does not know the state refuses it with a
@@ -67,6 +54,13 @@
 
 ✅ Added
 
+- `TurnUI.openUI` - the format OpenUI Lang is written in, the one whose patches are merged.
+- `Turn.toolCalls` - the tools the agent called in a turn, in order, each as the router last
+  reported it: the ones to show under that turn's message.
+- `VoiceSession.of(session)` - joins the call of a chat moved onto it with `startVoice()`, on the
+  chat's own session: no second socket, so its tools and approvals stay on one session. `leave`
+  leaves the call only and the session goes on being followed; `end` closes it. A session held
+  in writing has no call to join, and `of` throws a `StateError`.
 - `AgentEventKind.said`, `speaking`, `modelCall`, `toolApprovalIgnored`, `toolResultIgnored`,
   `connectorUnavailable`, `resumed` and `healthcheck` - name frames the router already sends,
   which `kind` used to read as null.
