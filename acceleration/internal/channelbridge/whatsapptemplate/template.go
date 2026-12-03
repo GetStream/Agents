@@ -3,6 +3,7 @@
 package whatsapptemplate
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -206,14 +207,43 @@ func (t Template) buttons(buttons []button) *Refusal {
 	return nil
 }
 
-// textSlots lists the parameters of a header or body text in the order they appear, the order
-// Meta takes positional values in (templates overview, «Positional parameters»).
+// textSlots lists the parameters of a header or body text in the order Meta takes their values,
+// each once, since a variable that appears twice in the text is still one variable. Meta says
+// positional parameters «must be ordered array index numbers, starting from 1», so the value of
+// {{2}} is the second in the list, even in a text that writes {{2}} before {{1}}. Meta also says
+// the values follow the placeholders' order in the text, which is the same order in a text that
+// numbers them as Meta asks. A named value
+// carries its parameter_name, and Meta takes named values «in any order» (templates overview,
+// «Parameter formats»), so they keep the order of the text.
 func textSlots(component, prefix, text string) []slot {
 	var slots []slot
+	seen := map[string]bool{}
 	for _, m := range placeholder.FindAllStringSubmatch(text, -1) {
+		if seen[m[1]] {
+			continue
+		}
+		seen[m[1]] = true
 		slots = append(slots, slot{key: prefix + m[1], component: component, name: m[1]})
 	}
+	slices.SortStableFunc(slots, byNumber)
 	return slots
+}
+
+// byNumber orders positional parameters by their number, before any named one. Named ones keep
+// their order. A template has one parameter format, so a text should hold only one kind.
+func byNumber(a, b slot) int {
+	aNumbered, bNumbered := positional.MatchString(a.name), positional.MatchString(b.name)
+	switch {
+	case aNumbered && bNumbered:
+		// The numbers are compared as digit strings, so a number too long for an int still sorts.
+		// A longer one is larger, since array index numbers have no leading zeros.
+		return cmp.Or(cmp.Compare(len(a.name), len(b.name)), strings.Compare(a.name, b.name))
+	case aNumbered:
+		return -1
+	case bNumbered:
+		return 1
+	}
+	return 0
 }
 
 // check refuses variables that do not match the template's parameters, naming each one to give and
@@ -222,9 +252,6 @@ func (t Template) check(slots []slot, variables map[string]string) *Refusal {
 	var missing, extra []string
 	needed := map[string]bool{}
 	for _, s := range slots {
-		if needed[s.key] {
-			continue
-		}
 		needed[s.key] = true
 		if variables[s.key] == "" {
 			missing = append(missing, braced(s.key))
