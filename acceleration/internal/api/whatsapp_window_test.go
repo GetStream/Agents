@@ -286,6 +286,44 @@ func (s *WhatsAppChannelSuite) TestATaskPastTheWindowWhoseConfigCannotBeReadIsTr
 	s.Zero(s.scheduledTurns())
 }
 
+// Past the window, a line that cannot send a template is refused before the delivery waits for
+// the thread's turn, as before templates. Defect caught: the refusal left to the session check
+// after the lease, so the task waits for another turn and opens a session only to refuse it.
+func (s *WhatsAppChannelSuite) TestATaskPastTheWindowOnALineWithoutAWABADoesNotWaitForTheThread() {
+	task, channel := s.templateTask("", "16505551234", confirmationTemplate)
+	s.pastTheWindow(channel)
+	taken, err := s.takeThreadTurn(channel, "another-turn")
+	s.Require().NoError(err)
+	s.Require().True(taken)
+	s.T().Cleanup(func() { s.releaseThreadTurn(channel, "another-turn") })
+	answered := make(chan error, 1)
+	go func() {
+		_, _, err := s.deliverTask(task)
+		answered <- err
+	}()
+
+	select {
+	case err := <-answered:
+		s.failedAs(err, scheduling.ReasonOutsideWindow, true)
+	case <-time.After(deliveryWait):
+		s.FailNow("the delivery waited for the thread's turn")
+	}
+}
+
+// Inside the window, a task whose config is gone and that no session on the thread can carry fails
+// and is tried again, as before templates. Defect caught: the session opened on an empty config.
+func (s *WhatsAppChannelSuite) TestATaskWhoseConfigIsGoneWithNoSessionIsTriedAgain() {
+	task, _ := s.templateTask(s.digits(), "16505551234", confirmationTemplate)
+	s.deleteConfig()
+
+	_, _, err := s.deliverTask(task)
+
+	s.Require().Error(err)
+	var failure *scheduling.Failure
+	s.False(errors.As(err, &failure) && failure.Final, "a final failure: %v", err)
+	s.Zero(s.scheduledTurns())
+}
+
 // holdTemplates has the test's Meta keep its answer to every template send until the returned
 // release is called, which the test's cleanup also does.
 func (s *WhatsAppChannelSuite) holdTemplates() (release func()) {

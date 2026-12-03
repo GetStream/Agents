@@ -124,12 +124,12 @@ type TemplateReply struct {
 // window a template is the only message that reaches the person, so a scheduled delivery reads the
 // mark to know its turn reached them (FollowUpSentTemplate). An error can end the reply while the
 // template is still being sent, and the person gets the template all the same, so the reply's
-// command keeps the mark even then. The message itself is marked only while it is open, because a
-// finished one was already saved.
+// command keeps the mark even then. The reply's message is marked too while it is the one in
+// memory, so whatever saves it next keeps the mark.
 func (c *Conversation) MarkTemplateSent(reply TemplateReply) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if m := c.data.Current; m != nil && m.ID == reply.message && m.FinishedAt == nil {
+	if m := c.data.Current; m != nil && m.ID == reply.message {
 		m.templateSent = true
 	}
 	if record, ok := c.data.Commands[reply.command]; ok {
@@ -165,7 +165,9 @@ func (c *Conversation) MaySendTemplate() (TemplateReply, bool) {
 }
 
 // FollowUpSentTemplate is whether the turn of the follow-up under id sent its person a WhatsApp
-// template (MarkTemplateSent). A conversation opened again reads it back from the reply's message.
+// template (MarkTemplateSent). A conversation opened again reads it back from the reply's message,
+// which holds the mark only when the message was saved after it. A mark made after an error ended
+// the reply can therefore be lost on a reopen.
 func (c *Conversation) FollowUpSentTemplate(id string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
