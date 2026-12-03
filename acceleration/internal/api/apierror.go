@@ -44,7 +44,6 @@ const (
 	codeMissingOrganization      = "missing_organization"
 	codeServerSideOnly           = "server_side_only"
 	codeNotConfigured            = apierr.CodeNotConfigured
-	codeModalityNotRouted        = "modality_not_routed"
 	codeContactDuplicate         = "contact_duplicate"
 	codeCampaignLocked           = "campaign_locked"
 	codeCampaignNotReady         = "campaign_not_ready"
@@ -58,7 +57,6 @@ const (
 	codePhoneNumberSettling      = "phone_number_settling"
 	codeTelephonySuspended       = "telephony_suspended"
 	codeVerificationRequired     = "verification_required"
-	codeTelephonyNotSuspended    = "telephony_not_suspended"
 	codeNameTaken                = "name_taken"
 	codeImportRunning            = "import_running"
 	codeShardUnavailable         = "shard_unavailable"
@@ -110,9 +108,6 @@ const (
 	codeSpendCheckUnavailable = apierr.CodeSpendCheckUnavailable
 	// A policy that still sends a budget, which spend limits replaced (policies.go).
 	codeBudgetMoved = "budget_moved"
-	// An account read on a deployment, or for an app, that the usage service bills nothing for
-	// (account.go).
-	codeBillingNotEnabled = "billing_not_enabled"
 	// A number another app holds where this one's lines are made (phone.go).
 	codePhoneNumberHeldElsewhere = "phone_number_held_elsewhere"
 )

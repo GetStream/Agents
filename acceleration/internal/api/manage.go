@@ -39,9 +39,8 @@ const actorIDLimit = 256
 
 var (
 	// errNoManagement is what a management path says on a deployment with no manage key.
-	errNoManagement = APIError{Type: ErrorTypeNotFound, Code: codeNotConfigured,
-		Message: "the management API is not available: no manage key configured"}
-	errNoActor = invalidRequest("a management call names its actor in " + actorIDHeader +
+	errNoManagement = notConfigured("the management API is not available: no manage key configured")
+	errNoActor      = invalidRequest("a management call names its actor in " + actorIDHeader +
 		", 1 to 256 characters")
 	errActorID   = invalidRequest(actorIDHeader + " holds a control character or is not UTF-8")
 	errActorName = invalidRequest(actorNameHeader + " holds a % that is not percent-encoded UTF-8")
@@ -115,13 +114,13 @@ func staffOperation(operation *huma.Operation) bool {
 	return staffScheme(operation) != ""
 }
 
-// requireStaffKey answers a staff operation called without its key with a 401, whatever
-// customer credential came with it: the keys are not interchangeable, and neither is an
-// app's. The activity key reaches only the operations under activitySecurity. An ops
-// operation on a deployment with no ops key is answered the same, since nobody is staff
-// there. A management operation on a deployment with no manage key answers 404
-// not_configured, as the rest of a feature the deployment lacks does, and one called with
-// the key must name its actor, who is what ActorFrom and managedBy answer from then on.
+// requireStaffKey refuses a staff operation without its key with a 401. A customer credential
+// does not change this: the keys are not interchangeable, and the key of an app is not a staff key.
+// The activity key gives access only to the operations under activitySecurity. On a deployment
+// without an ops key, an ops operation gets the same 401, because nobody is staff there. On a
+// deployment without a manage key, a management operation gets a 400 not_configured. Other
+// features that the deployment does not have get the same answer. A management operation with
+// the key must name its actor. ActorFrom and managedBy then give that actor.
 func (s *Server) requireStaffKey() func(huma.Context, func(huma.Context)) {
 	return func(ctx huma.Context, next func(huma.Context)) {
 		keys := s.staffKeys(ctx.Operation())

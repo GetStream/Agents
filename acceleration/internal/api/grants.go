@@ -312,7 +312,7 @@ func (s *Server) createGrant(ctx context.Context, organization string, billed bo
 		_, ok := policy.Resolve(limits, ref, interval)
 		return ok
 	}) {
-		return nil, APIError{Type: ErrorTypeNotFound, Code: codeNoLimit,
+		return nil, APIError{Type: ErrorTypeConflict, Code: codeNoLimit,
 			Message: "the subject has no limit, so a grant to it would never be drawn"}
 	}
 	grant := store.LimitGrant{

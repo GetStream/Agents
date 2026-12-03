@@ -250,7 +250,7 @@ func (s *LimitsSuite) TestAGrantNeedsALimit() {
 	status, failure := s.refusal(s.serverClient, http.MethodPost, "/v1/spend/limits/grants",
 		map[string]any{"subject": "team", "team": "nobody", "amount_micros": 5, "reason": "x"})
 
-	s.Equal(http.StatusNotFound, status)
+	s.Equal(http.StatusConflict, status)
 	s.Equal(codeNoLimit, failure.Code)
 }
 

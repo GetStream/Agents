@@ -1148,7 +1148,7 @@ func (s *Server) resetLimitUsage(ctx context.Context, organization string, bille
 		return ok
 	})
 	if !limited {
-		return nil, APIError{Type: ErrorTypeNotFound, Code: codeNoLimit, Message: "the subject has no limit, so there is nothing to reset"}
+		return nil, APIError{Type: ErrorTypeConflict, Code: codeNoLimit, Message: "the subject has no limit, so there is nothing to reset"}
 	}
 	spent, err := s.policies.SubjectSpend(ctx, ref, billed)
 	if err != nil {
