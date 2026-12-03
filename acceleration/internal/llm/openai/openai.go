@@ -197,7 +197,7 @@ func New(options Options) (*LLM, error) {
 		options.Logger = slog.Default()
 	}
 
-	capabilities := capabilitiesFor(options.Model)
+	capabilities := CapabilitiesFor(options.Model)
 	if options.ReasoningEffort != "" {
 		if err := capabilities.Validate(
 			llm.ResponseParams{Reasoning: llm.ReasoningParams{Effort: options.ReasoningEffort}},
@@ -302,9 +302,9 @@ func (l *LLM) forget(id uint64) {
 	delete(l.inFlight, id)
 }
 
-// capabilitiesFor looks a model up by the longest family prefix that matches it, so a
+// CapabilitiesFor looks a model up by the longest family prefix that matches it, so a
 // dated snapshot such as gpt-5.6-sol-2026-02-11 is recognised as its family.
-func capabilitiesFor(model string) llm.Capabilities {
+func CapabilitiesFor(model string) llm.Capabilities {
 	best := ""
 	for family := range modelCapabilities {
 		if strings.HasPrefix(model, family) && len(family) > len(best) {
