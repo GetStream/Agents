@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 func TestArgumentsAsyncWorkerSubcommand(t *testing.T) {
@@ -36,9 +36,9 @@ func TestValidateAsyncWorkerSettings(t *testing.T) {
 		cfg.Async.Backend = config.AsyncBackendAsynq
 		cfg.Async.Worker.Queues = []string{"all"}
 		require.NoError(t, validateAsyncWorkerSettings(&cfg))
-		assert.NotContains(t, cfg.Async.Worker.Queues, string(async.QueueEvents))
-		assert.Contains(t, cfg.Async.Worker.Queues, string(async.QueueWebhooks))
-		assert.Contains(t, cfg.Async.Worker.Queues, string(async.QueueMaintenance))
+		assert.NotContains(t, cfg.Async.Worker.Queues, string(tasks.QueueEvents))
+		assert.Contains(t, cfg.Async.Worker.Queues, string(tasks.QueueWebhooks))
+		assert.Contains(t, cfg.Async.Worker.Queues, string(tasks.QueueMaintenance))
 	})
 
 	t.Run("refuses explicit events queue", func(t *testing.T) {
@@ -59,7 +59,7 @@ func TestWorkerHealthEndpointReturnsMinimalPayload(t *testing.T) {
 	cfg.Async.Worker.Concurrency = 4
 	cfg.Async.Scheduler.Enabled = false
 
-	reg := async.NewRegistry()
+	reg := tasks.NewRegistry()
 	rt, err := buildAsyncRuntime(cfg, nil, reg, false, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	require.NoError(t, rt.Start(context.Background()))

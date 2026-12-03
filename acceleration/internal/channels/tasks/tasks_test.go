@@ -1,4 +1,4 @@
-package tasks_test
+package channelstasks_test
 
 import (
 	"context"
@@ -7,9 +7,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
-	channelstasks "github.com/GetStream/Vision-Agents/acceleration/internal/channels/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channels/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
 type fakeProcessor struct {
@@ -22,11 +22,11 @@ func (f *fakeProcessor) AnswerAsyncMessage(_ context.Context, task channelstasks
 }
 
 func TestAnswerMessageTaskWithAsynctest(t *testing.T) {
-	tr := asynctest.New(t)
+	tr := taskstest.New(t)
 	proc := &fakeProcessor{}
 	channelstasks.Register(tr.Registry(), channelstasks.Deps{Processor: proc})
 
-	_, err := async.Enqueue(context.Background(), tr, channelstasks.AnswerMessage{
+	_, err := tasks.Enqueue(context.Background(), tr, channelstasks.AnswerMessage{
 		AccountID: "acct-1",
 		Kind:      "whatsapp",
 		MessageID: "msg-1",
@@ -39,9 +39,9 @@ func TestAnswerMessageTaskWithAsynctest(t *testing.T) {
 	require.Len(t, proc.got, 1)
 	assert.Equal(t, "msg-1", proc.got[0].MessageID)
 
-	recs := asynctest.Recorded[channelstasks.AnswerMessage](tr)
+	recs := taskstest.Recorded[channelstasks.AnswerMessage](tr)
 	require.Len(t, recs, 1)
-	assert.Equal(t, async.QueueEvents, recs[0].Queue)
+	assert.Equal(t, tasks.QueueEvents, recs[0].Queue)
 	assert.True(t, recs[0].Ran)
 	assert.NoError(t, recs[0].Err)
 }

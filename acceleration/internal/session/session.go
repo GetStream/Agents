@@ -67,6 +67,8 @@ const (
 	// with no skills to hand over: a small model offered skills hands over the tool calls
 	// it should be making itself.
 	noSubagent = "none"
+	// noSearch is the search an agent names to go without the search tool.
+	noSearch = "none"
 	// The model the flow controller runs on. A non-thinking fast model, since deciding who
 	// holds the floor is a small classification the caller waits through on every turn.
 	defaultControllerTarget = "llm-flow"
@@ -1997,14 +1999,19 @@ func (s *Session) Describe(ctx context.Context, labels Labels) {
 
 // HoldTool keeps a call running when the caller talks over the agent, which a call to an
 // interruptible tool would not, and tells every watcher which happened first: ToolHeld, or
-// the call's cancel when it is not running any more.
-func (s *Session) HoldTool(id string) bool {
+// the call's cancel when it is not running any more. The cancel of a call the session knows
+// names it by its whole id, as its tool_call did, so its runner can match it; one it does not
+// know is named by echoed, id as the watcher's frame is repeated back.
+func (s *Session) HoldTool(id, echoed string) bool {
 	name, waiting := s.tools.nameOf(id)
 	if waiting && s.current().HoldTool(id) {
 		s.broadcast(ToolHeld{ID: id})
 		return true
 	}
-	s.broadcast(ToolCall{ID: id, Name: name, Cancel: true})
+	if waiting {
+		echoed = id
+	}
+	s.broadcast(ToolCall{ID: echoed, Name: name, Cancel: true})
 	return false
 }
 

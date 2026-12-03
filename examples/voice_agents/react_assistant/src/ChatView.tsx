@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { LocalMessage } from "stream-chat";
 import type { AgentChat, AgentChatState } from "@stream-io/stream-agents/chat";
+import { useAgentChatState } from "@stream-io/stream-agents/react";
 import {
   AIClientIdentity,
   AIConversation,
@@ -47,11 +48,7 @@ const conversationSelector = ({ activity, error, messages, pendingMessage, statu
   status,
 });
 
-/** What one part of the chat's state is now, kept current. `select` returns a value that stays the same while unchanged. */
-function useChatState<S>(chat: AgentChat<LocalMessage>, select: (state: AgentChatState<LocalMessage>) => S): S {
-  const subscribe = useCallback((changed: () => void) => chat.state.subscribe(() => changed()), [chat]);
-  return useSyncExternalStore(subscribe, () => select(chat.state.getLatestValue()));
-}
+const chatSelector = ({ failure, isLoaded }: AgentChatState<LocalMessage>) => ({ failure, isLoaded });
 
 /**
  * One conversation: the messages, the composer floating over the bottom of them, and the way into
@@ -65,8 +62,7 @@ export function ChatView({ screen, incognito = false }: { screen: ChatScreen; in
   const { conversation, chat } = screen;
   const { failure: openFailure } = useStore(screen);
   const { activity, error, isEmpty, status } = useAIConversationState(conversation, conversationSelector);
-  const isLoaded = useChatState(chat, (state) => state.isLoaded);
-  const readFailure = useChatState(chat, (state) => state.failure);
+  const { failure: readFailure, isLoaded } = useAgentChatState(chat, chatSelector);
   const [barHeight, setBarHeight] = useState(0);
   const bar = useRef<HTMLDivElement>(null);
   const { ui, unsent } = useGeneratedUI(screen, status);

@@ -94,11 +94,16 @@ var requiredThinking = map[string]string{"gemini-3.8-live-extended-thinking": "L
 
 // nonBlockingModels are the models whose NON_BLOCKING calls have been heard keeping the
 // conversation going and saying an update's detail (probed 2026-10-24). 3.8 Live Extended
-// Thinking times out answering a tool call either way, so it is left blocking.
-var nonBlockingModels = map[string]bool{"gemini-3.1-flash-live-preview": true, "gemini-3.8-live": true}
+// Thinking times out answering a tool call either way, so it is left blocking. 4 Live is one
+// of them only at its fast default: thinking at LOW or above it closes the socket on an
+// answer's scheduling (probed 2026-12-02), and runs the call in the background undeclared.
+var nonBlockingModels = map[string]bool{"gemini-3.1-flash-live-preview": true, "gemini-3.8-live": true, "gemini-4-live": true}
 
-// TakesNonBlocking reports whether a model's tools are best declared NON_BLOCKING.
-func TakesNonBlocking(model string) bool { return nonBlockingModels[model] }
+// TakesNonBlocking reports whether a model's tools are best declared NON_BLOCKING at the
+// thinking level asked for, where empty or MINIMAL is the fast default.
+func TakesNonBlocking(model, thinkingLevel string) bool {
+	return nonBlockingModels[model] && (thinkingLevel == "" || strings.EqualFold(thinkingLevel, "MINIMAL"))
+}
 
 // activityStart and activityEnd are the detector's "Start of sentence" and "End of sentence"
 // signals (https://ai.google.dev/api/live#VoiceActivity). The end arrives with the reply

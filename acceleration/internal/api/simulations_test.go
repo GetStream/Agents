@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+
+	simulationpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
 // SimulationsSuite covers writing down a conversation to put an agent through, running it,
@@ -28,10 +31,50 @@ func TestSimulationsShutDownSuite(t *testing.T) {
 	runSuite(t, new(SimulationsShutDownSuite))
 }
 
+// SimulationsQueuedSuite covers a run put on the task queue, as cmd/router's runner puts it,
+// rather than held in the process. It is a suite of its own because the queue is the
+// runner's for the whole suite.
+type SimulationsQueuedSuite struct {
+	RouterSuite
+}
+
+func TestSimulationsQueuedSuite(t *testing.T) {
+	runSuite(t, new(SimulationsQueuedSuite))
+}
+
+func (s *SimulationsQueuedSuite) SetupSuite() {
+	s.simulationTasks = taskstest.New(s.T(), taskstest.Manual())
+	s.RouterSuite.SetupSuite()
+}
+
+func (s *SimulationsQueuedSuite) TestARunWaitsOnTheQueueAndIsHadWhenItsTaskRuns() {
+	s.useApp(s.data.createApp())
+	var created simulationpayload.Simulation
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/simulations", simulationpayload.SimulationRequest{
+		Name: "orders-" + s.utils.uuid(), ConfigId: s.data.createAgentConfig().Id,
+		Scenario: "order a pizza", Assertion: "was one ordered?",
+	}, &created))
+
+	var started simulationpayload.SimulationRun
+	s.Require().Equal(http.StatusAccepted, s.serverClient.do(
+		http.MethodPost, "/v1/agents/simulations/"+created.Id+"/run", nil, &started))
+	s.Equal(simulationpayload.SimulationRunStateRunning, started.State)
+	s.Equal(1, s.simulationTasks.PendingCount(), "the run waits on the queue, not in a goroutine of the request")
+
+	s.Require().NoError(s.simulationTasks.Drain(s.T().Context()))
+
+	var read simulationpayload.SimulationRun
+	s.Require().Equal(http.StatusOK, s.serverClient.do(
+		http.MethodGet, "/v1/agents/simulation-runs/"+started.Id, nil, &read))
+	s.NotEqual(simulationpayload.SimulationRunStateRunning, read.State, "the queued task is what had the conversations")
+	s.Require().NotNil(read.Conversations)
+	s.Len(*read.Conversations, 1)
+}
+
 func (s *SimulationsShutDownSuite) TestARunAskedOfARouterThatIsShuttingDownIsUnavailable() {
 	s.useApp(s.data.createApp())
-	var created Simulation
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/simulations", SimulationRequest{
+	var created simulationpayload.Simulation
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/simulations", simulationpayload.SimulationRequest{
 		Name: "sim-" + s.utils.uuid(), ConfigId: s.data.createAgentConfig().Id, Scenario: "ask about the weather",
 		Assertion: "did the agent answer?",
 	}, &created))
@@ -51,7 +94,7 @@ func (s *SimulationsSuite) SetupTest() {
 func (s *SimulationsSuite) TestASimulationSurvivesBeingStoredAndReadBack() {
 	agent := s.data.createAgentConfig()
 
-	created := s.createSimulation(SimulationRequest{
+	created := s.createSimulation(simulationpayload.SimulationRequest{
 		Name: "orders", ConfigId: agent.Id,
 		Scenario:  "order a pizza and then change your mind",
 		Assertion: "did the agent cancel the order?", Variations: pointerTo(3),
@@ -66,13 +109,13 @@ func (s *SimulationsSuite) TestASimulationSurvivesBeingStoredAndReadBack() {
 	s.Equal("did the agent cancel the order?", read.Assertion)
 	s.Equal(3, read.Variations)
 	s.Equal(4, read.MaxTurns)
-	s.Equal(SimulationMode("text"), read.Mode, "text is what a simulation is unless it says otherwise")
+	s.Equal(simulationpayload.SimulationMode("text"), read.Mode, "text is what a simulation is unless it says otherwise")
 }
 
 func (s *SimulationsSuite) TestTheAppsSimulationsAreListedBack() {
 	created := s.createSimulation(s.against(s.data.createAgentConfig()))
 
-	var listed []Simulation
+	var listed []simulationpayload.Simulation
 	s.Require().Equal(http.StatusOK,
 		s.serverClient.do(http.MethodGet, "/v1/agents/simulations", nil, &listed))
 
@@ -89,7 +132,7 @@ func (s *SimulationsSuite) TestASimulationIsEditedWithoutBeingRewritten() {
 	edited := s.against(AgentConfig{Id: created.ConfigId})
 	edited.Name = "renamed"
 	edited.Scenario = "ask for a refund"
-	var updated Simulation
+	var updated simulationpayload.Simulation
 	s.Require().Equal(http.StatusOK, s.serverClient.do(
 		http.MethodPut, "/v1/agents/simulations/"+created.Id, edited, &updated))
 
@@ -111,7 +154,7 @@ func (s *SimulationsSuite) TestASimulationWithNothingToCheckIsRefused() {
 	agent := s.data.createAgentConfig()
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/simulations",
-		SimulationRequest{Name: "orders", ConfigId: agent.Id, Scenario: "order a pizza"})
+		simulationpayload.SimulationRequest{Name: "orders", ConfigId: agent.Id, Scenario: "order a pizza"})
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, "something to check")
@@ -119,7 +162,7 @@ func (s *SimulationsSuite) TestASimulationWithNothingToCheckIsRefused() {
 
 func (s *SimulationsSuite) TestASimulationAgainstAnAgentThatIsNotThereIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/simulations",
-		SimulationRequest{Name: "orders", ConfigId: s.utils.uuid(),
+		simulationpayload.SimulationRequest{Name: "orders", ConfigId: s.utils.uuid(),
 			Scenario: "order a pizza", Assertion: "was one ordered?"})
 
 	s.Equal(http.StatusNotFound, status)
@@ -129,7 +172,7 @@ func (s *SimulationsSuite) TestASimulationAgainstAnAgentThatIsNotThereIsRefused(
 func (s *SimulationsSuite) TestRunningASimulationStartsTheConversationsItAsksFor() {
 	created := s.createSimulation(s.against(s.data.createAgentConfig()))
 
-	var run SimulationRun
+	var run simulationpayload.SimulationRun
 	s.Require().Equal(http.StatusAccepted, s.serverClient.do(
 		http.MethodPost, "/v1/agents/simulations/"+created.Id+"/run", nil, &run))
 
@@ -142,7 +185,7 @@ func (s *SimulationsSuite) TestARunIsReadBackWithTheConversationsItHad() {
 	created := s.createSimulation(s.against(s.data.createAgentConfig()))
 	started := s.run(created.Id)
 
-	var read SimulationRun
+	var read simulationpayload.SimulationRun
 	s.Require().Equal(http.StatusOK, s.serverClient.do(
 		http.MethodGet, "/v1/agents/simulation-runs/"+started.Id, nil, &read))
 
@@ -155,7 +198,7 @@ func (s *SimulationsSuite) TestTheLogOfRunsIsNotOneOfTheRuns() {
 	created := s.createSimulation(s.against(s.data.createAgentConfig()))
 	started := s.run(created.Id)
 
-	var log []SimulationRun
+	var log []simulationpayload.SimulationRun
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet,
 		"/v1/agents/simulation-runs?simulation_id="+created.Id, nil, &log))
 
@@ -173,7 +216,7 @@ func (s *SimulationsSuite) TestAListOfRunsIsAskedForUpToFiveHundred() {
 	newest := s.run(created.Id)
 
 	for limit, held := range map[string]int{"1": 1, "500": 2} {
-		var log []SimulationRun
+		var log []simulationpayload.SimulationRun
 		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet,
 			"/v1/agents/simulation-runs?simulation_id="+created.Id+"&limit="+limit, nil, &log))
 		s.Require().Len(log, held, limit)
@@ -259,7 +302,7 @@ func (s *SimulationsSuite) TestARunBeyondTheRunsTheRouterHasAtOnceIsAskedToWait(
 		if status != http.StatusAccepted {
 			break
 		}
-		var run SimulationRun
+		var run simulationpayload.SimulationRun
 		s.Require().NoError(json.Unmarshal(payload, &run))
 		s.T().Cleanup(func() {
 			s.serverClient.do(http.MethodPost, "/v1/agents/simulation-runs/"+run.Id+"/cancel", nil, nil)
@@ -283,29 +326,29 @@ func (s *SimulationsSuite) TestMoreVariationsThanARunTriesIsRefusedSayingHowMany
 
 // against is a simulation to put one agent through, named so that two tests' rows are not
 // each other's.
-func (s *SimulationsSuite) against(agent AgentConfig) SimulationRequest {
-	return SimulationRequest{
+func (s *SimulationsSuite) against(agent AgentConfig) simulationpayload.SimulationRequest {
+	return simulationpayload.SimulationRequest{
 		Name: "orders-" + s.utils.uuid(), ConfigId: agent.Id,
 		Scenario: "order a pizza", Assertion: "was one ordered?",
 	}
 }
 
-func (s *SimulationsSuite) createSimulation(request SimulationRequest) Simulation {
-	var created Simulation
+func (s *SimulationsSuite) createSimulation(request simulationpayload.SimulationRequest) simulationpayload.Simulation {
+	var created simulationpayload.Simulation
 	s.Require().Equal(http.StatusCreated,
 		s.serverClient.do(http.MethodPost, "/v1/agents/simulations", request, &created))
 	return created
 }
 
-func (s *SimulationsSuite) simulation(id string) Simulation {
-	var read Simulation
+func (s *SimulationsSuite) simulation(id string) simulationpayload.Simulation {
+	var read simulationpayload.Simulation
 	s.Require().Equal(http.StatusOK,
 		s.serverClient.do(http.MethodGet, "/v1/agents/simulations/"+id, nil, &read))
 	return read
 }
 
-func (s *SimulationsSuite) run(id string) SimulationRun {
-	var started SimulationRun
+func (s *SimulationsSuite) run(id string) simulationpayload.SimulationRun {
+	var started simulationpayload.SimulationRun
 	s.Require().Equal(http.StatusAccepted, s.serverClient.do(
 		http.MethodPost, "/v1/agents/simulations/"+id+"/run", nil, &started))
 	return started
