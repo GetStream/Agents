@@ -13942,12 +13942,131 @@ impl ::std::convert::From<::serde_json::Map<::std::string::String, ::serde_json:
 ///`SyncAgentResult`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 pub struct SyncAgentResult {
+    ///What the sync added, changed or removed, sorted by kind and then name. A first sync adds each part of the directory. Empty when unchanged is true.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub changes: ::std::option::Option<::std::vec::Vec<SyncChange>>,
     pub config: AgentConfig,
     ///True when the hash matched and nothing was written.
     pub unchanged: bool,
     ///What was stored but will not work yet, such as a channel line the app has not connected.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub warnings: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+}
+///One part of an agent that a sync added, changed or removed.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct SyncChange {
+    pub action: SyncChangeAction,
+    pub kind: SyncChangeKind,
+    ///The setting as the config names it, the name of the skill or simulation, the source of the knowledge file, or the URL of the page.
+    pub name: ::std::string::String,
+}
+///What the sync did to the part.
+#[derive(
+    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
+)]
+pub enum SyncChangeAction {
+    #[serde(rename = "added")]
+    Added,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "removed")]
+    Removed,
+    /// A value this SDK's spec does not list, as the router sent it.
+    #[serde(untagged)]
+    Unlisted(::std::string::String),
+}
+impl ::std::fmt::Display for SyncChangeAction {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Added => f.write_str("added"),
+            Self::Changed => f.write_str("changed"),
+            Self::Removed => f.write_str("removed"),
+            Self::Unlisted(ref value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for SyncChangeAction {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "added" => Ok(Self::Added),
+            "changed" => Ok(Self::Changed),
+            "removed" => Ok(Self::Removed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SyncChangeAction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SyncChangeAction {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///setting for a field of the config, such as instructions or guardrail. skill, knowledge, knowledge_url and simulation for one item of skills/, knowledge/, knowledge/urls.yaml and simulations/.
+#[derive(
+    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
+)]
+pub enum SyncChangeKind {
+    #[serde(rename = "setting")]
+    Setting,
+    #[serde(rename = "skill")]
+    Skill,
+    #[serde(rename = "knowledge")]
+    Knowledge,
+    #[serde(rename = "knowledge_url")]
+    KnowledgeUrl,
+    #[serde(rename = "simulation")]
+    Simulation,
+    /// A value this SDK's spec does not list, as the router sent it.
+    #[serde(untagged)]
+    Unlisted(::std::string::String),
+}
+impl ::std::fmt::Display for SyncChangeKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Setting => f.write_str("setting"),
+            Self::Skill => f.write_str("skill"),
+            Self::Knowledge => f.write_str("knowledge"),
+            Self::KnowledgeUrl => f.write_str("knowledge_url"),
+            Self::Simulation => f.write_str("simulation"),
+            Self::Unlisted(ref value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for SyncChangeKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "setting" => Ok(Self::Setting),
+            "skill" => Ok(Self::Skill),
+            "knowledge" => Ok(Self::Knowledge),
+            "knowledge_url" => Ok(Self::KnowledgeUrl),
+            "simulation" => Ok(Self::Simulation),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SyncChangeKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SyncChangeKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
 }
 ///`TagKeySummary`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
