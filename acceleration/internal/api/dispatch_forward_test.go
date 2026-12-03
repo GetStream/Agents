@@ -292,10 +292,12 @@ func (s *ForwardedDispatchSuite) TestACallIsNotCarriedToAnotherCustomersWorker()
 
 // A call is answered in time while Redis hangs. Nothing finds the worker on the other node, so the
 // call is refused where it landed, as it is when the directory cannot be read at all.
-func (s *ForwardedDispatchSuite) TestACallIsAnsweredInTimeWhenTheDirectoryHangs() {
+func (s *ForwardedDispatchSuite) TestACallIsRefusedInTimeWhenTheDirectoryHangs() {
 	callID := s.holdsANumber()
 	worker := s.waitsOnTheOtherNode()
-	proxy, hung, asOtherNode := s.nodeOverProxiedDirectory(s.other, dispatch.NewPool())
+	logged := &lockedLog{}
+	proxy, hung, asOtherNode := s.nodeOverProxiedDirectory(s.other, dispatch.NewPool(),
+		func(options *Options) { options.Logger = slog.New(slog.NewTextHandler(logged, nil)) })
 	defer asOtherNode.Wait(s.T().Context(), s.customerID())()
 	proxy.hung.Store(true)
 
@@ -303,6 +305,7 @@ func (s *ForwardedDispatchSuite) TestACallIsAnsweredInTimeWhenTheDirectoryHangs(
 	s.Require().Equal(http.StatusOK, s.signedlyOn(hung, "/v1/phone/hooks/stream", arrivingCall("default:"+callID)))
 
 	s.Less(time.Since(started), 1500*time.Millisecond)
+	s.Contains(logged.String(), "refused an arriving call no worker could take")
 	s.sentNothing(worker, "the call reached a worker the directory never named")
 }
 
