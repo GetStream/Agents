@@ -54,9 +54,14 @@ func (s *StreamsSuite) SetupTest() {
 }
 
 func (s *StreamsSuite) TestAModalityThisDeploymentDoesNotRouteIsNotConfigured() {
-	_, status := s.serverClient.watch("/v1/nonsense/stream")
+	_, response, err := s.serverClient.dial("/v1/nonsense/stream")
+	s.Require().Error(err)
+	s.Require().NotNil(response)
+	body, err := readAll(response)
+	s.Require().NoError(err)
 
-	s.Equal(http.StatusBadRequest, status)
+	s.Equal(http.StatusBadRequest, response.StatusCode)
+	s.Contains(string(body), `"code":"not_configured"`)
 }
 
 func (s *StreamsSuite) TestAudioSentUpComesBackTranscribed() {

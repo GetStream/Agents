@@ -773,9 +773,9 @@ func documentHandWritten(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        telnyxCallHookPath,
 		Summary:     "Receive a Telnyx call",
-		Description: "Telnyx sends a call to a number on the TeXML application of this router here, and " +
-			"gets the instructions for the call. The operation has no authentication because Telnyx " +
-			"is not a customer. The router checks the Ed25519 signature of the account on each call. " +
+		Description: "Telnyx sends each call to a number on the TeXML application of this router here. " +
+			"The answer tells Telnyx what to do with the call. The operation has no authentication " +
+			"because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each call. " +
 			"The answer dials only the trunk of that number. A deployment without a Telnyx key " +
 			"answers 400. Thus the path never gives trunk credentials to an unsigned request.",
 		Security: []map[string][]string{},
@@ -810,9 +810,9 @@ func documentHandWritten(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        twilioCallHookPath,
 		Summary:     "Receive a Twilio call",
-		Description: "Twilio sends a call to a Twilio number of this router here, and gets the " +
-			"instructions for the call. The operation has no authentication because Twilio is not a " +
-			"customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature " +
+		Description: "Twilio sends each call to a Twilio number of this router here. The answer tells " +
+			"Twilio what to do with the call. The operation has no authentication because Twilio is " +
+			"not a customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature " +
 			"with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. The call must " +
 			"name TWILIO_ACCOUNT_SID. Then the call gets the same checks as a Telnyx call. The answer " +
 			"dials only the trunk of that number, or it rejects the call or hangs up. A deployment " +
@@ -831,9 +831,9 @@ func documentHandWritten(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        twilioEventsHookPath,
 		Summary:     "Receive a Twilio account event",
-		Description: "The Twilio account sends its Monitor alerts (the Debugger webhook) and the callbacks " +
-			"of its usage triggers here, as form posts. The operation has no authentication because " +
-			"Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio " +
+		Description: "The Twilio account sends its Monitor alerts (the Debugger webhook) here as form " +
+			"posts. It also sends the callbacks of its usage triggers here. The operation has no " +
+			"authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio " +
 			"makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this " +
 			"path. Then the router logs the event. It counts the event in vendor_account_events_total " +
 			"by its error code or usage category and level. An alert with a Sid that the router " +
@@ -854,13 +854,13 @@ func documentHandWritten(api huma.API) {
 		Path:        chatInboundPath,
 		Summary:     "Receive a message Stream Chat delivers",
 		Description: "Stream Chat delivers each message that a person writes in an agent channel here. " +
-			"The router puts the message in a queue and answers 200 when the queue holds it. Then a " +
-			"worker answers the message, as for the message webhook. The router does not queue a " +
-			"message again if the webhook or an earlier delivery brought it. The body is the " +
+			"The router puts the message in a queue. It answers 200 when the queue holds the message. " +
+			"Then a worker answers the message, as for the message webhook. The router does not queue " +
+			"a message again if the webhook or an earlier delivery brought it. The body is the " +
 			"message.new event with the app_id of the app where the person wrote the message. The " +
 			"router does not queue a message.deleted event. It deletes its copies of the message, " +
-			"also the copies in hidden branches, and answers 200. If it cannot delete them, it " +
-			"answers 503, and Stream delivers the event again. The operation has no authentication " +
+			"also the copies in hidden branches. Then it answers 200. If it cannot delete them, it " +
+			"answers 503. Then Stream delivers the event again. The operation has no authentication " +
 			"because Stream is not a customer. Stream signs each delivery as Standard Webhooks signs " +
 			"with a public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and " +
 			"webhook-signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream " +
@@ -869,7 +869,7 @@ func documentHandWritten(api huma.API) {
 		Security: []map[string][]string{},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The message is queued, or was already delivered, or its copies are deleted, or is not one to act on"},
-			"400": {Description: "Deliveries are not configured, or this router does not serve the app. Or the signed body is not a message event with its app, or it is a new message without an id"},
+			"400": {Description: "Deliveries are not configured, or this router does not serve the app. The body can also be incorrect: not a message event with its app, or a new message without an id"},
 			"401": {Description: "The delivery is not signed by Stream"},
 			"413": {Description: "The delivery is too large"},
 			"503": {Description: "The router does not know its own Stream app yet, or could not queue the message or delete its copies; Stream retries"},
