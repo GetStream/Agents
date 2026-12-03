@@ -86,9 +86,10 @@ func (s *StreamsSuite) TestTurnsSettledAfterAFailedWriteAreStillBilled() {
 	s.Require().Equal("started", s.nextFrame(listening)["type"])
 	ears := s.ears()
 
-	// As with a conversation: a large first transcript holds the writer, the session's
-	// buffer, the event it holds and the transcriber's buffer fill behind it, and the first
-	// turn settles in the transcriber's buffer.
+	// As in the conversation above, a large first transcript holds the writer. The session's
+	// buffer, the event the session holds and the transcriber's buffer fill behind it, and the
+	// first turn settles in the transcriber's buffer. Both buffers hold 64 events: the
+	// session's events channel (sttrouter) and the stub's emitter (RouterSuite.routers).
 	const buffered = 64
 	heard := []stt.Event{stt.Transcript{Text: strings.Repeat("a", 2*blockingSamples), Mode: stt.ModeReplacement}}
 	for index := range 2 * buffered {
@@ -141,17 +142,20 @@ func (s *StreamsSuite) converseOnACall() (*websocket.Conn, string, string, *stub
 // callRows waits for the call's rows of the modality to number n, oldest first, and then for
 // a moment more, so a row recorded twice is seen as a row too many.
 func (s *StreamsSuite) callRows(modality routing.Modality, call string, n int) []store.Request {
-	read := func() []store.Request {
+	read := func() ([]store.Request, error) {
 		var rows []store.Request
-		s.Require().NoError(s.store.ShardDB().NewSelect().Model(&rows).
+		err := s.store.ShardDB().NewSelect().Model(&rows).
 			Where("customer_id = ? AND modality = ? AND call_id = ?", s.customerID(), string(modality), call).
-			Order("started_at").Scan(context.Background()))
-		return rows
+			Order("started_at").Scan(context.Background())
+		return rows, err
 	}
-	s.Require().Eventually(func() bool { return len(read()) >= n }, settleFor, 20*time.Millisecond,
-		"%d rows of the call were never recorded", n)
+	s.Require().Eventually(func() bool {
+		rows, err := read()
+		return err == nil && len(rows) >= n
+	}, settleFor, 20*time.Millisecond, "%d rows of the call were never recorded", n)
 	time.Sleep(200 * time.Millisecond)
-	rows := read()
+	rows, err := read()
+	s.Require().NoError(err)
 	s.Require().Len(rows, n)
 	return rows
 }
