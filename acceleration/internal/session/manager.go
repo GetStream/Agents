@@ -2028,7 +2028,7 @@ func (m *Manager) leaveVoicemail(found *Session, spec Spec, message string) {
 			sayErr = found.Say(ctx, message)
 		}
 		if sayErr != nil && !found.closingNow() {
-			m.logger.Warn("could not leave a voicemail", "session", found.id, "error", sayErr)
+			m.logger.Warn("could not leave a voicemail", "session", found.id, "error", "redacted")
 		} else if err := found.current().Finish(ctx); err != nil && !found.closingNow() {
 			m.logger.Warn("hung up on an answering machine before the voicemail was heard out",
 				"session", found.id, "error", err)
