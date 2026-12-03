@@ -86,6 +86,15 @@ func (s *PolicySuite) TestEnabledIsTrueOrFalse() {
 	s.ErrorContains(err, "not true or false")
 }
 
+func (s *PolicySuite) TestADecisionGuardrailChecksWithADecisionModel() {
+	// Catches the name a new agent's guardrail.md is written with refused as a way of
+	// checking nobody has.
+	policy, err := Parse("---\ntype: decision\n---\nOnly answer questions about Stream.")
+	s.Require().NoError(err)
+
+	s.Equal(KindDecisionModel, policy.Kind)
+}
+
 func (s *PolicySuite) TestAFileWrittenBeforeTheRenameStillChecksWithADecisionModel() {
 	policy, err := Parse("---\ntype: lcm\n---\nOnly answer questions about Stream.")
 	s.Require().NoError(err)

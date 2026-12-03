@@ -3616,7 +3616,8 @@ components:
           $ref: '#/components/schemas/ConnectorSetup'
           description: What a person does at the provider before the first consent, such as registering an OAuth client. Absent when the manifest says nothing.
         sources:
-          description: 'How the connector''s tools are reached, one entry per source, by kind only: never a URL, a path or a credential. A custom connector made from an endpoint is mcp, one made from http is http.'
+          deprecated: true
+          description: 'Deprecated: use tool_sources, which has the same value. This old name will be removed.'
           items:
             $ref: '#/components/schemas/ConnectorSource'
           type: array
@@ -3624,6 +3625,11 @@ components:
           description: The fingerprint of the file the CLI last synced onto this connector. Absent on a built-in, and on a connector that was never synced or was written since by anything that is not a sync.
           readOnly: true
           type: string
+        tool_sources:
+          description: 'How the connector''s tools are reached, one entry per source, by kind only: never a URL, a path or a credential. A custom connector made from an endpoint is mcp, one made from http is http.'
+          items:
+            $ref: '#/components/schemas/ConnectorSource'
+          type: array
       required:
         - id
         - revision

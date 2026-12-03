@@ -60,7 +60,7 @@ type Toolset struct {
 	client *http.Client
 	// endpoint is the source's base URL, which each tool's path is appended to.
 	endpoint string
-	// headers are the manifest's sources[].headers, set on every request.
+	// headers are the manifest's tool_sources[].headers, set on every request.
 	headers map[string]string
 	// timeout bounds one call; zero leaves it to the caller's context.
 	timeout time.Duration

@@ -576,7 +576,7 @@ func newConnectorRegistry(settings config.Config, clients oauth2code.ClientLooku
 	for _, verifier := range []core.Verifier{hmacheader.New(), standardwebhooks.New(), ed25519header.New()} {
 		verifiers[verifier.Name()] = verifier
 	}
-	// The tool sources a manifest's sources[].kind may name; a new one is one more entry.
+	// The tool sources a manifest's tool_sources[].kind may name; a new one is one more entry.
 	sources := map[string]core.ToolSource{}
 	for _, source := range []core.ToolSource{mcp.New(), httpsource.New()} {
 		sources[source.Kind()] = source
