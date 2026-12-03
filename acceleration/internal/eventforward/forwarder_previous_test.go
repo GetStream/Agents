@@ -346,7 +346,7 @@ func (s *ForwarderSuite) holdsNoCiphertext(logs *logLines, blobs ...[]byte) {
 
 // send queues a forward of body to the destination.
 func (s *ForwarderSuite) send(router *Forwarder, destination rotatedDestination, body string) error {
-	return router.Forward(s.ctx, Event{CustomerID: destination.customer, ConnectorID: "slack_bot", Body: []byte(body)})
+	return router.Enqueue(s.ctx, Event{CustomerID: destination.customer, ConnectorID: "slack_bot", Body: []byte(body)})
 }
 
 // routerOn starts a forwarder that opens secrets with sealer, writes its log to logs and sends

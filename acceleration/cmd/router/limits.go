@@ -72,10 +72,9 @@ func newPolicies(settings config.Config, configs *store.Store, usageClient *usag
 		}
 	}
 	policySettings := policy.Settings{
-		Mode: settings.Limits.Mode, Usage: usageClient, Counters: counters, Holds: holds, Notified: notified,
-	}
-	if notices != nil {
-		policySettings.LimitHit = notices.Hit
+		Mode: settings.Limits.Mode, Usage: usageClient, Counters: counters, Holds: holds,
+		BalanceNotices: balanceNoticeEnqueuer(configs, notified, logger),
+		LimitHits:      limitHitPublisher(notices),
 	}
 	enforcer, err := policy.New(configs, policySettings, logger)
 	if err != nil {

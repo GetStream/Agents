@@ -9,6 +9,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/deepgram"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/microsoft"
 )
 
 // Transcribers is the set of batch transcription providers a build can construct.
@@ -40,6 +41,13 @@ func DefaultTranscriberRegistry() *Transcribers {
 			Model:     spec.Model,
 			MipOptOut: optsOut(spec),
 			Logger:    spec.Logger,
+		})
+	})
+
+	registry.Register(microsoft.ProviderName, func(spec routing.Spec) (stt.Transcriber, error) {
+		return microsoft.NewPrerecorded(microsoft.PrerecordedOptions{
+			Model:  spec.Model,
+			Logger: spec.Logger,
 		})
 	})
 

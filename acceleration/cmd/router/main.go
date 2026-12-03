@@ -296,7 +296,7 @@ func dispatchCommand(command string, args []string, settings config.Config, logg
 	case "conversations":
 		return runConversations(args, settings, logger)
 	case "prices":
-		return runPrices(args, settings, logger)
+		return runPrices(args, settings)
 	case "opt-outs":
 		return runOptOuts(args, settings, logger)
 	case "usage":
@@ -608,7 +608,7 @@ var errAPIKeyNeedsKeyring = errors.New("auth.mode=" + string(auth.APIKey) + " ne
 //
 // secrets is the keyring newSecretSealer built, so a start unwraps its keys once; nil
 // refuses api_key, and the keyring is never read again here.
-func newAuthenticator(ctx context.Context, settings config.Config, configs *store.Store, secrets *auth.Sealer, logger *slog.Logger) (auth.Authenticator, error) {
+func newAuthenticator(settings config.Config, configs *store.Store, secrets *auth.Sealer, logger *slog.Logger) (auth.Authenticator, error) {
 	mode, err := auth.ParseMode(settings.Auth.Mode)
 	if err != nil {
 		return nil, err
@@ -1308,7 +1308,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	if directory != nil {
 		defer directory.Close()
 	}
-	daytonaSweeper, err := secretSweeper(settings.CodeSandbox, liveClient, directory, customerDaytonaKeys(pgStore, secrets, connectorDataKeys), logger)
+	daytonaSweeper, err := secretSweeper(settings.CodeSandbox, liveClient, directory, daytonaKeysOf(customerDaytonaKeys(pgStore, secrets, connectorDataKeys)), logger)
 	if err != nil {
 		return err
 	}
@@ -1340,8 +1340,14 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			return err
 		}
 	}
-	sessions, err := buildSessions(settings, streams, pgStore, configs, liveClient, usageWriter, directory, telephony, base, finding, judging, floor, streamClients,
-		sessionConnectors, prices, policies, customerKeys, drawings, logger)
+	// The agent log is closed after the sessions that write to it have shut down, so this defer
+	// comes before theirs.
+	agentLog := agentLogFor(pgStore, logger)
+	if agentLog != nil {
+		defer agentLog.Close()
+	}
+	sessions, err := buildSessions(settings, streams, pgStore, liveClient, usageWriter, directory, telephony, base, finding, judging, floor, streamClients,
+		sessionConnectors, prices, policies, customerKeys, drawings, agentLog, logger)
 	if err != nil {
 		return err
 	}
@@ -1447,7 +1453,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		sessions.HostTools(workers)
 	}
 
-	authenticator, err := newAuthenticator(ctx, settings, configs, secrets, logger)
+	authenticator, err := newAuthenticator(settings, configs, secrets, logger)
 	if err != nil {
 		return err
 	}
@@ -1612,6 +1618,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		options.EventForwarder = forwarder
 		warned.Store(forwarder)
 	}
+	unhandled := unhandledConnectorEvents(forwarder)
 	// A nil *resolver.Resolver in the interface would not be a nil interface, so the absence
 	// stays absent, and the events endpoint takes no events without it.
 	var bridge *channelbridge.Bridge
@@ -1630,9 +1637,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			Store: pgStore, Stream: streamClients, Schemes: connectors.Schemes, Transports: connectorTransports,
 			Resolver: connectorResolver, Gate: dlcGate, Tasks: taskManager, Logger: logger,
 		}
-		if forwarder != nil {
-			bridgeOptions.Unanswered = forwarder.ForwardUnanswered
-		}
+		bridgeOptions.Unhandled = unhandled
 		bridge, err = channelbridge.New(bridgeOptions)
 		if err != nil {
 			return err
@@ -2306,7 +2311,6 @@ func buildSessions(
 	settings config.Config,
 	streams *api.Streams,
 	pgStore *store.Store,
-	configs *store.Store,
 	liveClient *live.Client,
 	usageWriter *routing.Writer,
 	directory *node.Directory,
@@ -2321,6 +2325,7 @@ func buildSessions(
 	policies *policy.Enforcer,
 	keys routing.CustomerKeys,
 	drawings *imagejobs.Service,
+	agentLog *session.AgentLog,
 	logger *slog.Logger,
 ) (*session.Manager, error) {
 	if streams.LLM == nil {
@@ -2366,6 +2371,7 @@ func buildSessions(
 		Logger:             logger,
 		Edge:               edgeFor(stream),
 		Transcript:         transcriptFor(settings.Agent.ChatTimings),
+		AgentLog:           agentLogPublisher(agentLog),
 		Directory:          directory,
 		// The session's dispatcher shares the validate endpoint's transports, so each
 		// connection has one outbound client in the router.
@@ -2437,26 +2443,13 @@ func buildKnowledgeURLsWithTasks(
 	return urls.New(opts)
 }
 
-// buildKnowledgeFiles is the service that reads files uploaded to a knowledge base, or nil
+// buildKnowledgeFilesWithTasks is the service that reads files uploaded to a knowledge base, or nil
 // when a file would have nowhere to wait, nowhere to be queued or nowhere to be written.
 // Without scans, a file whose pages are all scans is refused as having no text.
 //
 // redis and shared are this shard's own Redis, not the one every shard shares: a task names
 // a row of this shard's database and a file in this shard's bucket, so a worker of another
 // shard would find no row, take the upload for one overtaken and delete its file.
-func buildKnowledgeFiles(
-	pgStore *store.Store,
-	redis config.Redis,
-	shared rueidis.Client,
-	base *metered.Knowledge,
-	bucket *blob.Bucket,
-	scans files.Reader,
-	limits ingest.Limits,
-	logger *slog.Logger,
-) (*files.Service, error) {
-	return buildKnowledgeFilesWithTasks(pgStore, redis, shared, nil, base, bucket, scans, limits, logger)
-}
-
 func buildKnowledgeFilesWithTasks(
 	pgStore *store.Store,
 	redis config.Redis,

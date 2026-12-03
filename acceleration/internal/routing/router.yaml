@@ -1017,6 +1017,108 @@ stt:
         trains_on_data: "no"
         retention: unspecified
 
+    # Microsoft's MAI-Transcribe-2.5, launched 2026-12-03, on Azure Speech's Fast
+    # Transcription endpoint (/speechtotext/transcriptions:transcribe?api-version=2025-10-15).
+    # Batch/recorded path only (realtime: false); live calls continue to use
+    # MAI-Transcribe-2-Streaming above. Reads AZURE_MAI_API_KEY and AZURE_MAI_SPEECH_ENDPOINT
+    # (falling back to AZURE_MAI_ENDPOINT).
+    #
+    # Artificial Analysis non-streaming board (read 2026-12-03): 1.95% AA-WER (#2 overall),
+    # 425.7x real-time speed factor, 65 languages (the 60 of MAI-Transcribe-2 plus cy, hr, jv,
+    # my and sr). $0.10 an audio hour (microsoft.ai/news/mai-transcribe-2-5/ and
+    # microsoft.ai/pdf/MAI-Transcribe-2.5-Model-Card-Memo.pdf, read 2026-12-03).
+    #
+    # Azure Speech Fast Transcription follows Microsoft's no-data-trace policy for every model
+    # it calls, MAI-Transcribe models included: neither audio input nor transcription output is
+    # stored after the response returns, and customer audio is not used to train models
+    # (learn.microsoft.com/en-us/legal/cognitive-services/speech-service/speech-to-text/data-privacy-security,
+    # read 2026-12-03).
+    - provider: microsoft
+      model: MAI-Transcribe-2.5
+      description: "Microsoft's MAI-Transcribe-2.5 batch model for recordings in 65 languages, with diarization, word timings and keyword biasing."
+      benchmark: { word_error_rate: 0.0195 }
+      languages:
+        [
+          af,
+          ar,
+          as,
+          az,
+          bg,
+          bn,
+          bs,
+          ca,
+          cs,
+          cy,
+          da,
+          de,
+          el,
+          en,
+          es,
+          et,
+          fa,
+          fi,
+          fil,
+          fr,
+          gl,
+          gu,
+          he,
+          hi,
+          hr,
+          hu,
+          hy,
+          id,
+          is,
+          it,
+          ja,
+          jv,
+          kk,
+          kn,
+          ko,
+          lt,
+          lv,
+          mk,
+          ml,
+          mr,
+          ms,
+          my,
+          nb,
+          ne,
+          nl,
+          or,
+          pa,
+          pl,
+          pt,
+          ro,
+          ru,
+          sk,
+          sl,
+          sr,
+          sv,
+          sw,
+          ta,
+          te,
+          th,
+          tr,
+          uk,
+          ur,
+          vi,
+          yue,
+          zh,
+        ]
+      realtime: false
+      tier: high-quality
+      supports:
+        [
+          detect_language,
+          diarize,
+          words,
+          keyterms,
+          verbatim,
+        ]
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+
     # Nova-3 on the batch listen endpoint, which is the recording path rather than the
     # live one. It is not a Flux model: Flux exists to decide where a turn ended while
     # somebody is still talking, and a recording has the whole file in front of it, which

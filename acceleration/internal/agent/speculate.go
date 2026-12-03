@@ -328,7 +328,7 @@ func (a *Agent) adoptSpeculation(ready candidate, note string) (adopted bool, sp
 		return false, speculated
 	}
 	delete(a.speculations, ready.ID)
-	usable := (note == "" || spec.unified && note == ambiguousNote) && !a.closed && !a.generating && !a.switching.Load() &&
+	usable := spec.opinion != overAgent && (note == "" || spec.unified && note == ambiguousNote) && !a.closed && !a.generating && !a.switching.Load() &&
 		a.harness == spec.harness && len(a.history) == spec.history && ready.Text == spec.ready.Text && ready.Said() == spec.ready.Said()
 	if !usable {
 		a.mu.Unlock()
