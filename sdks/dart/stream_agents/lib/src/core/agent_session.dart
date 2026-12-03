@@ -266,6 +266,8 @@ final class AgentSession {
       return;
     }
     _phase = _Phase.connecting;
+    // Before the socket opens, so a change of user while it opens lets go of it too.
+    _backend.following(this, detach);
     // Whether it is on a call is decided now: a text session moved onto one later keeps the
     // rules of one in writing, as its conversation outlives the call.
     final call = _onCall;
@@ -281,6 +283,7 @@ final class AgentSession {
         _phase = _Phase.idle;
         _socket = null;
         _unwatchDevice();
+        _backend.left(this);
       }
       rethrow;
     }
@@ -953,6 +956,7 @@ final class AgentSession {
   void _release() {
     if (!_released.isCompleted) _released.complete();
     _unwatchDevice();
+    _backend.left(this);
   }
 
   /// [_stop] for a session nothing here follows any more: a failure is dropped, since there is

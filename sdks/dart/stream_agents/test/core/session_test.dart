@@ -3085,6 +3085,95 @@ void main() {
         });
       });
 
+      test('keeps trying past the longest wait until the router takes it', () async {
+        router.answer('GET /v1/agents/sessions/s1', Answer(503, errorJson('api', 'x', 'busy')));
+        final chat = await agents.chat();
+        chat.reconnection = quick;
+        final first = await router.socket();
+        router.refuseSockets = true;
+        first.drop();
+        // Many of the longest waits, with no time limit to give up at.
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+        expect(chat.hasStopped, isFalse);
+
+        router.refuseSockets = false;
+
+        await router.socket(1);
+        await until(() => chat.isConnected.value);
+        await chat.close();
+      });
+
+      group('signing out', () {
+        late StreamAgents keyed;
+
+        setUp(() {
+          keyed = StreamAgents(url: router.url, apiKey: 'key')
+            ..setUser(const StreamUser(id: 'ada'), token: () async => 'tok-ada');
+        });
+
+        tearDown(() => keyed.close());
+
+        test('detaches the sessions opened as them', () async {
+          final chat = await keyed.chat();
+          final socket = await router.socket();
+
+          keyed.clearUser();
+
+          await socket.done;
+          await until(() => chat.hasStopped);
+          expect(chat.failure.value, isNull);
+          expect(router.happened.where((route) => route.endsWith('/stop')), isEmpty);
+        });
+
+        test('while the socket is opened again stops trying, with no failure', () async {
+          final chat = await keyed.chat();
+          final first = await router.socket();
+          final release = Completer<void>();
+          router.holdUpgrades = release.future;
+          first.drop();
+          await until(() => router.upgrades.length == 2);
+
+          keyed.clearUser();
+          release.complete();
+
+          await until(() => chat.hasStopped);
+          expect(chat.failure.value, isNull);
+          expect(router.upgrades, hasLength(2));
+        });
+
+        test('another user detaches the last user\'s sessions', () async {
+          final chat = await keyed.chat();
+          final socket = await router.socket();
+
+          keyed.setUser(const StreamUser(id: 'bob'), token: () async => 'tok-bob');
+
+          await socket.done;
+          expect((chat.hasStopped, chat.failure.value), (true, null));
+        });
+
+        test('the same user with a new token keeps their sessions', () async {
+          final chat = await keyed.chat();
+          await router.socket();
+
+          keyed.setUser(const StreamUser(id: 'ada'), token: () async => 'tok-ada-2');
+          // Long enough for a detach, which would close the socket at once.
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+
+          expect((chat.hasStopped, chat.isConnected.value), (false, true));
+          await chat.close();
+        });
+
+        test('a session opened before any user is detached by the first', () async {
+          final chat = await agents.chat();
+          final socket = await router.socket();
+
+          agents.setUser(const StreamUser(id: 'ada'), token: () async => '');
+
+          await socket.done;
+          expect(chat.hasStopped, isTrue);
+        });
+      });
+
       test('waits longer each time a socket closes as soon as it opens', () async {
         final chat = await agents.chat();
         chat.reconnection = const Reconnection(
@@ -3263,6 +3352,106 @@ void main() {
 
           await router.socket(1);
           await until(() => chat.isConnected.value);
+          await chat.close();
+        });
+
+        test('a brief time in the background keeps the socket', () async {
+          final chat = await agents.chat();
+          await router.socket();
+
+          device
+            ..signal(const Background())
+            ..signal(const Foreground());
+          // Long enough for a socket let go to be opened again, which it would be at once.
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+
+          expect((router.upgrades.length, chat.isConnected.value), (1, true));
+          await chat.close();
+        });
+
+        test(
+          'past its grace in the background the socket is let go and not opened again',
+          () async {
+            final chat = await agents.chat();
+            final first = await router.socket();
+
+            device
+              ..signal(const Background())
+              ..signal(const GraceOver());
+            await first.done;
+            // Long enough for an attempt, which is made at once after a drop.
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+
+            expect((router.upgrades.length, chat.isConnected.value), (1, false));
+            await chat.close();
+          },
+        );
+
+        test('back in the foreground the socket is opened again at once', () async {
+          final chat = await agents.chat();
+          await router.socket();
+          device
+            ..signal(const Background())
+            ..signal(const GraceOver());
+
+          device.signal(const Foreground());
+
+          await router.socket(1);
+          await until(() => chat.isConnected.value);
+          await chat.close();
+        });
+
+        test(
+          'a socket dropped while the app is away is opened again only once it is back',
+          () async {
+            final chat = await agents.chat();
+            final first = await router.socket();
+            device.signal(const Background());
+
+            await first.close(1011, 'the relay to the session ended');
+            // Long enough for an attempt, which is made at once after a drop.
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+            final whileAway = router.upgrades.length;
+            device.signal(const Foreground());
+
+            await router.socket(1);
+            expect(whileAway, 1);
+            await chat.close();
+          },
+        );
+
+        test('a session on a call keeps its socket in the background', () async {
+          router.answer('POST /v1/agents/sessions', Answer(201, sessionJson(callId: 's1')));
+          final call = await agents.chat();
+          await router.socket();
+
+          device
+            ..signal(const Background())
+            ..signal(const GraceOver());
+          // Long enough for the socket to be let go, which would happen at once.
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+
+          expect((router.upgrades.length, call.isConnected.value), (1, true));
+          await call.close();
+        });
+
+        test('cellular back after an outage waits for the network to settle', () async {
+          final chat = await agents.chat();
+          await router.socket();
+          device
+            ..signal(const NetworkAvailable('wifi'))
+            ..signal(const NetworkLost('wifi'));
+          // Past the moment a handover from one network to the next takes.
+          await Future<void>.delayed(const Duration(milliseconds: 1100));
+
+          device.signal(const NetworkAvailable('mobile', cellular: true));
+          // Long enough for an attempt, which would be made at once without the wait.
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          final settling = router.upgrades.length;
+          device.signal(const Settled());
+
+          await router.socket(1);
+          expect(settling, 1);
           await chat.close();
         });
 
@@ -3740,20 +3929,22 @@ void main() {
           router.refuseSockets = true;
         }
 
-        test('a socket refused after another user signed in is not dialled again', () async {
+        test('another user signing in lets the session go before its socket is dialled', () async {
           openAs(() => keyed.setUser(const StreamUser(id: 'bob'), token: () async => 'token-bob'));
 
-          await expectLater(held.start(), throwsA(isA<TransportException>()));
+          await held.start();
 
-          expect(router.upgrades.map((upgrade) => upgrade.query['token']), ['token-ada']);
+          await until(() => held.hasStopped);
+          expect(router.upgrades, isEmpty);
         });
 
-        test('a socket refused after the user signed out is not dialled again', () async {
+        test('the user signing out lets the session go before its socket is dialled', () async {
           openAs(() => keyed.clearUser());
 
-          await expectLater(held.start(), throwsA(isA<TransportException>()));
+          await held.start();
 
-          expect(router.upgrades.map((upgrade) => upgrade.query['token']), ['token-ada']);
+          await until(() => held.hasStopped);
+          expect(router.upgrades, isEmpty);
         });
       });
 
