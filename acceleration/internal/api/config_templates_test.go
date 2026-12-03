@@ -104,7 +104,7 @@ func (s *ConfigsSuite) TestATemplateNameMetaWouldNotTakeIsRefusedAtTheField() {
 // TestALanguageThatIsNotAMetaCodeIsRefusedAtTheField catches a language stored in a form Meta
 // does not list, such as a BCP 47 tag with a hyphen or a region in lowercase.
 func (s *ConfigsSuite) TestALanguageThatIsNotAMetaCodeIsRefusedAtTheField() {
-	for _, language := range []any{"en-US", "en_us", "EN", "english", "e", "en_USA", "", 1, nil} {
+	for _, language := range []any{"en-US", "en_us", "EN", "english", "engl", "e", "en_USA", "", 1, nil} {
 		s.refusedEverywhere(sessionWhatsApp(orderConfirmation, map[string]any{"name": "appointment_reminder", "language": language}),
 			"body.connectors[0].templates[1].language")
 	}
@@ -154,6 +154,20 @@ func (s *ConfigsSuite) TestTemplatesOnABindingOfAnotherConnectorAreRefused() {
 
 	s.refusedEverywhere(binding, `connector binding "inbox" is to connector "slack", and only a binding of connector `+
 		`"whatsapp" can have templates: remove templates from it`)
+}
+
+// TestTheConnectorNotTheAliasDecidesWhereTemplatesAreAllowed catches the rule reading the alias:
+// a slack binding named "whatsapp" must be refused, and a whatsapp binding under another name kept.
+func (s *ConfigsSuite) TestTheConnectorNotTheAliasDecidesWhereTemplatesAreAllowed() {
+	binding := sessionSlack("whatsapp")
+	binding["templates"] = []map[string]any{orderConfirmation}
+	s.refusedEverywhere(binding, `connector binding "whatsapp" is to connector "slack"`)
+
+	aliased := sessionWhatsApp(orderConfirmation)
+	aliased["name"] = "support_line"
+	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{aliased}})
+	s.Equal([]WhatsAppTemplate{{Name: "jaspers_market_order_confirmation_v1", Language: "en_US"}},
+		value(s.read(created.Id).Connectors)[0].Templates)
 }
 
 // TestAnEmptyTemplatesListIsStoredAsNone catches the connector rule refusing a list that names
