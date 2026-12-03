@@ -1,0 +1,134 @@
+package floorcheck
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type FloorcheckSuite struct {
+	suite.Suite
+}
+
+func TestFloorcheckSuite(t *testing.T) {
+	suite.Run(t, new(FloorcheckSuite))
+}
+
+func (s *FloorcheckSuite) TestLoadScenarioRejectsUnknownFieldsAndContradictoryExpectations() {
+	dir := s.T().TempDir()
+	bad := filepath.Join(dir, "bad.yaml")
+	s.Require().NoError(os.WriteFile(bad, []byte(`
+name: bad
+steps:
+  - id: s1
+    speak: "hello"
+    expect:
+      must_interrupt: true
+      must_not_interrupt: true
+`), 0o644))
+	_, err := LoadScenario(bad)
+	s.Error(err, "contradictory interrupt assertions must be rejected")
+
+	unknown := filepath.Join(dir, "unknown.yaml")
+	s.Require().NoError(os.WriteFile(unknown, []byte(`
+name: unknown
+bogus_key: 123
+steps:
+  - id: s1
+    speak: "hello"
+`), 0o644))
+	_, err = LoadScenario(unknown)
+	s.Error(err, "unknown YAML fields must be rejected")
+}
+
+func (s *FloorcheckSuite) TestAcousticMixerInjectsNoiseAndDelayedSpeakerphoneEcho() {
+	m := NewAcousticMixer()
+	m.SetAcoustics(Acoustics{NoiseDB: -28, EchoDB: -16, EchoDelayMs: 60})
+
+	loudAgent := make([]int16, FrameSamples)
+	for i := range loudAgent {
+		loudAgent[i] = 20000
+	}
+	// First 3 frames (60 ms) fill the delay buffer; 4th frame must contain delayed echo.
+	var quietRMS, echoRMS float64
+	for i := range 4 {
+		out := m.Mix(nil)
+		if i == 0 {
+			quietRMS = FrameRMS(out)
+		}
+		if i == 3 {
+			echoRMS = FrameRMS(out)
+		}
+		m.FeedAgent(loudAgent)
+	}
+	s.Greater(quietRMS, 0.01, "-28 dB noise floor must be audible")
+	s.Greater(echoRMS, quietRMS*2, "delayed -16 dB speakerphone echo must appear after 60 ms")
+}
+
+func (s *FloorcheckSuite) TestClipCacheKeyIsDeterministicAcrossCalls() {
+	cache := NewClipCache(s.T().TempDir(), "")
+	k1 := cache.CacheKey("caller_male", "[coughs] [clears throat] uh-huh.")
+	k2 := cache.CacheKey("caller_male", "[coughs] [clears throat] uh-huh.")
+	k3 := cache.CacheKey("bg_female", "[coughs] [clears throat] uh-huh.")
+	s.Equal(k1, k2)
+	s.NotEqual(k1, k3)
+}
+
+func (s *FloorcheckSuite) TestEvaluatePassesBackchannelIgnoreAndCatchesFalseInterrupt() {
+	sc := Scenario{
+		Name: "backchannel-and-pivot",
+		Steps: []Step{
+			{
+				ID:    "cough_ignore",
+				Speak: "[coughs] uh-huh.",
+				Expect: Expect{
+					MustNotInterrupt: true,
+					DecisionKinds:    []string{"ignore"},
+				},
+			},
+			{
+				ID:    "pivot_stop",
+				Speak: "Wait, skip the chemistry.",
+				Expect: Expect{
+					MustInterrupt:    true,
+					MaxInterruptMs:   1500,
+					HeardContains:    []string{"chemistry"},
+					Responded:        true,
+					ResponseContains: []string{"big picture"},
+					FloorActive:      true,
+				},
+			},
+		},
+	}
+
+	goodTrace := []TraceEvent{
+		{AtMs: 1000, Kind: "step_start", Step: "cough_ignore"},
+		{AtMs: 1100, Kind: "caller_start", Step: "cough_ignore"},
+		{AtMs: 1800, Kind: "decision", Frame: map[string]any{"kind": "ignore"}},
+		{AtMs: 2500, Kind: "step_end", Step: "cough_ignore"},
+		{AtMs: 3000, Kind: "step_start", Step: "pivot_stop"},
+		{AtMs: 3100, Kind: "caller_start", Step: "pivot_stop"},
+		{AtMs: 3900, Kind: "interrupted"},
+		{AtMs: 4500, Kind: "heard", Text: "Wait, skip the chemistry."},
+		{AtMs: 5100, Kind: "responded", Text: "Here is the big picture."},
+		{AtMs: 5200, Kind: "turn", Frame: map[string]any{"roundtrip_ms": 850.0, "floor_checks": []any{map[string]any{"kind": "pause"}}}},
+		{AtMs: 5500, Kind: "step_end", Step: "pivot_stop"},
+	}
+	report := Evaluate(sc, "call-1", goodTrace)
+	s.True(report.Passed, "expected good trace to pass: %+v", report)
+
+	// Regression: cough falsely interrupts the agent -> must fail programmatic validation.
+	badTrace := append([]TraceEvent(nil), goodTrace...)
+	badTrace = append(badTrace, TraceEvent{AtMs: 1700, Kind: "interrupted"})
+	badReport := Evaluate(sc, "call-2", badTrace)
+	s.False(badReport.Passed)
+	s.False(badReport.Steps[0].Passed, "false interrupt during backchannel must fail cough_ignore")
+}
+
+func (s *FloorcheckSuite) TestCommittedScenariosLoadAndValidate() {
+	scenarios, err := LoadDir(filepath.Join("..", "..", "scenarios"), "")
+	s.Require().NoError(err)
+	s.GreaterOrEqual(len(scenarios), 8)
+}

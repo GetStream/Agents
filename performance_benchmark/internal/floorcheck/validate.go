@@ -1,0 +1,237 @@
+package floorcheck
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+)
+
+// TraceEvent is one timestamped entry written to events.jsonl during a scenario run.
+// Both runner step markers (step_start, step_end, caller_start, caller_end) and
+// structured router events (heard, responded, interrupted, decision, turn, error) use this format.
+type TraceEvent struct {
+	AtMs  int64          `json:"at_ms"`
+	Kind  string         `json:"kind"`
+	Step  string         `json:"step,omitempty"`
+	Text  string         `json:"text,omitempty"`
+	Frame map[string]any `json:"frame,omitempty"`
+}
+
+// AssertionResult is the pass/fail outcome of a single programmatic check.
+type AssertionResult struct {
+	Name    string `json:"name"`
+	Passed  bool   `json:"passed"`
+	Details string `json:"details,omitempty"`
+}
+
+// StepReport summarizes what happened during one step and whether all its assertions passed.
+type StepReport struct {
+	ID             string            `json:"id"`
+	Passed         bool              `json:"passed"`
+	StartMs        int64             `json:"start_ms"`
+	EndMs          int64             `json:"end_ms"`
+	Heard          []string          `json:"heard,omitempty"`
+	Responded      []string          `json:"responded,omitempty"`
+	Interrupts     int               `json:"interrupts"`
+	FirstIntMs     int64             `json:"first_interrupt_ms,omitempty"`
+	Decisions      []string          `json:"decisions,omitempty"`
+	FloorChecks    int               `json:"floor_checks"`
+	MaxRoundtripMs float64           `json:"max_roundtrip_ms,omitempty"`
+	Assertions     []AssertionResult `json:"assertions,omitempty"`
+}
+
+// ScenarioReport is the machine-readable report written to report.json for CI and replay.
+type ScenarioReport struct {
+	Name   string       `json:"name"`
+	CallID string       `json:"call_id,omitempty"`
+	Passed bool         `json:"passed"`
+	Steps  []StepReport `json:"steps"`
+}
+
+// ReadTrace loads events.jsonl for offline replay validation.
+func ReadTrace(path string) ([]TraceEvent, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var events []TraceEvent
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var ev TraceEvent
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			return nil, fmt.Errorf("decode trace event: %w", err)
+		}
+		events = append(events, ev)
+	}
+	return events, scanner.Err()
+}
+
+// Evaluate checks every step's programmatic assertions against the recorded event trace.
+func Evaluate(sc Scenario, callID string, events []TraceEvent) ScenarioReport {
+	report := ScenarioReport{
+		Name:   sc.Name,
+		CallID: callID,
+		Passed: true,
+	}
+
+	starts := make(map[string]int64, len(sc.Steps))
+	ends := make(map[string]int64, len(sc.Steps))
+	callerStarts := make(map[string]int64, len(sc.Steps))
+	for _, ev := range events {
+		switch ev.Kind {
+		case "step_start":
+			starts[ev.Step] = ev.AtMs
+		case "step_end":
+			ends[ev.Step] = ev.AtMs
+		case "caller_start":
+			if _, ok := callerStarts[ev.Step]; !ok {
+				callerStarts[ev.Step] = ev.AtMs
+			}
+		}
+	}
+
+	for _, step := range sc.Steps {
+		startMs := starts[step.ID]
+		endMs := ends[step.ID]
+		if endMs == 0 && len(events) > 0 {
+			endMs = events[len(events)-1].AtMs
+		}
+		sr := evaluateStep(step, startMs, endMs, callerStarts[step.ID], events)
+		if !sr.Passed {
+			report.Passed = false
+		}
+		report.Steps = append(report.Steps, sr)
+	}
+	return report
+}
+
+func evaluateStep(step Step, startMs, endMs, callerStartMs int64, events []TraceEvent) StepReport {
+	sr := StepReport{
+		ID:      step.ID,
+		Passed:  true,
+		StartMs: startMs,
+		EndMs:   endMs,
+	}
+
+	var floorActive bool
+	for _, ev := range events {
+		if ev.AtMs < startMs || ev.AtMs > endMs {
+			continue
+		}
+		switch ev.Kind {
+		case "heard":
+			if strings.TrimSpace(ev.Text) != "" {
+				sr.Heard = append(sr.Heard, ev.Text)
+			}
+		case "responded":
+			if strings.TrimSpace(ev.Text) != "" {
+				sr.Responded = append(sr.Responded, ev.Text)
+			}
+		case "interrupted":
+			sr.Interrupts++
+			if sr.Interrupts == 1 {
+				base := startMs
+				if callerStartMs > 0 {
+					base = callerStartMs
+				}
+				sr.FirstIntMs = max(ev.AtMs-base, 0)
+			}
+		case "decision":
+			if kind, ok := ev.Frame["kind"].(string); ok && kind != "" {
+				sr.Decisions = append(sr.Decisions, kind)
+			}
+		case "turn":
+			if rt, ok := floatField(ev.Frame, "roundtrip_ms"); ok && rt > sr.MaxRoundtripMs {
+				sr.MaxRoundtripMs = rt
+			}
+			if fcs, ok := ev.Frame["floor_checks"].([]any); ok && len(fcs) > 0 {
+				sr.FloorChecks += len(fcs)
+				floorActive = true
+			}
+		}
+	}
+
+	add := func(name string, ok bool, details string) {
+		sr.Assertions = append(sr.Assertions, AssertionResult{Name: name, Passed: ok, Details: details})
+		if !ok {
+			sr.Passed = false
+		}
+	}
+
+	exp := step.Expect
+	if exp.MustInterrupt {
+		add("must_interrupt", sr.Interrupts > 0, fmt.Sprintf("interrupts=%d", sr.Interrupts))
+	}
+	if exp.MustNotInterrupt {
+		add("must_not_interrupt", sr.Interrupts == 0, fmt.Sprintf("interrupts=%d", sr.Interrupts))
+	}
+	if exp.MaxInterruptMs > 0 {
+		ok := sr.Interrupts > 0 && sr.FirstIntMs <= int64(exp.MaxInterruptMs)
+		add("max_interrupt_ms", ok, fmt.Sprintf("first_interrupt_ms=%d limit=%d", sr.FirstIntMs, exp.MaxInterruptMs))
+	}
+
+	allHeard := strings.ToLower(strings.Join(sr.Heard, " "))
+	for _, needle := range exp.HeardContains {
+		ok := strings.Contains(allHeard, strings.ToLower(needle))
+		add("heard_contains:"+needle, ok, fmt.Sprintf("heard=%q", allHeard))
+	}
+	for _, needle := range exp.HeardNotContains {
+		ok := !strings.Contains(allHeard, strings.ToLower(needle))
+		add("heard_not_contains:"+needle, ok, fmt.Sprintf("heard=%q", allHeard))
+	}
+	if exp.MaxHeardTurns > 0 {
+		add("max_heard_turns", len(sr.Heard) <= exp.MaxHeardTurns,
+			fmt.Sprintf("heard_turns=%d limit=%d", len(sr.Heard), exp.MaxHeardTurns))
+	}
+
+	if exp.Responded {
+		add("responded", len(sr.Responded) > 0, fmt.Sprintf("responses=%d", len(sr.Responded)))
+	}
+	if exp.MustNotRespond {
+		add("must_not_respond", len(sr.Responded) == 0, fmt.Sprintf("responses=%q", sr.Responded))
+	}
+	allResp := strings.ToLower(strings.Join(sr.Responded, " "))
+	for _, needle := range exp.ResponseContains {
+		ok := strings.Contains(allResp, strings.ToLower(needle))
+		add("response_contains:"+needle, ok, fmt.Sprintf("responded=%q", allResp))
+	}
+	for _, needle := range exp.ResponseNotContains {
+		ok := !strings.Contains(allResp, strings.ToLower(needle))
+		add("response_not_contains:"+needle, ok, fmt.Sprintf("responded=%q", allResp))
+	}
+	for _, want := range exp.DecisionKinds {
+		found := false
+		for _, got := range sr.Decisions {
+			if got == want {
+				found = true
+				break
+			}
+		}
+		add("decision_kind:"+want, found, fmt.Sprintf("decisions=%v", sr.Decisions))
+	}
+	if exp.FloorActive {
+		add("floor_active", floorActive, fmt.Sprintf("floor_checks=%d", sr.FloorChecks))
+	}
+	if exp.MaxRoundtripMs > 0 {
+		ok := sr.MaxRoundtripMs > 0 && sr.MaxRoundtripMs <= float64(exp.MaxRoundtripMs)
+		add("max_roundtrip_ms", ok, fmt.Sprintf("max_roundtrip_ms=%.1f limit=%d", sr.MaxRoundtripMs, exp.MaxRoundtripMs))
+	}
+
+	return sr
+}
+
+func floatField(m map[string]any, key string) (float64, bool) {
+	if m == nil {
+		return 0, false
+	}
+	v, ok := m[key].(float64)
+	return v, ok
+}
