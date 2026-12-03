@@ -120,12 +120,10 @@ type TemplateReply struct {
 	message, command string
 }
 
-// MarkTemplateSent records that reply sent its person a WhatsApp template. Past WhatsApp's 24-hour
-// window a template is the only message that reaches the person, so a scheduled delivery reads the
-// mark to know its turn reached them (FollowUpSentTemplate). An error can end the reply while the
-// template is still being sent, and the person gets the template all the same, so the reply's
-// command keeps the mark even then. The reply's message is marked too while it is the one in
-// memory, so whatever saves it next keeps the mark.
+// MarkTemplateSent records that reply sent its person a WhatsApp template, so a scheduled delivery
+// can tell that its turn reached them (FollowUpSentTemplate). The mark goes on the reply's command
+// even when an error has ended the reply, because the template can still be on its way and Meta
+// may take it. The reply's message is marked too while it is the one in memory.
 func (c *Conversation) MarkTemplateSent(reply TemplateReply) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -150,10 +148,10 @@ func (c *Conversation) MarkTemplateUnconfirmed(reply TemplateReply) {
 	}
 }
 
-// MaySendTemplate returns the reply being written when it may still send its person a WhatsApp
-// template: it has sent none (MarkTemplateSent), and none may have gone out
-// (MarkTemplateUnconfirmed). A new turn starts a new reply, so it can send one again. A reply that
-// has ended may send none, because its turn can still run tools after an error ended it.
+// MaySendTemplate returns the reply being written when it may send its person a WhatsApp template.
+// It may when it has sent none (MarkTemplateSent) and none may have gone out
+// (MarkTemplateUnconfirmed). A reply that has ended may not, because its turn can still run tools
+// after an error ended it. A new turn starts a new reply, which may send one again.
 func (c *Conversation) MaySendTemplate() (TemplateReply, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

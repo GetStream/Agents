@@ -170,11 +170,10 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 const windowClosedNote = "\n\nThe person last wrote on WhatsApp more than 24 hours ago, so WhatsApp will not deliver " +
 	"the text you write now. Only a template you send with " + session.SendTemplateTool + " reaches them."
 
-// threadTemplateOnly is whether only a template reaches the person of a task's thread now, or the
-// reason Reachable gives that nothing does. Reachable is asked with no bindings first, so its final
-// reasons win even when the task's config is gone. With no bindings it answers ErrOutsideWindow
-// past the window, and only then is the config read for the templates its binding lists. A config
-// that is gone lists none.
+// threadTemplateOnly says whether only a template reaches the person of the task's thread, or
+// returns the reason nothing does. It asks Reachable without bindings first, so a final reason wins
+// even when the task's config is gone. It reads the config only past the window, for the templates
+// its binding lists. A config that is gone lists none.
 func (s *Server) threadTemplateOnly(ctx context.Context, delivery scheduledDelivery, thread store.ChannelThread) (bool, error) {
 	_, err := s.channelBridge.Reachable(ctx, thread, nil)
 	if !errors.Is(err, channelbridge.ErrOutsideWindow) {
