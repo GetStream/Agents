@@ -1172,6 +1172,9 @@ type fakeMeta struct {
 	// taken. textRefusal is the same for a text message. readRefusal, when set, is how it answers
 	// a read of the templates.
 	refusal, textRefusal, readRefusal *metaRefusal
+	// holdReads, when set, keeps each read of the templates waiting until it is closed or the
+	// reader gives up, as a Graph that does not answer.
+	holdReads chan struct{}
 	// refuseOnce, when set, refuses the next template send as refusal does, and is then cleared.
 	refuseOnce *metaRefusal
 	// lostAnswers is how many of the next template sends the fake takes but answers 200 with no
@@ -1394,8 +1397,15 @@ func (f *fakeMeta) listTemplates(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	authorized := r.Header.Get("Authorization") == f.authorization
 	f.templateReads = append(f.templateReads, r.URL.Query())
-	pages, host, refusal := f.templates[r.PathValue("waba")], cmp.Or(f.pagingHost, "graph.facebook.com"), f.readRefusal
+	pages, host, refusal, hold := f.templates[r.PathValue("waba")], cmp.Or(f.pagingHost, "graph.facebook.com"), f.readRefusal, f.holdReads
 	f.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-r.Context().Done():
+			return
+		}
+	}
 	if !authorized {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
