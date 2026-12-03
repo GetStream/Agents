@@ -136,7 +136,8 @@ class AgentChat with AIConversationTransport<AgentMessage> {
     }
     _subscriptions
       ..add(session.conversation.stream.listen((_) => _sessionChanged()))
-      ..add(session.connection.stream.listen((_) => _sessionChanged()))
+      ..add(session.isConnected.stream.listen((_) => _sessionChanged()))
+      ..add(session.failure.stream.listen((_) => _sessionChanged()))
       // A reply that fails ends with nothing written in the channel: only the socket says so.
       ..add(
         session.events().listen(
@@ -167,7 +168,7 @@ class AgentChat with AIConversationTransport<AgentMessage> {
   }
 
   void _sessionChanged() {
-    _sessionFailure.value = session.failure?.message;
+    _sessionFailure.value = session.failure.value?.message;
     if (!_unanswered) _tell(activityOf(session.state));
     // With no channel, the socket is where the conversation is.
     if (!_kept) _publish();

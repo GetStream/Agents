@@ -1,6 +1,6 @@
 // core, chat and rtc are kept apart inside the package: each area is self-contained under
-// lib/src/<area> and test/<area>, core and chat stay pure Dart, and the only way in from another
-// area is its barrel. These tests keep that true: they read the directives of every file under
+// lib/src/<area> and test/<area>, chat stays pure Dart, core uses Flutter only to watch the app
+// and the network, and the only way in from another area is its barrel. These tests keep that true: they read the directives of every file under
 // lib/ and test/ and fail on one that reaches where it should not.
 import 'dart:io';
 
@@ -21,10 +21,10 @@ const _owned = {
   'rtc': ['stream_video_flutter', 'image'],
 };
 
-/// What core may import besides its own files: the libraries every platform has, a browser
-/// included, and the packages that pick the platform themselves. A list of what is allowed
-/// rather than of what is not, so a dependency added for rtc, or a Flutter plugin, cannot slip
-/// into core.
+/// What a pure-Dart area may import besides its own files: the libraries every platform has, a
+/// browser included, and the packages that pick the platform themselves. A list of what is
+/// allowed rather than of what is not, so a dependency added for rtc, or a Flutter plugin,
+/// cannot slip in.
 const _portable = [
   'dart:async',
   'dart:collection',
@@ -36,9 +36,10 @@ const _portable = [
   'package:web_socket/',
 ];
 
-/// What each pure-Dart area may import besides its own files.
+/// What each area kept to a list may import besides its own files: core adds Flutter and its
+/// connectivity plugin, which tell it when the app is in the background or the device offline.
 const _pureDart = {
-  'core': _portable,
+  'core': [..._portable, 'package:flutter/', 'package:connectivity_plus/'],
   'chat': [..._portable, 'package:stream_chat/', 'package:stream_agents/src/core/core.dart'],
 };
 
@@ -143,7 +144,7 @@ void main() {
       });
 
       if (_pureDart[area] case final allowed?) {
-        test('stays pure Dart: imports only what runs on every platform', () {
+        test('imports only what it is allowed', () {
           final wrong = [
             for (final MapEntry(key: path, value: uris) in files.entries)
               for (final uri in uris)
