@@ -25,7 +25,7 @@ func (s *AgentSuite) TestANativeTurnRunsNoMoreToolRoundsThanItsLimit() {
 	s.Equal([]string{"1", "2"}, ordersLookedUp(runner), "the model chained more tool rounds than max_tool_rounds allows")
 	s.Equal([]string{"", "none", "none", "none"}, choices,
 		"the reply after the last allowed round was still offered tools")
-	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent())
+	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent(4))
 }
 
 func (s *AgentSuite) TestANativeTurnUnderItsToolRoundLimitKeepsItsTools() {
@@ -36,7 +36,7 @@ func (s *AgentSuite) TestANativeTurnUnderItsToolRoundLimitKeepsItsTools() {
 
 	s.Equal([]string{"1", "2"}, ordersLookedUp(runner))
 	s.Equal([]string{"", ""}, choices)
-	s.Empty(s.refusedAsSpent())
+	s.Empty(s.refusedAsSpent(2))
 }
 
 func (s *AgentSuite) TestANativeTurnTakesTheDefaultToolRoundLimit() {
@@ -111,7 +111,7 @@ func (s *AgentSuite) TestALaterCallOfTheReplyThatSpentTheRoundsStillRuns() {
 
 	s.Equal([]string{"1a", "1b"}, ordersLookedUp(runner))
 	s.Equal([]string{"none", "none"}, []string{first, second})
-	s.Empty(s.refusedAsSpent())
+	s.Empty(s.refusedAsSpent(2))
 }
 
 func (s *AgentSuite) TestNativeCallsWithNoReplyAreEachAToolRound() {
@@ -125,7 +125,7 @@ func (s *AgentSuite) TestNativeCallsWithNoReplyAreEachAToolRound() {
 
 	s.Equal([]string{"1", "2"}, ordersLookedUp(runner))
 	s.Equal([]string{"", "none", "none"}, choices)
-	s.Equal([]string{"call3"}, s.refusedAsSpent())
+	s.Equal([]string{"call3"}, s.refusedAsSpent(3))
 }
 
 func (s *AgentSuite) TestANativeModelThatCannotBeAskedForNoToolsHasItsLaterCallsRefused() {
@@ -135,7 +135,7 @@ func (s *AgentSuite) TestANativeModelThatCannotBeAskedForNoToolsHasItsLaterCalls
 
 	s.Equal([]string{"1", "2"}, ordersLookedUp(runner))
 	s.Equal([]string{"", "", "", ""}, choices, "xAI's realtime API documents no tool_choice")
-	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent())
+	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent(4))
 }
 
 func (s *AgentSuite) TestTheSecondCallOfARefusedReplyIsRefusedToo() {
@@ -150,7 +150,7 @@ func (s *AgentSuite) TestTheSecondCallOfARefusedReplyIsRefusedToo() {
 	s.nativeFrame(peer, "conversation.item.create")
 
 	s.Equal([]string{"1", "2"}, ordersLookedUp(runner))
-	s.Equal([]string{"call3a", "call3b"}, s.refusedAsSpent())
+	s.Equal([]string{"call3a", "call3b"}, s.refusedAsSpent(4))
 }
 
 func (s *AgentSuite) TestGeminiChainingCallsInOneReplyRunsNoMoreToolRoundsThanItsLimit() {
@@ -164,7 +164,7 @@ func (s *AgentSuite) TestGeminiChainingCallsInOneReplyRunsNoMoreToolRoundsThanIt
 	}
 
 	s.Equal([]string{"1", "2"}, ordersLookedUp(runner))
-	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent())
+	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent(4))
 }
 
 func (s *AgentSuite) TestGeminiChainingCallsAcrossUnfinishedTurnsRunsNoMoreToolRoundsThanItsLimit() {
@@ -179,7 +179,7 @@ func (s *AgentSuite) TestGeminiChainingCallsAcrossUnfinishedTurnsRunsNoMoreToolR
 	}
 
 	s.Equal([]string{"1", "2"}, ordersLookedUp(runner))
-	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent())
+	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent(4))
 }
 
 func (s *AgentSuite) TestGPTLiveChainingBackendResponsesRunsNoMoreToolRoundsThanItsLimit() {
@@ -193,7 +193,7 @@ func (s *AgentSuite) TestGPTLiveChainingBackendResponsesRunsNoMoreToolRoundsThan
 	}
 
 	s.Equal([]string{"1", "2"}, ordersLookedUp(runner))
-	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent())
+	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent(4))
 }
 
 func (s *AgentSuite) TestGPTLiveCallsWithNoBackendResponseAreEachAToolRound() {
@@ -205,7 +205,7 @@ func (s *AgentSuite) TestGPTLiveCallsWithNoBackendResponseAreEachAToolRound() {
 	}
 
 	s.Equal([]string{"1", "2"}, ordersLookedUp(runner))
-	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent())
+	s.Equal([]string{"call3", "call4"}, s.refusedAsSpent(4))
 }
 
 func (s *AgentSuite) TestALaterCallOfTheGPTLiveBackendResponseThatSpentTheRoundsStillRuns() {
@@ -220,7 +220,7 @@ func (s *AgentSuite) TestALaterCallOfTheGPTLiveBackendResponseThatSpentTheRounds
 	s.nativeFrame(peer, "response.item.create")
 
 	s.Equal([]string{"1a", "1b"}, ordersLookedUp(runner))
-	s.Empty(s.refusedAsSpent())
+	s.Empty(s.refusedAsSpent(2))
 }
 
 func (s *AgentSuite) TestTheRefusalOfACallPastTheLimitReadsAsOneSentenceEach() {
@@ -406,8 +406,12 @@ func ordersLookedUp(runner *stubToolRunner) []string {
 	return orders
 }
 
-// refusedAsSpent is the id of each call refused because the turn's tool rounds were spent.
-func (s *AgentSuite) refusedAsSpent() []string {
+// refusedAsSpent waits until the agent has reported a ToolRan for each of the calls tools
+// the test made, then returns the id of each one refused because the turn's tool rounds were
+// spent. The events reach the collector after the frame the test waited for.
+func (s *AgentSuite) refusedAsSpent(calls int) []string {
+	s.eventually(func() bool { return len(toolsRanIn(s.reported())) >= calls },
+		fmt.Sprintf("the agent did not report %d tool runs", calls))
 	var refused []string
 	for _, ran := range toolsRanIn(s.reported()) {
 		if ran.Err != nil && ran.Err.Error() == errToolRoundsSpent.Error() {
