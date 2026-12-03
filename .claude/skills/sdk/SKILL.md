@@ -69,12 +69,13 @@ may reach also gets a review with the [security](../security/SKILL.md) skill.
 1. The API secret exists only in server-side SDKs. A client-side SDK never takes one, never
    mints a server token, and only reaches operations marked `x-client-accessible`. It works
    with a user token that the app's backend minted.
-2. Credentials travel in headers, never in a URL, query string or WebSocket subprotocol: URLs
-   end up in logs, proxies and browser history. A URL that has to carry a token, such as a
-   monitor link, is short-lived, documented as a secret, and never logged. The one other
-   exception is a browser's socket, whose WebSocket sends no headers: it carries the end user's
-   own token in the query, and nothing more. A server-side SDK's socket sends its credential as
-   headers, as its requests do, since its token speaks for the whole app.
+2. Credentials travel in headers, never in a URL or query string: URLs end up in logs, proxies
+   and browser history. Only the public key id goes in the query, as `api_key`. A URL that has
+   to carry a token, such as a monitor link, is short-lived, documented as a secret, and never
+   logged. The one other exception is a socket, since a browser's WebSocket sends no other
+   header: every SDK sends its token in `Sec-WebSocket-Protocol`, as `stream-auth.<jwt>` beside
+   `stream-agents.v1`. A server-side SDK holding the secret may also send it as `Authorization`,
+   which is where a router in `proxy` mode reads it (see `acceleration/docs/auth.md`).
 3. Tokens are short-lived by default. A minted user token has an expiry unless the caller asks
    for none.
 4. A credential is never printed. A type that holds one masks it in every rendering the

@@ -12,8 +12,9 @@ what the API does with that in `internal/api/server.go` (`ServerSideFrom`, `Call
 - **Server-side** is a backend: a verified JWT with `kind: "server"`. It may name the user it acts
   for in the JWT `user_id` claim.
 - **Client-side** is an end user's device: a verified JWT with `kind: "authenticated"` or
-  `kind: "guest"` (both require `user_id`), or `kind: "anonymous"` (forbids `user_id`). It reaches
-  only operations marked `x-client-accessible`, and only what it owns.
+  `kind: "guest"` (both require `user_id`), or `kind: "anonymous"` (its `user_id`, if any, is a
+  name nobody checked). It reaches only operations marked `x-client-accessible`, and only what it
+  owns.
 - **Public** is an operation declaring `Security: []`: health, and hooks that prove their
   sender with a signature instead.
 
@@ -100,8 +101,9 @@ the body, a query parameter, a path segment, or any legacy header.
   event — is attributed to the principal, not to a name in the payload. Test: a device sends
   a message naming another user, and the stored and broadcast message names the device's own
   user.
-- A server JWT (`kind: "server"`) may set `user_id` to act for a user; anonymous callers forbid
-  `user_id`. Tested by `TestClaimingAUsersNameWithoutATokenReachesNothing` and
+- A server JWT (`kind: "server"`) may set `user_id` to act for a user. An anonymous token may
+  name a `user_id` too, but it is kept as anonymous and never matches a user a token proved.
+  Tested by `TestClaimingAUsersNameWithoutATokenReachesNothing` and
   `TestAGuestIsNotTheSignedInUserOfTheSameName`.
 - Ownership is checked on every read, write, list and socket of a resource a client can
   name by id, and a resource that is not theirs is a 404, not a 403

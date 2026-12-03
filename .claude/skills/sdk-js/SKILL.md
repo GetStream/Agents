@@ -132,11 +132,13 @@ dispatch, and the four modality streams.
   as done, so a `for await` ends rather than hanging: at once on `close()` or a close event, but
   after an error this side did not ask for, only on the close behind it, which says why, or after
   `CLOSE_AFTER_ERROR_MS` if none comes.
-- A page's credentials go in the query string, because a browser WebSocket carries no headers.
-  A backend holding the secret sends the same credential as upgrade headers instead
-  (`Backend.socketHeaders`, added by `Socket.open`), since its token speaks for the whole app
-  and a URL is written into access logs. The token is the only thing that says whether the caller is a
-  backend or a user, so no query parameter or header names an auth type.
+- A socket's token goes in `Sec-WebSocket-Protocol` as `stream-auth.<jwt>` beside
+  `stream-agents.v1` (`Backend.socketProtocols`), because a browser WebSocket carries no other
+  header; only the public `api_key` is in the query. A backend holding the secret also sends it
+  as an `Authorization` upgrade header (`Backend.socketHeaders`), since a URL is written into
+  access logs. **A socket is the kind its token says.** The router reads the caller's kind
+  from the token's `kind` claim alone, so a socket opened from a browser holding a user's
+  token cannot claim to be a backend.
 - A page's socket names the SDK as the `X-Stream-Client` query parameter (`openSocket`), since it
   cannot send the header. The router reads that parameter on a socket route when the header is
   absent, only to count the socket under client `sdk` rather than `api`. A socket passed in as

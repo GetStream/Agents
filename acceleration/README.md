@@ -117,6 +117,9 @@ the other commands that read them there.
 | `ROUTER_PHONE_CONFIG`   | Path to a vendor list; defaults to the built-in one        |
 | `ROUTER_PRICES_FILE`    | Path to a price file of the deployment's own (`router prices check --file` checks one), laid over the built-in `prices/vendor.json`: the router prices from both, the file's entry winning for an item, region, BYOK state and `when`, and loads both into its database. Every entry should name its `region`, such as `us`; for now an entry that names none is read as `us`, with a warning, because a router built before regions refuses the field. An entry may set its `prices`, `price_tiers` and `sku`. One without a price is priced at its rates times 1.08 when it is first loaded. Reading the file also adds a BYOK twin of each `llm`, `knowledge` and `sandbox` entry, priced at its rates times 0.2; a BYOK entry the file writes itself (`"byok": true`) wins over the twin. A top-level `markup_bps` is ignored, with a warning. Unset prices from and loads `vendor.json` alone. See [Prices](#prices) |
 | `ROUTER_AUTH_MODE`      | `api_key` (default), `proxy`, `noauth` or `custom`. See [Authentication](#authentication) |
+| `ROUTER_AUTH_SIGNING_KEYS` | The keys a proxy in front signs its tokens with, as `kid:secret,kid:secret`. `proxy` mode refuses to start without one |
+| `ROUTER_AUTH_MANAGE_KEYS` | The keys a management token (`/v1/manage/*`) is signed with, as `kid:secret,kid:secret`. Unset, every `/v1/manage/*` call is a 400 `not_configured`. See [Stream staff's operations](#stream-staffs-operations-v1manage) |
+| `DEVELOPMENT`           | `true` allows `ROUTER_AUTH_MODE=noauth`, which the router refuses to start in otherwise |
 | `ROUTER_DEV_KEK`        | The key encryption key in plain text, for a laptop or CI only: version 1 of the keyring. The keyring unseals the stored key secrets, so `api_key` needs it, and it is what a node's peers prove they are this deployment's with, so a deployment of more than one node needs it. Refused beside `ROUTER_AUTH_KMS_KEY` or any `ROUTER_AUTH_KEK_V<n>_WRAPPED`. `ROUTER_AUTH_KEK`, a plain `ROUTER_AUTH_KEK_V<n>` and `auth.kek` are no longer read, and a start that sets one is refused |
 | `ROUTER_AUTH_KEK_V<n>_WRAPPED` | Version `n` of the keyring on a hosted router, as base64 ciphertext a KMS wrapped with the AAD `router-kek-v<n>`. The router unwraps it at startup with `ROUTER_AUTH_KMS_KEY`. Keep an old version until every row sealed under it is rewrapped |
 | `ROUTER_AUTH_KMS_KEY`   | The Cloud KMS key that unwraps every `ROUTER_AUTH_KEK_V<n>_WRAPPED`, as `projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>`. The router calls Cloud KMS once at startup, with Application Default Credentials. See «The key encryption key in Cloud KMS» |
@@ -525,8 +528,7 @@ a turn, a run, a socket), never a read.
 
 To start an OAuth consent that only one account may finish, the router needs the email that
 user signs in with. A backend sends it as `email` in the body of
-`POST /v1/agents/connections/{id}/authorizations`, or as an `email` claim in the server token it
-acts for that user with. The router reads the claim only from a server token, so a device cannot
+`POST /v1/agents/connections/{id}/authorizations`, a server-side operation, so a device cannot
 name another person's address.
 A connector whose manifest sets `owner_email` (nessy) refuses a user-owned connection's first
 consent, storing nothing, unless the provider's `id_token` names that email (AI-1543).
@@ -550,8 +552,9 @@ The three that are not `server` are levels of end user, and an app may turn the 
 away. That is a `settings` document on the app row — `allow_anonymous` and `allow_guest`,
 both defaulting to yes — read in the same query that resolves the API key. A level an app
 refuses is answered 403 at the door rather than given a narrower API, so a new endpoint
-cannot forget, and a missing key or a missing app row admits. `proxy` and `noauth` resolve no
-key, so there only `allow_guest` is enforced, in `proxy`, for the guests the router minted.
+cannot forget. `proxy` and `noauth` resolve no key. In `proxy` the router reads `allow_guest`
+from the app's settings for a guest, by kind or one it minted, and leaves `allow_anonymous` to
+the proxy; `noauth` turns no level away.
 
 A guest the router mints (`POST /v1/agents/guests`) holds a token that names no role, so its
 kind is `authenticated` and its sessions are kept as such. The router knows it by its row in
@@ -653,8 +656,8 @@ again; `DELETE /v1/policies/users/{user_id}` removes a user's own. A user's poli
 quota only. `GET /v1/policies/users/{user_id}` answers the user's own, what they are held to
 with who set each number, and what they spent today toward a quota the customer set, and
 `GET /v1/policies/users` lists the app's users with one. Stream staff read and write any of the
-three through `/v1/manage/organizations/{organization_id}/policies/{scope}/{id}` (manage key,
-audited with source `manage`); an app that is not the organization's answers 404. An app with
+three through `/v1/manage/organizations/{organization_id}/policies/{scope}/{id}` (a management
+token with scope `manage`, audited with source `manage`); an app that is not the organization's answers 404. An app with
 no user policies costs no lookup per user; once it has one, other routers see a change within
 5 s. A limit Stream
 sets on a whole app is the gateway's (AI-1253), a staff spend cap is AI-1254, and a history of
@@ -768,7 +771,7 @@ category in an app); lowering a parent is allowed, and every read shows
 `effective_limit_micros`, the lowest of the row's and its parents'. A second limit on the same
 subject, level and interval is a 409 `limit_exists` naming the first. Writes are audited as
 `limit`. The router that wrote a limit holds to it at once, the others within 5 s. Staff reach
-the same operations for support under `/v1/manage/spend/limits`, with the manage key and an
+the same operations for support under `/v1/manage/spend/limits`, with a management token and an
 `organization_id`; what they write is the customer's.
 
 A grant is a one-time amount that one subject can spend past its own limits.
@@ -2428,6 +2431,7 @@ is left out when the request has none:
 | `error` | Why the request failed. For a refused connection or consent it is a sentence the router wrote, such as `no OAuth client is set for the connector`, because the answer's message can quote what the caller or the provider sent. For any other failure it is the error behind the answer |
 | `connector` | The connector of a connection a request created or read, such as `slack_bot`. None when the router did not find the connector, or the connection is not one the caller may reach |
 | `x_stream_client`, `user_agent` | The `X-Stream-Client` and `User-Agent` headers, each cut to 256 bytes |
+| `caller_kind` | The `kind` of the caller's token: `server`, `authenticated`, `guest` or `anonymous` |
 | `request_size` | The request's `Content-Length`. None for a chunked body |
 | `user_id` | The end user of a request from a user's device, cut to 256 bytes. None for a backend's request, even one that names a user |
 | `build_version` | The release the router was built from. None in a local build |
@@ -2454,7 +2458,7 @@ A `5xx` is logged
 at error instead, because an access log at a busy deployment is the one stream nobody reads
 all of. A preflight is not logged, nor is a `/health` probe answered below `400` with no error:
 the load balancer and kubelet ask every few seconds. A probe that fails is logged. The query
-string is never logged: a socket names its customer there and a telephony vendor names a token.
+string is never logged: a socket names its key there and a telephony vendor names a token.
 
 ### Stream staff's operations (`/v1/manage`)
 
@@ -2471,10 +2475,24 @@ and `GET /v1/manage/orgs/{org_id}/activity`); on any other management route it i
 To rotate a manage key, add the new `kid:secret` to `ROUTER_AUTH_MANAGE_KEYS`, switch callers to
 sign with the new `kid`, then remove the old entry once its tokens expire.
 
+The examples below take a token in `$MANAGE_JWT`. One for 15 minutes, with `KID` and `SECRET` an
+entry of `ROUTER_AUTH_MANAGE_KEYS` and `ACTOR` who the audit log names:
+
+```bash
+b64() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+now=$(date +%s)
+head=$(printf '{"alg":"HS256","typ":"JWT","kid":"%s"}' "$KID" | b64)
+claims=$(printf '{"scope":"manage","actor_id":"%s","iat":%d,"exp":%d}' "$ACTOR" "$now" "$((now + 900))" | b64)
+MANAGE_JWT="$head.$claims.$(printf '%s' "$head.$claims" | openssl dgst -sha256 -hmac "$SECRET" -binary | b64)"
+```
+
+`$ACTIVITY_READ_JWT` is the same with `"scope":"activity:read"`.
+
 | Route | What it is for |
 | ----- | -------------- |
 | `GET /v1/manage/activity` | Every organization's activity by UTC day, by cursor, with how far each got |
 | `GET /v1/manage/orgs/{org_id}/activity` | Whether an organization tried Agents, how far it got and how much it used |
+| `GET /v1/manage/status` | Check a management call gets through, and who it was taken to be from |
 | `PUT /v1/manage/organizations/{organization_id}`, `PUT /v1/manage/apps/{app_id}` | Upsert organization (name, tier) and app records |
 | `GET`, `PUT`, `DELETE /v1/manage/apps/{app_id}/telephony-suspension` | Stop an app using the phone, and lift it |
 | `GET /v1/manage/use-cases`, `GET /v1/manage/use-cases/{id}`, `POST /v1/manage/use-cases/{id}/review` | Review 10DLC use cases |
@@ -2567,8 +2585,8 @@ What each organization did with Agents lives in three places:
 | Where | What | Kept |
 | ----- | ---- | ---- |
 | `customer_activity` (Postgres) | One row per app, area, client and UTC day: requests, refusals, the last refusal's code | 400 days |
-| `GET /v1/ops/orgs/{org_id}/activity` | One organization: areas, `furthest_step`, `steps`, meters, sessions, latency | What the table keeps |
-| `GET /v1/ops/activity` | Every organization: one item per app, area, client and day from `from` to `to`, with each organization's `furthest_step`, `steps` and `funded` (read live from the usage service), by cursor | What the table keeps |
+| `GET /v1/manage/orgs/{org_id}/activity` | One organization: areas, `furthest_step`, `steps`, meters, sessions, latency | What the table keeps |
+| `GET /v1/manage/activity` | Every organization: one item per app, area, client and day from `from` to `to`, with each organization's `furthest_step`, `steps` and `funded` (read live from the usage service), by cursor | What the table keeps |
 | The activity digest (Slack, `ROUTER_LIMITS_SLACK_CHANNEL`) | Every organization, the UTC day before; `activity_digests` holds the days posted | 400 days |
 
 The router keeps activity for 400 days (`ActivityKeepDays` in `internal/store/activity.go`).
