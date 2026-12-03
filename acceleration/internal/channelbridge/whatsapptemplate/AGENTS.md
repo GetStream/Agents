@@ -1,0 +1,68 @@
+# internal/channelbridge/whatsapptemplate
+
+Fills an approved WhatsApp message template with the agent's variables and builds the body that
+sends it through Meta's Cloud API. It makes no request and reads no store: the caller reads the
+template from Meta and sends the body. Its caller is the `send_whatsapp_template` tool.
+
+## Flow
+
+```
+caller: GET /{waba_id}/message_templates (Meta's answer, {"data": [...]})
+  Find(answer, name, language)       the template with that exact name and language
+                                     none: Refusal; an answer it cannot read: error
+  Template.Fill(variables, to)
+    status APPROVED                  else Refusal naming the status
+    components                       a media or location header, a URL button with a
+                                     variable, a flow, a carousel, another button or
+                                     component type: Refusal naming it
+    variables                        missing, empty or extra: one Refusal naming each
+  -> Message                         marshal it as the body of POST /{phone_number_id}/messages
+caller: Meta answers {"error": {"code": ...}}
+  SendFailure(code) -> Failure       Message for the model, Retry when a later send could work
+```
+
+## Variables
+
+| Template text | Key the agent gives | Sent to Meta |
+| --- | --- | --- |
+| body `Hi {{1}}` | `1` | body parameter, by its place |
+| body `Hi {{first_name}}` | `first_name` | body parameter with `parameter_name` |
+| text header `Our {{1}} is on!` | `header.1` | header parameter, by its place |
+| text header `Hello {{first_name}}` | `header.first_name` | header parameter with `parameter_name` |
+
+A text header and the body both number their positional parameters from `{{1}}`, so the header's
+key carries `header.`. A named parameter has only lowercase letters and underscores, so the dot
+cannot clash with a body name.
+
+## Rules
+
+- **A `Refusal` is the model's to correct.** Its message says what is wrong with the call and
+  what to do, in the words of "Messages for a caller" in `.claude/skills/go/errors.md`. The caller
+  hands it to the model as `harness.Correctable`. Any other error (an answer from Meta that is not
+  JSON) is the router's, and the model is told only that the tool failed.
+- **Nothing is sent that Meta would refuse for a value we could have checked.** A missing
+  variable would otherwise come back from Meta as 132000 after the send.
+- **Only text is filled.** A template whose send body needs a media id, a URL part, a flow token
+  or a card is refused, and so is any button or component type this package does not know, so a
+  type Meta adds later is never sent without its value.
+- **A `Failure` never repeats Meta's text.** It is a fixed message for each code Meta documents.
+  The caller logs Meta's `message` and `details` itself.
+- **No value and no number in a log line.** The package logs nothing; the variables and `to` are
+  a person's.
+
+## Sources
+
+Every Meta field and code is cited in a comment next to it. The pages are under
+https://developers.facebook.com/documentation/business-messaging/whatsapp/: `templates/overview`
+(statuses, parameter formats, send body), `templates/components` (headers, footers, buttons),
+`templates/utility-templates/utility-templates` (a send body for a template with buttons) and
+`support/error-codes` (send errors).
+
+`testdata/test_waba.json` is the test account's real answer to
+`GET /{waba_id}/message_templates?fields=name,language,status,category,components,parameter_format`,
+with every id and the paging cursors removed. `testdata/made_up.json` holds templates that
+account does not have, built as Meta's pages show them.
+
+## Tests
+
+From `acceleration/`: `go test ./internal/channelbridge/whatsapptemplate`.
