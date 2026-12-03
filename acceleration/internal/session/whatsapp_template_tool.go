@@ -78,8 +78,8 @@ func templateTool(allowed []whatsapptemplate.Template) harness.Tool {
 			"template to a person who last wrote more than 24 hours ago. You can send only these templates, by name " +
 			"and language. The text of a template follows its name, so you can see what each variable is for:" +
 			strings.Join(listed, "") + "\nGive a value for each variable of the template: a body variable under its " +
-			"number or name, such as \"1\" for {{1}} or \"first_name\" for {{first_name}}, and a variable of a text " +
-			"header under header. and its number or name, such as \"header.1\".",
+			"number or name, such as \"1\" for {{1}} or \"first_name\" for {{first_name}}. Name a variable of a text header " +
+			"\"header.\" followed by its number or name, such as \"header.1\".",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

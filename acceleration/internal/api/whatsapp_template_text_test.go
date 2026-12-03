@@ -50,8 +50,9 @@ func (s *WhatsAppChannelSuite) nextTurn(unit, person string, count int) {
 }
 
 // The tool's description holds the header and body of each listed template, with their
-// variables, so the model knows what {{1}}, {{2}} and {{3}} are for. Defect caught: a description
-// that lists only names, so the model fills the values in the wrong order.
+// variables, so the model knows what {{1}}, {{2}} and {{3}} are for, and it says how to name a
+// header variable. Defect caught: a description that lists only names, so the model fills the
+// values in the wrong order.
 func (s *WhatsAppChannelSuite) TestTheToolListsTheTextOfEachTemplate() {
 	waba := s.digits()
 	unit := s.templateLine(waba, confirmationTemplate, hello)
@@ -63,6 +64,7 @@ func (s *WhatsAppChannelSuite) TestTheToolListsTheTextOfEachTemplate() {
 		`body "Hi {{1}},\n\nThank you for your purchase! Your order number is {{2}}.`)
 	s.toldTheTool("send_whatsapp_template", `Estimated delivery:  {{3}}.\n\nWe will let you know when your order ships."`)
 	s.toldTheTool("send_whatsapp_template", `- hello_world (en_US), header "Hello World", body "Welcome and congratulations!!`)
+	s.toldTheTool("send_whatsapp_template", `Name a variable of a text header "header." followed by its number or name, such as "header.1".`)
 }
 
 // A template Meta refuses to list is offered by name only, and the agent still answers. Defect
