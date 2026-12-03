@@ -123,6 +123,10 @@ type AgentSession struct {
 	// Custom is the caller's own, handed back untouched and never read by the router.
 	Custom          map[string]any  `bun:"custom,type:jsonb,nullzero"`
 	ModelOverwrites ModelOverwrites `bun:"model_overwrites,type:jsonb,nullzero"`
+	// Tags are the cost labels the session was opened with, its config's and its caller's, which
+	// reopening it keeps over its config's as they are now. The project it is tagged with is
+	// ProjectTag. Written as the session opens and never changed.
+	Tags map[string]string `bun:"tags,type:jsonb,nullzero"`
 	// ForkedFrom is the session this one continued from, empty for one opened fresh.
 	ForkedFrom string `bun:"forked_from,nullzero"`
 	// ForkPoint is how much of its parent's history a fork carried, which a fork carried on from

@@ -768,6 +768,27 @@ func (s *Spec) NameProject(project *string, kind auth.Kind) {
 	}
 }
 
+// ownTags are Tags without the project merged into them, which the row keeps as its ProjectTag.
+func (s Spec) ownTags() routing.Tags {
+	if !s.tagged {
+		return s.Tags
+	}
+	tags := maps.Clone(s.Tags)
+	delete(tags, projectTag)
+	return tags
+}
+
+// KeepTags puts the tags a session's row keeps over the ones its config has now.
+func (s *Spec) KeepTags(row store.AgentSession) {
+	if len(row.Tags) == 0 {
+		return
+	}
+	tags := routing.Tags{}
+	maps.Copy(tags, s.Tags)
+	maps.Copy(tags, row.Tags)
+	s.Tags = tags
+}
+
 // KeepProject sets the project as a session's row keeps it.
 func (s *Spec) KeepProject(row store.AgentSession) {
 	s.Project, s.ProjectTag = row.Project, row.TaggedProject()
