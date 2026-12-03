@@ -1,4 +1,4 @@
-package tasks_test
+package chatinboundtasks_test
 
 import (
 	"context"
@@ -7,9 +7,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
-	chatinboundtasks "github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
 type fakeDispatcher struct {
@@ -18,29 +18,29 @@ type fakeDispatcher struct {
 
 func (f *fakeDispatcher) AnswerAsyncChatInbound(ctx context.Context, task chatinboundtasks.DispatchMessage) error {
 	f.handled = append(f.handled, task)
-	async.RecordResult(ctx, "answered:"+task.MessageID)
+	tasks.RecordResult(ctx, "answered:"+task.MessageID)
 	return nil
 }
 
 func TestDispatchMessageTaskWithAsynctest(t *testing.T) {
-	tr := asynctest.New(t)
+	tr := taskstest.New(t)
 	fake := &fakeDispatcher{}
 	chatinboundtasks.Register(tr.Registry(), chatinboundtasks.Deps{Dispatcher: fake})
 
-	_, err := async.Enqueue(context.Background(), tr, chatinboundtasks.DispatchMessage{
+	_, err := tasks.Enqueue(context.Background(), tr, chatinboundtasks.DispatchMessage{
 		StreamAppPK: 42,
 		MessageID:   "msg-1",
 		CustomerID:  "cust-1",
 		Body:        []byte(`{"type":"message.new"}`),
-	}, async.WithTaskID("chatinbound:42:msg-1"))
+	}, tasks.WithTaskID("chatinbound:42:msg-1"))
 	require.NoError(t, err)
 
 	require.Len(t, fake.handled, 1)
-	recs := asynctest.Recorded[chatinboundtasks.DispatchMessage](tr)
+	recs := taskstest.Recorded[chatinboundtasks.DispatchMessage](tr)
 	require.Len(t, recs, 1)
 	assert.Equal(t, int64(42), recs[0].Args.StreamAppPK)
 	assert.Equal(t, "msg-1", recs[0].Args.MessageID)
-	assert.Equal(t, async.QueueEvents, recs[0].Queue)
-	assert.Equal(t, async.ScopeShard, recs[0].Scope)
+	assert.Equal(t, tasks.QueueEvents, recs[0].Queue)
+	assert.Equal(t, tasks.ScopeShard, recs[0].Scope)
 	assert.Equal(t, "answered:msg-1", recs[0].Result)
 }

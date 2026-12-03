@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 )
 
@@ -25,5 +26,5 @@ func (s *DepsSuite) TestAnUnwiredAudioFloorIsNil() {
 func (s *DepsSuite) TestAudioFloorIsTheOneThatWasWired() {
 	client := new(audiofloor.Client)
 
-	s.Same(client, Deps{AudioFloorClient: client}.AudioFloor())
+	s.Same(client, NewDeps(deps.Container{}, client).AudioFloor())
 }

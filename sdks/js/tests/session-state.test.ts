@@ -207,6 +207,16 @@ describe("SessionFold", () => {
       assert.ok(after({ type: "error", error: "Down" }, { type: "response_delta", turn_id: "t1", text: "x" }).failure);
     });
 
+    it("is cleared by a new question, as on Swift, Kotlin and Dart", () => {
+      const into = fold();
+      into.apply({ type: "frame", frame: { type: "error", error: "Down", context: "llm" } });
+      assert.ok(into.state.failure);
+
+      into.apply({ type: "said", id: "q1", text: "Try again?" });
+
+      assert.equal(into.state.failure, undefined);
+    });
+
     it("takes back what a refused reply had written, and keeps what it did", () => {
       const state = after(
         { type: "reasoning_delta", turn_id: "t1", text: "Hmm" },

@@ -166,6 +166,10 @@ export class SessionFold {
       case "said": {
         this.unconfirmed.add(input.id);
         this.turns([...this.current.turns, participantTurn(input.id, input.text, undefined, now)]);
+        // A new question is the person trying again: what failed before is no longer the news.
+        if (this.current.failure) {
+          this.change({ failure: undefined });
+        }
         break;
       }
       case "unsaid": {

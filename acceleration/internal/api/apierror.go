@@ -62,8 +62,6 @@ const (
 	codeKnowledgeURLNotFound     = "knowledge_url_not_found"
 	codeRouterConfigNotFound     = "router_config_not_found"
 	codeSessionNotFound          = apierr.CodeSessionNotFound
-	codeSimulationNotFound       = "simulation_not_found"
-	codeSimulationRunNotFound    = "simulation_run_not_found"
 	codeSkillNotFound            = "skill_not_found"
 	codeVoiceNotFound            = "voice_not_found"
 	codeModelNotFound            = "model_not_found"

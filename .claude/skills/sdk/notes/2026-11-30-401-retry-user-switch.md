@@ -18,14 +18,14 @@ refusal arrived.
 
 Kotlin does the same: `Backend.send` in `Requests.kt` and `SessionSocket.open` read the user id
 before the token, and `Backend.expireToken(refused, sentFor)` answers false once the user set is
-another or none. The socket's check is tested on a `SessionSocket` alone, since a session
-following it would be detached by the sign-in first.
+another or none. Both read the whole `Identity` once (`Backend.acting`) and build each attempt's
+headers from it, the retry from the same user set again with a new token (`againAs`), so a
+`setUser` between the check and the retry cannot send it as the new user. The socket's check is
+tested on a `SessionSocket` alone, since a session following it would be detached by the sign-in
+first.
 
-JavaScript retries as whoever is set now:
-
-* JavaScript: the attempt loop in `Client.send` (`sdks/js/src/client.ts`, which records `sent`)
-  and `Backend.expireToken` in `sdks/js/src/backend.ts`. Record the user id beside `sent` and have
-  `expireToken` refuse a retry for another user. `Socket.connect` (`sdks/js/src/socket.ts`) also
-  calls `expireToken(carried)` after a refused socket and dials again; compare the user there too.
+JavaScript does the same: `Client.send` (`sdks/js/src/client.ts`) and `Socket.dial`
+(`sdks/js/src/socket.ts`) read the user id before the token, and
+`Backend.expireToken(refused, sentFor)` answers false once another user is set, or none.
 
 Go, .NET, Ruby, Rust and PHP are server-side, set no device user and have nothing to change.

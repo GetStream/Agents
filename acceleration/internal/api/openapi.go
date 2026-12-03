@@ -20,6 +20,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/apispec"
 )
 
@@ -268,40 +269,14 @@ func namedEnum(registry huma.Registry, name, description string, values ...strin
 	return schema.NamedEnum(registry, name, description, values...)
 }
 
-// optionalParam is a query parameter a request may leave out. Huma takes no pointer for one,
-// and a handler still needs to tell absent from the zero value.
+// optionalParam is a query parameter a request may leave out (schema.OptionalParam), under
+// the name this package's handlers read it by.
 type optionalParam[T any] struct {
-	Value T
-	Set   bool
-}
-
-func (o optionalParam[T]) Schema(registry huma.Registry) *huma.Schema {
-	schema := huma.SchemaFromType(registry, reflect.TypeFor[T]())
-	schema.Nullable = false
-	// A Go int is documented as a plain integer, which clients have always been generated
-	// from; int64 says so itself.
-	if reflect.TypeFor[T]().Kind() == reflect.Int {
-		schema.Format = ""
-	}
-	return schema
-}
-
-func (o *optionalParam[T]) Receiver() reflect.Value {
-	return reflect.ValueOf(o).Elem().Field(0)
-}
-
-func (o *optionalParam[T]) OnParamSet(set bool, _ any) {
-	o.Set = set
+	schema.OptionalParam[T]
 }
 
 // ptr is the value when the request named one, and nil when it left it out.
-func (o optionalParam[T]) ptr() *T {
-	if !o.Set {
-		return nil
-	}
-	value := o.Value
-	return &value
-}
+func (o optionalParam[T]) ptr() *T { return o.Ptr() }
 
 // itemLimit is a length bound on the items of an array, which a struct tag can only put on
 // the array itself.
@@ -388,7 +363,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerConversations(api)
 	s.registerCampaigns(api)
 	s.registerCampaignContacts(api)
-	s.registerSimulations(api)
+	simulations.Register(api, s.simulationDeps())
 	s.registerCalls(api)
 	s.registerReviews(api)
 	sessions.Register(api, s.sessionDeps())
@@ -427,20 +402,22 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 
 // deps is what this server's controllers run on.
 func (s *Server) deps() deps.Container {
-	return deps.Container{
-		SessionManager: s.sessions,
-		Database:       s.store,
-		StreamClients:  s.stream,
-		UserTeams:      s.userTeams,
-		Log:            s.logger,
-	}
+	return deps.New(deps.Options{
+		Sessions:  s.sessions,
+		Store:     s.store,
+		Stream:    s.stream,
+		UserTeams: s.userTeams,
+		Tasks:     s.tasks,
+		Logger:    s.logger,
+	})
 }
 
 func (s *Server) sessionDeps() sessions.Deps {
-	return sessions.Deps{
-		Container:        s.deps(),
-		AudioFloorClient: s.audioFloor,
-	}
+	return sessions.NewDeps(s.deps(), s.audioFloor)
+}
+
+func (s *Server) simulationDeps() simulations.Deps {
+	return simulations.NewDeps(s.deps(), s.simulations)
 }
 
 // requireCustomer answers a request nobody authenticated with a 401 before its input is

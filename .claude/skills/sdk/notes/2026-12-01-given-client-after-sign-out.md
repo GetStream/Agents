@@ -12,6 +12,9 @@ What the others need:
 - **Kotlin**: done. `AgentSession.open` in `Chat.kt` and `VoiceSession.client()` both go through
   `Backend.checkConnectedAs(client, connected, what)`, which refuses a client connected as anybody
   once no user is set. Kotlin's `adopt` already refused an unhanded client when no user is set.
-- **JavaScript**: check whether an app-given client is compared with the user at all.
+- **JavaScript**: done, with one deviation. `StreamPeers.sameUser` (`sdks/js/src/stream.ts`)
+  compares the app's client with the user set, and refuses one still connected once somebody
+  signed out and nobody else signed in. An app that never calls `setUser`, which only a local
+  router allows, is let be: the JavaScript tests and local examples hand over a client that way.
 
 Server-side SDKs hold no Stream clients and have nothing to change.

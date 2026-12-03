@@ -62,7 +62,7 @@ describe("production hardening", () => {
 
   it("preserves an existing conversation when its watcher cannot connect", async () => {
     router.refuseSockets(() => true);
-    await assert.rejects(() => api.agent("support").sessions.resume(row.id));
+    await assert.rejects(() => api.agent("support").sessions.attach(row.id));
     assert.equal(router.requestsTo("POST", "/v1/agents/sessions/session-1/stop").length, 0);
   });
 

@@ -28,13 +28,13 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
-	eftasks "github.com/GetStream/Vision-Agents/acceleration/internal/eventforward/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/webhook"
 )
 
@@ -155,25 +155,25 @@ type Options struct {
 	// Activity counts each forward sent or given up under its app, as area webhooks_out. Nil
 	// counts none.
 	Activity *activity.Recorder
-	// Dispatcher enqueues webhook delivery work onto the shared async runtime (QueueWebhooks).
+	// Tasks enqueues webhook delivery work onto the shared async runtime (QueueWebhooks).
 	// When set, wake() dispatches DeliverDue tasks so dedicated async-worker pods deliver them.
-	Dispatcher async.Dispatcher
-	Logger     *slog.Logger
+	Tasks  tasks.Manager
+	Logger *slog.Logger
 }
 
 // Forwarder queues provider deliveries for the customer's event destinations and sends them.
 type Forwarder struct {
-	store      *store.Store
-	secrets    *auth.Sealer
-	dataKeys   *appkeys.Keys
-	http       *http.Client
-	publicURL  func(ctx context.Context, raw string) error
-	retries    []time.Duration
-	poll       time.Duration
-	lease      time.Duration
-	activity   *activity.Recorder
-	dispatcher async.Dispatcher
-	logger     *slog.Logger
+	store     *store.Store
+	secrets   *auth.Sealer
+	dataKeys  *appkeys.Keys
+	http      *http.Client
+	publicURL func(ctx context.Context, raw string) error
+	retries   []time.Duration
+	poll      time.Duration
+	lease     time.Duration
+	activity  *activity.Recorder
+	tasks     tasks.Manager
+	logger    *slog.Logger
 
 	// kick wakes the worker: a delivery was queued, or a slot freed.
 	kick chan struct{}
@@ -263,9 +263,9 @@ func New(options Options) (*Forwarder, error) {
 		retries:    retries,
 		poll:       poll,
 		lease:      leaseFor,
-		activity:   options.Activity,
-		dispatcher: options.Dispatcher,
-		logger:     logger,
+		activity:  options.Activity,
+		tasks:     options.Tasks,
+		logger:    logger,
 		kick:       make(chan struct{}, 1),
 		slots:      make(chan struct{}, inFlight),
 		sending:    map[string]int{},
@@ -473,8 +473,8 @@ func (f *Forwarder) Wake() { f.wake() }
 
 // wake tells the worker there may be something to send, without waiting.
 func (f *Forwarder) wake() {
-	if f.dispatcher != nil {
-		_, _ = async.Enqueue(context.Background(), f.dispatcher, eftasks.DeliverDue{})
+	if f.tasks != nil {
+		_, _ = f.tasks.Publish(context.Background(), eftasks.DeliverDue{})
 	}
 	f.kickLocal()
 }
@@ -498,8 +498,8 @@ func (f *Forwarder) DeliverDueOnce(ctx context.Context) error {
 		if claimed > 0 {
 			continue
 		}
-		if again && wait > 0 && wait < time.Minute && f.dispatcher != nil && ctx.Err() == nil {
-			_, _ = async.Enqueue(ctx, f.dispatcher, eftasks.DeliverDue{}, async.WithProcessIn(wait))
+		if again && wait > 0 && wait < time.Minute && f.tasks != nil && ctx.Err() == nil {
+			_, _ = f.tasks.Publish(ctx, eftasks.DeliverDue{}, tasks.WithProcessIn(wait))
 		}
 		return nil
 	}

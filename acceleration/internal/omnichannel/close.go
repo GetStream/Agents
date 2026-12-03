@@ -13,15 +13,15 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/google/uuid"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
-	omnitasks "github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // How the closer runs (T55, AI-884). The design sets none of these; each is a choice.
@@ -80,8 +80,8 @@ type CloserOptions struct {
 	Every          time.Duration
 	Lease          time.Duration
 	SummaryTimeout time.Duration
-	// Dispatcher enqueues episode summarization onto the shared async runtime (QueueMaintenance).
-	Dispatcher async.Dispatcher
+	// Tasks enqueues episode summarization onto the shared async runtime (QueueMaintenance).
+	Tasks tasks.Manager
 	// Logger is slog.Default when nil.
 	Logger *slog.Logger
 }
@@ -109,9 +109,9 @@ type Closer struct {
 	// holder is this closer, which the episodes it leases name.
 	holder string
 	// timeout bounds one summary.
-	timeout    time.Duration
-	dispatcher async.Dispatcher
-	logger     *slog.Logger
+	timeout time.Duration
+	tasks   tasks.Manager
+	logger  *slog.Logger
 
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -143,7 +143,7 @@ func NewCloser(options CloserOptions) (*Closer, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Closer{
 		store: options.Store, stream: options.Stream, llm: options.LLM, idle: options.IdleAfter,
-		every: every, lease: lease, holder: uuid.NewString(), timeout: timeout, dispatcher: options.Dispatcher,
+		every: every, lease: lease, holder: uuid.NewString(), timeout: timeout, tasks: options.Tasks,
 		logger: logger, ctx: ctx, cancel: cancel,
 	}, nil
 }
@@ -239,13 +239,13 @@ func (c *Closer) finish(ctx context.Context, closed, left []store.ClosedEpisode)
 					c.logger.Error("could not set an episode's card ended", "episode", episode.ID, "error", err)
 				}
 			}
-			if c.dispatcher != nil {
-				if _, err := async.Enqueue(ctx, c.dispatcher, omnitasks.SummarizeEpisode{
+			if c.tasks != nil {
+				if _, err := c.tasks.Publish(ctx, omnitasks.SummarizeEpisode{
 					Episode:     episode,
 					Author:      author,
 					Attribution: routing.AttributionFrom(ctx),
-				}, async.WithTaskID("omnichannel:summarize:"+episode.ID)); err != nil &&
-					!errors.Is(err, async.ErrTaskIDConflict) && !errors.Is(err, async.ErrDuplicateTask) {
+				}, tasks.WithTaskID("omnichannel:summarize:"+episode.ID)); err != nil &&
+					!errors.Is(err, tasks.ErrTaskIDConflict) && !errors.Is(err, tasks.ErrDuplicateTask) {
 					c.logger.Warn("could not enqueue episode summary; falling back inline", "episode", episode.ID, "error", err)
 					c.summarize(ctx, episode, author)
 				}

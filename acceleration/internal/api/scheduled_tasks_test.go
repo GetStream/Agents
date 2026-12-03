@@ -443,15 +443,12 @@ func (s *ScheduledTasksSuite) SetupSuite() {
 	// A worker claims every task due in its database, so the suite's workers and those of
 	// the other suites and packages running beside it must not share one.
 	s.database = "scheduled_tasks"
-	s.RouterSuite.SetupSuite()
 	s.runReads = &runReads{}
-	if s.store != nil {
-		s.store.GlobalDB().AddQueryHook(s.runReads)
-		// A request held up 200 ms outlasts the 10 ms between two looks of waitForBlockedBy,
-		// so a look at the wrong backend commits before the request reads. It waits for nothing.
-		s.slowRead = &slowTaskRead{delay: 200 * time.Millisecond}
-		s.store.GlobalDB().AddQueryHook(s.slowRead)
-	}
+	// A request held up 200 ms outlasts the 10 ms between two looks of waitForBlockedBy,
+	// so a look at the wrong backend commits before the request reads. It waits for nothing.
+	s.slowRead = &slowTaskRead{delay: 200 * time.Millisecond}
+	s.queryHooks = append(s.queryHooks, s.runReads, s.slowRead)
+	s.RouterSuite.SetupSuite()
 }
 
 func (s *ScheduledTasksSuite) SetupTest() {

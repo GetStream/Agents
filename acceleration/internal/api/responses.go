@@ -299,7 +299,7 @@ func refusedResponse(err error) error {
 		return notConfigured(agent.ErrCannotSeeImages.Error())
 	case errors.Is(err, agent.ErrNoRoomForDocument):
 		return documentTooLarge("the conversation has no room left for the file: another was sent at the same time")
-	case callerMistake(err):
+	case session.CallerMistake(err):
 		return invalidRequest(err.Error())
 	default:
 		return err

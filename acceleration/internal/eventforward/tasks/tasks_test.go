@@ -1,4 +1,4 @@
-package tasks_test
+package eftasks_test
 
 import (
 	"context"
@@ -7,9 +7,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/async/asynctest"
-	eftasks "github.com/GetStream/Vision-Agents/acceleration/internal/eventforward/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/taskstest"
 )
 
 type fakeProcessor struct {
@@ -22,14 +22,14 @@ func (f *fakeProcessor) DeliverDueOnce(_ context.Context) error {
 }
 
 func TestEventForwardTasksWithAsynctest(t *testing.T) {
-	tr := asynctest.New(t)
+	tr := taskstest.New(t)
 	fake := &fakeProcessor{}
 	eftasks.Register(tr.Registry(), eftasks.Deps{Processor: fake})
 
-	_, err := async.Enqueue(context.Background(), tr, eftasks.DeliverDue{DestinationID: "dest-1"})
+	_, err := tasks.Enqueue(context.Background(), tr, eftasks.DeliverDue{DestinationID: "dest-1"})
 	require.NoError(t, err)
 	assert.Equal(t, 1, fake.calls)
-	recs := asynctest.Recorded[eftasks.DeliverDue](tr)
+	recs := taskstest.Recorded[eftasks.DeliverDue](tr)
 	require.Len(t, recs, 1)
-	assert.Equal(t, async.QueueWebhooks, recs[0].Queue)
+	assert.Equal(t, tasks.QueueWebhooks, recs[0].Queue)
 }
