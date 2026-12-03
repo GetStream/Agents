@@ -1340,7 +1340,8 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			return err
 		}
 	}
-	// Closed after the sessions that write to it have shut down (deferred before them).
+	// The agent log is closed after the sessions that write to it have shut down, so this defer
+	// comes before theirs.
 	agentLog := agentLogFor(pgStore, logger)
 	if agentLog != nil {
 		defer agentLog.Close()
@@ -1617,7 +1618,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		options.EventForwarder = forwarder
 		warned.Store(forwarder)
 	}
-	connectorEvents, unanswered := connectorEventPublishers(forwarder)
+	connectorEvents, unhandled := connectorEventEnqueuers(forwarder)
 	options.ConnectorEvents = connectorEvents
 	// A nil *resolver.Resolver in the interface would not be a nil interface, so the absence
 	// stays absent, and the events endpoint takes no events without it.
@@ -1637,7 +1638,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			Store: pgStore, Stream: streamClients, Schemes: connectors.Schemes, Transports: connectorTransports,
 			Resolver: connectorResolver, Gate: dlcGate, Tasks: taskManager, Logger: logger,
 		}
-		bridgeOptions.Unanswered = unanswered
+		bridgeOptions.Unhandled = unhandled
 		bridge, err = channelbridge.New(bridgeOptions)
 		if err != nil {
 			return err

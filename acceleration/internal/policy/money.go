@@ -214,7 +214,7 @@ type money struct {
 	// due is the warnings the last pass found due that the notices loop has not taken yet, and
 	// kickNotices wakes it.
 	due         []BalanceWarning
-	notices     publish.DurablePublisher[BalanceWarning]
+	notices     publish.Enqueuer[BalanceWarning]
 	kickNotices chan struct{}
 	// ctx is the loops', which the first reads an admission waits on run under too (reads);
 	// stopping says stop has begun, after which no first read starts.
@@ -683,7 +683,7 @@ func seenOf(acct *account) seen {
 		balance: acct.standing.BalanceMicros, held: acct.held, read: acct.read}
 }
 
-// limitKind is the kind of money limit a refusal's reason is, for Settings.LimitHit, or ""
+// limitKind is the kind of money limit a refusal's reason is, for Settings.LimitHits, or ""
 // for a refusal that is not of one.
 func limitKind(reason string) string {
 	switch {
@@ -697,13 +697,13 @@ func limitKind(reason string) string {
 	return ""
 }
 
-// limitHit tells Settings.LimitHit of a refusal at a money limit of a billed organization.
+// limitHit tells Settings.LimitHits of a refusal at a money limit of a billed organization.
 func (e *Enforcer) limitHit(organization, appID, tier, reason string, enforced bool, refusal error) {
 	kind := limitKind(reason)
-	if e.settings.LimitHit == nil || kind == "" || refusal == nil || !billed(organization) {
+	if e.settings.LimitHits == nil || kind == "" || refusal == nil || !billed(organization) {
 		return
 	}
-	e.settings.LimitHit.Publish(LimitHit{
+	e.settings.LimitHits.Publish(LimitHit{
 		OrganizationID: organization, AppID: appID, Tier: tier, Kind: kind, Enforced: enforced, Message: refusal.Error(),
 	})
 }

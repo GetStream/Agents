@@ -64,8 +64,8 @@ func (r *logRecorder) close() {
 	})
 }
 
-// AgentLog writes what sessions did as agent-log rows: one bounded queue per process, written to
-// Postgres by its own goroutine, which the SSE logs stream reads back.
+// AgentLog writes what sessions did as agent-log rows. It keeps one bounded queue per process,
+// and its own goroutine writes the queue to Postgres. The SSE logs stream reads the rows back.
 type AgentLog struct{ recorder *logRecorder }
 
 // NewAgentLog makes the queue. Start runs its writer; Close it after the sessions that publish

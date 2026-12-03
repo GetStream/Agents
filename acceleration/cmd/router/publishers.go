@@ -15,24 +15,24 @@ import (
 )
 
 // This file wires every receiver of the router's outbound events, so one place lists them.
-// One more stays inside internal/session: the session's watchers, which sockets and the relay
-// join through Session.Watch, with the session's own lock, cursor and replay.
+// The session's watchers are the exception. They live in internal/session, because sockets and
+// the relay join them through Session.Watch and they share the session's lock, cursor and replay.
 //
-// Each function returns a nil interface for a receiver the deployment lacks, never a nil
-// pointer inside a non-nil interface.
+// Each function returns a nil interface when the deployment lacks the receiver. It never returns
+// a nil pointer inside a non-nil interface.
 
-// connectorEventPublishers is where a provider app's events go on to the customer's event
-// destinations: events for every delivery, unanswered for one the agent did not answer.
-func connectorEventPublishers(forwarder *eventforward.Forwarder) (events, unanswered publish.DurablePublisher[eventforward.Event]) {
+// connectorEventEnqueuers is where a provider app's events go on to the customer's event
+// destinations: events for every delivery, unhandled for one nothing in the router handled.
+func connectorEventEnqueuers(forwarder *eventforward.Forwarder) (events, unhandled publish.Enqueuer[eventforward.Event]) {
 	if forwarder == nil {
 		return nil, nil
 	}
-	return forwarder, forwarder.Unanswered()
+	return forwarder, forwarder.Unhandled()
 }
 
-// balanceNoticePublisher is where the warnings that an organization's credit is running out
+// balanceNoticeEnqueuer is where the warnings that an organization's credit is running out
 // go: a notice row and a delivery per stream destination, then notified wakes the forwarder.
-func balanceNoticePublisher(db *store.Store, notified func(), logger *slog.Logger) publish.DurablePublisher[policy.BalanceWarning] {
+func balanceNoticeEnqueuer(db *store.Store, notified func(), logger *slog.Logger) publish.Enqueuer[policy.BalanceWarning] {
 	if db == nil {
 		return nil
 	}
@@ -66,15 +66,15 @@ func agentLogPublisher(agentLog *session.AgentLog) func(*session.Session) publis
 	return agentLog.For
 }
 
-// transcriptFor writes a session's transcript in the Stream app it is pinned to, with the
-// client already held for that app. timings has each reply carry how long its turn took, which
-// is for a developer and not for a customer.
+// transcriptFor writes a session's transcript in the Stream app it is pinned to, using the
+// client already held for that app. With timings on, each reply also records how long its turn
+// took. That is for developers, not for customers.
 func transcriptFor(timings bool) session.TranscriptFactory {
 	return func(_ context.Context, spec session.Spec, stream streamapp.Bound, logger *slog.Logger) (session.Transcript, error) {
 		if stream.Client == nil {
 			return nil, errNoStreamApp
 		}
-		// The same reading the session's episode card names (Spec.TranscriptChannel).
+		// Spec.TranscriptChannel, the channel the session's episode card names, reads the same method.
 		channelType, channel := spec.ConversationChannel()
 		return chatlog.New(chatlog.Options{
 			AgentID:      spec.AgentID,

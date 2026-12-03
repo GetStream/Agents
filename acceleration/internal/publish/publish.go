@@ -12,10 +12,17 @@ type Publisher[E any] interface {
 	Publish(E)
 }
 
-// DurablePublisher queues an event durably before it returns. Nil means it was queued for
-// every destination that takes it, possibly none; an error means it was not queued.
-type DurablePublisher[E any] interface {
-	Publish(ctx context.Context, event E) error
+// Enqueuer stores an event in a persistent queue before it returns (today the
+// connector_event_deliveries table in Postgres, one row for each destination), so the
+// event outlives this process. It does not deliver the event and does not promise
+// delivery: a worker sends it later, retries a failed send, and can give up.
+//
+// Nil means the event is stored for every destination that takes it, possibly none. An
+// error means it is not stored, and the caller still holds the only copy: it answers its
+// own source with the failure (so the source sends the event again) or keeps it for its
+// next pass.
+type Enqueuer[E any] interface {
+	Enqueue(ctx context.Context, event E) error
 }
 
 // Fanout publishes to each publisher in order.

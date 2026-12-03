@@ -102,7 +102,7 @@ func (m *money) notify(ctx context.Context, due []BalanceWarning) {
 	ctx, cancel := context.WithTimeout(ctx, noticesTimeout)
 	defer cancel()
 	for _, warning := range due {
-		if err := m.notices.Publish(ctx, warning); err != nil {
+		if err := m.notices.Enqueue(ctx, warning); err != nil {
 			m.failedRead("could not write that an organization's credit is running out", err,
 				"organization", warning.organization, "kind", warning.kind, "due", len(due))
 			if ctx.Err() != nil {
@@ -124,7 +124,7 @@ func (m *money) notify(ctx context.Context, due []BalanceWarning) {
 // NewBalanceNotices is the publisher of the warnings that an organization's credit is running
 // out: it stores each one once and queues it for the organization's stream destinations, then
 // calls notified (nil: the forwarder finds them at its next look).
-func NewBalanceNotices(db *store.Store, notified func(), logger *slog.Logger) publish.DurablePublisher[BalanceWarning] {
+func NewBalanceNotices(db *store.Store, notified func(), logger *slog.Logger) publish.Enqueuer[BalanceWarning] {
 	return balanceNotices{db: db, notified: notified, logger: logger}
 }
 
@@ -136,7 +136,7 @@ type balanceNotices struct {
 	logger   *slog.Logger
 }
 
-func (b balanceNotices) Publish(ctx context.Context, warning BalanceWarning) error {
+func (b balanceNotices) Enqueue(ctx context.Context, warning BalanceWarning) error {
 	row, err := warning.row().Notice()
 	if err != nil {
 		return err

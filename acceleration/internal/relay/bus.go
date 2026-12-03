@@ -181,8 +181,8 @@ func (b *Bus) Events() string { return b.events }
 // Commands is the channel a watcher's requests travel on.
 func (b *Bus) Commands() string { return b.commands }
 
-// Send sends one message, which every node subscribed to the channel receives.
-func (b *Bus) Send(ctx context.Context, channel string, message any) error {
+// Publish sends one message, which every node subscribed to the channel receives.
+func (b *Bus) Publish(ctx context.Context, channel string, message any) error {
 	payload, err := json.Marshal(message)
 	if err != nil {
 		return err

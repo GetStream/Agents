@@ -244,10 +244,10 @@ type Options struct {
 	// DownloadTimeout bounds downloading one message's photos (download). Zero is
 	// downloadTimeout. Tests shorten it.
 	DownloadTimeout time.Duration
-	// Unanswered queues a delivery for the customer's event destinations of unhandled events
-	// (eventforward.Forwarder.Unanswered), for a queued message the worker gave up. Nil
+	// Unhandled queues a delivery for the customer's event destinations of unhandled events
+	// (eventforward.Forwarder.Unhandled), for a queued message the worker gave up. Nil
 	// forwards nothing.
-	Unanswered publish.DurablePublisher[eventforward.Event]
+	Unhandled publish.Enqueuer[eventforward.Event]
 	// Tasks enqueues outbound reply deliveries on the shared async runtime. When nil,
 	// Reply falls back to an untracked local goroutine (legacy tests).
 	Tasks  tasks.Manager
@@ -280,7 +280,7 @@ type Bridge struct {
 	// inboundRetries, inboundPoll and unanswered are the worker's (Options).
 	inboundRetries []time.Duration
 	inboundPoll    time.Duration
-	unanswered     publish.DurablePublisher[eventforward.Event]
+	unanswered     publish.Enqueuer[eventforward.Event]
 	// answer hands the agent each message the worker writes (Start).
 	answer Answer
 	// queueTimeout bounds the claim and queue transaction Deliver finishes off the request
@@ -357,7 +357,7 @@ func New(options Options) (*Bridge, error) {
 
 		inboundRetries:  inboundRetries,
 		inboundPoll:     inboundPoll,
-		unanswered:      options.Unanswered,
+		unanswered:      options.Unhandled,
 		queueTimeout:    queueTimeout,
 		downloadTimeout: downloading,
 		kick:            make(chan struct{}, 1),

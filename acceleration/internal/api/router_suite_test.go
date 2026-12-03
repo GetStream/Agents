@@ -867,7 +867,7 @@ func (s *RouterSuite) SetupSuite() {
 	s.T().Cleanup(s.activity.Close)
 	knowledgeBase := s.knowledgeWriter(policies)
 	// A nil *Forwarder in the interface would not be a nil interface.
-	var connectorEvents publish.DurablePublisher[eventforward.Event]
+	var connectorEvents publish.Enqueuer[eventforward.Event]
 	if s.forwarder != nil {
 		connectorEvents = s.forwarder
 	}
@@ -1194,7 +1194,7 @@ func (s *RouterSuite) channelBridgeOptions(logger *slog.Logger) channelbridge.Op
 		DownloadTimeout: 2 * time.Second,
 	}
 	if s.forwarder != nil {
-		options.Unanswered = s.forwarder.Unanswered()
+		options.Unhandled = s.forwarder.Unhandled()
 	}
 	return options
 }

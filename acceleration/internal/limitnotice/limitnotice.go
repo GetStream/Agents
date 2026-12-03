@@ -49,7 +49,7 @@ type Links struct {
 	Staff string
 }
 
-// Notifier is policy.Settings.LimitHit's publisher: it takes its hits and posts the first of each.
+// Notifier is policy.Settings.LimitHits's publisher: it takes its hits and posts the first of each.
 type Notifier struct {
 	sender *Sender
 	logger *slog.Logger

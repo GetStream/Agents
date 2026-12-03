@@ -111,11 +111,11 @@ type Settings struct {
 	Now func() time.Time
 	// BalanceNotices takes the warnings that an organization's credit is running out
 	// (NewBalanceNotices). Nil warns nobody.
-	BalanceNotices publish.DurablePublisher[BalanceWarning]
-	// LimitHit is told of every refusal of an organization at its credit, Stream's spend hard
+	BalanceNotices publish.Enqueuer[BalanceWarning]
+	// LimitHits is told of every refusal of an organization at its credit, Stream's spend hard
 	// limit or its own spend limits, and in shadow of every one that would have been, on the
 	// admission's goroutine: it must not block. Nil tells nobody.
-	LimitHit publish.Publisher[LimitHit]
+	LimitHits publish.Publisher[LimitHit]
 }
 
 // LimitHit is an organization refused at a money limit, or one that would have been in shadow.

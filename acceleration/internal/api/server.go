@@ -329,7 +329,7 @@ type Options struct {
 	EventForwarder *eventforward.Forwarder
 	// ConnectorEvents is where the events route queues a verified delivery: the same forwarder
 	// as EventForwarder, whose destinations it manages. Both are set or neither is.
-	ConnectorEvents publish.DurablePublisher[eventforward.Event]
+	ConnectorEvents publish.Enqueuer[eventforward.Event]
 	// MCPEvents subscribes connector bindings to their connection's MCP events and answers
 	// the deliveries (internal/mcpevents). Absent, which it is with connectors off, a validate
 	// subscribes to nothing and the deliveries route answers 410.
@@ -462,7 +462,7 @@ type Server struct {
 	eventSecrets      EventSecretLookup
 	channelBridge     ChannelBridge
 	eventForwarder    *eventforward.Forwarder
-	connectorEvents   publish.DurablePublisher[eventforward.Event]
+	connectorEvents   publish.Enqueuer[eventforward.Event]
 	// kickScheduler wakes the scheduled-task worker after a task changes, so
 	// a task due now is claimed now rather than at the worker's next look.
 	// Set by the process wiring (SetSchedulerKick); nil where no worker runs.
