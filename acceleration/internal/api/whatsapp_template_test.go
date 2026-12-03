@@ -113,8 +113,7 @@ func (s *WhatsAppChannelSuite) TestTheAgentSendsAnApprovedTemplateWithItsVariabl
 	s.JSONEq(`{"name": "jaspers_market_order_confirmation_v1", "language": {"code": "en_US"}, "components": [
 		{"type": "body", "parameters": [{"type": "text", "text": "Kanat"}, {"type": "text", "text": "1234"}, {"type": "text", "text": "tomorrow"}]}]}`,
 		sent[0].template)
-	s.Equal([]url.Values{{"name": {confirmationTemplate.Name}, "language": {"en_US"}, "fields": {"name,language,status,category,components"}}},
-		s.meta.reads())
+	s.Equal([]url.Values{confirmationRead, confirmationRead}, s.meta.reads(), "the tool's description and the send each read the template")
 	s.toldTheModel(`"message_id":"wamid.sent"`)
 }
 
@@ -315,7 +314,7 @@ func (s *WhatsAppChannelSuite) TestATemplateTheLineDoesNotListIsRefusedBeforeMet
 	s.templateTurn(unit, "16505551234", 1)
 
 	s.toldTheModel("this template is not allowed on this line")
-	s.Empty(s.meta.reads())
+	s.Equal([]url.Values{confirmationRead}, s.meta.reads(), "only the tool's description read the listed template")
 	s.Empty(s.templatesSent())
 }
 
@@ -328,7 +327,7 @@ func (s *WhatsAppChannelSuite) TestATemplateInALanguageTheLineDoesNotListIsRefus
 	s.templateTurn(unit, "16505551234", 1)
 
 	s.toldTheModel("this template is not allowed on this line")
-	s.Empty(s.meta.reads())
+	s.Equal([]url.Values{confirmationRead}, s.meta.reads(), "only the tool's description read the listed template")
 }
 
 // Meta's name filter also answers the templates whose names only contain the name, so the
@@ -350,8 +349,8 @@ func (s *WhatsAppChannelSuite) TestATemplatePastTheFirstPageIsFound() {
 	s.templateTurn(unit, "16505551234", 2)
 
 	s.Len(s.templatesSent(), 1)
-	s.Len(s.meta.reads(), 3)
-	s.Equal("2", s.meta.reads()[2].Get("after"))
+	s.Len(s.meta.reads(), 6, "the tool's description and the send each read three pages")
+	s.Equal("2", s.meta.reads()[5].Get("after"))
 }
 
 // A template on no page is refused as not existing on the account, after the last page.
@@ -364,7 +363,7 @@ func (s *WhatsAppChannelSuite) TestATemplateOnNoPageIsRefusedAsMissing() {
 	s.templateTurn(unit, "16505551234", 1)
 
 	s.toldTheModel("does not exist on this WhatsApp account")
-	s.Len(s.meta.reads(), 2)
+	s.Len(s.meta.reads(), 4, "the tool's description and the send each read both pages")
 	s.Empty(s.templatesSent())
 }
 
@@ -379,7 +378,7 @@ func (s *WhatsAppChannelSuite) TestAPageOnAnotherHostIsNotFollowed() {
 	s.templateTurn(unit, "16505551234", 1)
 
 	s.toldTheModel("the tool failed")
-	s.Len(s.meta.reads(), 1)
+	s.Len(s.meta.reads(), 2, "the tool's description and the send each read the first page only")
 	s.Empty(s.templatesSent())
 }
 
@@ -426,6 +425,7 @@ func (s *WhatsAppChannelSuite) TestALineWithoutTemplatesOrAWABAIsNotOfferedTheTo
 	unit := s.templateLine(s.digits())
 	s.templateTurn(unit, "16505551234", 1)
 	s.Equal([]string{}, s.everyToolOffered())
+	s.Empty(s.meta.reads())
 
 	unit = s.templateLine("", confirmationTemplate)
 	// A binding that names no connection matches no line, even one that cannot send templates.
@@ -434,6 +434,7 @@ func (s *WhatsAppChannelSuite) TestALineWithoutTemplatesOrAWABAIsNotOfferedTheTo
 	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
 	s.templateTurn(unit, "16505551235", 2)
 	s.Equal([]string{}, s.everyToolOffered())
+	s.Empty(s.meta.reads())
 }
 
 // The tool is offered on a line with templates and a waba_id, and its description lists them.
@@ -506,13 +507,14 @@ func (s *WhatsAppChannelSuite) TestAPersonWhoOptedOutGetsNoTemplate() {
 	s.Require().NoError(s.store.OptOuts.Insert(context.Background(), &store.OptOut{
 		CustomerID: s.customerID(), Recipient: "+" + person, Channel: "whatsapp", Source: "api",
 	}))
+	described := len(s.meta.reads())
 
 	_, err := s.bridge.(*channelbridge.Bridge).SendTemplate(context.Background(), s.customerID(), channel,
 		confirmationTemplate.Name, confirmationTemplate.Language, map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"})
 
 	s.True(errors.Is(err, harness.ErrCorrectable), "%v", err)
 	s.Contains(err.Error(), "the person opted out of WhatsApp messages from this business")
-	s.Empty(s.meta.reads())
+	s.Len(s.meta.reads(), described, "the send read nothing")
 	s.Empty(s.templatesSent())
 }
 
@@ -559,6 +561,7 @@ func (s *WhatsAppChannelSuite) TestATemplateIsSentOnlyOnTheCustomersLineWithAWAB
 	unit := s.templateLine(waba, confirmationTemplate)
 	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
 	channel := s.templateTurn(unit, person, 1)
+	described := len(s.meta.reads())
 	bridge := s.bridge.(*channelbridge.Bridge)
 	variables := map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}
 
@@ -577,7 +580,7 @@ func (s *WhatsAppChannelSuite) TestATemplateIsSentOnlyOnTheCustomersLineWithAWAB
 	s.Error(err)
 	s.False(errors.Is(err, harness.ErrCorrectable))
 
-	s.Empty(s.meta.reads())
+	s.Len(s.meta.reads(), described, "neither send read a template")
 	s.Empty(s.meta.got(), "nothing else was asked of Graph either")
 	s.Empty(s.templatesSent())
 }
@@ -628,7 +631,7 @@ func (s *WhatsAppChannelSuite) TestTheToolReadsAtMostTenPages() {
 	s.templateTurn(unit, "16505551234", 1)
 
 	s.toldTheModel("That did not work: the tool failed")
-	s.Len(s.meta.reads(), 10)
+	s.Len(s.meta.reads(), 20, "the tool's description and the send each read 10 pages")
 }
 
 // Arguments the tool cannot read, such as a variable sent as a number, are refused for the model
@@ -641,7 +644,7 @@ func (s *WhatsAppChannelSuite) TestArgumentsOfTheWrongTypeAreRefused() {
 	s.templateTurn(unit, "16505551234", 1)
 
 	s.toldTheModel("the arguments are not JSON with name, language and variables as strings")
-	s.Empty(s.meta.reads())
+	s.Equal([]url.Values{confirmationRead}, s.meta.reads(), "only the tool's description read the listed template")
 }
 
 // The other tools of a session with the template tool still run: a task is scheduled on a line
@@ -673,5 +676,5 @@ func (s *WhatsAppChannelSuite) TestEachLineOffersOnlyItsOwnTemplates() {
 
 	s.toldTheModel("this template is not allowed on this line")
 	s.toldTheTool("send_whatsapp_template", "jaspers_market_order_confirmation_v1 (en_US)")
-	s.Empty(s.meta.reads())
+	s.Equal([]url.Values{confirmationRead}, s.meta.reads(), "only the tool's description read the listed template")
 }
