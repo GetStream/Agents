@@ -164,11 +164,11 @@ frames with no network; most new event handling belongs there.
   `isDone` on `responded` with no `pending_work`, or `interrupted`. A `responded` with
   `pending_work` keeps its reply open (a private `owed` set) and the state `Responding` (unless
   skills are working), so an indicator stays on while its tools run or a call waits for the
-  person. The reply ends when the turn that carries it on begins, once every one of its calls was
-  stopped (cancelled without `rejected_at`; a declined call is answered by the model), or when the
-  model fails writing it; one whose calls were all stopped before its `responded` is never owed.
-  A `responding` for a turn already there (an early delta started it, or it came again) adds no
-  turn and ends nothing owed. An `error` in `llm`, or naming no part, ends every open reply and
+  person. The reply ends when the turn that carries it on begins, once a call of it was stopped
+  (cancelled without `rejected_at`; a declined call is answered by the model) and none is still
+  running or waiting, or when the model fails writing it; one in that state at its `responded`
+  is never owed. A `responding` for a turn an early delta or tool call already started adds no
+  turn but still ends the owed replies; one that came again for a turn already done ends nothing. An `error` in `llm`, or naming no part, ends every open reply and
   leaves somebody talking `Listening`; one in `sts`, `stt`, `tts` or a tool ends nothing.
   `left` ends the conversation and owes nothing more. A reported `failure` lasts until the person
   asks again or a `responding` begins. An incognito session has no

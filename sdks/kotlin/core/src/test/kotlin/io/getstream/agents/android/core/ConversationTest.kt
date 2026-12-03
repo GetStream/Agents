@@ -410,7 +410,8 @@ class ConversationTest {
 
     /**
      * A `responding` for a turn already here, delivered again or after an early frame started the
-     * turn, is that turn: no second copy, and no reply still owed is carried on by it.
+     * turn, is that turn: no second copy. Delivered again for the owed turn itself, it carries
+     * nothing on.
      */
     @Test
     fun `a responding delivered again keeps one turn and leaves what is owed`() {
@@ -450,6 +451,62 @@ class ConversationTest {
         assertTrue(turn.isDone)
         assertEquals(1, turn.steps.size)
         assertEquals(Conversation.State.Idle, conversation.state)
+    }
+
+    /**
+     * The turn carrying an owed reply on can begin with its thinking or a call before its
+     * `responding`, and is still the one that carries it on.
+     */
+    @Test
+    fun `a responding after early thinking ends the reply owed its work`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment.","time_to_first_token_ms":0}""",
+            """{"type":"reasoning_delta","turn_id":"t2","text":"Booking"}""",
+            """{"type":"responding","turn_id":"t2","prompt":""}""",
+        )
+
+        assertEquals(listOf("t1", "t2"), conversation.turns.map { it.id })
+        assertEquals(listOf(true, false), conversation.turns.map { it.isDone })
+        assertEquals(Conversation.State.Responding, conversation.state)
+
+        val done = conversation.after(
+            """{"pending_work":false,"type":"responded","turn_id":"t2","text":"Booked.","time_to_first_token_ms":0}""",
+        )
+        assertEquals(listOf(true, true), done.turns.map { it.isDone })
+        assertEquals(Conversation.State.Idle, done.state)
+    }
+
+    @Test
+    fun `a responding after an early call ends the reply owed its work`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment.","time_to_first_token_ms":0}""",
+            """{"type":"tool_call.started","tool_call_id":"c9","tool":"search","turn_id":"t2","status":"in_progress","started_at":"2026-11-19T10:00:03Z","duration_ms":0}""",
+            """{"type":"responding","turn_id":"t2","prompt":""}""",
+            """{"type":"tool_call.finished","tool_call_id":"c9","tool":"search","turn_id":"t2","status":"success","started_at":"2026-11-19T10:00:03Z","duration_ms":0}""",
+            """{"pending_work":false,"type":"responded","turn_id":"t2","text":"Found it.","time_to_first_token_ms":0}""",
+        )
+
+        assertEquals(listOf("t1", "t2"), conversation.turns.map { it.id })
+        assertEquals(listOf(true, true), conversation.turns.map { it.isDone })
+        assertEquals(Conversation.State.Idle, conversation.state)
+    }
+
+    /** A `responding` delivered again for a turn already done carries on no reply owed since. */
+    @Test
+    fun `a responding delivered again for a done turn ends nothing owed`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"pending_work":false,"type":"responded","turn_id":"t1","text":"Hi.","time_to_first_token_ms":0}""",
+            """{"type":"responding","turn_id":"t2"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t2","text":"One moment.","time_to_first_token_ms":0}""",
+            """{"type":"responding","turn_id":"t1"}""",
+        )
+
+        assertEquals(listOf("t1", "t2"), conversation.turns.map { it.id })
+        assertEquals(listOf(true, false), conversation.turns.map { it.isDone }, "still owed its work")
+        assertEquals(Conversation.State.Responding, conversation.state)
     }
 
     /**

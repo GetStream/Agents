@@ -202,8 +202,9 @@ public class Conversation private constructor(
     private val echoed: List<String>,
     /**
      * The agent's replies that ended with tools or work still to come, by turn id: the agent is
-     * still on them until the turn that carries them on begins, or until none of their calls is
-     * left, since no turn carries on a call the router stopped.
+     * still on them until the turn that carries them on begins, or until one of their calls was
+     * stopped and none is still running or waiting, since no turn carries on a call the router
+     * stopped.
      */
     private val owed: Set<String>,
     /**
@@ -365,19 +366,20 @@ public class Conversation private constructor(
             // The question it answers: one heard back already, or else one typed here that the
             // router never hears back, which a line said later in the same words is not. It is the
             // turn that carries on the replies still owed their work, which are done with. A turn an
-            // early frame already started, or a `responding` delivered again, is the one there: a
-            // second copy would split the reply, and it carries nothing on.
+            // early frame already started is the one there, and still carries them on: a second
+            // copy would split the reply. A `responding` delivered again for a turn already done
+            // carries nothing on.
             AgentEvent.Kind.Responding -> {
                 val answered = answering(event.string("prompt"))
                 val begun = turns.lastOrNull { it.id == event.turnId && it.isAgent }
-                when {
-                    begun == null ->
-                        owed.filter { it != event.turnId }
-                            .fold(answered) { conversation, turnId -> conversation.ended(turnId, at) }
-                            .let { it.copy(turns = it.turns + Turn(event.turnId, Turn.Speaker.Agent, "", at), state = State.Responding) }
-                            .resumed(event.turnId, at)
-                    begun.isDone -> answered
-                    else -> answered.copy(state = State.Responding).resumed(event.turnId, at)
+                if (begun != null && begun.isDone) {
+                    answered
+                } else {
+                    owed.filter { it != event.turnId }
+                        .fold(answered) { conversation, turnId -> conversation.ended(turnId, at) }
+                        .let { if (begun == null) it.copy(turns = it.turns + Turn(event.turnId, Turn.Speaker.Agent, "", at)) else it }
+                        .copy(state = State.Responding)
+                        .resumed(event.turnId, at)
                 }
             }
 
@@ -470,8 +472,8 @@ public class Conversation private constructor(
                     .let {
                         when {
                             done -> it.owing(it.owed - event.turnId)
-                            // Every call of it stopped before this came, as a stopped call that comes
-                            // after it is: no turn carries it on.
+                            // A call of it was stopped before this came, and none is still running or
+                            // waiting, as after a stopped call that comes later: no turn carries it on.
                             it.hasStopped(event.turnId) && !it.isCalling(event.turnId) -> it.ended(event.turnId, at)
                             it.turns.any { turn -> turn.id == event.turnId && turn.isAgent } -> it.owing(it.owed + event.turnId)
                             else -> it
