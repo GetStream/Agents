@@ -15,8 +15,10 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/apikey"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -49,6 +51,26 @@ func (s *ConnectionToolsSuite) TestAKMSFailureIsA503ThatRecordsNothing() {
 	s.Equal(2, connection.Revision, "the credentials write stored nothing")
 	s.Require().NotNil(connection.LastValidation)
 	s.True(before.Equal(connection.LastValidation.CheckedAt), "the last validation is the one before KMS failed")
+}
+
+// TestAStoredClientUnderADataKeyTheLookupCannotUseIsA503: the suite's client lookup holds no
+// data keys, so a client secret sealed under one cannot be opened (appkeys.ErrNoKeys), which is
+// a key fault like a KMS failure, not a refusal of the caller's credentials.
+func (s *ConnectionToolsSuite) TestAStoredClientUnderADataKeyTheLookupCannotUseIsA503() {
+	connector := s.connector(oauth2code.Name, "")
+	id := s.connectionTo(connector)
+	var version int
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.T().Context(),
+		"SELECT COALESCE(MAX(version), 0) + 1 FROM app_data_keys WHERE customer_id = ?", s.customerID()).Scan(&version))
+	appkeystest.AddKey(s.T(), s.store, s.kms, s.customerID(), version)
+	_, err := s.store.ConnectorOAuthClients.Upsert(s.T().Context(), &store.ConnectorOAuthClient{
+		CustomerID: s.customerID(), ConnectorID: connector, Registration: core.ClientCustomer,
+		ClientID: s.provider.ClientID, SecretSealed: []byte("sealed under the data key"), KEKVersion: 1,
+		SecretDataKeyVersion: &version})
+	s.Require().NoError(err)
+
+	s.answersKeyUnavailable(appkeys.ErrNoKeys, http.MethodPut, "/v1/agents/connections/"+id+"/credentials",
+		s.importedGrant(s.token, "chat:write"))
 }
 
 // TestCredentialsUnderAKeyVersionTheRouterDoesNotHoldAreA503: the keyring losing a version is

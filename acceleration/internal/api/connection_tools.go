@@ -339,9 +339,12 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	}
 	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
 	credentials, account, err := scheme.Complete(ctx, core.CompleteInput{Ref: ref, Manifest: manifest, Supplied: values})
-	// A token endpoint the router could not reach, or a database that failed, is no refusal, and
-	// its error names hosts, addresses and SQL.
-	if _, unreached := errors.AsType[net.Error](err); unreached || store.Transient(err) {
+	// A token endpoint the router could not reach, a database that failed or a stored client that
+	// does not open is no refusal, and its error names hosts, addresses and SQL.
+	if errors.Is(err, pgsealed.ErrKeyUnavailable) {
+		return nil, keyFault(ctx, err)
+	}
+	if _, unreached := errors.AsType[net.Error](err); unreached || store.Transient(err) || errors.Is(err, errClientUnreadable) {
 		return nil, err
 	}
 	if err != nil {
