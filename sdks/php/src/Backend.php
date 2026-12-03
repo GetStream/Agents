@@ -342,15 +342,6 @@ final readonly class Backend
     }
 
     /**
-     * @return array<string, string>
-     */
-    private function userHeader(): array
-    {
-        $user = $this->onBehalfOf !== '' ? $this->onBehalfOf : $this->userId;
-        return $user === '' ? [] : ['X-Stream-User-Id' => $user];
-    }
-
-    /**
      * @return array<string, string|list<string>>
      */
     private function categoryClaims(): array

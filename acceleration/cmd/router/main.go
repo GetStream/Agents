@@ -595,8 +595,14 @@ func connectorSchemeConfig(settings config.Config, clients oauth2code.ClientLook
 	}
 }
 
+// errAPIKeyNeedsKeyring is returned when auth.mode=api_key starts without a keyring.
+var errAPIKeyNeedsKeyring = fmt.Errorf("auth.mode=%s needs a key encryption keyring to seal the secrets it holds: "+
+	"set %s on a laptop or in CI (once, to any random string such as `openssl rand -hex 32`, kept for good; compose reads it from .env), "+
+	"or %s_V1%s with auth.kms_key (ROUTER_AUTH_KMS_KEY) on a hosted router",
+	auth.APIKey, devKEKEnvVar, authKEKEnvVar, authKEKWrappedSuffix)
+
 // newAuthenticator builds the authenticator the deployment's mode asks for.
-func newAuthenticator(ctx context.Context, settings config.Config, configs *store.Store, logger *slog.Logger) (auth.Authenticator, error) {
+func newAuthenticator(ctx context.Context, settings config.Config, configs *store.Store, secrets *auth.Sealer, logger *slog.Logger) (auth.Authenticator, error) {
 	mode, err := auth.ParseMode(settings.Auth.Mode)
 	if err != nil {
 		return nil, err
@@ -631,13 +637,14 @@ func newAuthenticator(ctx context.Context, settings config.Config, configs *stor
 		return nil, fmt.Errorf("auth.mode=%s needs postgres.dsn, because that is where the keys are",
 			auth.APIKey)
 	}
-	sealer, err := loadKeyring(ctx, settings, fmt.Sprintf("auth.mode=%s needs", auth.APIKey))
-	if err != nil {
-		return nil, err
+	if secrets == nil {
+		// newSecretSealer leaves it nil only when no key is set, so this is the refusal
+		// the keyring would give, without opening a second KMS client for it.
+		return nil, errAPIKeyNeedsKeyring
 	}
 	return auth.New(auth.Options{
 		Mode:   mode,
-		Lookup: configs.APIKeys.Lookup(sealer),
+		Lookup: configs.APIKeys.Lookup(secrets),
 	})
 }
 
@@ -1444,7 +1451,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		sessions.HostTools(workers)
 	}
 
-	authenticator, err := newAuthenticator(ctx, settings, configs, logger)
+	authenticator, err := newAuthenticator(ctx, settings, configs, secrets, logger)
 	if err != nil {
 		return err
 	}

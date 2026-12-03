@@ -13,7 +13,6 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -77,24 +76,7 @@ func (s *Server) createGuestUser(ctx context.Context, request *createGuestUserRe
 	}
 	customerID, ok := CustomerFrom(ctx)
 	if !ok {
-		appID := strings.TrimSpace(value(body.AppId))
-		if appID == "" {
-			return nil, errMissingCustomer
-		}
-		customerID = appID
-		orgID := strings.TrimSpace(value(body.OrganizationId))
-		ctx = reqctx.WithIdentity(ctx, reqctx.Identity{
-			OrganizationID: orgID,
-			AppID:          appID,
-			Caller: routing.Caller{
-				IP: CallerFrom(ctx).IP,
-			},
-			Kind: auth.KindAnonymous,
-		})
-		ctx = routing.WithAttribution(ctx, routing.Attribution{
-			OrganizationID: orgID,
-			CallerKind:     routing.CallerAnonymous,
-		})
+		return nil, errMissingCustomer
 	}
 	// A suspended organization may do no work at all, and a guest is only minted to do some.
 	// Its money is not asked: a guest costs nothing, and an organization out of credit still
@@ -545,8 +527,8 @@ func (s *Server) registerCreateGuest(api huma.API) {
 			"token, or to the refresh_secret the guest was last handed; any other caller naming an id " +
 			"is minted a new guest.\n" +
 			"Callers may invoke this endpoint authenticated (with a server or guest JWT) or " +
-			"unauthenticated with `?api_key=` (in api_key mode) or `app_id` in the request body " +
-			"(when called unauthenticated behind a proxy). An app that has turned guests off " +
+			"unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT " +
+			"carrying `app_id` (behind a proxy). An app that has turned guests off " +
 			"refuses it, and so does a suspended organization. One address may mint 60 new guests " +
 			"of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.",
 		Extensions:    map[string]any{clientAccessibleExtension: true},
@@ -633,10 +615,8 @@ type GuestUser struct {
 
 // GuestUserRequest is the GuestUserRequest schema.
 type GuestUserRequest struct {
-	AppId          *string                 `json:"app_id,omitempty" doc:"The app to mint the guest in when called unauthenticated behind a proxy. Ignored when authenticated."`
-	Custom         *map[string]interface{} `json:"custom,omitempty"`
-	Id             *string                 `json:"id,omitempty" doc:"A guest coming back, to be given a fresh token as the same guest. Only honoured for a caller that proves it is that guest: the app's backend, the guest's own still-valid token, or the refresh_secret they were last handed. Any other caller is minted a new guest, as if no id had been sent, because a guest id is no secret: it is the author of their messages. Omitted mints a new guest."`
-	Name           *string                 `json:"name,omitempty" doc:"What to call a new guest, for a transcript a person reads later. A guest coming back keeps their name unless the app's backend renames them."`
-	OrganizationId *string                 `json:"organization_id,omitempty" doc:"The organization owning the app when called unauthenticated behind a proxy. Ignored when authenticated."`
-	RefreshSecret  *string                 `json:"refresh_secret,omitempty" doc:"The refresh_secret this guest was last handed, sent with their id once their token has expired. Spent by being used. One that is wrong, already spent or handed out more than 30 days ago mints a new guest instead."`
+	Custom        *map[string]interface{} `json:"custom,omitempty"`
+	Id            *string                 `json:"id,omitempty" doc:"A guest coming back, to be given a fresh token as the same guest. Only honoured for a caller that proves it is that guest: the app's backend, the guest's own still-valid token, or the refresh_secret they were last handed. Any other caller is minted a new guest, as if no id had been sent, because a guest id is no secret: it is the author of their messages. Omitted mints a new guest."`
+	Name          *string                 `json:"name,omitempty" doc:"What to call a new guest, for a transcript a person reads later. A guest coming back keeps their name unless the app's backend renames them."`
+	RefreshSecret *string                 `json:"refresh_secret,omitempty" doc:"The refresh_secret this guest was last handed, sent with their id once their token has expired. Spent by being used. One that is wrong, already spent or handed out more than 30 days ago mints a new guest instead."`
 }

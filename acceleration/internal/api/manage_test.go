@@ -155,6 +155,26 @@ func (s *ManageSuite) TestUpsertOrganizationAndAppViaManageAPI() {
 	s.Equal(orgID, stored.OrganizationID)
 	s.Equal("Prod App", stored.Name)
 
+	// Both upserts leave audit rows naming the manage actor.
+	var orgEntries, appEntries []store.AuditEntry
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&orgEntries).
+		Where("resource_type = ? AND resource_id = ?", store.AuditOrganization, orgID).Scan(context.Background()))
+	s.Require().Len(orgEntries, 2)
+	s.Equal(s.actorID, orgEntries[0].ActorID)
+	s.Equal(store.AuditSourceManage, orgEntries[0].Source)
+
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&appEntries).
+		Where("resource_type = ? AND resource_id = ?", store.AuditApp, appID).Scan(context.Background()))
+	s.Require().Len(appEntries, 1)
+	s.Equal(s.actorID, appEntries[0].ActorID)
+	s.Equal(store.AuditSourceManage, appEntries[0].Source)
+
+	// Manage token without actor_id is rejected with 401.
+	noActorTok := s.manageToken(suiteManageKeyID, suiteManageKey, auth.ScopeManage, "", "")
+	noActor := &testClient{suite: &s.RouterSuite, kind: noCredential, header: http.Header{"Authorization": {"Bearer " + noActorTok}}}
+	s.Equal(http.StatusUnauthorized, noActor.do(http.MethodPut, "/v1/manage/organizations/"+orgID,
+		UpsertOrganizationRequest{Name: "No Actor"}, nil))
+
 	// activity:read cannot upsert orgs or apps.
 	reader := s.manageClient(auth.ScopeActivityRead, s.actorID, "Reader")
 	s.Equal(http.StatusForbidden, reader.do(http.MethodPut, "/v1/manage/organizations/"+orgID,

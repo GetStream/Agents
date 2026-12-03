@@ -2592,7 +2592,7 @@ module GetStream
           required: %w[id token].freeze, open: false
         }.freeze,
         "GuestUserRequest" => {
-          properties: %w[app_id custom id name organization_id refresh_secret].freeze,
+          properties: %w[custom id name refresh_secret].freeze,
           required: [].freeze, open: false
         }.freeze,
         "HealthStatus" => {

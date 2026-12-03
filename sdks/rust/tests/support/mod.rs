@@ -276,13 +276,13 @@ async fn handle(
         return upgrade
             .protocols(["stream-agents.v1"])
             .on_upgrade(move |socket| async move {
-            let _ = sockets.send(Accepted {
-                path,
-                query,
-                headers,
-                socket,
+                let _ = sockets.send(Accepted {
+                    path,
+                    query,
+                    headers,
+                    socket,
+                });
             });
-        });
     }
 
     let body_json = if body.is_empty() {

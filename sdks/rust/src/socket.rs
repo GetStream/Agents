@@ -87,10 +87,10 @@ impl Socket {
         let mut request = url.into_client_request()?;
         let mut bearer_token: Option<String> = None;
         for (name, value) in headers {
-            if name.eq_ignore_ascii_case("authorization") {
-                if let Some(tok) = value.strip_prefix("Bearer ") {
-                    bearer_token = Some(tok.to_string());
-                }
+            if name.eq_ignore_ascii_case("authorization")
+                && let Some(tok) = value.strip_prefix("Bearer ")
+            {
+                bearer_token = Some(tok.to_string());
             }
             let name = HeaderName::from_bytes(name.as_bytes())
                 .map_err(|error| Error::configuration(error.to_string()))?;
@@ -106,10 +106,9 @@ impl Socket {
             );
             let value = HeaderValue::from_str(&proto)
                 .map_err(|error| Error::configuration(error.to_string()))?;
-            request.headers_mut().insert(
-                HeaderName::from_static("sec-websocket-protocol"),
-                value,
-            );
+            request
+                .headers_mut()
+                .insert(HeaderName::from_static("sec-websocket-protocol"), value);
         }
 
         let path = request.uri().path().to_string();

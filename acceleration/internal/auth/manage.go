@@ -5,8 +5,16 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+)
+
+const (
+	// MaxManageTokenTTL is the longest lifetime (exp - iat) accepted on a Management API JWT.
+	MaxManageTokenTTL = 15 * time.Minute
+	// manageClockSkew allows a small clock skew when validating exp - iat.
+	manageClockSkew = time.Minute
 )
 
 // ManagePrincipal is the authenticated operator or service calling a Management API endpoint.
@@ -67,8 +75,23 @@ func (m manageAuth) AuthenticateManage(_ context.Context, r *http.Request, allow
 		return ManagePrincipal{}, ErrUnauthenticated
 	}
 
-	// iat is required by the management JWT contract (WithIssuedAt only checks it if present).
-	if iat, err := claims.GetIssuedAt(); err != nil || iat == nil {
+	// iat and exp are required, and a management token must be short-lived.
+	iat, err := claims.GetIssuedAt()
+	if err != nil || iat == nil {
+		return ManagePrincipal{}, ErrUnauthenticated
+	}
+	exp, err := claims.GetExpirationTime()
+	if err != nil || exp == nil {
+		return ManagePrincipal{}, ErrUnauthenticated
+	}
+	ttl := exp.Time.Sub(iat.Time)
+	if ttl < 0 || ttl > MaxManageTokenTTL+manageClockSkew {
+		return ManagePrincipal{}, ErrUnauthenticated
+	}
+
+	// Every management call must name its actor for audit logs.
+	actorID := stringClaim(claims, "actor_id")
+	if actorID == "" {
 		return ManagePrincipal{}, ErrUnauthenticated
 	}
 
@@ -81,7 +104,7 @@ func (m manageAuth) AuthenticateManage(_ context.Context, r *http.Request, allow
 	}
 
 	return ManagePrincipal{
-		ActorID:   stringClaim(claims, "actor_id"),
+		ActorID:   actorID,
 		ActorName: stringClaim(claims, "actor_name"),
 		Scope:     scope,
 		KeyID:     kid,

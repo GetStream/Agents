@@ -2,7 +2,7 @@ package apierr
 
 var ErrMissingCustomer = APIError{
 	Type: ErrorTypeAuthentication, Code: codeMissingCustomer,
-	Message: "authentication is required",
+	Message: "This request is not authenticated. Send a JWT in the Authorization header: Authorization: Bearer <jwt>.",
 }
 
 // ErrNoConfigs is what the config and skill paths say on a deployment without a database.

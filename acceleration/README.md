@@ -2436,35 +2436,37 @@ all of. A preflight is not logged, nor is a `/health` probe answered below `400`
 the load balancer and kubelet ask every few seconds. A probe that fails is logged. The query
 string is never logged: a socket names its customer there and a telephony vendor names a token.
 
-### Stream staff's operations (`/v1/ops`)
+### Stream staff's operations (`/v1/manage`)
 
-The routes under `/v1/ops` are Stream staff's: they take the ops key (`ROUTER_AUTH_OPS_KEY`) in
-`X-Ops-Key` and no app's credentials. An app's key, even its backend's, is answered 401, and so
-is every call on a deployment with no ops key. They are tagged `Staff` in the spec.
+The routes under `/v1/manage` are Stream staff's: they take an HS256-signed management JWT in
+`Authorization: Bearer <jwt>` signed with one of the keys in `ROUTER_AUTH_MANAGE_KEYS`
+(`kid1:secret1,kid2:secret2`, each secret at least 32 bytes, distinct from `ROUTER_AUTH_SIGNING_KEYS`).
+Every management JWT must carry `kid` in its header, `iat` and `exp` (lifetime at most 15 minutes),
+`actor_id` (for auditing), and `scope` (`manage` or `activity:read`). An app's key, even its
+backend's, is answered 401, and a deployment with no manage keys configured answers 404
+`not_configured`. These routes are tagged `Staff` in the spec.
 
-The two activity routes also take the activity key (`ROUTER_AUTH_ACTIVITY_KEY`) in
-`X-Activity-Key`, for a job that reads activity every day. It reaches those two routes and no
-other: on any other route it is answered 401. To rotate it, set the new key in
-`ROUTER_AUTH_ACTIVITY_KEY` and the old one in `ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS`; both work until
-you unset the old one. Unset, there is no activity key and the ops key still reads both routes. The
-router does not start when either activity key is under 32 bytes, has a space at either end, or is
-the ops key or the manage key. `openssl rand -hex 32` prints a key it takes.
+A JWT with `scope: "activity:read"` reaches only the two activity routes (`GET /v1/manage/activity`
+and `GET /v1/manage/orgs/{org_id}/activity`); on any other management route it is answered 403.
+To rotate a manage key, add the new `kid:secret` to `ROUTER_AUTH_MANAGE_KEYS`, switch callers to
+sign with the new `kid`, then remove the old entry once its tokens expire.
 
 | Route | What it is for |
 | ----- | -------------- |
-| `GET /v1/ops/activity` | Every organization's activity by UTC day, by cursor, with how far each got |
-| `GET /v1/ops/orgs/{org_id}/activity` | Whether an organization tried Agents, how far it got and how much it used |
-| `GET`, `PUT`, `DELETE /v1/ops/customers/{customer_id}/telephony-suspension` | Stop an app using the phone, and lift it |
-| `GET /v1/ops/use-cases`, `GET /v1/ops/use-cases/{id}`, `POST /v1/ops/use-cases/{id}/review` | Review 10DLC use cases |
-| `PUT`, `DELETE /v1/ops/customers/{customer_id}/connectors/{id}/provider-app` | Make Stream's own app a customer's provider app, and stop it |
-| `POST /v1/ops/stats/rollup` | Aggregate request rows into a rollup table |
+| `GET /v1/manage/activity` | Every organization's activity by UTC day, by cursor, with how far each got |
+| `GET /v1/manage/orgs/{org_id}/activity` | Whether an organization tried Agents, how far it got and how much it used |
+| `PUT /v1/manage/organizations/{organization_id}`, `PUT /v1/manage/apps/{app_id}` | Upsert organization (name, tier) and app records |
+| `GET`, `PUT`, `DELETE /v1/manage/apps/{app_id}/telephony-suspension` | Stop an app using the phone, and lift it |
+| `GET /v1/manage/use-cases`, `GET /v1/manage/use-cases/{id}`, `POST /v1/manage/use-cases/{id}/review` | Review 10DLC use cases |
+| `PUT`, `DELETE /v1/manage/apps/{app_id}/connectors/{id}/provider-app` | Make Stream's own app a customer's provider app, and stop it |
+| `POST /v1/manage/stats/rollup` | Aggregate request rows into a rollup table |
 
 An organization's activity reads `customer_activity` for every app of the organization and
 the requests every shard in `shards` shipped, from `since` (RFC 3339, at most 90 days ago, 30 days ago when left
 out):
 
 ```bash
-printf 'X-Ops-Key: %s\n' "$ROUTER_AUTH_OPS_KEY" | curl -H @- "localhost:8080/v1/ops/orgs/$ORG_ID/activity?since=2026-11-01T00:00:00Z"
+curl -H "Authorization: Bearer $MANAGE_JWT" "localhost:8080/v1/manage/orgs/$ORG_ID/activity?since=2026-11-01T00:00:00Z"
 ```
 
 Every organization's activity is a list by cursor of `customer_activity`'s rows from `from` to
@@ -2478,9 +2480,9 @@ the deployment has no usage service or it did not answer. Its description holds 
 definitions of tried, API calls, production and churned:
 
 ```bash
-printf 'X-Ops-Key: %s\n' "$ROUTER_AUTH_OPS_KEY" | curl -H @- "localhost:8080/v1/ops/activity?from=2026-11-01&to=2026-11-01"
-printf 'X-Ops-Key: %s\n' "$ROUTER_AUTH_OPS_KEY" | curl -H @- "localhost:8080/v1/ops/activity?from=2026-11-01&to=2026-11-07&org_id=$ORG_ID"
-printf 'X-Activity-Key: %s\n' "$ROUTER_AUTH_ACTIVITY_KEY" | curl -H @- "localhost:8080/v1/ops/activity?from=2026-11-01&to=2026-11-01"
+curl -H "Authorization: Bearer $MANAGE_JWT" "localhost:8080/v1/manage/activity?from=2026-11-01&to=2026-11-01"
+curl -H "Authorization: Bearer $MANAGE_JWT" "localhost:8080/v1/manage/activity?from=2026-11-01&to=2026-11-07&org_id=$ORG_ID"
+curl -H "Authorization: Bearer $ACTIVITY_READ_JWT" "localhost:8080/v1/manage/activity?from=2026-11-01&to=2026-11-01"
 ```
 
 `areas` is one item per area and client, `meters` one per modality (requests, tokens, audio,

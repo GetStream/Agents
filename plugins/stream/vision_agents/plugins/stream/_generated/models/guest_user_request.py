@@ -30,18 +30,12 @@ class GuestUserRequest:
         refresh_secret (str | Unset): The refresh_secret this guest was last handed, sent with their id once their token
             has expired. Spent by being used. One that is wrong, already spent or handed out more than 30 days ago mints a
             new guest instead.
-        app_id (str | Unset): The app to mint the guest in when called unauthenticated behind a proxy. Ignored when
-            authenticated.
-        organization_id (str | Unset): The organization owning the app when called unauthenticated behind a proxy.
-            Ignored when authenticated.
     """
 
     custom: GuestUserRequestCustom | Unset = UNSET
     id: str | Unset = UNSET
     name: str | Unset = UNSET
     refresh_secret: str | Unset = UNSET
-    app_id: str | Unset = UNSET
-    organization_id: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -55,10 +49,6 @@ class GuestUserRequest:
 
         refresh_secret = self.refresh_secret
 
-        app_id = self.app_id
-
-        organization_id = self.organization_id
-
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
@@ -70,10 +60,6 @@ class GuestUserRequest:
             field_dict["name"] = name
         if refresh_secret is not UNSET:
             field_dict["refresh_secret"] = refresh_secret
-        if app_id is not UNSET:
-            field_dict["app_id"] = app_id
-        if organization_id is not UNSET:
-            field_dict["organization_id"] = organization_id
 
         return field_dict
 
@@ -95,17 +81,11 @@ class GuestUserRequest:
 
         refresh_secret = d.pop("refresh_secret", UNSET)
 
-        app_id = d.pop("app_id", UNSET)
-
-        organization_id = d.pop("organization_id", UNSET)
-
         guest_user_request = cls(
             custom=custom,
             id=id,
             name=name,
             refresh_secret=refresh_secret,
-            app_id=app_id,
-            organization_id=organization_id,
         )
 
         guest_user_request.additional_properties = d

@@ -69,7 +69,7 @@ func (AuditResourceType) Schema(registry huma.Registry) *huma.Schema {
 			"characters at most, never the key.",
 		store.AuditAgentConfig, store.AuditSkill, store.AuditKnowledge, store.AuditKnowledgeURL,
 		store.AuditRouterConfig, store.AuditPlugin, store.AuditPolicy, store.AuditResourcePriceList,
-		store.AuditEndUser, store.AuditSpendLimit, store.AuditProviderKey)
+		store.AuditEndUser, store.AuditSpendLimit, store.AuditProviderKey, store.AuditOrganization, store.AuditApp)
 }
 
 // AuditAction is what happened to it.

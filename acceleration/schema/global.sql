@@ -115,6 +115,13 @@ TABLE app_data_keys
     CONSTRAINT app_data_keys_pkey PRIMARY KEY (customer_id, version)
     CONSTRAINT app_data_keys_version_check CHECK ((version >= 1))
 
+TABLE app_organizations
+    app_id text NOT NULL
+    organization_id text NOT NULL
+    seen_at timestamp with time zone NOT NULL
+    CONSTRAINT app_organizations_pkey PRIMARY KEY (app_id)
+    CREATE INDEX app_organizations_organization_idx ON public.app_organizations USING btree (organization_id)
+
 TABLE apps
     created_at timestamp with time zone NOT NULL DEFAULT now()
     id text NOT NULL
@@ -141,7 +148,7 @@ TABLE audit_log
     source text NOT NULL
     CONSTRAINT audit_log_action_check CHECK ((action = ANY (ARRAY['created'::text, 'updated'::text, 'deleted'::text, 'synced'::text, 'cancelled'::text]))) NOT VALID
     CONSTRAINT audit_log_pkey PRIMARY KEY (id)
-    CONSTRAINT audit_log_resource_type_check CHECK ((resource_type = ANY (ARRAY['agent_config'::text, 'skill'::text, 'knowledge'::text, 'knowledge_url'::text, 'router_config'::text, 'plugin'::text, 'policy'::text, 'price_list'::text, 'end_user'::text, 'limit'::text, 'provider_key'::text]))) NOT VALID
+    CONSTRAINT audit_log_resource_type_check CHECK ((resource_type = ANY (ARRAY['agent_config'::text, 'skill'::text, 'knowledge'::text, 'knowledge_url'::text, 'router_config'::text, 'plugin'::text, 'policy'::text, 'price_list'::text, 'end_user'::text, 'limit'::text, 'provider_key'::text, 'organization'::text, 'app'::text]))) NOT VALID
     CONSTRAINT audit_log_source_check CHECK ((source = ANY (ARRAY['dashboard'::text, 'cli'::text, 'sdk'::text, 'api'::text, 'manage'::text]))) NOT VALID
     CREATE INDEX audit_log_agent_idx ON public.audit_log USING btree (customer_id, agent_id, created_at DESC, id DESC)
     CREATE INDEX audit_log_customer_idx ON public.audit_log USING btree (customer_id, created_at DESC, id DESC)
@@ -1060,6 +1067,13 @@ TABLE opt_outs
     CONSTRAINT opt_outs_pkey PRIMARY KEY (id)
     CREATE INDEX opt_outs_customer_idx ON public.opt_outs USING btree (customer_id, created_at DESC, id DESC)
     CREATE UNIQUE INDEX opt_outs_recipient_idx ON public.opt_outs USING btree (customer_id, recipient, channel) WHERE (revoked_at IS NULL)
+
+TABLE organization_tiers
+    organization_id text NOT NULL
+    seen_at timestamp with time zone NOT NULL
+    tier text NOT NULL
+    CONSTRAINT organization_tiers_pkey PRIMARY KEY (organization_id)
+    CONSTRAINT organization_tiers_tier_check CHECK ((tier <> ''::text))
 
 TABLE organizations
     created_at timestamp with time zone NOT NULL DEFAULT now()

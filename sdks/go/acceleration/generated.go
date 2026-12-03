@@ -346,10 +346,12 @@ func (e AuditAction) Valid() bool {
 // Defines values for AuditResourceType.
 const (
 	AuditResourceTypeAgentConfig  AuditResourceType = "agent_config"
+	AuditResourceTypeApp          AuditResourceType = "app"
 	AuditResourceTypeEndUser      AuditResourceType = "end_user"
 	AuditResourceTypeKnowledge    AuditResourceType = "knowledge"
 	AuditResourceTypeKnowledgeUrl AuditResourceType = "knowledge_url"
 	AuditResourceTypeLimit        AuditResourceType = "limit"
+	AuditResourceTypeOrganization AuditResourceType = "organization"
 	AuditResourceTypePlugin       AuditResourceType = "plugin"
 	AuditResourceTypePolicy       AuditResourceType = "policy"
 	AuditResourceTypePriceList    AuditResourceType = "price_list"
@@ -363,6 +365,8 @@ func (e AuditResourceType) Valid() bool {
 	switch e {
 	case AuditResourceTypeAgentConfig:
 		return true
+	case AuditResourceTypeApp:
+		return true
 	case AuditResourceTypeEndUser:
 		return true
 	case AuditResourceTypeKnowledge:
@@ -370,6 +374,8 @@ func (e AuditResourceType) Valid() bool {
 	case AuditResourceTypeKnowledgeUrl:
 		return true
 	case AuditResourceTypeLimit:
+		return true
+	case AuditResourceTypeOrganization:
 		return true
 	case AuditResourceTypePlugin:
 		return true
@@ -4760,7 +4766,7 @@ type AuthorizationKind string
 
 // AuthorizationRequest defines model for AuthorizationRequest.
 type AuthorizationRequest struct {
-	// Email The email address the end user signs in with, checked against the provider account on a connector that sets owner_email.
+	// Email The end user's email address. When the connector sets owner_email, the account the user signs in with must have this email.
 	Email *string `json:"email,omitempty"`
 
 	// ReturnUrl The app's own page the browser goes back to when the consent ends, with connection_id and status added to its query and its own query kept: the query comes back re-encoded with its keys sorted (?a=1&a=2&b becomes ?a=1&a=2&b=&connection_id=...&status=...), and a connection_id or status already in it is replaced by the router's. The launch page then takes the handoff only from a page of this URL's origin, which opens launch_url. Absent or empty, the consent goes back to the dashboard. An absolute URL of at most 2048 bytes, whose host is ASCII (an internationalized one in punycode, xn--) and not an IPv4-mapped IPv6 address, since a browser's origin would not match it: https, or http on a loopback host (localhost, 127.0.0.0/8 or [::1]) for local development (RFC 8252 sections 7.3 and 8.3), with no user name or password, no fragment (RFC 6749 section 3.1.2) and a query of key=value pairs. A native app may instead name its own private-use scheme, in reverse domain form (RFC 8252 section 7.1), such as com.example.app:/connected, which needs no host: its launch page then takes handoff_token from its own fragment, and the callback hands the browser back to the app.
@@ -7278,8 +7284,6 @@ type GuestUser struct {
 
 // GuestUserRequest defines model for GuestUserRequest.
 type GuestUserRequest struct {
-	// AppId The app to mint the guest in when called unauthenticated behind a proxy. Ignored when authenticated.
-	AppId  *string                 `json:"app_id,omitempty"`
 	Custom *map[string]interface{} `json:"custom,omitempty"`
 
 	// Id A guest coming back, to be given a fresh token as the same guest. Only honoured for a caller that proves it is that guest: the app's backend, the guest's own still-valid token, or the refresh_secret they were last handed. Any other caller is minted a new guest, as if no id had been sent, because a guest id is no secret: it is the author of their messages. Omitted mints a new guest.
@@ -7287,9 +7291,6 @@ type GuestUserRequest struct {
 
 	// Name What to call a new guest, for a transcript a person reads later. A guest coming back keeps their name unless the app's backend renames them.
 	Name *string `json:"name,omitempty"`
-
-	// OrganizationId The organization owning the app when called unauthenticated behind a proxy. Ignored when authenticated.
-	OrganizationId *string `json:"organization_id,omitempty"`
 
 	// RefreshSecret The refresh_secret this guest was last handed, sent with their id once their token has expired. Spent by being used. One that is wrong, already spent or handed out more than 30 days ago mints a new guest instead.
 	RefreshSecret *string `json:"refresh_secret,omitempty"`
@@ -12352,12 +12353,6 @@ type ListScheduledTasksParams struct {
 // ListScheduledTasksParamsState defines parameters for ListScheduledTasks.
 type ListScheduledTasksParamsState string
 
-// CreateScheduledTaskParams defines parameters for CreateScheduledTask.
-type CreateScheduledTaskParams struct {
-	// XStreamUserId The user the task is for, named by the backend acting for them. Required: without a named user the create is refused.
-	XStreamUserId *string `json:"X-Stream-User-Id,omitempty"`
-}
-
 // ListScheduledTaskRunsParams defines parameters for ListScheduledTaskRuns.
 type ListScheduledTaskRunsParams struct {
 	// Limit Up to 200. Omitted is 25.
@@ -14660,7 +14655,7 @@ type ClientInterface interface {
 	// CreateGuestUserWithBody Mint a guest so somebody can talk to an agent before signing up
 	//
 	// Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-	// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or `app_id` in the request body (when called unauthenticated behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+	// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -14670,7 +14665,7 @@ type ClientInterface interface {
 	// CreateGuestUser Mint a guest so somebody can talk to an agent before signing up
 	//
 	// Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-	// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or `app_id` in the request body (when called unauthenticated behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+	// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -14987,7 +14982,7 @@ type ClientInterface interface {
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /v1/agents/scheduled-tasks (the `CreateScheduledTask` operationId).
-	CreateScheduledTaskWithBody(ctx context.Context, params *CreateScheduledTaskParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	CreateScheduledTaskWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateScheduledTask Schedule a task for a user
 	//
@@ -14996,7 +14991,7 @@ type ClientInterface interface {
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /v1/agents/scheduled-tasks (the `CreateScheduledTask` operationId).
-	CreateScheduledTask(ctx context.Context, params *CreateScheduledTaskParams, body CreateScheduledTaskJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	CreateScheduledTask(ctx context.Context, body CreateScheduledTaskJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// DeleteScheduledTask Delete a scheduled task
 	//
@@ -19105,7 +19100,7 @@ func (c *Client) AnswerConversationToolApproval(ctx context.Context, cid string,
 // CreateGuestUserWithBody Mint a guest so somebody can talk to an agent before signing up
 //
 // Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or `app_id` in the request body (when called unauthenticated behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
 //
 // Takes any type of body and a specified content type.
 //
@@ -19125,7 +19120,7 @@ func (c *Client) CreateGuestUserWithBody(ctx context.Context, contentType string
 // CreateGuestUser Mint a guest so somebody can talk to an agent before signing up
 //
 // Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or `app_id` in the request body (when called unauthenticated behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -19792,8 +19787,8 @@ func (c *Client) ListScheduledTasks(ctx context.Context, params *ListScheduledTa
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /v1/agents/scheduled-tasks (the `CreateScheduledTask` operationId).
-func (c *Client) CreateScheduledTaskWithBody(ctx context.Context, params *CreateScheduledTaskParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateScheduledTaskRequestWithBody(c.Server, params, contentType, body)
+func (c *Client) CreateScheduledTaskWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateScheduledTaskRequestWithBody(c.Server, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -19811,8 +19806,8 @@ func (c *Client) CreateScheduledTaskWithBody(ctx context.Context, params *Create
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /v1/agents/scheduled-tasks (the `CreateScheduledTask` operationId).
-func (c *Client) CreateScheduledTask(ctx context.Context, params *CreateScheduledTaskParams, body CreateScheduledTaskJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateScheduledTaskRequest(c.Server, params, body)
+func (c *Client) CreateScheduledTask(ctx context.Context, body CreateScheduledTaskJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateScheduledTaskRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -29457,18 +29452,18 @@ func NewListScheduledTasksRequest(server string, params *ListScheduledTasksParam
 }
 
 // NewCreateScheduledTaskRequest calls the generic CreateScheduledTask builder with application/json body
-func NewCreateScheduledTaskRequest(server string, params *CreateScheduledTaskParams, body CreateScheduledTaskJSONRequestBody) (*http.Request, error) {
+func NewCreateScheduledTaskRequest(server string, body CreateScheduledTaskJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewCreateScheduledTaskRequestWithBody(server, params, "application/json", bodyReader)
+	return NewCreateScheduledTaskRequestWithBody(server, "application/json", bodyReader)
 }
 
 // NewCreateScheduledTaskRequestWithBody constructs an http.Request for the CreateScheduledTask method, with any body, and a specified content type
-func NewCreateScheduledTaskRequestWithBody(server string, params *CreateScheduledTaskParams, contentType string, body io.Reader) (*http.Request, error) {
+func NewCreateScheduledTaskRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -29492,21 +29487,6 @@ func NewCreateScheduledTaskRequestWithBody(server string, params *CreateSchedule
 	}
 
 	req.Header.Add("Content-Type", contentType)
-
-	if params != nil {
-
-		if params.XStreamUserId != nil {
-			var headerParam0 string
-
-			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-Stream-User-Id", *params.XStreamUserId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-			if err != nil {
-				return nil, err
-			}
-
-			req.Header.Set("X-Stream-User-Id", headerParam0)
-		}
-
-	}
 
 	return req, nil
 }
@@ -38211,7 +38191,7 @@ type ClientWithResponsesInterface interface {
 	// CreateGuestUserWithBodyWithResponse Mint a guest so somebody can talk to an agent before signing up
 	//
 	// Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-	// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or `app_id` in the request body (when called unauthenticated behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+	// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38221,7 +38201,7 @@ type ClientWithResponsesInterface interface {
 	// CreateGuestUserWithResponse Mint a guest so somebody can talk to an agent before signing up
 	//
 	// Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-	// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or `app_id` in the request body (when called unauthenticated behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+	// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38576,7 +38556,7 @@ type ClientWithResponsesInterface interface {
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /v1/agents/scheduled-tasks (the `CreateScheduledTask` operationId).
-	CreateScheduledTaskWithBodyWithResponse(ctx context.Context, params *CreateScheduledTaskParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateScheduledTaskResponse, error)
+	CreateScheduledTaskWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateScheduledTaskResponse, error)
 
 	// CreateScheduledTaskWithResponse Schedule a task for a user
 	//
@@ -38585,7 +38565,7 @@ type ClientWithResponsesInterface interface {
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /v1/agents/scheduled-tasks (the `CreateScheduledTask` operationId).
-	CreateScheduledTaskWithResponse(ctx context.Context, params *CreateScheduledTaskParams, body CreateScheduledTaskJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateScheduledTaskResponse, error)
+	CreateScheduledTaskWithResponse(ctx context.Context, body CreateScheduledTaskJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateScheduledTaskResponse, error)
 
 	// DeleteScheduledTaskWithResponse Delete a scheduled task
 	//
@@ -70395,7 +70375,7 @@ func (c *ClientWithResponses) AnswerConversationToolApprovalWithResponse(ctx con
 // CreateGuestUserWithBodyWithResponse Mint a guest so somebody can talk to an agent before signing up
 //
 // Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or `app_id` in the request body (when called unauthenticated behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -70411,7 +70391,7 @@ func (c *ClientWithResponses) CreateGuestUserWithBodyWithResponse(ctx context.Co
 // CreateGuestUserWithResponse Mint a guest so somebody can talk to an agent before signing up
 //
 // Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or `app_id` in the request body (when called unauthenticated behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -70976,8 +70956,8 @@ func (c *ClientWithResponses) ListScheduledTasksWithResponse(ctx context.Context
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /v1/agents/scheduled-tasks (the `CreateScheduledTask` operationId).
-func (c *ClientWithResponses) CreateScheduledTaskWithBodyWithResponse(ctx context.Context, params *CreateScheduledTaskParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateScheduledTaskResponse, error) {
-	rsp, err := c.CreateScheduledTaskWithBody(ctx, params, contentType, body, reqEditors...)
+func (c *ClientWithResponses) CreateScheduledTaskWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateScheduledTaskResponse, error) {
+	rsp, err := c.CreateScheduledTaskWithBody(ctx, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -70991,8 +70971,8 @@ func (c *ClientWithResponses) CreateScheduledTaskWithBodyWithResponse(ctx contex
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /v1/agents/scheduled-tasks (the `CreateScheduledTask` operationId).
-func (c *ClientWithResponses) CreateScheduledTaskWithResponse(ctx context.Context, params *CreateScheduledTaskParams, body CreateScheduledTaskJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateScheduledTaskResponse, error) {
-	rsp, err := c.CreateScheduledTask(ctx, params, body, reqEditors...)
+func (c *ClientWithResponses) CreateScheduledTaskWithResponse(ctx context.Context, body CreateScheduledTaskJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateScheduledTaskResponse, error) {
+	rsp, err := c.CreateScheduledTask(ctx, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}

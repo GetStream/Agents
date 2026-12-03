@@ -1699,6 +1699,8 @@ components:
         - end_user
         - limit
         - provider_key
+        - organization
+        - app
       type: string
     AuditSource:
       description: 'Which client made it, from the X-Stream-Client header. api is a caller that named no client: it reached the API directly, which is all that can be said about it. manage is the management API, called with the manage key, which no header can claim.'
@@ -1743,7 +1745,7 @@ components:
     AuthorizationRequest:
       properties:
         email:
-          description: The email address the end user signs in with, checked against the provider account on a connector that sets owner_email.
+          description: The end user's email address. When the connector sets owner_email, the account the user signs in with must have this email.
           type: string
         return_url:
           description: 'The app''s own page the browser goes back to when the consent ends, with connection_id and status added to its query and its own query kept: the query comes back re-encoded with its keys sorted (?a=1&a=2&b becomes ?a=1&a=2&b=&connection_id=...&status=...), and a connection_id or status already in it is replaced by the router''s. The launch page then takes the handoff only from a page of this URL''s origin, which opens launch_url. Absent or empty, the consent goes back to the dashboard. An absolute URL of at most 2048 bytes, whose host is ASCII (an internationalized one in punycode, xn--) and not an IPv4-mapped IPv6 address, since a browser''s origin would not match it: https, or http on a loopback host (localhost, 127.0.0.0/8 or [::1]) for local development (RFC 8252 sections 7.3 and 8.3), with no user name or password, no fragment (RFC 6749 section 3.1.2) and a query of key=value pairs. A native app may instead name its own private-use scheme, in reverse domain form (RFC 8252 section 7.1), such as com.example.app:/connected, which needs no host: its launch page then takes handoff_token from its own fragment, and the callback hands the browser back to the app.'
@@ -5687,9 +5689,6 @@ components:
       type: object
     GuestUserRequest:
       properties:
-        app_id:
-          description: The app to mint the guest in when called unauthenticated behind a proxy. Ignored when authenticated.
-          type: string
         custom:
           additionalProperties: {}
           type: object
@@ -5698,9 +5697,6 @@ components:
           type: string
         name:
           description: What to call a new guest, for a transcript a person reads later. A guest coming back keeps their name unless the app's backend renames them.
-          type: string
-        organization_id:
-          description: The organization owning the app when called unauthenticated behind a proxy. Ignored when authenticated.
           type: string
         refresh_secret:
           description: The refresh_secret this guest was last handed, sent with their id once their token has expired. Spent by being used. One that is wrong, already spent or handed out more than 30 days ago mints a new guest instead.
@@ -13014,7 +13010,7 @@ components:
       type: http
     ManageAuth:
       bearerFormat: JWT
-      description: An HS256-signed Management API JWT signed with one of `ROUTER_AUTH_MANAGE_KEYS`, carrying `kid` in its header and `scope` (`manage` or `activity:read`), `iat`, `exp`, and optional `actor_id` / `actor_name` in its payload. A deployment with no manage keys configured answers 404 `not_configured` on every management operation.
+      description: An HS256-signed Management API JWT signed with one of `ROUTER_AUTH_MANAGE_KEYS`, carrying `kid` in its header and `scope` (`manage` or `activity:read`), `actor_id`, `iat`, `exp` (lifetime at most 15 minutes), and optional `actor_name` in its payload. A deployment with no manage keys configured answers 404 `not_configured` on every management operation.
       scheme: bearer
       type: http
 info:
@@ -17497,7 +17493,7 @@ paths:
     post:
       description: |-
         Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-        Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or `app_id` in the request body (when called unauthenticated behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+        Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
       operationId: createGuestUser
       requestBody:
         content:
@@ -18988,13 +18984,6 @@ paths:
     post:
       description: 'Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id''s own config, and the follow-up lands in that session''s conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.'
       operationId: createScheduledTask
-      parameters:
-        - description: 'The user the task is for, named by the backend acting for them. Required: without a named user the create is refused.'
-          in: header
-          name: X-Stream-User-Id
-          schema:
-            description: 'The user the task is for, named by the backend acting for them. Required: without a named user the create is refused.'
-            type: string
       requestBody:
         content:
           application/json:
@@ -23077,12 +23066,12 @@ paths:
         Stream staff only: requires a management JWT with scope `manage`.
       operationId: deleteOperatorProviderApp
       parameters:
-        - description: The app Stream's provider app serves.
+        - description: The customer app that will use Stream's registered provider app for this connector.
           in: path
           name: app_id
           required: true
           schema:
-            description: The app Stream's provider app serves.
+            description: The customer app that will use Stream's registered provider app for this connector.
             type: string
         - description: The built-in connector, such as slack.
           in: path
@@ -23123,12 +23112,12 @@ paths:
         Stream staff only: requires a management JWT with scope `manage`.
       operationId: setOperatorProviderApp
       parameters:
-        - description: The app Stream's provider app serves.
+        - description: The customer app that will use Stream's registered provider app for this connector.
           in: path
           name: app_id
           required: true
           schema:
-            description: The app Stream's provider app serves.
+            description: The customer app that will use Stream's registered provider app for this connector.
             type: string
         - description: The built-in connector, such as slack.
           in: path

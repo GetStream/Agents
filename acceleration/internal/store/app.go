@@ -382,4 +382,4 @@ func (r *Apps) Known(ctx context.Context, ids []string) (map[string]bool, error)
 	return known, nil
 }
 
-func appOrganizationKey(appID string) string { return cacheKey("app-organization", appID) }
+func appOrganizationKey(appID string) string { return cacheKey("app-org", appID) }

@@ -279,28 +279,6 @@ module GetStream
         trimmed != name && REGION.match?(trimmed)
       end
 
-      def credentials(acting)
-        return { CUSTOMER_HEADER => @customer_id } if @api_key.empty?
-
-        if @authenticate
-          # jwt whoever the token is for: the proxy works out the caller from the token and
-          # refuses a request claiming to be the server.
-          return { "api_key" => @api_key, "stream-auth-type" => "jwt",
-                   "Authorization" => "Bearer #{proxy_token(acting)}" }
-        end
-
-        headers = { "X-Api-Key" => @api_key }
-        if @api_secret.empty?
-          headers["Authorization"] = "Bearer #{@token}"
-          headers["Stream-Auth-Type"] = "jwt"
-        else
-          headers["Authorization"] = "Bearer #{sign(server: true)}"
-          headers["Stream-Auth-Type"] = "server"
-          headers["X-Stream-User-Id"] = @user_id unless @user_id.empty?
-        end
-        headers
-      end
-
       def validate
         if @authenticate && @api_key.empty?
           raise ConfigurationError,

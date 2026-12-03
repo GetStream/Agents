@@ -126,9 +126,9 @@ type Backend struct {
 	OrganizationID string
 	// CustomerID is an alias for AppID in noauth mode.
 	CustomerID string
-	// Authenticate says requests carry ?api_key= and a signed Bearer JWT. It is on whenever
-	// no local app/customer id is set, whenever the router is the hosted one, and whenever a
-	// credential is passed in.
+	// Authenticate makes requests carry ?api_key= and a signed Bearer JWT. Resolve turns it on
+	// unless you set a local app ID, and always turns it on for the hosted router or when you
+	// pass a credential.
 	Authenticate bool
 	// APIKey and APISecret are the public key id (?api_key=) and private key (ES256 PEM) or
 	// shared secret (HS256) used to sign JWTs. Empty falls back to STREAM_API_KEY and
@@ -149,10 +149,9 @@ type Backend struct {
 	// Team is the app's team the work is counted against, such as finance: its spend
 	// and its spend limits. 1 to 59 characters of A-Z, a-z, 0-9, _ . and -.
 	Team string
-	// UsageCategories are the caller's own groupings the work is counted against, such as
-	// project:onboarding: at most 10 together with the team, each 1 to 64 characters of
-	// A-Z, a-z, 0-9, _ . : and -, and none starting team:. Resolve keeps them sorted, each
-	// once.
+	// UsageCategories are your own groupings the work is counted against, such as
+	// project:onboarding. Resolve sorts them and drops repeats; the router limits them as
+	// documented for the usage_categories claim.
 	UsageCategories []string
 	// HTTPClient is used for both the REST calls and the socket handshake. Nil uses the
 	// default client.

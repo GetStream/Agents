@@ -307,7 +307,8 @@ impl Client {
             request = request.header(name, value);
         }
         if !self.inner.backend.api_key.is_empty() {
-            request = request.query(&[(crate::backend::API_KEY_PARAM, &self.inner.backend.api_key)]);
+            request =
+                request.query(&[(crate::backend::API_KEY_PARAM, &self.inner.backend.api_key)]);
         }
         if let Some(query) = query {
             request = request.query(query);

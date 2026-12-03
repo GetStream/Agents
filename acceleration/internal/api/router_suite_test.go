@@ -2532,7 +2532,7 @@ func (s *RouterSuite) manageToken(kid, secret, scope, actorID, actorName string)
 		ActorID:   actorID,
 		ActorName: actorName,
 		IssuedAt:  time.Now(),
-		ExpiresAt: time.Now().Add(time.Hour),
+		ExpiresAt: time.Now().Add(10 * time.Minute),
 	})
 	s.Require().NoError(err)
 	return tok
@@ -2685,10 +2685,13 @@ func (c *testClient) requestURL(base, path string) string {
 	if err != nil {
 		return full
 	}
-	q := u.Query()
-	if !q.Has(auth.APIKeyParam) {
-		q.Set(auth.APIKeyParam, c.apiKey)
-		u.RawQuery = q.Encode()
+	if !u.Query().Has(auth.APIKeyParam) {
+		param := auth.APIKeyParam + "=" + url.QueryEscape(c.apiKey)
+		if u.RawQuery == "" {
+			u.RawQuery = param
+		} else {
+			u.RawQuery += "&" + param
+		}
 	}
 	return u.String()
 }

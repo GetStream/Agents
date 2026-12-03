@@ -1357,11 +1357,20 @@ func (c Config) validateAuth() error {
 	if mode == auth.NoAuth && !c.Development {
 		return errors.New("config: auth.mode=noauth requires DEVELOPMENT=true")
 	}
-	if _, err := auth.ParseKeySet(c.Auth.SigningKeys); err != nil {
+	signingKeys, err := auth.ParseKeySet(c.Auth.SigningKeys)
+	if err != nil {
 		return fmt.Errorf("config: auth.signing_keys (ROUTER_AUTH_SIGNING_KEYS): %w", err)
 	}
-	if _, err := auth.ParseKeySet(c.Auth.ManageKeys); err != nil {
+	manageKeys, err := auth.ParseKeySet(c.Auth.ManageKeys)
+	if err != nil {
 		return fmt.Errorf("config: auth.manage_keys (ROUTER_AUTH_MANAGE_KEYS): %w", err)
+	}
+	for _, s := range signingKeys.Entries() {
+		for _, m := range manageKeys.Entries() {
+			if slices.Equal(s.Secret, m.Secret) {
+				return errors.New("config: auth.signing_keys (ROUTER_AUTH_SIGNING_KEYS) and auth.manage_keys (ROUTER_AUTH_MANAGE_KEYS) must not share a secret")
+			}
+		}
 	}
 	return nil
 }

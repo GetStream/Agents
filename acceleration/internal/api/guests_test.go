@@ -58,6 +58,30 @@ func (s *GuestsSuite) TestAnAppThatDoesNotAdmitGuestsRefusesToMintOne() {
 	s.Equal(http.StatusForbidden, status)
 }
 
+func (s *GuestsSuite) TestUnauthenticatedOrBadTokenGuestRequestsNeverBypassAuth() {
+	// 1. No credentials at all + body naming app_id -> 401 (never mints for named app).
+	status, _ := s.unauthenticatedClient.call(http.MethodPost, "/v1/agents/guests",
+		map[string]any{"app_id": s.customerID(), "organization_id": "org-spoof"})
+	s.Equal(http.StatusUnauthorized, status)
+
+	// 2. Bad Bearer token + valid api_key -> 401 (never downgrades to anonymous).
+	badToken := &testClient{
+		suite:  &s.RouterSuite,
+		apiKey: s.app.key,
+		header: http.Header{"Authorization": {"Bearer not-a-valid-jwt"}},
+	}
+	status, _ = badToken.call(http.MethodPost, "/v1/agents/guests",
+		map[string]any{"app_id": s.customerID()})
+	s.Equal(http.StatusUnauthorized, status)
+
+	// 3. App that refuses anonymous callers + key-only request -> 403.
+	no := false
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{AllowAnonymous: &no}))
+	keyOnly := s.serverClient.without("Authorization")
+	status, _ = keyOnly.call(http.MethodPost, "/v1/agents/guests", nil)
+	s.Equal(http.StatusForbidden, status)
+}
+
 func (s *GuestsSuite) TestAnIdThatIsNotAGuestOfThisAppIsRefusedToTheBackend() {
 	// The backend naming an id could otherwise be handed a token for a real user, and
 	// whether a name belongs to one is not something this can tell apart.
@@ -965,7 +989,7 @@ func (s *GuestsSuite) TestAClaimLeavesWhatAnAnonymousNamesakeSaidWhereItWas() {
 	// makes it neither: its conversations are not moved, and the account is not let into them.
 	guestID, account := s.recordGuest(), s.data.createUser()
 	genuine := s.talkedAs(s.asGuest(guestID))
-	underTheGuestsName := s.talkedAs(s.data.claiming(guestID))
+	underTheGuestsName := s.underTheName(guestID)
 	underTheAccountsName := s.underTheName(account.userID)
 	task := s.scheduledFor(guestID, auth.KindAnonymous)
 
@@ -973,8 +997,9 @@ func (s *GuestsSuite) TestAClaimLeavesWhatAnAnonymousNamesakeSaidWhereItWas() {
 
 	s.Equal(1, claimed.SessionsMoved, "only the guest's own conversation moved")
 	s.Equal([]string{genuine}, ids(account.querySessions(SessionQuery{}).Items))
-	s.Equal([]string{underTheGuestsName}, ids(s.data.claiming(guestID).querySessions(SessionQuery{}).Items),
-		"the namesake keeps its conversation")
+	var kept store.AgentSession
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&kept).Where("id = ?", underTheGuestsName).Scan(context.Background()))
+	s.Equal(guestID, kept.UserID, "the legacy anonymous row is not moved")
 	s.Contains(s.chat.Members(s.transcriptOf(genuine)), account.userID, "the account reads what the guest said")
 	s.NotContains(s.chat.Members(s.transcriptOf(underTheGuestsName)), account.userID)
 	s.NotContains(s.chat.Members(s.transcriptOf(underTheAccountsName)), account.userID)
@@ -1310,7 +1335,7 @@ func (s *GuestsSuite) talkedAs(talking *testClient) string {
 	opened := talking.createSession(textSession(nil))
 	talking.stopSession(opened.Id)
 	s.Require().Eventually(func() bool {
-		return slices.Contains(ids(talking.querySessions(SessionQuery{}).Items), opened.Id)
+		return slices.Contains(ids(s.serverClient.querySessions(SessionQuery{}).Items), opened.Id)
 	}, settleFor, 20*time.Millisecond, "the conversation was never written down")
 	return opened.Id
 }

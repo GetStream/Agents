@@ -178,6 +178,27 @@ describe("Backend", () => {
     assert.deepEqual(seen, [["ws://x/y"]]);
   });
 
+  it("passes protocols as the second argument and headers as the third to custom ws-style constructors", () => {
+    const seen: unknown[][] = [];
+    class RecordingWS {
+      constructor(url: string, protocols: string[], init: { headers: Record<string, string> }) {
+        seen.push([url, protocols, init]);
+      }
+    }
+
+    new Backend({
+      url: router.url,
+      apiKey: "vak_live_x",
+      apiSecret: "shh",
+      webSocket: RecordingWS as never,
+    }).openSocket("ws://x/y", { Authorization: "Bearer tok" }, ["stream-agents.v1", "stream-auth.tok"]);
+
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]![0], "ws://x/y");
+    assert.deepEqual(seen[0]![1], ["stream-agents.v1", "stream-auth.tok"]);
+    assert.equal((seen[0]![2] as { headers: Record<string, string> }).headers.Authorization, "Bearer tok");
+  });
+
   it("refuses a request from a backend nobody is billed for", async () => {
     const backend = new Backend({ url: "http://localhost:8080" });
 

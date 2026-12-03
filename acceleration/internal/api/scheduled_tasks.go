@@ -204,7 +204,7 @@ func (s *Server) createScheduledTask(ctx context.Context, request *createSchedul
 	// since no user is verified there for anybody to name.
 	userID := CallerFrom(ctx).UserID
 	if userID == "" {
-		return nil, invalidRequest("name the user the task is for with X-Stream-User-Id")
+		return nil, invalidRequest("Set the user_id claim in your JWT to name the user this task is for.")
 	}
 
 	// Every occurrence is owned by the key and the categories that scheduled it.
@@ -1191,8 +1191,7 @@ type listScheduledTasksResponse struct {
 }
 
 type createScheduledTaskRequest struct {
-	UserID string `header:"X-Stream-User-Id" doc:"The user the task is for, named by the backend acting for them. Required: without a named user the create is refused." required:"false"`
-	Body   CreateScheduledTaskRequest
+	Body CreateScheduledTaskRequest
 }
 
 type createScheduledTaskResponse struct {

@@ -2599,7 +2599,7 @@ namespace GetStream.VisionAgents.Models
     {
 
         /// <summary>
-        /// The email address the end user signs in with, checked against the provider account on a connector that sets owner_email.
+        /// The end user's email address. When the connector sets owner_email, the account the user signs in with must have this email.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("email")]
         public string? Email { get; set; } = default!;
@@ -8455,12 +8455,6 @@ namespace GetStream.VisionAgents.Models
     public partial class GuestUserRequest
     {
 
-        /// <summary>
-        /// The app to mint the guest in when called unauthenticated behind a proxy. Ignored when authenticated.
-        /// </summary>
-        [System.Text.Json.Serialization.JsonPropertyName("app_id")]
-        public string? AppId { get; set; } = default!;
-
         [System.Text.Json.Serialization.JsonPropertyName("custom")]
         public System.Collections.Generic.Dictionary<string, object>? Custom { get; set; } = default!;
 
@@ -8475,12 +8469,6 @@ namespace GetStream.VisionAgents.Models
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("name")]
         public string? Name { get; set; } = default!;
-
-        /// <summary>
-        /// The organization owning the app when called unauthenticated behind a proxy. Ignored when authenticated.
-        /// </summary>
-        [System.Text.Json.Serialization.JsonPropertyName("organization_id")]
-        public string? OrganizationId { get; set; } = default!;
 
         /// <summary>
         /// The refresh_secret this guest was last handed, sent with their id once their token has expired. Spent by being used. One that is wrong, already spent or handed out more than 30 days ago mints a new guest instead.

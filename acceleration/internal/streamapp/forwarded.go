@@ -168,6 +168,19 @@ func (f *Forwarded) identity(ctx context.Context, customer string, app int64, re
 		return Identity{}, ErrNoIdentity
 	}
 	token, err := f.read(ctx, app)
+	if errors.Is(err, ErrNoIdentity) && refresh && f.mint != nil {
+		// No stored token yet (for example, a new customer app in proxy mode): pull a fresh
+		// server token on demand from POST /internal/v1/apps/{app}/server-token and seal it.
+		minted, mintErr := f.mint.ServerToken(ctx, app, "")
+		if mintErr != nil {
+			return Identity{}, fmt.Errorf("%w: %w", ErrNoIdentity, mintErr)
+		}
+		token = heldToken{customer: customer, apiKey: minted.APIKey, token: minted.Token, expires: minted.ExpiresAt}
+		if _, keepErr := f.keep(ctx, app, token); keepErr != nil {
+			f.logger.Warn("stream: could not keep a token the gateway minted", "stream_app", app, "error", keepErr)
+		}
+		err = nil
+	}
 	if err != nil {
 		return Identity{}, err
 	}
@@ -175,7 +188,8 @@ func (f *Forwarded) identity(ctx context.Context, customer string, app int64, re
 		minted, err := f.mint.ServerToken(ctx, app, token.apiKey)
 		switch {
 		case err == nil:
-			token = heldToken{customer: customer, apiKey: token.apiKey, token: minted.Token, expires: minted.ExpiresAt}
+			apiKey := cmp.Or(minted.APIKey, token.apiKey)
+			token = heldToken{customer: customer, apiKey: apiKey, token: minted.Token, expires: minted.ExpiresAt}
 			if _, err := f.keep(ctx, app, token); err != nil {
 				f.logger.Warn("stream: could not keep a token the gateway minted", "stream_app", app, "error", err)
 			}
