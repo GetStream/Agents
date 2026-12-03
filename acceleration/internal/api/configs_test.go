@@ -3061,6 +3061,15 @@ func (s *ConfigsSuite) TestAVoiceConfigWithCascadeSettingsStaysCascaded() {
 	s.Nil(withGuardrail.Sts)
 }
 
+func (s *ConfigsSuite) TestAVoiceConfigWithItsGuardrailSwitchedOffDefaultsToSTSFast() {
+	// Catches a guardrail that screens nothing keeping a new voice agent off speech-to-speech.
+	created := s.createConfig(map[string]any{
+		"name":      "gr-off-" + s.utils.uuid(),
+		"guardrail": "---\nenabled: false\n---\nOnly answer questions about Acme.",
+	})
+	s.Equal(stsDefaultTarget, value(created.Sts))
+}
+
 func (s *ConfigsSuite) TestAVoiceConfigInARegionWithoutSTSFastStaysCascaded() {
 	// The suite's stub STS router only serves us, so an eu config has no sts-fast to default to.
 	created := s.createConfig(map[string]any{"name": "eu-voice-" + s.utils.uuid(), "region": "eu"})
