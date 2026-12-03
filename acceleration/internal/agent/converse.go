@@ -442,6 +442,7 @@ func (c *converse) Observe(transcript stt.Transcript, state floor) []Action {
 // pause: the transcriber will say when the turn has ended, with its final, which is observed
 // as any final is, under the same line.
 func (c *converse) Glimpsed(transcript stt.Transcript) {
+	c.cadence.Speaking(transcript.Participant, transcript.Utterance)
 	c.mu.Lock()
 	line := c.lineLocked(transcript.Participant.ID)
 	shown := c.lineTextLocked(transcript.Participant.ID, strings.TrimSpace(transcript.Text))

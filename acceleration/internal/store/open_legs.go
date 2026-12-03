@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -32,10 +33,10 @@ const openLegsStale = time.Minute
 // HealOpenLegsEvery is how often each router writes its shard's counts again.
 const HealOpenLegsEvery = 5 * time.Second
 
-// placeOpenLeg writes this shard's count (ARGV[2]) of the organization's open legs, and adds
-// the leg being placed to it when the counts of every shard not older than ARGV[5] leave room
-// under ARGV[3], answering 1, or 0 when they do not. KEYS[2] lists the organizations this
-// shard holds a count of, for Heal.
+// placeOpenLeg writes this shard's count of the organization's open legs (ARGV[2]) and decides
+// whether one more leg fits. It returns 1 and adds the leg to the count when the counts of all
+// shards written since ARGV[5] are below the limit (ARGV[3]). Otherwise it returns 0. It touches
+// KEYS[1] only, because the keys of a script must share one slot on a Redis Cluster.
 var placeOpenLeg = redisscript.New(`
 local now = tonumber(ARGV[4])
 local own = tonumber(ARGV[2])
@@ -49,11 +50,9 @@ for i = 1, #fields, 2 do
 end
 if total >= tonumber(ARGV[3]) then
   redis.call('HSET', KEYS[1], ARGV[1], own .. ' ' .. now)
-  redis.call('SADD', KEYS[2], ARGV[6])
   return 0
 end
 redis.call('HSET', KEYS[1], ARGV[1], (own + 1) .. ' ' .. now)
-redis.call('SADD', KEYS[2], ARGV[6])
 return 1
 `)
 
@@ -91,18 +90,23 @@ func (r *OpenLegs) elsewhere(ctx context.Context, organization string) (int, err
 	return total, nil
 }
 
-// place reports whether the organization's open legs, own of them this shard's, leave room
-// for another under limit, and counts it in this shard's when they do.
+// place reports whether the organization has room for one more open leg under limit. own is the
+// count of this shard. The counts of other shards come from Redis. If there is room, it adds the
+// leg to this shard's count. If the count is written but the SADD fails, Heal keeps the count
+// up to date only while this shard has an open leg of the organization. After that, other shards
+// ignore it once openLegsStale passes.
 func (r *OpenLegs) place(ctx context.Context, organization string, own, limit int) (bool, error) {
 	if !r.shared() {
 		return own < limit, nil
 	}
 	now := time.Now()
-	placed, err := placeOpenLeg.Exec(ctx, r.store.cache.Client(),
-		[]string{openLegsKey(organization), openLegsShardKey(r.store.ShardName())},
+	client := r.store.cache.Client()
+	answers := placeOpenLeg.ExecAlong(ctx, client, []string{openLegsKey(organization)},
 		[]string{r.store.ShardName(), strconv.Itoa(own), strconv.Itoa(limit), strconv.FormatInt(now.Unix(), 10),
-			strconv.FormatInt(now.Add(-openLegsStale).Unix(), 10), organization}).AsInt64()
-	if err != nil {
+			strconv.FormatInt(now.Add(-openLegsStale).Unix(), 10)},
+		client.B().Sadd().Key(openLegsShardKey(r.store.ShardName())).Member(organization).Build())
+	placed, err := answers[0].AsInt64()
+	if err = errors.Join(err, answers[1].Error()); err != nil {
 		return false, stack.Wrap(fmt.Errorf("store: place an open leg: %w", err))
 	}
 	return placed == 1, nil
@@ -117,14 +121,14 @@ func (r *OpenLegs) write(ctx context.Context, organization string, own int) erro
 		for _, answer := range client.DoMulti(ctx,
 			client.B().Hdel().Key(key).Field(r.store.ShardName()).Build(),
 			client.B().Srem().Key(held).Member(organization).Build()) {
-			err = answer.Error()
+			err = errors.Join(err, answer.Error())
 		}
 	} else {
 		value := strconv.Itoa(own) + " " + strconv.FormatInt(time.Now().Unix(), 10)
 		for _, answer := range client.DoMulti(ctx,
 			client.B().Hset().Key(key).FieldValue().FieldValue(r.store.ShardName(), value).Build(),
 			client.B().Sadd().Key(held).Member(organization).Build()) {
-			err = answer.Error()
+			err = errors.Join(err, answer.Error())
 		}
 	}
 	if err != nil {
