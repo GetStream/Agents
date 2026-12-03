@@ -1,21 +1,20 @@
-// Package quote cuts text the router repeats in a message or a log line.
+// Package quote cuts text the router repeats in an error message or a log line.
 package quote
 
 import "unicode/utf8"
 
-// Limit is the longest value a caller sent that an error repeats. A body that is not JSON at
-// all is refused as one string and an upload's is megabytes of a customer's document, and a
-// tool's name has no length limit: without a cut, a guest
-// could make one request build and send an error of any size (.claude/skills/go/errors.md).
+// Limit is the most bytes of a value the caller sent that an error message may repeat
+// (.claude/skills/go/errors.md). Without it a guest could send a very long value, such as a
+// tool name, and make the router build and send an error as large as the request.
 const Limit = 200
 
-// Value is a value the caller sent as an error may repeat it: cut at Limit.
+// Value is a caller's value cut to Limit bytes, for an error message to repeat.
 func Value(text string) string { return CutAtRune(text, Limit) }
 
-// CutAtRune is text cut to at most limit bytes, never splitting a UTF-8 sequence: the cut
-// moves back to the start of the rune it falls in, at most utf8.UTFMax-1 bytes, so text that
-// is not UTF-8 is still cut near limit. core.CutResult does the same for a result, at
-// MaxResultBytes and with a marker the model reads, so it does not fit a log line.
+// CutAtRune is text cut to at most limit bytes without splitting a UTF-8 character: when the
+// cut falls inside one, it moves back to the start of that character. Text that is not UTF-8
+// moves back at most utf8.UTFMax-1 bytes. A tool's result is cut by core.CutResult instead,
+// which adds a marker for the model.
 func CutAtRune(text string, limit int) string {
 	if len(text) <= limit {
 		return text

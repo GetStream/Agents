@@ -4,17 +4,43 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stretchr/testify/require"
+	"github.com/stretchr/testify/suite"
 )
 
-func TestValueIsCutAtTheLimitWithoutSplittingACharacter(t *testing.T) {
-	for label, test := range map[string]struct{ text, shown string }{
-		"short":              {"transfer", "transfer"},
-		"at the limit":       {strings.Repeat("n", Limit), strings.Repeat("n", Limit)},
-		"one past the limit": {strings.Repeat("n", Limit+1), strings.Repeat("n", Limit)},
-		// The cut falls inside the second byte of the last character, so it moves back to its start.
-		"a character over the limit": {strings.Repeat("n", Limit-1) + "é" + "tail", strings.Repeat("n", Limit-1)},
-	} {
-		require.Equal(t, test.shown, Value(test.text), label)
-	}
+type QuoteSuite struct {
+	suite.Suite
+}
+
+func TestQuoteSuite(t *testing.T) {
+	suite.Run(t, new(QuoteSuite))
+}
+
+// The one place the number is checked: every other test and caller uses Limit.
+func (s *QuoteSuite) TestTheLimitIs200Bytes() {
+	s.Equal(200, Limit)
+}
+
+func (s *QuoteSuite) TestAShortValueIsQuotedWhole() {
+	s.Equal("transfer", Value("transfer"))
+}
+
+func (s *QuoteSuite) TestAValueAtTheLimitIsQuotedWhole() {
+	atLimit := strings.Repeat("n", Limit)
+
+	s.Equal(atLimit, Value(atLimit))
+}
+
+func (s *QuoteSuite) TestAValueOneBytePastTheLimitLosesThatByte() {
+	s.Equal(strings.Repeat("n", Limit), Value(strings.Repeat("n", Limit+1)))
+}
+
+// The cut falls inside the second byte of the last character, so it moves back to its start.
+func (s *QuoteSuite) TestACharacterCrossingTheLimitIsDroppedWhole() {
+	s.Equal(strings.Repeat("n", Limit-1), Value(strings.Repeat("n", Limit-1)+"é"+"tail"))
+}
+
+func (s *QuoteSuite) TestTextThatIsNotUTF8IsStillCutNearTheLimit() {
+	text := strings.Repeat("\x80", Limit*2)
+
+	s.Len(CutAtRune(text, Limit), Limit-3)
 }
