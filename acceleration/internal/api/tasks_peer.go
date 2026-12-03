@@ -34,9 +34,10 @@ func (s *Server) acceptTaskForPeer(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, accepted)
 }
 
-// routedTasks wraps local so that a task published with tasks.InShards is queued by a
-// router of its shard. A task that falls back here is counted in shardFallbacks.
-func (s *Server) routedTasks(local tasks.Manager) tasks.Manager {
+// queueTasksWith has the router queue its tasks with local, so that a task published with
+// tasks.InShards is queued by a router of its shard. A task that falls back here is counted
+// in shardFallbacks.
+func (s *Server) queueTasksWith(local tasks.Manager) {
 	options := shardroute.Options{
 		Logger: s.logger,
 		OnFallback: func(shard, address string, task tasks.Task, err error) {
@@ -47,7 +48,7 @@ func (s *Server) routedTasks(local tasks.Manager) tasks.Manager {
 	if s.directory != nil {
 		options.Directory, options.Forwarder = s.directory, s.forwarder
 	}
-	return shardroute.NewManager(local, options)
+	s.tasks = shardroute.NewManager(local, options)
 }
 
 // queueFailure turns the error of queuing a message into the error its hook handles. A

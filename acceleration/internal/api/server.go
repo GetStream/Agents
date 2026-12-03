@@ -351,7 +351,7 @@ type Options struct {
 	// Tasks publishes, inspects, and cancels durable background tasks (Stream Chat inbound
 	// events, post-call hooks, episode cards, controller tasks). Nil falls back to legacy
 	// inline/SQL paths in unit tests that do not supply a task manager. NewServer wraps it
-	// (routedTasks), so a task published with tasks.InShards is queued by a router of
+	// (queueTasksWith), so a task published with tasks.InShards is queued by a router of
 	// its shard.
 	Tasks tasks.Manager
 	// TaskReceiver accepts the tasks that routers of other shards send to this one
@@ -691,7 +691,6 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		eventSecrets:       options.ConnectorEventSecrets,
 		channelBridge:      options.ChannelBridge,
 		eventForwarder:     options.EventForwarder,
-		tasks:              options.Tasks,
 		taskReceiver:       options.TaskReceiver,
 		mcpEvents:          options.MCPEvents,
 		episodes:           options.Episodes,
@@ -790,7 +789,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 			options.Directory.KeepWithin(server.workerShards)
 		}
 	}
-	server.tasks = server.routedTasks(server.tasks)
+	server.queueTasksWith(options.Tasks)
 	if server.phone != nil {
 		server.phone.OnUnanswered(server.endUnanswered)
 		server.phone.OnMachine(server.tellMachine)
