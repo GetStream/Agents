@@ -1594,11 +1594,11 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 	s.Require().NoError(err)
 	s.T().Cleanup(reading.Close)
 
-	conversationWriter := s.routerWriter(nil, nil, nil, logger)
-	if s.recordsConversations {
-		conversationWriter = s.routerWriter(s.store, s.live, gate, logger)
+	conversationStore, conversationLive, conversationGate := s.store, s.live, gate
+	if !s.recordsConversations {
+		conversationStore, conversationLive, conversationGate = nil, nil, nil
 	}
-	conversing, err := stsrouterStub(conversationWriter)
+	conversing, err := stsrouterStub(s.routerWriter(conversationStore, conversationLive, conversationGate, logger))
 	s.Require().NoError(err)
 	s.T().Cleanup(conversing.Close)
 
