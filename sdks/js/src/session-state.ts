@@ -6,13 +6,15 @@ import {
   type OpenUIKeep,
   type ReasoningStep,
   type ToolCallStep,
+  type TranscriptCaptureStatus,
+  type TranscriptFinality,
   type Turn,
   type TurnStep,
   type TurnUI,
 } from "./conversation.js";
 import type { ConnectionState } from "./reconnect.js";
 import type { Participant, ToolApprovalRequest } from "./session.js";
-import { text, type Frame } from "./socket.js";
+import { flag, number, text, type Frame } from "./socket.js";
 import type { SpeechSnapshot } from "./speech.js";
 import type { AgentFailure, SessionActivity, SessionState, ToolCall } from "./state-types.js";
 import { toolCallStateOf } from "./tool-calls.js";
@@ -106,6 +108,12 @@ export class SessionFold {
   private readonly resumedAt = new Map<string, number>();
   /** The agent turns with UI that were interrupted: the router never merges a patch onto theirs. */
   private readonly cut = new Set<string>();
+  /**
+   * When `speech_started` anchored a participant `line_id` before any text arrived, so an
+   * incoming `hearing` or async `heard` keeps the original onset timestamp without leaving
+   * empty placeholder turns in `state.turns`. Bounded to recent utterances.
+   */
+  private readonly anchored = new Map<string, { readonly at: number; readonly participant: Participant | undefined }>();
   /**
    * What the caller typed that the router has not yet said it heard, by turn id. One the router
    * answers without hearing it back, as a text session does, is heard by then.
@@ -263,9 +271,75 @@ export class SessionFold {
           this.change({ isOnCall: frame["on_call"] });
         }
         return;
-      case "hearing":
+      case "speech_started": {
         this.hearing = true;
+        const lineId = text(frame, "line_id");
+        if (lineId && !this.anchored.has(lineId)) {
+          this.anchored.set(lineId, { at: now, participant: participantOf(frame) });
+          if (this.anchored.size > 32) {
+            const oldest = this.anchored.keys().next().value;
+            if (oldest !== undefined) {
+              this.anchored.delete(oldest);
+            }
+          }
+        }
         return;
+      }
+      case "speech_stopped":
+        this.hearing = false;
+        return;
+      case "hearing": {
+        this.hearing = true;
+        const partial = text(frame, "text");
+        const lineId = text(frame, "line_id");
+        if (!partial) {
+          return;
+        }
+        const who = participantOf(frame);
+        const meta = transcriptMetaOf(frame, lineId, true);
+        const existingIndex = this.participantTurnIndex(lineId);
+        if (existingIndex !== -1) {
+          const existing = turns[existingIndex]!;
+          if (meta.revision !== undefined && existing.revision !== undefined && meta.revision < existing.revision) {
+            return;
+          }
+          if (
+            existing.text === partial &&
+            existing.interim === true &&
+            existing.revision === meta.revision &&
+            existing.providerFinality === meta.providerFinality &&
+            existing.captureStatus === meta.captureStatus &&
+            (!who || existing.participant?.id === who.id)
+          ) {
+            return;
+          }
+          this.replaceParticipantTurn(existingIndex, partial, who ?? existing.participant, meta);
+          return;
+        }
+        const anchor = lineId ? this.anchored.get(lineId) : undefined;
+        const turn = participantTurn(
+          lineId || this.newId(),
+          partial,
+          who ?? anchor?.participant,
+          anchor?.at ?? now,
+          meta,
+        );
+        this.insertParticipantTurn(turn, lineId);
+        return;
+      }
+      case "decision": {
+        if (text(frame, "kind") === "ignore") {
+          const lineId = text(frame, "line_id");
+          if (lineId) {
+            this.anchored.delete(lineId);
+            const index = this.participantTurnIndex(lineId);
+            if (index !== -1 && turns[index]?.interim) {
+              this.turns(turns.filter((_, each) => each !== index));
+            }
+          }
+        }
+        return;
+      }
       case "heard": {
         this.hearing = false;
         // What the caller typed is already here, so its echo confirms that turn rather than
@@ -275,19 +349,38 @@ export class SessionFold {
         // second person, each show.
         const heard = text(frame, "text");
         const who = participantOf(frame);
+        const lineId = text(frame, "line_id");
+        const anchor = lineId ? this.anchored.get(lineId) : undefined;
+        if (lineId) {
+          this.anchored.delete(lineId);
+        }
         const index = this.typedAndUnheard(heard);
         const typed = turns[index];
-        if (!typed) {
-          this.turns([...turns, participantTurn(this.newId(), heard, who, now)]);
+        if (typed) {
+          this.unconfirmed.delete(typed.id);
+          this.echoed = [...this.echoed, heard];
+          if (who) {
+            const next = turns.slice();
+            next[index] = Object.freeze({ ...typed, participant: who });
+            this.turns(next);
+          }
           return;
         }
-        this.unconfirmed.delete(typed.id);
-        this.echoed = [...this.echoed, heard];
-        if (who) {
-          const next = turns.slice();
-          next[index] = Object.freeze({ ...typed, participant: who });
-          this.turns(next);
+        const meta = transcriptMetaOf(frame, lineId, false);
+        const anchoredIndex = this.participantTurnIndex(lineId);
+        if (anchoredIndex !== -1) {
+          const existing = turns[anchoredIndex]!;
+          this.replaceParticipantTurn(anchoredIndex, heard, who ?? existing.participant, meta);
+          return;
         }
+        const settledTurn = participantTurn(
+          lineId || this.newId(),
+          heard,
+          who ?? anchor?.participant,
+          anchor?.at ?? now,
+          meta,
+        );
+        this.insertParticipantTurn(settledTurn, lineId);
         return;
       }
       case "responding": {
@@ -306,27 +399,34 @@ export class SessionFold {
           }
         }
         const turnId = text(frame, "turn_id");
+        const inReplyTo = text(frame, "in_reply_to");
         this.uiRawByTurn.delete(turnId);
         this.resumedAt.set(turnId, now);
         // A turn an early delta already started, or a `responding` delivered again, is the one
         // there: a second copy would split the reply, the rest of it written to the newer one.
-        if (this.agentTurnIndex(turnId) === -1) {
+        const existingIndex = this.agentTurnIndex(turnId);
+        if (existingIndex === -1) {
           // The turn that carries on the replies still owed their work: they are done with.
           for (const owed of [...this.owed]) {
             this.close(owed, now);
           }
-          this.turns([...this.current.turns, agentTurn(turnId, "", now)]);
+          this.turns([...this.current.turns, agentTurn(turnId, "", now, inReplyTo || undefined)]);
+        } else if (inReplyTo && !this.current.turns[existingIndex]?.inReplyTo) {
+          const next = this.current.turns.slice();
+          next[existingIndex] = Object.freeze({ ...next[existingIndex]!, inReplyTo });
+          this.turns(next);
         }
         return;
       }
       case "response_delta": {
         const delta = text(frame, "text");
         const turnId = text(frame, "turn_id");
+        const replace = flag(frame, "replace");
         if (delta) {
           this.amend(turnId, now, (turn) => settled(turn, now), false);
           this.resumedAt.set(turnId, now);
         }
-        this.write(turnId, delta, now, (was) => was + delta);
+        this.write(turnId, delta, now, replace ? () => delta : (was) => was + delta);
         return;
       }
       case "reasoning_delta": {
@@ -554,7 +654,20 @@ export class SessionFold {
   private settleInFlight(now: number): void {
     this.hearing = false;
     this.tasks = [];
+    this.anchored.clear();
     this.closeOpenReplies(now);
+    const turns = this.current.turns;
+    if (turns.some((turn) => turn.speaker === "participant" && turn.interim)) {
+      this.turns(
+        turns.map((turn) => {
+          if (turn.speaker !== "participant" || !turn.interim) {
+            return turn;
+          }
+          const { interim: _dropped, ...settled } = turn;
+          return Object.freeze(settled);
+        }),
+      );
+    }
     this.uiRawByTurn.clear();
     this.resumedAt.clear();
   }
@@ -643,6 +756,9 @@ export class SessionFold {
    * line, such as what the person did in a card.
    */
   private typedAndUnheard(heard: string): number {
+    if (this.unconfirmed.size === 0) {
+      return -1;
+    }
     return this.current.turns.findIndex(
       (turn) =>
         turn.speaker === "participant" &&
@@ -814,6 +930,39 @@ export class SessionFold {
     return -1;
   }
 
+  private participantTurnIndex(lineId: string): number {
+    return this.current.turns.findLastIndex((turn) =>
+      turn.speaker === "participant" &&
+      (lineId ? turn.lineId === lineId || turn.id === lineId : Boolean(turn.interim)),
+    );
+  }
+
+  private replaceParticipantTurn(
+    index: number,
+    said: string,
+    participant: Participant | undefined,
+    meta: ParticipantMeta,
+  ): void {
+    const existing = this.current.turns[index]!;
+    const next = this.current.turns.slice();
+    next[index] = participantTurn(existing.id, said, participant, existing.at, meta);
+    this.turns(next);
+  }
+
+  private insertParticipantTurn(turn: Turn, lineId: string): void {
+    const turns = this.current.turns;
+    if (lineId) {
+      const replyIndex = turns.findLastIndex((each) => each.speaker === "agent" && each.inReplyTo === lineId);
+      if (replyIndex !== -1) {
+        const next = turns.slice();
+        next.splice(replyIndex, 0, turn);
+        this.turns(next);
+        return;
+      }
+    }
+    this.turns([...turns, turn]);
+  }
+
   private turns(turns: Turn[]): void {
     this.change({ turns: Object.freeze(turns) });
   }
@@ -835,16 +984,58 @@ function sameList(a: readonly unknown[], b: readonly unknown[]): boolean {
   return a === b || (a.length === b.length && a.every((each, index) => each === b[index]));
 }
 
-function agentTurn(id: string, said: string, now: number): Turn {
-  return Object.freeze({ id, speaker: "agent", text: said, at: now });
+interface ParticipantMeta {
+  readonly interim?: boolean;
+  readonly lineId?: string;
+  readonly revision?: number;
+  readonly providerFinality?: TranscriptFinality;
+  readonly captureStatus?: TranscriptCaptureStatus;
 }
 
-function participantTurn(id: string, said: string, participant: Participant | undefined, now: number): Turn {
+function transcriptMetaOf(frame: Frame, lineId: string, interim: boolean): ParticipantMeta {
+  const rev = number(frame, "revision");
+  const finality = finalityOf(text(frame, "provider_finality"));
+  const status = captureStatusOf(text(frame, "capture_status"));
+  return {
+    ...(interim ? { interim: true } : {}),
+    ...(lineId ? { lineId } : {}),
+    ...(rev > 0 ? { revision: rev } : {}),
+    ...(finality ? { providerFinality: finality } : {}),
+    ...(status ? { captureStatus: status } : {}),
+  };
+}
+
+function finalityOf(raw: string): TranscriptFinality | undefined {
+  return raw === "provisional" || raw === "final" || raw === "unspecified" ? raw : undefined;
+}
+
+function captureStatusOf(raw: string): TranscriptCaptureStatus | undefined {
+  return raw === "complete_so_far" || raw === "gap_detected" || raw === "incomplete" ? raw : undefined;
+}
+
+function agentTurn(id: string, said: string, now: number, inReplyTo?: string): Turn {
+  return Object.freeze({
+    id,
+    speaker: "agent",
+    text: said,
+    ...(inReplyTo ? { inReplyTo } : {}),
+    at: now,
+  });
+}
+
+function participantTurn(
+  id: string,
+  said: string,
+  participant: Participant | undefined,
+  now: number,
+  meta?: ParticipantMeta,
+): Turn {
   return Object.freeze({
     id,
     speaker: "participant",
     ...(participant ? { participant } : {}),
     text: said,
+    ...meta,
     at: now,
   });
 }

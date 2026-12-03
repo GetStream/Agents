@@ -857,3 +857,24 @@ func (s *OpenAILiveSuite) TestMuteEndsAfterInterruptEvenWithNoTrailingAudio() {
 	s.Require().Len(completes(next), 1)
 	s.Equal(2, completes(next)[0].Generation)
 }
+
+func (s *OpenAILiveSuite) TestCloseFlushesBufferedInputTranscriptAsIncomplete() {
+	provider := s.newProvider()
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(s.frame(heard("unfinished question")))
+	s.Require().NoError(provider.Close())
+
+	var final *sts.InputTranscript
+	for ev := range provider.Events() {
+		if typed, ok := ev.(sts.InputTranscript); ok && typed.Mode == stt.ModeFinal {
+			copy := typed
+			final = &copy
+		}
+	}
+	s.Require().NotNil(final)
+	s.Equal("unfinished question", final.Text)
+	s.Equal(sts.CaptureIncomplete, final.CaptureStatus)
+	s.True(final.GroupClosed)
+}
+
