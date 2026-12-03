@@ -183,6 +183,10 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	}
 	if err != nil {
 		s.logNotConfigured(ctx, customerID, err)
+		// The caller gets a fixed message. The request log keeps the error of Stream.
+		if errors.Is(err, agent.ErrNoVideo) {
+			recordFailure(ctx, err, "")
+		}
 		return nil, refusedRequest(refusalFor(ctx, err))
 	}
 	return &forkSessionResponse{Body: sessionOf(ctx, created)}, nil
