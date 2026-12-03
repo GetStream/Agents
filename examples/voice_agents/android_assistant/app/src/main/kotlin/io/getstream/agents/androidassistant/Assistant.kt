@@ -2,6 +2,7 @@ package io.getstream.agents.androidassistant
 
 import android.content.Context
 import io.getstream.agents.android.core.AgentsException
+import io.getstream.agents.android.core.Development
 import io.getstream.agents.android.core.Sessions
 import io.getstream.agents.android.core.User
 import io.getstream.agents.android.core.StreamAgents
@@ -19,10 +20,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 /**
  * Where the router is, where the token backend is, and who this phone is.
  *
- * There is no sign-in. The router runs in the mode where it trusts the customer and user ids it
- * is given, `ROUTER_AUTH_MODE=proxy`, so these are the whole of the configuration. In front of a
- * real deployment the router is reached by the key and the same token, and nothing else here
- * would change.
+ * There is no sign-in. The router runs for development, `ROUTER_AUTH_MODE=noauth` with
+ * `DEVELOPMENT=true`, where it trusts the app and user ids it is given, so these are the whole of
+ * the configuration. In front of a real deployment the router is reached by the key and the same
+ * token instead of [APP_ID], and nothing else here would change.
  */
 object Assistant {
     /** The router. The addresses and the key come from `local.properties`; see the README. */
@@ -44,8 +45,8 @@ object Assistant {
     /** Where the sign-ins a conversation asks for go back to, kept with its session. */
     const val RETURN_URL: String = "$CALLBACK_SCHEME:/connected"
 
-    /** The customer swift_assistant's `go run ./configure` stored the agent under. */
-    const val CUSTOMER_ID: String = "examples"
+    /** The app swift_assistant's `go run ./configure` stored the agent under. */
+    const val APP_ID: String = "examples"
 
     /**
      * The `STREAM_API_KEY` the router runs with, which the conversations' channels are in.
@@ -66,7 +67,7 @@ object Assistant {
 
     /** The client, which watches the phone's network and the app's state with [application]. */
     val agents: StreamAgents by lazy {
-        StreamAgents(url = routerUrl, customerId = CUSTOMER_ID, apiKey = streamApiKey, context = application).apply {
+        StreamAgents(url = routerUrl, development = Development(APP_ID), apiKey = streamApiKey, context = application).apply {
             setUser(user) { streamToken() }
         }
     }

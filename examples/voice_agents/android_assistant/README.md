@@ -12,8 +12,8 @@ app/                  the phone half: Compose over stream-agents-android-core an
 
 ## Run it
 
-Start the router in proxy mode, as in the [Swift demo](../swift_demo/README.md#run-it), so it
-trusts the customer and user ids the phone sends. Then store the agent and leave its backend
+Start the router for development (`ROUTER_AUTH_MODE=noauth` with `DEVELOPMENT=true`), so it
+trusts the app and user ids the phone sends. Then store the agent and leave its backend
 running, both from swift_assistant, as [its README](../swift_assistant/README.md#run-it) says:
 
 ```bash
@@ -180,7 +180,7 @@ or newer, generated UI replies 7.18.0, and `AIConversationState` 7.19.0: `stream
 
 The app is the user `juno-owner`, Alex, as the iOS app is, so both phones list the same
 conversations. `Assistant.kt` holds the whole configuration: the router's and the backend's
-URLs, the customer id, the Stream key, the agent's name and the user.
+URLs, the app id, the Stream key, the agent's name and the user.
 
 ## What is not here yet
 

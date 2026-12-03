@@ -65,9 +65,12 @@ agents.disconnect()
 
 `StreamAgents(apiKey = ...)` reaches Stream's hosted router in the nearest healthy region; pass `url` for another router. To pin one
 region, pass `url = Backend.regionUrl("europe-west4")`. A router
-running locally with nothing in front of it is reached by customer id instead:
-`StreamAgents(url = "http://localhost:8080", customerId = "acme")`. Pass `apiKey` beside it and
-the key is Stream's alone, so chat and video connect on a local router too.
+run for development (`ROUTER_AUTH_MODE=noauth` with `DEVELOPMENT=true`) verifies nothing and is
+told who is asking instead:
+`StreamAgents(url = "http://localhost:8080", development = Development(appId = "acme"))`. Every
+request then carries an unsigned token this SDK writes, naming the app and the user set (a guest
+as a guest, nobody as anonymous); the token `setUser` is given is not read. Pass `apiKey` beside
+it and the key is Stream's alone, so chat and video connect on a local router too.
 
 An app targeting SDK 37 reaches a router on the local network (the emulator's `10.0.2.2`, or a
 Mac on the same Wi-Fi) only with `android.permission.ACCESS_LOCAL_NETWORK`, declared in the
@@ -418,9 +421,10 @@ The stored guest is reused on the next launch rather than minting a second one w
 history. Once its token expires the refresh secret stored beside it brings back the same guest;
 it works once, so the store has to keep what each answer hands back. A guest passed to `setUser`
 is renewed the same way once the router refuses their token, so an app left running past the day a
-token lasts carries on. With no user set the guest is asked for anonymously; a router that admits no anonymous
-callers, Stream's hosted one for now, throws `AgentsException.Configuration`, and your backend
-mints the guest instead. Against a router with an api key, `setUser(user, TokenProvider)` is asked for a token
+token lasts carries on. With no user set the guest is asked for with the app's key and no token; a
+deployment that mints no guest for a device (Stream's hosted gateway answers 501 for now), or a
+key it refuses (401), throws `AgentsException.Configuration`, and your backend mints the guest
+instead. Against a router with an api key, `setUser(user, TokenProvider)` is asked for a token
 when one is needed and again after a 401, never on every request.
 
 An app that kept its guest in `filesDir` moves the file before the first `guestUser`, so the
@@ -452,8 +456,11 @@ not open.
 | Interrupting over HTTP | Nothing: `interrupt()` goes over the socket |
 | Making a scheduled task, changing its instructions, or running one by hand | Your backend, acting for the user |
 
-Every request and socket handshake sends `Stream-Auth-Type: jwt`, which is what declares this
-caller a device. Credentials go in handshake headers, never in the socket's query string.
+Every request carries the token as `Authorization: Bearer <token>` and the app's public key as
+`?api_key=`; a socket's handshake carries the token in its subprotocol,
+`Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.<token>`, never in the query string. What
+kind of caller this is (always a device: an end user, a guest or anonymous) is a claim in the
+token, not a header. `X-Stream-Client` names the SDK on both.
 
 ## Regenerating the models
 
@@ -483,7 +490,7 @@ docker run --rm --platform linux/amd64 -u root -v "$PWD":/repo \
 # the same, plus the live tests against a running router
 docker run --rm --platform linux/amd64 -u root -v "$PWD":/repo \
   -v ~/.cache/stream-agents-kotlin/gradle-android:/gradle-home -e GRADLE_USER_HOME=/gradle-home \
-  -e VISION_AGENTS_URL=http://host.docker.internal:8091 -e VISION_AGENTS_CUSTOMER_ID=examples \
+  -e VISION_AGENTS_URL=http://host.docker.internal:8091 -e VISION_AGENTS_APP_ID=examples \
   -w /repo/sdks/kotlin cimg/android:2026.08.1 ./gradlew :core:testDebugUnitTest
 
 # the same, plus a device token's 403s against a router in api_key mode

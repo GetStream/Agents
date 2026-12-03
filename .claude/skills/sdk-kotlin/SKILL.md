@@ -115,7 +115,12 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   none), and the timeout is kept per opening, so a socket reopened onto such a router is not
   timed by the last one's. Healthchecks are consumed there: they never reach `events()` or
   `Conversation`, and carry no cursor.
-- Credentials go in handshake headers, never the query string, where they end up in logs.
+- The token is the whole credential: `Authorization: Bearer` on a request, the subprotocol
+  `stream-agents.v1, stream-auth.<token>` on a socket's handshake (where a browser can put it, so
+  every SDK does), never the query string, where it ends up in logs. Only the public `api_key`
+  goes in the query. No `Stream-Auth-Type`, `X-Stream-User-Id` or `X-Customer-Id`: the kind of
+  caller and the user are claims. A `Development` router is sent an unsigned token
+  (`alg: none`) built by `Development.token` from the user set; it is never logged either.
 - A tool that throws is answered with `error`, never dropped. What it says is `toolFailure`:
   `StreamAgents.onToolError` (held on `Backend`, so every session of the client reads it when
   the call fails), else the error's message, cut to 1,024 characters with an ellipsis either way,

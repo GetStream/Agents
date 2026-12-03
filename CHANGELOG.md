@@ -4,6 +4,7 @@
 
 - JavaScript SDK: `sessions.resume(id, options)` is `sessions.attach(id, options)`, and `Agent.resume` is `Agent.attach`, the name Swift and Kotlin give it; their options are `AttachOptions`, with `ResumeOptions` kept as a deprecated alias. They do what `resume` did: an ended conversation is carried on with the tools and `tool_timeout_ms` given, and a live one is followed as it is.
 - Kotlin SDK: `chat()`, `channelState()` and `VoiceSession.join()` refuse a Stream Chat or Video client the app handed over with `use` that is still connected as somebody once no user is set, as after `clearUser()`, with `AgentsException.Configuration`; it used to be used as it was, so the conversation was opened and the call joined as the user who signed out. A handed-over client connected as another user than the one set was already refused. An app that hands over its own client and never calls `setUser`, which only a router reached by customer id allows, must call it now (#2908).
+- Kotlin SDK: `customerId` is gone from `StreamAgents` and `Backend`; a local router run with `ROUTER_AUTH_MODE=noauth` and `DEVELOPMENT=true` is reached with `development = Development(appId = "acme")`, which sends an unsigned token naming the app and the user set instead of `X-Customer-Id` and `X-Stream-User-Id`. Requests no longer send `Stream-Auth-Type`, and a session socket carries its token in `Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.<token>` rather than an `Authorization` header, as the router's new auth contract asks.
 
 ## New Features
 
