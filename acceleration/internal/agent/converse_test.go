@@ -2643,7 +2643,8 @@ func (s *ConverseSuite) TestOnlyTheFirstPauseOfATurnIsItsFirst() {
 	s.True(s.converse.firstPause(again))
 
 	s.converse.Settled(again, s.quiet())
-	s.converse.Ruled(harness.Decided{CandidateID: again.ID, Disposition: harness.Wait, Floor: harness.Continue}, s.quiet())
+	// A retry that fired before the new words would put the old ones to the controller again.
+	s.converse.Ruled(harness.Decided{CandidateID: again.ID, Disposition: harness.Wait, Floor: harness.Continue, Again: time.Hour}, s.quiet())
 	more := s.settle("my number is four one", s.quiet())
 	s.False(s.converse.firstPause(more))
 }
