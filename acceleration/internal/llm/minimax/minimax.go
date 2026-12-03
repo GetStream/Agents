@@ -1,8 +1,8 @@
 // Package minimax reaches MiniMax's own models on MiniMax's OpenAI-compatible API.
 //
-// M3.1 Flash has no published weights yet, so this is the only place it runs. It always
-// thinks: a request that turns thinking off is refused with a 400, so the lowest effort
-// is the fastest it can answer.
+// M3.1 Flash and M4 run here on MiniMax's API while weights are unpublished. Both use
+// adaptive thinking that cannot be switched off: a request with effort "none" is refused
+// with a 400, so the lowest effort is the fastest they can answer.
 package minimax
 
 import (
@@ -29,8 +29,8 @@ const defaultBaseURL = "https://api.minimax.io/v1"
 
 const defaultModel = "MiniMax-M3.1-Flash"
 
-// efforts are what reasoning_effort accepts. M3.1 Flash defaults to max, which is far too
-// slow for a turn, so a request that names none is sent at low.
+// efforts are what reasoning_effort accepts. M3.1 Flash and M4 default to max on MiniMax's
+// side, which is far too slow for a turn, so a request that names none is sent at low.
 var efforts = []string{"low", "medium", "high", "xhigh", "max"}
 
 const defaultEffort = "low"
@@ -71,16 +71,28 @@ func New(options Options) (*openaicompat.LLM, error) {
 	if options.ReasoningEffort == "" {
 		options.ReasoningEffort = defaultEffort
 	}
+	capabilities := llm.Capabilities{
+		ReasoningEfforts: efforts,
+		DefaultEffort:    options.ReasoningEffort,
+		// MiniMax's adaptive thinking may omit reasoning_content on simple turns, so the
+		// model cannot promise reasoning ahead of every answer; openaicompat still emits
+		// ReasoningTextDelta whenever reasoning_content arrives.
+		StreamsReasoning: false,
+		InputModalities:  []string{llm.ModalityImage},
+		// MiniMax's chat completions endpoint ignores tool_choice: required answers without
+		// a tool call and none still calls tools. Listing only auto refuses required here
+		// and lets the harness drop tools instead of sending none.
+		ToolChoices: []string{"auto"},
+	}
+	if err := capabilities.Validate(llm.ResponseParams{Reasoning: llm.ReasoningParams{Effort: options.ReasoningEffort}}); err != nil {
+		return nil, err
+	}
 	return openaicompat.New(openaicompat.Options{
-		Provider: ProviderName,
-		Model:    options.Model,
-		APIKey:   options.APIKey,
-		BaseURL:  options.BaseURL,
-		Capabilities: llm.Capabilities{
-			ReasoningEfforts: efforts,
-			DefaultEffort:    options.ReasoningEffort,
-			StreamsReasoning: true,
-		},
+		Provider:           ProviderName,
+		Model:              options.Model,
+		APIKey:             options.APIKey,
+		BaseURL:            options.BaseURL,
+		Capabilities:       capabilities,
 		RequestFields:      requestFields(options.ReasoningEffort),
 		ResultsFollowCalls: true,
 		Logger:             options.Logger,
