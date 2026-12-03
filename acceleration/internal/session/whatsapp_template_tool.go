@@ -25,8 +25,9 @@ const SendTemplateTool = "send_whatsapp_template"
 // with SetWhatsAppTemplates, since session does not import channelbridge.
 type WhatsAppTemplates interface {
 	// Templates are the templates an agent with bindings may send on the thread channel, and
-	// none when its line cannot send templates.
-	Templates(ctx context.Context, customerID, channelID string, bindings []store.ConnectorBinding) ([]store.WhatsAppTemplate, error)
+	// none when its line cannot send templates. A template Meta could not be read for has only
+	// its name and language.
+	Templates(ctx context.Context, customerID, channelID string, bindings []store.ConnectorBinding) ([]whatsapptemplate.Template, error)
 	// SendTemplate sends the template called name in language, filled with variables, and
 	// returns Meta's id for the message. An error the model can act on is harness.Correctable.
 	SendTemplate(ctx context.Context, customerID, channelID, name, language string, variables map[string]string) (string, error)
@@ -64,19 +65,21 @@ func (m *Manager) templateRunner(ctx context.Context, spec Spec, offered []harne
 	return runner, []harness.Tool{templateTool(allowed)}, nil
 }
 
-// templateTool is send_whatsapp_template, offering the templates allowed on the line.
-func templateTool(allowed []store.WhatsAppTemplate) harness.Tool {
+// templateTool is send_whatsapp_template, offering the templates allowed on the line. It lists the
+// text of each one, so the model knows what each variable is for.
+func templateTool(allowed []whatsapptemplate.Template) harness.Tool {
 	listed := make([]string, 0, len(allowed))
 	for _, template := range allowed {
-		listed = append(listed, fmt.Sprintf("%s (%s)", template.Name, template.Language))
+		listed = append(listed, "\n- "+listing(template))
 	}
 	return harness.Tool{
 		Name: SendTemplateTool,
 		Description: "Send the person on this WhatsApp thread an approved message template. WhatsApp delivers only a " +
 			"template to a person who last wrote more than 24 hours ago. You can send only these templates, by name " +
-			"and language: " + strings.Join(listed, ", ") + ". Give a value for each variable of the template: a body " +
-			"variable under its number or name, such as \"1\" for {{1}} or \"first_name\" for {{first_name}}, and a " +
-			"variable of a text header under header. and its number or name, such as \"header.1\".",
+			"and language. The text of a template follows its name, so you can see what each variable is for:" +
+			strings.Join(listed, "") + "\nGive a value for each variable of the template: a body variable under its " +
+			"number or name, such as \"1\" for {{1}} or \"first_name\" for {{first_name}}, and a variable of a text " +
+			"header under header. and its number or name, such as \"header.1\".",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -93,6 +96,20 @@ func templateTool(allowed []store.WhatsAppTemplate) harness.Tool {
 	}
 }
 
+// listing is how the tool lists one template: its name and language, then its header and body
+// when Meta's text of it could be read.
+func listing(template whatsapptemplate.Template) string {
+	line := fmt.Sprintf("%s (%s)", template.Name, template.Language)
+	header, body := template.Text()
+	if header != "" {
+		line += fmt.Sprintf(", header %q", header)
+	}
+	if body != "" {
+		line += fmt.Sprintf(", body %q", body)
+	}
+	return line
+}
+
 // templateRunner runs send_whatsapp_template through the channel bridge and passes every other
 // call on.
 type templateRunner struct {
@@ -101,7 +118,7 @@ type templateRunner struct {
 	// channel is the thread channel whose person the template goes to.
 	channel string
 	// allowed are the templates the line's binding lists.
-	allowed []store.WhatsAppTemplate
+	allowed []whatsapptemplate.Template
 	// conversation is told of each template sent, or that may have gone out. A scheduled delivery
 	// uses it to know its turn reached the person (persistent.Conversation.MarkTemplateSent), and
 	// the runner uses it to send only one template per turn.
@@ -124,7 +141,9 @@ func (r *templateRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Cont
 	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
 		return nil, harness.Correctable(errors.New("the arguments are not JSON with name, language and variables as strings: send them again"))
 	}
-	if !slices.Contains(r.allowed, store.WhatsAppTemplate{Name: args.Name, Language: args.Language}) {
+	if !slices.ContainsFunc(r.allowed, func(template whatsapptemplate.Template) bool {
+		return template.Name == args.Name && template.Language == args.Language
+	}) {
 		return nil, harness.Correctable(errors.New("this template is not allowed on this line: send one of the templates " +
 			"this tool lists, with its language"))
 	}

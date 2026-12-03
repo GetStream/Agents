@@ -247,8 +247,13 @@ func braced(key string) string {
 
 // cut shortens a value the model made up to shownValueLimit characters.
 func cut(value string) string {
-	if runes := []rune(value); len(runes) > shownValueLimit {
-		return string(runes[:shownValueLimit])
+	return within(value, shownValueLimit)
+}
+
+// within shortens value to limit characters.
+func within(value string, limit int) string {
+	if runes := []rune(value); len(runes) > limit {
+		return string(runes[:limit])
 	}
 	return value
 }

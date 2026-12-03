@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/whatsapptemplate"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -40,12 +41,18 @@ const templateFields = "name,language,status,category,components"
 // templates. So the template asked for can be on a later page. The bound of 10 is our choice.
 const maxTemplatePages = 10
 
+// describeTimeout bounds reading the text of a line's templates when a session opens. The person
+// waits for the reply meanwhile. Three seconds is our choice: past it the tool lists the templates
+// it has not read by name only, and a send reads its template itself.
+const describeTimeout = 3 * time.Second
+
 // Templates are the approved templates an agent with bindings may send to the person of a thread
 // channel: the ones listed by its whatsapp binding of the thread's connection, when that connection
 // names its WhatsApp Business Account (waba_id). There are none on any other thread. The session
 // offers send_whatsapp_template with them, and Reachable lets a scheduled turn past the window run
-// only when there are some.
-func (b *Bridge) Templates(ctx context.Context, customerID, channelID string, bindings []store.ConnectorBinding) ([]store.WhatsAppTemplate, error) {
+// only when there are some. Each template comes with its text as Meta lists it (described); one
+// Meta did not answer for has only its name and language.
+func (b *Bridge) Templates(ctx context.Context, customerID, channelID string, bindings []store.ConnectorBinding) ([]whatsapptemplate.Template, error) {
 	// Most configs list no template, so the store is read only for one that does.
 	if !slices.ContainsFunc(bindings, listsTemplates) {
 		return nil, nil
@@ -58,7 +65,64 @@ func (b *Bridge) Templates(ctx context.Context, customerID, channelID string, bi
 	if err != nil {
 		return nil, err
 	}
-	return lineTemplates(connection, bindings), nil
+	return b.described(ctx, thread, connection, lineTemplates(connection, bindings)), nil
+}
+
+// described reads each listed template from Meta, through the cache, within describeTimeout. A
+// template Meta did not answer for keeps only its name and language, so the tool still offers it.
+func (b *Bridge) described(ctx context.Context, thread store.ChannelThread, connection store.ConnectorConnection,
+	listed []store.WhatsAppTemplate) []whatsapptemplate.Template {
+	if len(listed) == 0 {
+		return nil
+	}
+	templates := make([]whatsapptemplate.Template, len(listed))
+	for i, template := range listed {
+		templates[i] = whatsapptemplate.Template{Name: template.Name, Language: template.Language}
+	}
+	if unread, err := b.readText(ctx, thread, connection, templates); err != nil {
+		b.logger.Warn("could not read the text of WhatsApp templates", "app_id", thread.CustomerID,
+			"connection", connection.ID, "channel", thread.ChannelID, "unread", unread, "error", err)
+	}
+	return templates
+}
+
+// readText replaces each of templates, which hold a name and a language, with the template Meta
+// lists. It returns how many it could not read and the last error.
+func (b *Bridge) readText(ctx context.Context, thread store.ChannelThread, connection store.ConnectorConnection,
+	templates []whatsapptemplate.Template) (int, error) {
+	scheme, found := b.schemes[connection.AuthScheme]
+	if !found {
+		return len(templates), stack.Wrap(fmt.Errorf("%w: %q", store.ErrUnregisteredScheme, connection.AuthScheme))
+	}
+	ctx, cancel := context.WithTimeout(ctx, describeTimeout)
+	defer cancel()
+	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
+	client := b.transports.Client(ref, scheme)
+	var unread int
+	var failure error
+	for i, template := range templates {
+		key := templateKey{connection: ref, waba: connection.Inputs[WABAInput], name: template.Name, language: template.Language}
+		read, err := b.template(ctx, client, thread, key)
+		if err != nil {
+			unread, failure = unread+1, err
+			continue
+		}
+		templates[i] = read
+	}
+	return unread, failure
+}
+
+// template returns the template under key from the cache, or reads it from Meta and keeps it.
+func (b *Bridge) template(ctx context.Context, client *http.Client, thread store.ChannelThread, key templateKey) (whatsapptemplate.Template, error) {
+	if template, found := b.templateCache.get(key); found {
+		return template, nil
+	}
+	template, err := b.readTemplate(ctx, client, thread, key.waba, key.name, key.language)
+	if err != nil {
+		return whatsapptemplate.Template{}, err
+	}
+	b.templateCache.put(key, template)
+	return template, nil
 }
 
 // lineTemplates are the templates bindings let an agent send through connection (Templates).
@@ -106,7 +170,8 @@ func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, 
 	}
 	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
 	client := b.transports.Client(ref, scheme)
-	template, err := b.readTemplate(ctx, client, thread, waba, name, language)
+	key := templateKey{connection: ref, waba: waba, name: name, language: language}
+	template, err := b.template(ctx, client, thread, key)
 	if err != nil {
 		return "", err
 	}
@@ -130,6 +195,9 @@ func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, 
 	}
 	id, err := b.postTemplate(ctx, client, thread, ref, scheme, target, body)
 	if errors.Is(err, harness.ErrCorrectable) {
+		// Meta's answer to the send decides, not the cache: a template Meta paused or deleted since
+		// it was read is refused here, and the next call reads its status again.
+		b.templateCache.drop(key)
 		return "", err
 	}
 	// Only Meta's refusal says the template was not sent. After any other failure Meta may have

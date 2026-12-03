@@ -305,6 +305,9 @@ type Bridge struct {
 	mu      sync.Mutex
 	// held are the replies callers send themselves (Hold), by the command they answer.
 	held map[string]chan conversation.FinishedReply
+	// templateCache holds the WhatsApp templates read from Meta for a few minutes, so a session and
+	// the sends after it do not each read them again.
+	templateCache *templateCache
 }
 
 // New validates the options and returns a Bridge.
@@ -353,6 +356,8 @@ func New(options Options) (*Bridge, error) {
 		tasks:      options.Tasks,
 		logger:     logger,
 		held:       map[string]chan conversation.FinishedReply{},
+
+		templateCache: newTemplateCache(),
 
 		inboundRetries:  inboundRetries,
 		inboundPoll:     inboundPoll,

@@ -1,0 +1,103 @@
+package channelbridge
+
+import (
+	"sync"
+	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/whatsapptemplate"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+)
+
+// templateTTL is how long the bridge uses a template it read from Meta before it reads it again.
+// A session opens on every turn of a thread, and Meta allows 5000 reads of message_templates an
+// hour per app and active WABA, 200 for a WABA with no registered number
+// (https://developers.facebook.com/docs/graph-api/overview/rate-limiting/). Five minutes is our
+// choice: a line then reads each of its templates at most 12 times an hour on each router. A
+// template Meta pauses within the five minutes is still refused, since Meta refuses the send.
+const templateTTL = 5 * time.Minute
+
+// maxCachedTemplates bounds how many templates one router keeps. It is our choice: a binding lists
+// at most 32 templates (api.WhatsAppTemplate's maxItems), so this holds every template of 128 such
+// lines, and a template is small (the largest of the test account is 1185 bytes as JSON).
+const maxCachedTemplates = 4096
+
+// templateKey names one template of one connection. The customer and the connection keep each
+// customer's templates apart. The WABA is part of it, so a connection saved again with another
+// account reads that account's templates.
+type templateKey struct {
+	connection core.ConnectionRef
+	waba       string
+	name       string
+	language   string
+}
+
+// templateCache holds the approved templates the bridge read from Meta, for templateTTL each. Its
+// owner is the Bridge. It starts no goroutine: an entry past its time is dropped when it is read,
+// or when the cache is full.
+type templateCache struct {
+	mu      sync.Mutex
+	entries map[templateKey]cachedTemplate
+}
+
+type cachedTemplate struct {
+	template whatsapptemplate.Template
+	expires  time.Time
+}
+
+func newTemplateCache() *templateCache {
+	return &templateCache{entries: map[templateKey]cachedTemplate{}}
+}
+
+// get returns the template kept under key, if it was kept less than templateTTL ago.
+func (c *templateCache) get(key templateKey) (whatsapptemplate.Template, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, found := c.entries[key]
+	if !found {
+		return whatsapptemplate.Template{}, false
+	}
+	if !time.Now().Before(entry.expires) {
+		delete(c.entries, key)
+		return whatsapptemplate.Template{}, false
+	}
+	return entry.template, true
+}
+
+// put keeps template under key. A template Meta does not send now, such as a paused one, is not
+// kept, so the next call reads its status from Meta again.
+func (c *templateCache) put(key templateKey, template whatsapptemplate.Template) {
+	if !template.Approved() {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	if _, found := c.entries[key]; !found && len(c.entries) >= maxCachedTemplates {
+		c.makeRoom(now)
+	}
+	c.entries[key] = cachedTemplate{template: template, expires: now.Add(templateTTL)}
+}
+
+// makeRoom drops the entries past their time, or one entry when none is. Go's map order is
+// random, so that entry is a random one.
+func (c *templateCache) makeRoom(now time.Time) {
+	for key, entry := range c.entries {
+		if !now.Before(entry.expires) {
+			delete(c.entries, key)
+		}
+	}
+	if len(c.entries) < maxCachedTemplates {
+		return
+	}
+	for key := range c.entries {
+		delete(c.entries, key)
+		return
+	}
+}
+
+// drop forgets the template under key.
+func (c *templateCache) drop(key templateKey) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, key)
+}
