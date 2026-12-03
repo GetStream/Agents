@@ -1058,7 +1058,7 @@ stt:
     # shortcuts until named outright.
     - provider: stream
       model: chorus-asr
-      description: "Alpha: Stream's chorus-asr model writing what was said, on the server that rules on the floor."
+      description: "Alpha: Stream's built-in English speech-to-text model (Chorus ASR)."
       local: true
       explicit_only: true
       languages: [en]
