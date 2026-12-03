@@ -541,8 +541,8 @@ func (b *Bridge) Reply(reply conversation.FinishedReply) {
 	go func() {
 		defer b.working.Done()
 		defer b.replying.Add(-1)
-		// A reply nobody may be sent (refusesReply), one past the window, or one whose thread is
-		// gone, is no failure to log.
+		// A reply that is refused on purpose is not a failure to log: the person opted out
+		// (refusesReply), the window is closed, or the thread is gone.
 		if err := b.reply(context.Background(), reply); err != nil && !errors.Is(err, ErrOptedOut) && !errors.Is(err, ErrHeldBack) &&
 			!errors.Is(err, dlc.ErrUnpaid) && !errors.Is(err, store.ErrNoChannelThread) && !errors.Is(err, ErrOutsideWindow) {
 			b.logger.Error("could not send a reply to its external thread", "conversation", reply.CID, "error", err)
@@ -589,10 +589,10 @@ func (b *Bridge) Hold(commandID string) (replies <-chan conversation.FinishedRep
 	}
 }
 
-// Send sends a reply as Reply does, on the caller, and answers why it did not go out:
-// ErrOptedOut, ErrHeldBack or dlc.ErrUnpaid, ErrOutsideWindow past the provider's window,
-// store.ErrNoChannelThread for a thread no longer linked, the provider refusing it, or the store
-// failing. A reply sent already is nil.
+// Send sends a reply the way Reply does, but in the caller instead of in the background, and
+// returns the reason when it did not go out. The reasons are ErrOptedOut, ErrHeldBack,
+// dlc.ErrUnpaid, ErrOutsideWindow, store.ErrNoChannelThread, a refusal from the provider, or a
+// store failure. It returns nil when the reply was sent already.
 func (b *Bridge) Send(reply conversation.FinishedReply) error {
 	return b.reply(context.Background(), reply)
 }

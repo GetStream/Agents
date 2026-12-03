@@ -111,7 +111,7 @@ func (b droppingBridge) Deliver(_ context.Context, _ store.ConnectorOAuthClient,
 }
 
 func (b droppingBridge) Reachable(context.Context, store.ChannelThread, []store.ConnectorBinding) (bool, error) {
-	return false, errors.New("this router has no channel bridge to reply on a thread with")
+	return false, errors.New("this router has no channel bridge, so it cannot tell whether a reply on a thread would go out")
 }
 
 func (b droppingBridge) Hold(string) (<-chan conversation.FinishedReply, func()) {

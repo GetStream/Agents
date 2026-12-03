@@ -146,8 +146,9 @@ func (s *Server) deliverOnThread(ctx context.Context, delivery scheduledDelivery
 			err = threadUnreachable(sendErr)
 		}
 	}
-	// A template the turn sent reached the person even when its text did not: past WhatsApp's
-	// window the bridge sends no text, and a turn may write none besides the template.
+	// A template the turn sent reached the person even if the bridge sent no text. Past
+	// WhatsApp's window the bridge does not send the reply's text, so the template may be the only
+	// message they got.
 	if err != nil && found.FollowUpSentTemplate(delivery.CommandID) {
 		// Past the window the text is never sent, so only another refusal is worth a line.
 		if sendErr != nil && !errors.Is(sendErr, channelbridge.ErrOutsideWindow) {

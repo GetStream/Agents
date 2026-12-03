@@ -21,21 +21,20 @@ var (
 	// ErrHeldBack is a reply the sandbox gate holds back, such as one past a sandboxed
 	// customer's daily limit or to a number outside its recipients.
 	ErrHeldBack = errors.New("channelbridge: the sandbox gate holds replies to this person back")
-	// ErrOutsideWindow is a person who last wrote longer ago than the provider takes free text
-	// (episodeSource.window), on a manifest with no after_window template. Reachable answers it
-	// when the agent has no template of its own to send either (Templates); Send and Reply answer
-	// it for a reply's free text, which they do not send.
-	ErrOutsideWindow = errors.New("channelbridge: the person last wrote outside the reply window, so free text does not reach them")
+	// ErrOutsideWindow means the person last wrote longer ago than the provider allows free text
+	// (episodeSource.window), and the manifest has no after_window template. Reachable returns it
+	// when the agent has no template to send either (Templates). Send and Reply return it for a
+	// reply's free text, which they do not send.
+	ErrOutsideWindow = errors.New("channelbridge: the person last wrote outside the reply window, so free text does not reach them; send an approved template instead")
 )
 
-// Reachable says whether a reply on a thread would go out now, the words aside, so a reply
-// nobody asked for, such as a scheduled task's, is refused before the turn that writes it is
-// paid for. It asks what Reply asks (refusesReply), and what the provider would refuse: a
-// connection that was removed (store.ErrNoConnectorConnection), and free text past the
-// provider's window (ErrOutsideWindow, pastWindow). bindings are the connector bindings of the
-// agent that would write the reply. Past the window the thread is still reachable when they let
-// the agent send a template (Templates), and templateOnly says that only a template reaches the
-// person.
+// Reachable says whether a reply on a thread would go out now. A reply nobody asked for, such
+// as a scheduled task's, is refused before the turn that writes it is paid for. It checks that
+// the connection still exists (store.ErrNoConnectorConnection), then what Reply checks
+// (refusesReply), then the provider's window (ErrOutsideWindow, pastWindow).
+// bindings are the connector bindings of the agent that would write the reply. Past the window
+// the thread is still reachable when the bindings let the agent send a template (Templates), and
+// templateOnly is then true: only a template reaches the person.
 func (b *Bridge) Reachable(ctx context.Context, thread store.ChannelThread, bindings []store.ConnectorBinding) (templateOnly bool, err error) {
 	connection, err := b.store.ConnectorConnections.Get(ctx, thread.CustomerID, thread.ConnectionID)
 	if err != nil {

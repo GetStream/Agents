@@ -1282,7 +1282,8 @@ func commandsIn(messages []Message) map[string]commandRecord {
 		record.AssistantMessageID = m.ID
 		record.State = m.State
 		record.Failure = m.refusal
-		// A template an earlier message of the command sent reached the person too.
+		// An earlier message of the same command may have sent the template, so keep the mark
+		// when a later message does not carry it.
 		record.TemplateSent = record.TemplateSent || m.templateSent
 		// Only a follow-up, which has no message of a person's, is read back; its
 		// latest message is the one a retry after an abandoned turn answered with.
