@@ -54,8 +54,8 @@ func (b *Bridge) Reachable(ctx context.Context, thread store.ChannelThread, bind
 }
 
 // windowClosed says whether free text to the person of a thread is past the provider's window.
-// It reads the window from the manifest of the thread's connection (see pastWindow), and is false
-// when that manifest has a template to send past the window instead.
+// The window length comes from the episode source of the thread's connector (see pastWindow). It is
+// false when the manifest of the thread's connection has a template to send past the window instead.
 func windowClosed(thread store.ChannelThread, resolved core.ResolvedManifest) bool {
 	return resolved.Channel != nil && pastWindow(thread.ConnectorID, resolved.Channel.Reply, time.Since(thread.LastInboundAt))
 }
