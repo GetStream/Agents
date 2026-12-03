@@ -1,0 +1,295 @@
+package whatsapptemplate
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+// person is a made-up number in the format Meta writes a WhatsApp user's number in.
+const person = "15550001111"
+
+type TemplateSuite struct {
+	suite.Suite
+	// testWABA is the test account's answer to GET /{waba_id}/message_templates, read on
+	// 2026-12-03 with every id and the paging cursors removed.
+	testWABA []byte
+	// madeUp holds templates the test account does not have, built as Meta's pages show them.
+	madeUp []byte
+}
+
+func TestTemplateSuite(t *testing.T) {
+	suite.Run(t, new(TemplateSuite))
+}
+
+func (s *TemplateSuite) SetupSuite() {
+	var err error
+	s.testWABA, err = os.ReadFile("testdata/test_waba.json")
+	s.Require().NoError(err)
+	s.madeUp, err = os.ReadFile("testdata/made_up.json")
+	s.Require().NoError(err)
+}
+
+func (s *TemplateSuite) find(answer []byte, name, language string) Template {
+	t, err := Find(answer, name, language)
+	s.Require().NoError(err)
+	return t
+}
+
+// sent fills the template and returns the JSON Meta would get.
+func (s *TemplateSuite) sent(t Template, variables map[string]string) string {
+	m, err := t.Fill(variables, person)
+	s.Require().NoError(err)
+	body, err := json.Marshal(m)
+	s.Require().NoError(err)
+	return string(body)
+}
+
+// refused fills the template and returns the refusal the model would read.
+func (s *TemplateSuite) refused(t Template, variables map[string]string) string {
+	_, err := t.Fill(variables, person)
+	refusal, ok := errors.AsType[*Refusal](err)
+	s.Require().True(ok, "want a refusal, got %v", err)
+	return refusal.Error()
+}
+
+func (s *TemplateSuite) orderConfirmation() Template {
+	return s.find(s.testWABA, "jaspers_market_order_confirmation_v1", "en_US")
+}
+
+func (s *TemplateSuite) TestTheTestAccountsOrderConfirmationIsReadAsMetaAnswersIt() {
+	t := s.orderConfirmation()
+	s.Equal("APPROVED", t.Status)
+	s.Equal("UTILITY", t.Category)
+}
+
+func (s *TemplateSuite) TestThreeVariablesBuildMetasBody() {
+	body := s.sent(s.orderConfirmation(), map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"})
+
+	// The header and the URL button are fixed text, so Meta takes only the body's values, in the
+	// order of {{1}}, {{2}} and {{3}}.
+	s.JSONEq(`{
+		"messaging_product": "whatsapp",
+		"recipient_type": "individual",
+		"to": "15550001111",
+		"type": "template",
+		"template": {
+			"name": "jaspers_market_order_confirmation_v1",
+			"language": {"code": "en_US"},
+			"components": [{
+				"type": "body",
+				"parameters": [
+					{"type": "text", "text": "Kanat"},
+					{"type": "text", "text": "1234"},
+					{"type": "text", "text": "tomorrow"}
+				]
+			}]
+		}
+	}`, body)
+}
+
+func (s *TemplateSuite) TestTwoVariablesAreRefusedNamingTheThird() {
+	s.Equal(`the variables do not match the template "jaspers_market_order_confirmation_v1": give a value for {{3}}`,
+		s.refused(s.orderConfirmation(), map[string]string{"1": "Kanat", "2": "1234"}))
+}
+
+func (s *TemplateSuite) TestAnEmptyValueIsRefusedAsMissing() {
+	s.Equal(`the variables do not match the template "jaspers_market_order_confirmation_v1": give a value for {{2}}`,
+		s.refused(s.orderConfirmation(), map[string]string{"1": "Kanat", "2": "", "3": "tomorrow"}))
+}
+
+func (s *TemplateSuite) TestAnExtraVariableIsRefusedNamingIt() {
+	s.Equal(`the variables do not match the template "jaspers_market_order_confirmation_v1": remove {{4}}, {{name}}`,
+		s.refused(s.orderConfirmation(),
+			map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow", "name": "Kanat", "4": "x"}))
+}
+
+func (s *TemplateSuite) TestAMissingAndAnExtraVariableAreBothNamed() {
+	s.Equal(`the variables do not match the template "jaspers_market_order_confirmation_v1": `+
+		`give a value for {{1}}, {{3}} and remove {{first_name}}`,
+		s.refused(s.orderConfirmation(), map[string]string{"first_name": "Kanat", "2": "1234"}))
+}
+
+func (s *TemplateSuite) TestALongExtraNameIsCutTo200Characters() {
+	long := strings.Repeat("é", 300)
+	message := s.refused(s.orderConfirmation(),
+		map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow", long: "x"})
+	s.Equal(`the variables do not match the template "jaspers_market_order_confirmation_v1": remove {{`+
+		strings.Repeat("é", 200)+`}}`, message)
+}
+
+func (s *TemplateSuite) TestANamedTemplateSendsEachValueWithItsName() {
+	t := s.find(s.madeUp, "order_update", "en_US")
+	body := s.sent(t, map[string]string{
+		"header.first_name": "Kanat", "ship_date": "Friday", "order_number": "1234",
+	})
+
+	// The phone number and quick reply buttons take no values.
+	s.JSONEq(`{
+		"messaging_product": "whatsapp",
+		"recipient_type": "individual",
+		"to": "15550001111",
+		"type": "template",
+		"template": {
+			"name": "order_update",
+			"language": {"code": "en_US"},
+			"components": [
+				{"type": "header", "parameters": [{"type": "text", "parameter_name": "first_name", "text": "Kanat"}]},
+				{"type": "body", "parameters": [
+					{"type": "text", "parameter_name": "order_number", "text": "1234"},
+					{"type": "text", "parameter_name": "ship_date", "text": "Friday"}
+				]}
+			]
+		}
+	}`, body)
+}
+
+func (s *TemplateSuite) TestAHeaderVariableIsKeyedUnderHeader() {
+	t := s.find(s.madeUp, "order_update", "en_US")
+	s.Equal(`the variables do not match the template "order_update": `+
+		`give a value for {{header.first_name}} and remove {{first_name}}`,
+		s.refused(t, map[string]string{"first_name": "Kanat", "order_number": "1234", "ship_date": "Friday"}))
+}
+
+func (s *TemplateSuite) TestAPositionalHeaderAndBodyEachHaveTheirOwnFirstVariable() {
+	t := s.find(s.madeUp, "seasonal_promotion", "en_US")
+	body := s.sent(t, map[string]string{"header.1": "Summer Sale", "1": "the end of August", "2": "25OFF", "3": "25%"})
+
+	s.JSONEq(`{
+		"messaging_product": "whatsapp",
+		"recipient_type": "individual",
+		"to": "15550001111",
+		"type": "template",
+		"template": {
+			"name": "seasonal_promotion",
+			"language": {"code": "en_US"},
+			"components": [
+				{"type": "header", "parameters": [{"type": "text", "text": "Summer Sale"}]},
+				{"type": "body", "parameters": [
+					{"type": "text", "text": "the end of August"},
+					{"type": "text", "text": "25OFF"},
+					{"type": "text", "text": "25%"}
+				]}
+			]
+		}
+	}`, body)
+}
+
+func (s *TemplateSuite) TestATemplateIsFoundInItsOwnLanguage() {
+	t := s.find(s.madeUp, "seasonal_promotion", "de")
+	body := s.sent(t, map[string]string{"1": "Ende August", "2": "25OFF", "3": "25%"})
+
+	s.JSONEq(`{
+		"messaging_product": "whatsapp",
+		"recipient_type": "individual",
+		"to": "15550001111",
+		"type": "template",
+		"template": {
+			"name": "seasonal_promotion",
+			"language": {"code": "de"},
+			"components": [{"type": "body", "parameters": [
+				{"type": "text", "text": "Ende August"},
+				{"type": "text", "text": "25OFF"},
+				{"type": "text", "text": "25%"}
+			]}]
+		}
+	}`, body)
+}
+
+func (s *TemplateSuite) TestATemplateWithNoVariablesIsSentWithNoComponents() {
+	t := s.find(s.testWABA, "hello_world", "en_US")
+	s.JSONEq(`{
+		"messaging_product": "whatsapp",
+		"recipient_type": "individual",
+		"to": "15550001111",
+		"type": "template",
+		"template": {"name": "hello_world", "language": {"code": "en_US"}}
+	}`, s.sent(t, nil))
+}
+
+func (s *TemplateSuite) TestATemplateNotOnTheAccountIsRefusedNamingIt() {
+	_, err := Find(s.testWABA, "jaspers_market_order_confirmation_v1", "de")
+	refusal, ok := errors.AsType[*Refusal](err)
+	s.Require().True(ok, "want a refusal, got %v", err)
+	s.Equal(`the template "jaspers_market_order_confirmation_v1" in language "de" does not exist on this WhatsApp `+
+		`account: check its name and language`, refusal.Error())
+}
+
+func (s *TemplateSuite) TestAnAnswerWithNoTemplatesFindsNone() {
+	for _, answer := range []string{`{}`, `null`, `{"data": null}`, `{"data": []}`} {
+		_, err := Find([]byte(answer), "hello_world", "en_US")
+		_, ok := errors.AsType[*Refusal](err)
+		s.True(ok, "answer %s: want a refusal, got %v", answer, err)
+	}
+}
+
+func (s *TemplateSuite) TestAnAnswerThatCannotBeReadIsNoRefusal() {
+	// The model cannot correct Meta's answer, so this is the router's failure, not a refusal.
+	for _, answer := range []string{``, `<html>`, `{"data": {}}`, `{"data": [{"name": 7}]}`, `[]`} {
+		_, err := Find([]byte(answer), "hello_world", "en_US")
+		s.Require().Error(err, "answer %s", answer)
+		_, ok := errors.AsType[*Refusal](err)
+		s.False(ok, "answer %s: want no refusal, got %v", answer, err)
+	}
+}
+
+func (s *TemplateSuite) TestATemplateThatIsNotApprovedIsRefused() {
+	t := s.find(s.madeUp, "order_paused", "en_US")
+	s.Equal(`the template "order_paused" has the status "PAUSED" and cannot be sent: use an approved template`,
+		s.refused(t, map[string]string{"1": "1234"}))
+}
+
+func (s *TemplateSuite) TestTheStatusIsCheckedBeforeTheVariables() {
+	t := s.find(s.madeUp, "order_paused", "en_US")
+	s.Contains(s.refused(t, nil), `has the status "PAUSED"`)
+}
+
+func (s *TemplateSuite) TestAnImageHeaderIsRefused() {
+	t := s.find(s.testWABA, "jaspers_market_image_cta_v1", "en_US")
+	s.Equal(`the template "jaspers_market_image_cta_v1" has a header of type "IMAGE", and only a text header can be `+
+		`sent: use another template`, s.refused(t, nil))
+}
+
+func (s *TemplateSuite) TestAVideoHeaderIsRefused() {
+	t := s.find(s.madeUp, "video_welcome", "en_US")
+	s.Contains(s.refused(t, map[string]string{"1": "Kanat"}), `has a header of type "VIDEO"`)
+}
+
+func (s *TemplateSuite) TestALocationHeaderIsRefused() {
+	t := s.find(s.madeUp, "store_location", "en_US")
+	s.Contains(s.refused(t, nil), `has a header of type "LOCATION"`)
+}
+
+func (s *TemplateSuite) TestAURLButtonWithAVariableIsRefused() {
+	t := s.find(s.madeUp, "track_order", "en_US")
+	s.Equal(`the template "track_order" has a URL button with a variable, which this tool cannot fill: `+
+		`use another template`, s.refused(t, map[string]string{"1": "1234"}))
+}
+
+func (s *TemplateSuite) TestACarouselIsRefused() {
+	t := s.find(s.testWABA, "jaspers_market_media_carousel_v1", "en_US")
+	s.Equal(`the template "jaspers_market_media_carousel_v1" is a carousel, which this tool cannot send: `+
+		`use another template`, s.refused(t, nil))
+}
+
+func (s *TemplateSuite) TestAFlowButtonIsRefused() {
+	t := s.find(s.madeUp, "book_table", "en_US")
+	s.Equal(`the template "book_table" opens a WhatsApp Flow, which this tool cannot send: use another template`,
+		s.refused(t, nil))
+}
+
+func (s *TemplateSuite) TestAButtonThatTakesAValueIsRefused() {
+	t := s.find(s.madeUp, "coupon", "en_US")
+	s.Equal(`the template "coupon" has a button of type "COPY_CODE", which this tool cannot send: use another template`,
+		s.refused(t, nil))
+}
+
+func (s *TemplateSuite) TestAComponentThisPackageDoesNotKnowIsRefused() {
+	t := s.find(s.madeUp, "flash_sale", "en_US")
+	s.Equal(`the template "flash_sale" has a component of type "LIMITED_TIME_OFFER", which this tool cannot send: `+
+		`use another template`, s.refused(t, nil))
+}
