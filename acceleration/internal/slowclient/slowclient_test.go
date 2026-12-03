@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -282,6 +283,98 @@ func (s *SlowClientSuite) TestAnUploadThatLastsLongerThanTheWaitIsReadWholeAsOnB
 	body, err := io.ReadAll(response.Body)
 	s.Require().NoError(err)
 	s.Equal("15", string(body))
+}
+
+// gatedListener holds every write of the connections it accepts while the gate it was given is shut.
+type gatedListener struct {
+	net.Listener
+	gate *atomic.Pointer[chan struct{}]
+}
+
+func (l gatedListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return gatedConn{Conn: conn, gate: l.gate}, nil
+}
+
+type gatedConn struct {
+	net.Conn
+	gate *atomic.Pointer[chan struct{}]
+}
+
+func (c gatedConn) Write(p []byte) (int, error) {
+	if shut := c.gate.Load(); shut != nil {
+		<-*shut
+	}
+	return c.Conn.Write(p)
+}
+
+// TestAHandlerThatReadItsBodyWhoseAnswerLeavesAfterTheWaitLeavesTheNextRequestAlive: the handler reads its body to the
+// end and its answer goes out later than wait, so a read deadline set after it returned would time out net/http's
+// background read of the connection and cancel the context of the next request on it.
+func (s *SlowClientSuite) TestAHandlerThatReadItsBodyWhoseAnswerLeavesAfterTheWaitLeavesTheNextRequestAlive() {
+	var gate atomic.Pointer[chan struct{}]
+	shut := make(chan struct{})
+	server := httptest.NewUnstartedServer(UnreadBodies(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/second" {
+			if r.Context().Err() != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+			return
+		}
+		_, err := io.ReadAll(r.Body)
+		s.NoError(err)
+		gate.Store(&shut)
+		_, _ = io.WriteString(w, "ok")
+	}), wait))
+	server.Listener = gatedListener{Listener: server.Listener, gate: &gate}
+	server.Start()
+	s.T().Cleanup(server.Close)
+	conn, err := net.Dial("tcp", server.Listener.Addr().String())
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = conn.Close() })
+	s.Require().NoError(conn.SetDeadline(time.Now().Add(10 * time.Second)))
+	answers := bufio.NewReader(conn)
+
+	_, err = io.WriteString(conn, "POST /first HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc")
+	s.Require().NoError(err)
+	time.Sleep(3 * wait)
+	close(shut)
+	response, err := http.ReadResponse(answers, nil)
+	s.Require().NoError(err)
+	s.Equal(http.StatusOK, response.StatusCode)
+	_, err = io.Copy(io.Discard, response.Body)
+	s.Require().NoError(err)
+	gate.Store(nil)
+
+	_, err = io.WriteString(conn, "GET /second HTTP/1.1\r\nHost: x\r\n\r\n")
+	s.Require().NoError(err)
+	response, err = http.ReadResponse(answers, nil)
+	s.Require().NoError(err)
+	s.Equal(http.StatusOK, response.StatusCode, "the request on the kept connection started with a cancelled context")
+}
+
+// TestARefusedRequestWithABodyOfExactlyTheLimitKeepsItsConnectionAsOnBase is the control, the values of base 477f66396:
+// net/http reads a body of 256 KiB, as long as it does not announce more, and keeps the connection.
+func (s *SlowClientSuite) TestARefusedRequestWithABodyOfExactlyTheLimitKeepsItsConnectionAsOnBase() {
+	conn, answers := s.serveBodies(refuse)
+	body := strings.Repeat("x", 256<<10)
+	sent := make(chan error, 1)
+
+	_, err := io.WriteString(conn, fmt.Sprintf("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n", len(body)))
+	s.Require().NoError(err)
+	go func() {
+		_, err := io.WriteString(conn, body)
+		sent <- err
+	}()
+
+	response, err := http.ReadResponse(answers, nil)
+	s.Require().NoError(err)
+	s.Equal(http.StatusUnauthorized, response.StatusCode)
+	s.False(response.Close)
+	s.Require().NoError(<-sent)
 }
 
 // TestAConnectionHijackedByARequestWithoutABodyOutlivesTheWait: a WebSocket handler may hand its connection to a
