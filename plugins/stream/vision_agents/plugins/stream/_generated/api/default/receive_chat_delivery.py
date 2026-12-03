@@ -70,17 +70,23 @@ def sync_detailed(
 ) -> Response[Any | ErrorResponse]:
     """Receive a message Stream Chat delivers
 
-     Stream Chat delivers each message that a person writes in an agent channel here. The router puts the
-    message in a queue. It answers 200 when the queue holds the message. Then a worker answers the
+     Stream Chat delivers each message that a person writes in an agent channel to this path. The body is
+    the message.new event with the app_id of the app where the person wrote the message. The router puts
+    the message in a queue. It answers 200 when the message is in the queue. Then a worker answers the
     message, as for the message webhook. The router does not queue a message again if the webhook or an
-    earlier delivery brought it. The body is the message.new event with the app_id of the app where the
-    person wrote the message. The router does not queue a message.deleted event. It deletes its copies
-    of the message, also the copies in hidden branches. Then it answers 200. If it cannot delete them,
-    it answers 503. Then Stream delivers the event again. The operation has no authentication because
-    Stream is not a customer. Stream signs each delivery as Standard Webhooks signs with a public key.
-    The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The
-    signature is ed25519 over id.timestamp.body. Only Stream holds the key. Thus the API secret, a token
-    or the key of an app is not sufficient. A deployment without a delivery key answers 400.
+    earlier delivery brought it.
+
+    The router does not queue a message.deleted event. It deletes its copies of the message and the
+    copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then
+    Stream delivers the event again.
+
+    The operation has no authentication because Stream is not a customer. Stream signs each delivery
+    with a private key, as the Standard Webhooks specification says. The router checks the signature
+    with the public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-
+    signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream has the private key.
+
+    The API secret, a token or the key of an app is not sufficient. On a deployment without a delivery
+    key, the router answers 400.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -105,17 +111,23 @@ def sync(
 ) -> Any | ErrorResponse | None:
     """Receive a message Stream Chat delivers
 
-     Stream Chat delivers each message that a person writes in an agent channel here. The router puts the
-    message in a queue. It answers 200 when the queue holds the message. Then a worker answers the
+     Stream Chat delivers each message that a person writes in an agent channel to this path. The body is
+    the message.new event with the app_id of the app where the person wrote the message. The router puts
+    the message in a queue. It answers 200 when the message is in the queue. Then a worker answers the
     message, as for the message webhook. The router does not queue a message again if the webhook or an
-    earlier delivery brought it. The body is the message.new event with the app_id of the app where the
-    person wrote the message. The router does not queue a message.deleted event. It deletes its copies
-    of the message, also the copies in hidden branches. Then it answers 200. If it cannot delete them,
-    it answers 503. Then Stream delivers the event again. The operation has no authentication because
-    Stream is not a customer. Stream signs each delivery as Standard Webhooks signs with a public key.
-    The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The
-    signature is ed25519 over id.timestamp.body. Only Stream holds the key. Thus the API secret, a token
-    or the key of an app is not sufficient. A deployment without a delivery key answers 400.
+    earlier delivery brought it.
+
+    The router does not queue a message.deleted event. It deletes its copies of the message and the
+    copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then
+    Stream delivers the event again.
+
+    The operation has no authentication because Stream is not a customer. Stream signs each delivery
+    with a private key, as the Standard Webhooks specification says. The router checks the signature
+    with the public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-
+    signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream has the private key.
+
+    The API secret, a token or the key of an app is not sufficient. On a deployment without a delivery
+    key, the router answers 400.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -136,17 +148,23 @@ async def asyncio_detailed(
 ) -> Response[Any | ErrorResponse]:
     """Receive a message Stream Chat delivers
 
-     Stream Chat delivers each message that a person writes in an agent channel here. The router puts the
-    message in a queue. It answers 200 when the queue holds the message. Then a worker answers the
+     Stream Chat delivers each message that a person writes in an agent channel to this path. The body is
+    the message.new event with the app_id of the app where the person wrote the message. The router puts
+    the message in a queue. It answers 200 when the message is in the queue. Then a worker answers the
     message, as for the message webhook. The router does not queue a message again if the webhook or an
-    earlier delivery brought it. The body is the message.new event with the app_id of the app where the
-    person wrote the message. The router does not queue a message.deleted event. It deletes its copies
-    of the message, also the copies in hidden branches. Then it answers 200. If it cannot delete them,
-    it answers 503. Then Stream delivers the event again. The operation has no authentication because
-    Stream is not a customer. Stream signs each delivery as Standard Webhooks signs with a public key.
-    The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The
-    signature is ed25519 over id.timestamp.body. Only Stream holds the key. Thus the API secret, a token
-    or the key of an app is not sufficient. A deployment without a delivery key answers 400.
+    earlier delivery brought it.
+
+    The router does not queue a message.deleted event. It deletes its copies of the message and the
+    copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then
+    Stream delivers the event again.
+
+    The operation has no authentication because Stream is not a customer. Stream signs each delivery
+    with a private key, as the Standard Webhooks specification says. The router checks the signature
+    with the public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-
+    signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream has the private key.
+
+    The API secret, a token or the key of an app is not sufficient. On a deployment without a delivery
+    key, the router answers 400.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -169,17 +187,23 @@ async def asyncio(
 ) -> Any | ErrorResponse | None:
     """Receive a message Stream Chat delivers
 
-     Stream Chat delivers each message that a person writes in an agent channel here. The router puts the
-    message in a queue. It answers 200 when the queue holds the message. Then a worker answers the
+     Stream Chat delivers each message that a person writes in an agent channel to this path. The body is
+    the message.new event with the app_id of the app where the person wrote the message. The router puts
+    the message in a queue. It answers 200 when the message is in the queue. Then a worker answers the
     message, as for the message webhook. The router does not queue a message again if the webhook or an
-    earlier delivery brought it. The body is the message.new event with the app_id of the app where the
-    person wrote the message. The router does not queue a message.deleted event. It deletes its copies
-    of the message, also the copies in hidden branches. Then it answers 200. If it cannot delete them,
-    it answers 503. Then Stream delivers the event again. The operation has no authentication because
-    Stream is not a customer. Stream signs each delivery as Standard Webhooks signs with a public key.
-    The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The
-    signature is ed25519 over id.timestamp.body. Only Stream holds the key. Thus the API secret, a token
-    or the key of an app is not sufficient. A deployment without a delivery key answers 400.
+    earlier delivery brought it.
+
+    The router does not queue a message.deleted event. It deletes its copies of the message and the
+    copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then
+    Stream delivers the event again.
+
+    The operation has no authentication because Stream is not a customer. Stream signs each delivery
+    with a private key, as the Standard Webhooks specification says. The router checks the signature
+    with the public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-
+    signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream has the private key.
+
+    The API secret, a token or the key of an app is not sufficient. On a deployment without a delivery
+    key, the router answers 400.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

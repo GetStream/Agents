@@ -7118,7 +7118,7 @@ type EqualsOrIn1 struct {
 
 // ErrorDetail defines model for ErrorDetail.
 type ErrorDetail struct {
-	// Code What went wrong, for a program to branch on. Each type has a code with the same name: invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and timeout. A failure has the code of its type when no other code tells more. A 404 always has the code not_found. It is the code of each resource that does not exist, a session included. The other codes are validation_failed, missing_customer, missing_organization, server_side_only, not_configured (a 400: this deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of another person), name_taken (a 409: another agent config, router config or voice already has the name. For a skill, another skill of the same agent config has it. Use a different name), import_running (a 409: an import of the app already runs on this router. The router runs one import at a time. The same import can succeed after the first one ends), channel_connection_taken (a 409: another live agent config binds the channel connection as fixed. One agent answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody answered the call for a phone session. The message tells how the call ended: busy, no_answer, failed or canceled. The router refuses to open the session. If the status came while the agent joined the call, the router ends the session immediately. The router keeps the session as ended), no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the config names. The message names the function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that costs money until the organization adds credit. The router still serves a model that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a key, a usage category or a team. The message tells which limit it is and when it resets. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops only that user. Retry-After tells when the window of the limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with the other routers. Until it can, the router refuses work that costs money. The router still serves a model that costs nothing. Retry-After tells you to try again after some seconds), budget_moved (a 400: a policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. The limit field tells which limit. For a call or a transfer, the limit can be a country that the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an agent config, the sandbox is larger or more open than the sandbox limits of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is suspended. The router refuses each request until Stream restores the organization. This includes a request for a model that costs nothing. The message tells you to contact support), concurrency_limited (a 429: the app has the maximum number of runs in progress. Retry-After tells when to try again), model_failed (a 503: the model failed or gave no answer), prompt_injection (a 400: the prompt injection screen refused the input of a run or a tool result that it read. A retry with the same input does not fix this), prompt_injection_unchecked (a 503: the policy fails closed on the prompt injection screen. The screen could not check the input of a run or a tool result in time. The router held the response. The same request can succeed later), image_unavailable (a 400: the router could not get an image that a run received, or the image is not a JPEG, PNG, WebP or GIF. A retry with the same image does not fix this), invalid_image (a 400: the bytes of an image are not a JPEG, PNG, WebP or GIF. This applies also when the declared media type says that they are. Send the image in one of those formats), document_too_large (a 413: a file sent with a response has too many pages or too much text. This applies to the file alone, or together with the files that the conversation has. The message gives the limit), document_unreadable (a 400: the router could not read a file sent with a response. Examples are a file with a password, a damaged file and a file with no text. A retry with the same file does not fix this), invalid_usage_categories (a 400: the usage categories of the request are not valid. The request names them in the usage_categories and team claims of the token, or in X-Stream-Usage-Categories. This error occurs when there are more than 10 categories. It also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -. It also occurs when more than one category names a team, or when the team has more than 59 characters), memory_unavailable (a 503: the memory store could not delete the data that the request named. Thus the router deleted no data that waits on it. The same request can succeed later), provider_takes_no_key (a 400: the request puts a key for a provider that never works on the own key of a customer here. The message names the providers that take a key), campaign_locked (a 409: the state of the campaign does not allow the change. Examples are a change to the sequence of a launched campaign, and a resume of a running campaign), campaign_not_ready (a 400: a launch found that the campaign does not have what it needs to call people. The message tells what is missing), consent_required (a 400: a launch did not say that the people of the campaign agreed to get calls), branch_limit_reached (a 409: the conversation has the maximum number of edit and regenerate points that Stream Chat keeps, 100. The router refuses a regenerate or an edit. Continue the conversation in a new chat. Questions and reads continue to work), branch_too_long (a 409: the branch that an activation would bring back has more than 100 messages to send again. Continue the conversation in a new chat), branch_unavailable (a 410: an operation, such as a memory truncate, deleted the copies of a hidden branch. You cannot read the branch or bring it back), and switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after Stream Chat possibly rewound. The router cannot complete the switch because Stream Chat does not answer. Until it completes, the router refuses the questions, regenerates, edits and activations of the session. Try again: each of them first tries to complete the switch. The refusals stop when Stream Chat answers). A scheduled task also has invalid_schedule (the router cannot read the schedule: at and in both or neither, a date, time or duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an in, more than one year ahead), invalid_timezone, timezone_unknown (the request gave no zone, and the user and the config have no zone), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now, and earlier than the run that it replaces), too_many_tasks (a 409: the user has the maximum number of active tasks) and task_changed (a 409: the task changed between the read and the save of the request. Another edit, a pause or a delivery changed it. The router saved nothing. Read the task again and retry). The router can add more codes. Thus a client must expect a code that it does not know.
+	// Code What went wrong, for a program to branch on. Each type has a code with the same name: invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and timeout. A failure has the code of its type when no other code is more specific. A 404 always has the code not_found. It is the code of each resource that does not exist, a session included. The other codes are validation_failed, missing_customer, missing_organization, server_side_only, not_configured (a 400: this deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of another person), name_taken (a 409: another agent config, router config or voice already has the name. For a skill, another skill of the same agent config has it. Use a different name), import_running (a 409: an import of the app already runs on this router. The router runs one import at a time. The same import can succeed after the first one ends), channel_connection_taken (a 409: another live agent config binds the channel connection as fixed. One agent answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody answered the call for a phone session. The message shows how the call ended: busy, no_answer, failed or canceled. The router refuses to open the session. If the status came while the agent joined the call, the router ends the session immediately. The router keeps the session as ended), no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the config names. The message names the function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that costs money until the organization adds credit. The router still serves a model that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a key, a usage category or a team. The message gives the limit and the time of its reset. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops only that user. Retry-After contains the number of seconds until the window of the limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with the other routers. Until it can, the router refuses work that costs money. The router still serves a model that costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. The limit field contains the name of the limit. For a call or a transfer, the limit can be a country that the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an agent config, the limit can be a sandbox that is larger or more open than the sandbox limits of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is suspended. The router refuses each request until Stream restores the organization. This includes a request for a model that costs nothing. The message says: contact support), concurrency_limited (a 429: the app has the maximum number of runs in progress. Retry-After contains the number of seconds to wait), model_failed (a 503: the model failed or gave no answer), prompt_injection (a 400: the prompt injection screen refused the input of a run or a tool result that it read. A retry with the same input does not fix this), prompt_injection_unchecked (a 503: the policy fails closed on the prompt injection screen. The screen could not check the input of a run or a tool result in time. The router held the response. The same request can succeed later), image_unavailable (a 400: the router could not get an image that a run received, or the image is not a JPEG, PNG, WebP or GIF. A retry with the same image does not fix this), invalid_image (a 400: the bytes of an image are not a JPEG, PNG, WebP or GIF. This applies also when the declared media type says that they are. Send the image in one of those formats), document_too_large (a 413: a file sent with a response has too many pages or too much text. This applies to the file alone, or together with the files that the conversation has. The message gives the limit), document_unreadable (a 400: the router could not read a file sent with a response. Examples are a file with a password, a damaged file and a file with no text. A retry with the same file does not fix this), invalid_usage_categories (a 400: the usage categories of the request are not valid. The request names them in the usage_categories and team claims of the token, or in X-Stream-Usage-Categories. This error occurs when there are more than 10 categories. It also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -. It also occurs when more than one category names a team, or when the team has more than 59 characters), memory_unavailable (a 503: the memory store could not delete the data that the request named. The router deleted nothing, and the same request can succeed later), provider_takes_no_key (a 400: the request puts a key for a provider that never works on a customer's own key here. The message names the providers that take a key), campaign_locked (a 409: the state of the campaign does not allow the change. Examples are a change to the sequence of a launched campaign, and a resume of a running campaign), campaign_not_ready (a 400: a launch found that the campaign does not have what it needs to call people. The message shows what is missing), consent_required (a 400: a launch did not say that the people of the campaign agreed to get calls), branch_limit_reached (a 409: the conversation has the maximum number of edit and regenerate points that Stream Chat keeps, 100. The router refuses a regenerate or an edit. Continue the conversation in a new chat. Questions and reads continue to work), branch_too_long (a 409: the branch that an activation would bring back has more than 100 messages to send again. Continue the conversation in a new chat), branch_unavailable (a 410: an operation, such as a memory truncate, deleted the copies of a hidden branch. You cannot read the branch or bring it back), and switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after Stream Chat possibly rewound. The router cannot complete the switch because Stream Chat does not answer. Until it completes, the router refuses the questions, regenerates, edits and activations of the session. Try again: each of them first tries to complete the switch. The refusals stop when Stream Chat answers). A scheduled task also has invalid_schedule (the router cannot read the schedule: at and in both or neither, a date, time or duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an in, more than one year ahead), invalid_timezone, timezone_unknown (the request gave no zone, and the user and the config have no zone), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now, and earlier than the run that it replaces), too_many_tasks (a 409: the user has the maximum number of active tasks) and task_changed (a 409: the task changed between the read and the save of the request. Another edit, a pause or a delivery changed it. The router saved nothing. Read the task again and retry). The router can add more codes. A client must expect a code that it does not know.
 	Code string `json:"code"`
 
 	// DocUrl Where the code is explained.
@@ -13705,7 +13705,9 @@ type ClientInterface interface {
 
 	// GetAccount Read the organization's account
 	//
-	// The balance, credit, spend, status and tier of the organization of the caller. It also gives the warning threshold and the source of that threshold. It gives what Stream allows the organization. It gives the spend hard limit of Stream on the organization, with the spend of this window. The balance is the value that admission counts, less the work in progress. Thus it agrees with X-Stream-Balance-Micros. If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also read it.
+	// The balance, credit, spend, status and tier of the organization of the caller. It also gives the warning threshold and the source of that threshold. It gives the limits that Stream sets for the organization. It gives the spend hard limit of Stream on the organization, with the spend of this window. The balance is the value that admission counts, less the work in progress. The balance agrees with X-Stream-Balance-Micros.
+	//
+	// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 	//
 	// Server-side only: a request that is not server-side answers 403 server_side_only.
 	//
@@ -13714,7 +13716,9 @@ type ClientInterface interface {
 
 	// ListCredits List the organization's credit entries
 	//
-	// The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments. If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also read it.
+	// The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments.
+	//
+	// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 	//
 	// Server-side only: a request that is not server-side answers 403 server_side_only.
 	//
@@ -13787,7 +13791,7 @@ type ClientInterface interface {
 
 	// GetCallTokens What a call's models read and wrote, and what their prompts were made of
 	//
-	// Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens. It answers the same for a session held in writing or on a call. An unknown id is a 404 `not_found`.
+	// Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). It returns the same data for a text session or a call. An ID that does not exist gets 404 `not_found`.
 	//
 	// Corresponds with GET /v1/agents/calls/{id}/tokens (the `GetCallTokens` operationId).
 	//
@@ -14661,9 +14665,15 @@ type ClientInterface interface {
 
 	// AnswerConversationToolApprovalWithBody Answer a call waiting for a person's approval
 	//
-	// Allows or declines a connector call whose binding sets `require_approval`. The router holds the call on its `ai_tool_call` step (`awaiting_approval`) in the channel of the conversation. The `tool_approval` frame on the session socket does the same. The `target_user_id` of the step is the person who can answer. Usually this is the user of the session. In a channel of a type that an agent config answers in (`chat_channels`), it is the person whose message the reply answers. That person uses their own user token, and must be a member of the channel. The backend of the app can answer each call. If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it and tells the model.
-	// In such a channel, the writer has two minutes when the Router opened the session for the message. The writer answers one message for at most two minutes. Then it closes that session, and this stops the call.
-	// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. This applies to a call that is answered or stopped. It also applies when the caller is not a member of the channel.
+	// Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the conversation. The `tool_approval` frame on the session socket does the same.
+	//
+	// The `target_user_id` of the step is the person who can answer. Usually this person is the user of the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote the message is the target. That person uses their own user token. That person must be a member of the channel. The backend of the app can answer each call.
+	//
+	// If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it. The router tells the model that the call was declined.
+	//
+	// In such a channel, the router opens a session for the message. The writer can answer for two minutes. After two minutes the router closes the session and stops the call.
+	//
+	// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. The router gives the same answer for a call that is answered or stopped. It gives the same answer when the caller is not a member of the channel.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -14672,9 +14682,15 @@ type ClientInterface interface {
 
 	// AnswerConversationToolApproval Answer a call waiting for a person's approval
 	//
-	// Allows or declines a connector call whose binding sets `require_approval`. The router holds the call on its `ai_tool_call` step (`awaiting_approval`) in the channel of the conversation. The `tool_approval` frame on the session socket does the same. The `target_user_id` of the step is the person who can answer. Usually this is the user of the session. In a channel of a type that an agent config answers in (`chat_channels`), it is the person whose message the reply answers. That person uses their own user token, and must be a member of the channel. The backend of the app can answer each call. If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it and tells the model.
-	// In such a channel, the writer has two minutes when the Router opened the session for the message. The writer answers one message for at most two minutes. Then it closes that session, and this stops the call.
-	// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. This applies to a call that is answered or stopped. It also applies when the caller is not a member of the channel.
+	// Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the conversation. The `tool_approval` frame on the session socket does the same.
+	//
+	// The `target_user_id` of the step is the person who can answer. Usually this person is the user of the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote the message is the target. That person uses their own user token. That person must be a member of the channel. The backend of the app can answer each call.
+	//
+	// If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it. The router tells the model that the call was declined.
+	//
+	// In such a channel, the router opens a session for the message. The writer can answer for two minutes. After two minutes the router closes the session and stops the call.
+	//
+	// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. The router gives the same answer for a call that is answered or stopped. It gives the same answer when the caller is not a member of the channel.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -15950,7 +15966,13 @@ type ClientInterface interface {
 
 	// ReceiveChatDelivery Receive a message Stream Chat delivers
 	//
-	// Stream Chat delivers each message that a person writes in an agent channel here. The router puts the message in a queue. It answers 200 when the queue holds the message. Then a worker answers the message, as for the message webhook. The router does not queue a message again if the webhook or an earlier delivery brought it. The body is the message.new event with the app_id of the app where the person wrote the message. The router does not queue a message.deleted event. It deletes its copies of the message, also the copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then Stream delivers the event again. The operation has no authentication because Stream is not a customer. Stream signs each delivery as Standard Webhooks signs with a public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream holds the key. Thus the API secret, a token or the key of an app is not sufficient. A deployment without a delivery key answers 400.
+	// Stream Chat delivers each message that a person writes in an agent channel to this path. The body is the message.new event with the app_id of the app where the person wrote the message. The router puts the message in a queue. It answers 200 when the message is in the queue. Then a worker answers the message, as for the message webhook. The router does not queue a message again if the webhook or an earlier delivery brought it.
+	//
+	// The router does not queue a message.deleted event. It deletes its copies of the message and the copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then Stream delivers the event again.
+	//
+	// The operation has no authentication because Stream is not a customer. Stream signs each delivery with a private key, as the Standard Webhooks specification says. The router checks the signature with the public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream has the private key.
+	//
+	// The API secret, a token or the key of an app is not sufficient. On a deployment without a delivery key, the router answers 400.
 	//
 	// Corresponds with POST /v1/chat/internal/messages (the `ReceiveChatDelivery` operationId).
 	ReceiveChatDelivery(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -16190,28 +16212,38 @@ type ClientInterface interface {
 
 	// ReceiveTelnyxCall Receive a Telnyx call
 	//
-	// Telnyx sends each call to a number on the TeXML application of this router here. The answer tells Telnyx what to do with the call. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each call. The answer dials only the trunk of that number. A deployment without a Telnyx key answers 400. Thus the path never gives trunk credentials to an unsigned request.
+	// Telnyx sends each call to a number on the TeXML application of this router to this path. The response contains the instructions for the call. The operation has no authentication because Telnyx is not a customer.
+	//
+	// The router checks the Ed25519 signature of the account on each call. The router tells Telnyx to dial only the trunk of that number, or to hang up. On a deployment without a Telnyx key, the router answers 400. The router never sends trunk credentials to an unsigned request.
 	//
 	// Corresponds with POST /v1/phone/hooks/telnyx (the `ReceiveTelnyxCall` operationId).
 	ReceiveTelnyxCall(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ReceiveTelnyxEvent Receive a Telnyx account event
 	//
-	// The notification channel of the Telnyx account sends account events here, such as a port-out or a number order. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each event. Then the router logs the event. It counts the event in vendor_account_events_total by its type and level. A deployment without a Telnyx key answers 400. Thus nobody else can increase the count.
+	// The notification channel of the Telnyx account sends account events to this path, for example a port-out or a number order. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each event.
+	//
+	// The router logs the event. It counts the event in vendor_account_events_total by its type and level. On a deployment without a Telnyx key, the router answers 400. A request without a valid signature cannot increase the count.
 	//
 	// Corresponds with POST /v1/phone/hooks/telnyx/events (the `ReceiveTelnyxEvent` operationId).
 	ReceiveTelnyxEvent(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ReceiveTwilioCall Receive a Twilio call
 	//
-	// Twilio sends each call to a Twilio number of this router here. The answer tells Twilio what to do with the call. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. The call must name TWILIO_ACCOUNT_SID. Then the call gets the same checks as a Telnyx call. The answer dials only the trunk of that number, or it rejects the call or hangs up. A deployment without a Twilio webhook token or a public URL answers 400. Thus the path never gives trunk credentials to an unsigned request.
+	// Twilio sends each call to a Twilio number of this router to this path. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. The call must name TWILIO_ACCOUNT_SID.
+	//
+	// Then the router does the same checks as for a Telnyx call. The answer contains TwiML. The TwiML dials only the trunk of that number, rejects the call, or hangs up. On a deployment without a Twilio webhook token or a public URL, the router answers 400. The router never sends trunk credentials to an unsigned request.
 	//
 	// Corresponds with POST /v1/phone/hooks/twilio (the `ReceiveTwilioCall` operationId).
 	ReceiveTwilioCall(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ReceiveTwilioEvent Receive a Twilio account event
 	//
-	// The Twilio account sends its Monitor alerts (the Debugger webhook) here as form posts. It also sends the callbacks of its usage triggers here. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. Then the router logs the event. It counts the event in vendor_account_events_total by its error code or usage category and level. An alert with a Sid that the router counted in the last hour gets a 204. The router does not count it again. A deployment without a Twilio webhook token or a public URL answers 400. Thus nobody else can increase the count.
+	// The Twilio account sends its Monitor alerts (the Debugger webhook) to this path as form posts. It also sends the callbacks of its usage triggers to this path. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path.
+	//
+	// The router logs the event. It counts the event in vendor_account_events_total by its error code or usage category and level. The router can get an alert with a Sid that it counted in the last hour. It answers 204 to that alert. It does not count the alert again.
+	//
+	// On a deployment without a Twilio webhook token or a public URL, the router answers 400. A request without a valid signature cannot increase the count.
 	//
 	// Corresponds with POST /v1/phone/hooks/twilio/events (the `ReceiveTwilioEvent` operationId).
 	ReceiveTwilioEvent(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -16814,7 +16846,9 @@ type ClientInterface interface {
 
 	// CreateLimitGrantWithBody Grant a subject a one-time amount past its limits
 	//
-	// When one of the own limits of the subject is spent, in any interval, the router admits its work on the grant. This continues until the grant is empty, expires or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the own limits of the subject. A limit of a parent, the credit and the spend hard limit of the operator still refuse work. If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that is empty does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
+	// When one of the subject's own limits is spent, in any interval, the router admits its work on the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+	//
+	// If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 	//
 	// Server-side only: one server-side credential of any app grants for any subject of its organization.
 	//
@@ -16825,7 +16859,9 @@ type ClientInterface interface {
 
 	// CreateLimitGrant Grant a subject a one-time amount past its limits
 	//
-	// When one of the own limits of the subject is spent, in any interval, the router admits its work on the grant. This continues until the grant is empty, expires or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the own limits of the subject. A limit of a parent, the credit and the spend hard limit of the operator still refuse work. If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that is empty does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
+	// When one of the subject's own limits is spent, in any interval, the router admits its work on the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+	//
+	// If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 	//
 	// Server-side only: one server-side credential of any app grants for any subject of its organization.
 	//
@@ -16889,7 +16925,7 @@ type ClientInterface interface {
 
 	// ResetLimitUsageWithBody Reset a subject's spend for its limits
 	//
-	// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Thus usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
+	// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 	//
 	// Server-side only: one server-side credential of any app changes every limit of its organization, and a request that is not server-side, reads included, answers 403 server_side_only.
 	//
@@ -16900,7 +16936,7 @@ type ClientInterface interface {
 
 	// ResetLimitUsage Reset a subject's spend for its limits
 	//
-	// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Thus usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
+	// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 	//
 	// Server-side only: one server-side credential of any app changes every limit of its organization, and a request that is not server-side, reads included, answers 403 server_side_only.
 	//
@@ -17050,7 +17086,11 @@ type ClientInterface interface {
 
 	// ListUsageEvents List the usage events
 	//
-	// Each unit of work that the router recorded for the calling app, newest first. With scope=organization, the list has the work of each app of the organization. app_id narrows it to one app. The order is by the time of the work, then by usage_id. Each event names the user, the work, the quantity and the charge to the organization. Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page, send the filters again with cursor. Work gets to the list after the router sends it to the usage service. Thus the newest work can appear after a short time. If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also read it.
+	// Each unit of work that the router recorded for the calling app, newest first. With scope=organization, the list has the work of each app of the organization. Use app_id to narrow the list to one app. The order is by the time of the work, then by usage_id. Each event gives the user, the work, the quantity and the charge to the organization.
+	//
+	// Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page, send the filters again with cursor. Work gets to the list after the router sends it to the usage service. The newest work can appear after a short delay.
+	//
+	// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 	//
 	// Server-side only: a request that is not server-side answers 403 server_side_only.
 	//
@@ -17121,7 +17161,9 @@ func (c *Client) GetHealth(ctx context.Context, reqEditors ...RequestEditorFn) (
 
 // GetAccount Read the organization's account
 //
-// The balance, credit, spend, status and tier of the organization of the caller. It also gives the warning threshold and the source of that threshold. It gives what Stream allows the organization. It gives the spend hard limit of Stream on the organization, with the spend of this window. The balance is the value that admission counts, less the work in progress. Thus it agrees with X-Stream-Balance-Micros. If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also read it.
+// The balance, credit, spend, status and tier of the organization of the caller. It also gives the warning threshold and the source of that threshold. It gives the limits that Stream sets for the organization. It gives the spend hard limit of Stream on the organization, with the spend of this window. The balance is the value that admission counts, less the work in progress. The balance agrees with X-Stream-Balance-Micros.
+//
+// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 //
 // Server-side only: a request that is not server-side answers 403 server_side_only.
 //
@@ -17140,7 +17182,9 @@ func (c *Client) GetAccount(ctx context.Context, reqEditors ...RequestEditorFn) 
 
 // ListCredits List the organization's credit entries
 //
-// The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments. If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also read it.
+// The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments.
+//
+// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 //
 // Server-side only: a request that is not server-side answers 403 server_side_only.
 //
@@ -17303,7 +17347,7 @@ func (c *Client) CreateCallToken(ctx context.Context, id string, body CreateCall
 
 // GetCallTokens What a call's models read and wrote, and what their prompts were made of
 //
-// Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens. It answers the same for a session held in writing or on a call. An unknown id is a 404 `not_found`.
+// Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). It returns the same data for a text session or a call. An ID that does not exist gets 404 `not_found`.
 //
 // Corresponds with GET /v1/agents/calls/{id}/tokens (the `GetCallTokens` operationId).
 // Deprecated: this operation has been marked as deprecated upstream, but no `x-deprecated-reason` was set
@@ -19086,9 +19130,15 @@ func (c *Client) GetConversationMessages(ctx context.Context, cid string, params
 
 // AnswerConversationToolApprovalWithBody Answer a call waiting for a person's approval
 //
-// Allows or declines a connector call whose binding sets `require_approval`. The router holds the call on its `ai_tool_call` step (`awaiting_approval`) in the channel of the conversation. The `tool_approval` frame on the session socket does the same. The `target_user_id` of the step is the person who can answer. Usually this is the user of the session. In a channel of a type that an agent config answers in (`chat_channels`), it is the person whose message the reply answers. That person uses their own user token, and must be a member of the channel. The backend of the app can answer each call. If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it and tells the model.
-// In such a channel, the writer has two minutes when the Router opened the session for the message. The writer answers one message for at most two minutes. Then it closes that session, and this stops the call.
-// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. This applies to a call that is answered or stopped. It also applies when the caller is not a member of the channel.
+// Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the conversation. The `tool_approval` frame on the session socket does the same.
+//
+// The `target_user_id` of the step is the person who can answer. Usually this person is the user of the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote the message is the target. That person uses their own user token. That person must be a member of the channel. The backend of the app can answer each call.
+//
+// If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it. The router tells the model that the call was declined.
+//
+// In such a channel, the router opens a session for the message. The writer can answer for two minutes. After two minutes the router closes the session and stops the call.
+//
+// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. The router gives the same answer for a call that is answered or stopped. It gives the same answer when the caller is not a member of the channel.
 //
 // Takes any type of body and a specified content type.
 //
@@ -19107,9 +19157,15 @@ func (c *Client) AnswerConversationToolApprovalWithBody(ctx context.Context, cid
 
 // AnswerConversationToolApproval Answer a call waiting for a person's approval
 //
-// Allows or declines a connector call whose binding sets `require_approval`. The router holds the call on its `ai_tool_call` step (`awaiting_approval`) in the channel of the conversation. The `tool_approval` frame on the session socket does the same. The `target_user_id` of the step is the person who can answer. Usually this is the user of the session. In a channel of a type that an agent config answers in (`chat_channels`), it is the person whose message the reply answers. That person uses their own user token, and must be a member of the channel. The backend of the app can answer each call. If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it and tells the model.
-// In such a channel, the writer has two minutes when the Router opened the session for the message. The writer answers one message for at most two minutes. Then it closes that session, and this stops the call.
-// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. This applies to a call that is answered or stopped. It also applies when the caller is not a member of the channel.
+// Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the conversation. The `tool_approval` frame on the session socket does the same.
+//
+// The `target_user_id` of the step is the person who can answer. Usually this person is the user of the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote the message is the target. That person uses their own user token. That person must be a member of the channel. The backend of the app can answer each call.
+//
+// If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it. The router tells the model that the call was declined.
+//
+// In such a channel, the router opens a session for the message. The writer can answer for two minutes. After two minutes the router closes the session and stops the call.
+//
+// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. The router gives the same answer for a call that is answered or stopped. It gives the same answer when the caller is not a member of the channel.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -21685,7 +21741,13 @@ func (c *Client) QueryAudit(ctx context.Context, body QueryAuditJSONRequestBody,
 
 // ReceiveChatDelivery Receive a message Stream Chat delivers
 //
-// Stream Chat delivers each message that a person writes in an agent channel here. The router puts the message in a queue. It answers 200 when the queue holds the message. Then a worker answers the message, as for the message webhook. The router does not queue a message again if the webhook or an earlier delivery brought it. The body is the message.new event with the app_id of the app where the person wrote the message. The router does not queue a message.deleted event. It deletes its copies of the message, also the copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then Stream delivers the event again. The operation has no authentication because Stream is not a customer. Stream signs each delivery as Standard Webhooks signs with a public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream holds the key. Thus the API secret, a token or the key of an app is not sufficient. A deployment without a delivery key answers 400.
+// Stream Chat delivers each message that a person writes in an agent channel to this path. The body is the message.new event with the app_id of the app where the person wrote the message. The router puts the message in a queue. It answers 200 when the message is in the queue. Then a worker answers the message, as for the message webhook. The router does not queue a message again if the webhook or an earlier delivery brought it.
+//
+// The router does not queue a message.deleted event. It deletes its copies of the message and the copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then Stream delivers the event again.
+//
+// The operation has no authentication because Stream is not a customer. Stream signs each delivery with a private key, as the Standard Webhooks specification says. The router checks the signature with the public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream has the private key.
+//
+// The API secret, a token or the key of an app is not sufficient. On a deployment without a delivery key, the router answers 400.
 //
 // Corresponds with POST /v1/chat/internal/messages (the `ReceiveChatDelivery` operationId).
 func (c *Client) ReceiveChatDelivery(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -22175,7 +22237,9 @@ func (c *Client) ReceiveDLCReport(ctx context.Context, reqEditors ...RequestEdit
 
 // ReceiveTelnyxCall Receive a Telnyx call
 //
-// Telnyx sends each call to a number on the TeXML application of this router here. The answer tells Telnyx what to do with the call. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each call. The answer dials only the trunk of that number. A deployment without a Telnyx key answers 400. Thus the path never gives trunk credentials to an unsigned request.
+// Telnyx sends each call to a number on the TeXML application of this router to this path. The response contains the instructions for the call. The operation has no authentication because Telnyx is not a customer.
+//
+// The router checks the Ed25519 signature of the account on each call. The router tells Telnyx to dial only the trunk of that number, or to hang up. On a deployment without a Telnyx key, the router answers 400. The router never sends trunk credentials to an unsigned request.
 //
 // Corresponds with POST /v1/phone/hooks/telnyx (the `ReceiveTelnyxCall` operationId).
 func (c *Client) ReceiveTelnyxCall(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -22192,7 +22256,9 @@ func (c *Client) ReceiveTelnyxCall(ctx context.Context, reqEditors ...RequestEdi
 
 // ReceiveTelnyxEvent Receive a Telnyx account event
 //
-// The notification channel of the Telnyx account sends account events here, such as a port-out or a number order. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each event. Then the router logs the event. It counts the event in vendor_account_events_total by its type and level. A deployment without a Telnyx key answers 400. Thus nobody else can increase the count.
+// The notification channel of the Telnyx account sends account events to this path, for example a port-out or a number order. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each event.
+//
+// The router logs the event. It counts the event in vendor_account_events_total by its type and level. On a deployment without a Telnyx key, the router answers 400. A request without a valid signature cannot increase the count.
 //
 // Corresponds with POST /v1/phone/hooks/telnyx/events (the `ReceiveTelnyxEvent` operationId).
 func (c *Client) ReceiveTelnyxEvent(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -22209,7 +22275,9 @@ func (c *Client) ReceiveTelnyxEvent(ctx context.Context, reqEditors ...RequestEd
 
 // ReceiveTwilioCall Receive a Twilio call
 //
-// Twilio sends each call to a Twilio number of this router here. The answer tells Twilio what to do with the call. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. The call must name TWILIO_ACCOUNT_SID. Then the call gets the same checks as a Telnyx call. The answer dials only the trunk of that number, or it rejects the call or hangs up. A deployment without a Twilio webhook token or a public URL answers 400. Thus the path never gives trunk credentials to an unsigned request.
+// Twilio sends each call to a Twilio number of this router to this path. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. The call must name TWILIO_ACCOUNT_SID.
+//
+// Then the router does the same checks as for a Telnyx call. The answer contains TwiML. The TwiML dials only the trunk of that number, rejects the call, or hangs up. On a deployment without a Twilio webhook token or a public URL, the router answers 400. The router never sends trunk credentials to an unsigned request.
 //
 // Corresponds with POST /v1/phone/hooks/twilio (the `ReceiveTwilioCall` operationId).
 func (c *Client) ReceiveTwilioCall(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -22226,7 +22294,11 @@ func (c *Client) ReceiveTwilioCall(ctx context.Context, reqEditors ...RequestEdi
 
 // ReceiveTwilioEvent Receive a Twilio account event
 //
-// The Twilio account sends its Monitor alerts (the Debugger webhook) here as form posts. It also sends the callbacks of its usage triggers here. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. Then the router logs the event. It counts the event in vendor_account_events_total by its error code or usage category and level. An alert with a Sid that the router counted in the last hour gets a 204. The router does not count it again. A deployment without a Twilio webhook token or a public URL answers 400. Thus nobody else can increase the count.
+// The Twilio account sends its Monitor alerts (the Debugger webhook) to this path as form posts. It also sends the callbacks of its usage triggers to this path. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path.
+//
+// The router logs the event. It counts the event in vendor_account_events_total by its error code or usage category and level. The router can get an alert with a Sid that it counted in the last hour. It answers 204 to that alert. It does not count the alert again.
+//
+// On a deployment without a Twilio webhook token or a public URL, the router answers 400. A request without a valid signature cannot increase the count.
 //
 // Corresponds with POST /v1/phone/hooks/twilio/events (the `ReceiveTwilioEvent` operationId).
 func (c *Client) ReceiveTwilioEvent(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -23509,7 +23581,9 @@ func (c *Client) ListLimitGrants(ctx context.Context, params *ListLimitGrantsPar
 
 // CreateLimitGrantWithBody Grant a subject a one-time amount past its limits
 //
-// When one of the own limits of the subject is spent, in any interval, the router admits its work on the grant. This continues until the grant is empty, expires or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the own limits of the subject. A limit of a parent, the credit and the spend hard limit of the operator still refuse work. If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that is empty does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
+// When one of the subject's own limits is spent, in any interval, the router admits its work on the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+//
+// If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 //
 // Server-side only: one server-side credential of any app grants for any subject of its organization.
 //
@@ -23530,7 +23604,9 @@ func (c *Client) CreateLimitGrantWithBody(ctx context.Context, contentType strin
 
 // CreateLimitGrant Grant a subject a one-time amount past its limits
 //
-// When one of the own limits of the subject is spent, in any interval, the router admits its work on the grant. This continues until the grant is empty, expires or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the own limits of the subject. A limit of a parent, the credit and the spend hard limit of the operator still refuse work. If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that is empty does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
+// When one of the subject's own limits is spent, in any interval, the router admits its work on the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+//
+// If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 //
 // Server-side only: one server-side credential of any app grants for any subject of its organization.
 //
@@ -23654,7 +23730,7 @@ func (c *Client) GetLimitUsage(ctx context.Context, params *GetLimitUsageParams,
 
 // ResetLimitUsageWithBody Reset a subject's spend for its limits
 //
-// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Thus usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
+// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 //
 // Server-side only: one server-side credential of any app changes every limit of its organization, and a request that is not server-side, reads included, answers 403 server_side_only.
 //
@@ -23675,7 +23751,7 @@ func (c *Client) ResetLimitUsageWithBody(ctx context.Context, contentType string
 
 // ResetLimitUsage Reset a subject's spend for its limits
 //
-// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Thus usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
+// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 //
 // Server-side only: one server-side credential of any app changes every limit of its organization, and a request that is not server-side, reads included, answers 403 server_side_only.
 //
@@ -23995,7 +24071,11 @@ func (c *Client) GetTurnStats(ctx context.Context, params *GetTurnStatsParams, r
 
 // ListUsageEvents List the usage events
 //
-// Each unit of work that the router recorded for the calling app, newest first. With scope=organization, the list has the work of each app of the organization. app_id narrows it to one app. The order is by the time of the work, then by usage_id. Each event names the user, the work, the quantity and the charge to the organization. Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page, send the filters again with cursor. Work gets to the list after the router sends it to the usage service. Thus the newest work can appear after a short time. If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also read it.
+// Each unit of work that the router recorded for the calling app, newest first. With scope=organization, the list has the work of each app of the organization. Use app_id to narrow the list to one app. The order is by the time of the work, then by usage_id. Each event gives the user, the work, the quantity and the charge to the organization.
+//
+// Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page, send the filters again with cursor. Work gets to the list after the router sends it to the usage service. The newest work can appear after a short delay.
+//
+// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 //
 // Server-side only: a request that is not server-side answers 403 server_side_only.
 //
@@ -37152,7 +37232,9 @@ type ClientWithResponsesInterface interface {
 
 	// GetAccountWithResponse Read the organization's account
 	//
-	// The balance, credit, spend, status and tier of the organization of the caller. It also gives the warning threshold and the source of that threshold. It gives what Stream allows the organization. It gives the spend hard limit of Stream on the organization, with the spend of this window. The balance is the value that admission counts, less the work in progress. Thus it agrees with X-Stream-Balance-Micros. If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also read it.
+	// The balance, credit, spend, status and tier of the organization of the caller. It also gives the warning threshold and the source of that threshold. It gives the limits that Stream sets for the organization. It gives the spend hard limit of Stream on the organization, with the spend of this window. The balance is the value that admission counts, less the work in progress. The balance agrees with X-Stream-Balance-Micros.
+	//
+	// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 	//
 	// Server-side only: a request that is not server-side answers 403 server_side_only.
 	//
@@ -37163,7 +37245,9 @@ type ClientWithResponsesInterface interface {
 
 	// ListCreditsWithResponse List the organization's credit entries
 	//
-	// The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments. If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also read it.
+	// The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments.
+	//
+	// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 	//
 	// Server-side only: a request that is not server-side answers 403 server_side_only.
 	//
@@ -37246,7 +37330,7 @@ type ClientWithResponsesInterface interface {
 
 	// GetCallTokensWithResponse What a call's models read and wrote, and what their prompts were made of
 	//
-	// Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens. It answers the same for a session held in writing or on a call. An unknown id is a 404 `not_found`.
+	// Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). It returns the same data for a text session or a call. An ID that does not exist gets 404 `not_found`.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -38212,9 +38296,15 @@ type ClientWithResponsesInterface interface {
 
 	// AnswerConversationToolApprovalWithBodyWithResponse Answer a call waiting for a person's approval
 	//
-	// Allows or declines a connector call whose binding sets `require_approval`. The router holds the call on its `ai_tool_call` step (`awaiting_approval`) in the channel of the conversation. The `tool_approval` frame on the session socket does the same. The `target_user_id` of the step is the person who can answer. Usually this is the user of the session. In a channel of a type that an agent config answers in (`chat_channels`), it is the person whose message the reply answers. That person uses their own user token, and must be a member of the channel. The backend of the app can answer each call. If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it and tells the model.
-	// In such a channel, the writer has two minutes when the Router opened the session for the message. The writer answers one message for at most two minutes. Then it closes that session, and this stops the call.
-	// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. This applies to a call that is answered or stopped. It also applies when the caller is not a member of the channel.
+	// Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the conversation. The `tool_approval` frame on the session socket does the same.
+	//
+	// The `target_user_id` of the step is the person who can answer. Usually this person is the user of the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote the message is the target. That person uses their own user token. That person must be a member of the channel. The backend of the app can answer each call.
+	//
+	// If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it. The router tells the model that the call was declined.
+	//
+	// In such a channel, the router opens a session for the message. The writer can answer for two minutes. After two minutes the router closes the session and stops the call.
+	//
+	// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. The router gives the same answer for a call that is answered or stopped. It gives the same answer when the caller is not a member of the channel.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38223,9 +38313,15 @@ type ClientWithResponsesInterface interface {
 
 	// AnswerConversationToolApprovalWithResponse Answer a call waiting for a person's approval
 	//
-	// Allows or declines a connector call whose binding sets `require_approval`. The router holds the call on its `ai_tool_call` step (`awaiting_approval`) in the channel of the conversation. The `tool_approval` frame on the session socket does the same. The `target_user_id` of the step is the person who can answer. Usually this is the user of the session. In a channel of a type that an agent config answers in (`chat_channels`), it is the person whose message the reply answers. That person uses their own user token, and must be a member of the channel. The backend of the app can answer each call. If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it and tells the model.
-	// In such a channel, the writer has two minutes when the Router opened the session for the message. The writer answers one message for at most two minutes. Then it closes that session, and this stops the call.
-	// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. This applies to a call that is answered or stopped. It also applies when the caller is not a member of the channel.
+	// Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the conversation. The `tool_approval` frame on the session socket does the same.
+	//
+	// The `target_user_id` of the step is the person who can answer. Usually this person is the user of the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote the message is the target. That person uses their own user token. That person must be a member of the channel. The backend of the app can answer each call.
+	//
+	// If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it. The router tells the model that the call was declined.
+	//
+	// In such a channel, the router opens a session for the message. The writer can answer for two minutes. After two minutes the router closes the session and stops the call.
+	//
+	// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. The router gives the same answer for a call that is answered or stopped. It gives the same answer when the caller is not a member of the channel.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -39621,7 +39717,13 @@ type ClientWithResponsesInterface interface {
 
 	// ReceiveChatDeliveryWithResponse Receive a message Stream Chat delivers
 	//
-	// Stream Chat delivers each message that a person writes in an agent channel here. The router puts the message in a queue. It answers 200 when the queue holds the message. Then a worker answers the message, as for the message webhook. The router does not queue a message again if the webhook or an earlier delivery brought it. The body is the message.new event with the app_id of the app where the person wrote the message. The router does not queue a message.deleted event. It deletes its copies of the message, also the copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then Stream delivers the event again. The operation has no authentication because Stream is not a customer. Stream signs each delivery as Standard Webhooks signs with a public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream holds the key. Thus the API secret, a token or the key of an app is not sufficient. A deployment without a delivery key answers 400.
+	// Stream Chat delivers each message that a person writes in an agent channel to this path. The body is the message.new event with the app_id of the app where the person wrote the message. The router puts the message in a queue. It answers 200 when the message is in the queue. Then a worker answers the message, as for the message webhook. The router does not queue a message again if the webhook or an earlier delivery brought it.
+	//
+	// The router does not queue a message.deleted event. It deletes its copies of the message and the copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then Stream delivers the event again.
+	//
+	// The operation has no authentication because Stream is not a customer. Stream signs each delivery with a private key, as the Standard Webhooks specification says. The router checks the signature with the public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream has the private key.
+	//
+	// The API secret, a token or the key of an app is not sufficient. On a deployment without a delivery key, the router answers 400.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -39877,7 +39979,9 @@ type ClientWithResponsesInterface interface {
 
 	// ReceiveTelnyxCallWithResponse Receive a Telnyx call
 	//
-	// Telnyx sends each call to a number on the TeXML application of this router here. The answer tells Telnyx what to do with the call. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each call. The answer dials only the trunk of that number. A deployment without a Telnyx key answers 400. Thus the path never gives trunk credentials to an unsigned request.
+	// Telnyx sends each call to a number on the TeXML application of this router to this path. The response contains the instructions for the call. The operation has no authentication because Telnyx is not a customer.
+	//
+	// The router checks the Ed25519 signature of the account on each call. The router tells Telnyx to dial only the trunk of that number, or to hang up. On a deployment without a Telnyx key, the router answers 400. The router never sends trunk credentials to an unsigned request.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -39886,7 +39990,9 @@ type ClientWithResponsesInterface interface {
 
 	// ReceiveTelnyxEventWithResponse Receive a Telnyx account event
 	//
-	// The notification channel of the Telnyx account sends account events here, such as a port-out or a number order. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each event. Then the router logs the event. It counts the event in vendor_account_events_total by its type and level. A deployment without a Telnyx key answers 400. Thus nobody else can increase the count.
+	// The notification channel of the Telnyx account sends account events to this path, for example a port-out or a number order. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each event.
+	//
+	// The router logs the event. It counts the event in vendor_account_events_total by its type and level. On a deployment without a Telnyx key, the router answers 400. A request without a valid signature cannot increase the count.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -39895,7 +40001,9 @@ type ClientWithResponsesInterface interface {
 
 	// ReceiveTwilioCallWithResponse Receive a Twilio call
 	//
-	// Twilio sends each call to a Twilio number of this router here. The answer tells Twilio what to do with the call. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. The call must name TWILIO_ACCOUNT_SID. Then the call gets the same checks as a Telnyx call. The answer dials only the trunk of that number, or it rejects the call or hangs up. A deployment without a Twilio webhook token or a public URL answers 400. Thus the path never gives trunk credentials to an unsigned request.
+	// Twilio sends each call to a Twilio number of this router to this path. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. The call must name TWILIO_ACCOUNT_SID.
+	//
+	// Then the router does the same checks as for a Telnyx call. The answer contains TwiML. The TwiML dials only the trunk of that number, rejects the call, or hangs up. On a deployment without a Twilio webhook token or a public URL, the router answers 400. The router never sends trunk credentials to an unsigned request.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -39904,7 +40012,11 @@ type ClientWithResponsesInterface interface {
 
 	// ReceiveTwilioEventWithResponse Receive a Twilio account event
 	//
-	// The Twilio account sends its Monitor alerts (the Debugger webhook) here as form posts. It also sends the callbacks of its usage triggers here. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. Then the router logs the event. It counts the event in vendor_account_events_total by its error code or usage category and level. An alert with a Sid that the router counted in the last hour gets a 204. The router does not count it again. A deployment without a Twilio webhook token or a public URL answers 400. Thus nobody else can increase the count.
+	// The Twilio account sends its Monitor alerts (the Debugger webhook) to this path as form posts. It also sends the callbacks of its usage triggers to this path. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path.
+	//
+	// The router logs the event. It counts the event in vendor_account_events_total by its error code or usage category and level. The router can get an alert with a Sid that it counted in the last hour. It answers 204 to that alert. It does not count the alert again.
+	//
+	// On a deployment without a Twilio webhook token or a public URL, the router answers 400. A request without a valid signature cannot increase the count.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -40571,7 +40683,9 @@ type ClientWithResponsesInterface interface {
 
 	// CreateLimitGrantWithBodyWithResponse Grant a subject a one-time amount past its limits
 	//
-	// When one of the own limits of the subject is spent, in any interval, the router admits its work on the grant. This continues until the grant is empty, expires or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the own limits of the subject. A limit of a parent, the credit and the spend hard limit of the operator still refuse work. If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that is empty does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
+	// When one of the subject's own limits is spent, in any interval, the router admits its work on the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+	//
+	// If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 	//
 	// Server-side only: one server-side credential of any app grants for any subject of its organization.
 	//
@@ -40582,7 +40696,9 @@ type ClientWithResponsesInterface interface {
 
 	// CreateLimitGrantWithResponse Grant a subject a one-time amount past its limits
 	//
-	// When one of the own limits of the subject is spent, in any interval, the router admits its work on the grant. This continues until the grant is empty, expires or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the own limits of the subject. A limit of a parent, the credit and the spend hard limit of the operator still refuse work. If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that is empty does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
+	// When one of the subject's own limits is spent, in any interval, the router admits its work on the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+	//
+	// If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 	//
 	// Server-side only: one server-side credential of any app grants for any subject of its organization.
 	//
@@ -40648,7 +40764,7 @@ type ClientWithResponsesInterface interface {
 
 	// ResetLimitUsageWithBodyWithResponse Reset a subject's spend for its limits
 	//
-	// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Thus usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
+	// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 	//
 	// Server-side only: one server-side credential of any app changes every limit of its organization, and a request that is not server-side, reads included, answers 403 server_side_only.
 	//
@@ -40659,7 +40775,7 @@ type ClientWithResponsesInterface interface {
 
 	// ResetLimitUsageWithResponse Reset a subject's spend for its limits
 	//
-	// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Thus usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
+	// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 	//
 	// Server-side only: one server-side credential of any app changes every limit of its organization, and a request that is not server-side, reads included, answers 403 server_side_only.
 	//
@@ -40829,7 +40945,11 @@ type ClientWithResponsesInterface interface {
 
 	// ListUsageEventsWithResponse List the usage events
 	//
-	// Each unit of work that the router recorded for the calling app, newest first. With scope=organization, the list has the work of each app of the organization. app_id narrows it to one app. The order is by the time of the work, then by usage_id. Each event names the user, the work, the quantity and the charge to the organization. Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page, send the filters again with cursor. Work gets to the list after the router sends it to the usage service. Thus the newest work can appear after a short time. If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also read it.
+	// Each unit of work that the router recorded for the calling app, newest first. With scope=organization, the list has the work of each app of the organization. Use app_id to narrow the list to one app. The order is by the time of the work, then by usage_id. Each event gives the user, the work, the quantity and the charge to the organization.
+	//
+	// Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page, send the filters again with cursor. Work gets to the list after the router sends it to the usage service. The newest work can appear after a short delay.
+	//
+	// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 	//
 	// Server-side only: a request that is not server-side answers 403 server_side_only.
 	//
@@ -68669,7 +68789,9 @@ func (c *ClientWithResponses) GetHealthWithResponse(ctx context.Context, reqEdit
 
 // GetAccountWithResponse Read the organization's account
 //
-// The balance, credit, spend, status and tier of the organization of the caller. It also gives the warning threshold and the source of that threshold. It gives what Stream allows the organization. It gives the spend hard limit of Stream on the organization, with the spend of this window. The balance is the value that admission counts, less the work in progress. Thus it agrees with X-Stream-Balance-Micros. If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also read it.
+// The balance, credit, spend, status and tier of the organization of the caller. It also gives the warning threshold and the source of that threshold. It gives the limits that Stream sets for the organization. It gives the spend hard limit of Stream on the organization, with the spend of this window. The balance is the value that admission counts, less the work in progress. The balance agrees with X-Stream-Balance-Micros.
+//
+// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 //
 // Server-side only: a request that is not server-side answers 403 server_side_only.
 //
@@ -68686,7 +68808,9 @@ func (c *ClientWithResponses) GetAccountWithResponse(ctx context.Context, reqEdi
 
 // ListCreditsWithResponse List the organization's credit entries
 //
-// The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments. If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also read it.
+// The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments.
+//
+// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 //
 // Server-side only: a request that is not server-side answers 403 server_side_only.
 //
@@ -68823,7 +68947,7 @@ func (c *ClientWithResponses) CreateCallTokenWithResponse(ctx context.Context, i
 
 // GetCallTokensWithResponse What a call's models read and wrote, and what their prompts were made of
 //
-// Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens. It answers the same for a session held in writing or on a call. An unknown id is a 404 `not_found`.
+// Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). It returns the same data for a text session or a call. An ID that does not exist gets 404 `not_found`.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -70335,9 +70459,15 @@ func (c *ClientWithResponses) GetConversationMessagesWithResponse(ctx context.Co
 
 // AnswerConversationToolApprovalWithBodyWithResponse Answer a call waiting for a person's approval
 //
-// Allows or declines a connector call whose binding sets `require_approval`. The router holds the call on its `ai_tool_call` step (`awaiting_approval`) in the channel of the conversation. The `tool_approval` frame on the session socket does the same. The `target_user_id` of the step is the person who can answer. Usually this is the user of the session. In a channel of a type that an agent config answers in (`chat_channels`), it is the person whose message the reply answers. That person uses their own user token, and must be a member of the channel. The backend of the app can answer each call. If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it and tells the model.
-// In such a channel, the writer has two minutes when the Router opened the session for the message. The writer answers one message for at most two minutes. Then it closes that session, and this stops the call.
-// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. This applies to a call that is answered or stopped. It also applies when the caller is not a member of the channel.
+// Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the conversation. The `tool_approval` frame on the session socket does the same.
+//
+// The `target_user_id` of the step is the person who can answer. Usually this person is the user of the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote the message is the target. That person uses their own user token. That person must be a member of the channel. The backend of the app can answer each call.
+//
+// If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it. The router tells the model that the call was declined.
+//
+// In such a channel, the router opens a session for the message. The writer can answer for two minutes. After two minutes the router closes the session and stops the call.
+//
+// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. The router gives the same answer for a call that is answered or stopped. It gives the same answer when the caller is not a member of the channel.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -70352,9 +70482,15 @@ func (c *ClientWithResponses) AnswerConversationToolApprovalWithBodyWithResponse
 
 // AnswerConversationToolApprovalWithResponse Answer a call waiting for a person's approval
 //
-// Allows or declines a connector call whose binding sets `require_approval`. The router holds the call on its `ai_tool_call` step (`awaiting_approval`) in the channel of the conversation. The `tool_approval` frame on the session socket does the same. The `target_user_id` of the step is the person who can answer. Usually this is the user of the session. In a channel of a type that an agent config answers in (`chat_channels`), it is the person whose message the reply answers. That person uses their own user token, and must be a member of the channel. The backend of the app can answer each call. If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it and tells the model.
-// In such a channel, the writer has two minutes when the Router opened the session for the message. The writer answers one message for at most two minutes. Then it closes that session, and this stops the call.
-// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. This applies to a call that is answered or stopped. It also applies when the caller is not a member of the channel.
+// Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the conversation. The `tool_approval` frame on the session socket does the same.
+//
+// The `target_user_id` of the step is the person who can answer. Usually this person is the user of the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote the message is the target. That person uses their own user token. That person must be a member of the channel. The backend of the app can answer each call.
+//
+// If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it. The router tells the model that the call was declined.
+//
+// In such a channel, the router opens a session for the message. The writer can answer for two minutes. After two minutes the router closes the session and stops the call.
+//
+// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. The router gives the same answer for a call that is answered or stopped. It gives the same answer when the caller is not a member of the channel.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -72530,7 +72666,13 @@ func (c *ClientWithResponses) QueryAuditWithResponse(ctx context.Context, body Q
 
 // ReceiveChatDeliveryWithResponse Receive a message Stream Chat delivers
 //
-// Stream Chat delivers each message that a person writes in an agent channel here. The router puts the message in a queue. It answers 200 when the queue holds the message. Then a worker answers the message, as for the message webhook. The router does not queue a message again if the webhook or an earlier delivery brought it. The body is the message.new event with the app_id of the app where the person wrote the message. The router does not queue a message.deleted event. It deletes its copies of the message, also the copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then Stream delivers the event again. The operation has no authentication because Stream is not a customer. Stream signs each delivery as Standard Webhooks signs with a public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream holds the key. Thus the API secret, a token or the key of an app is not sufficient. A deployment without a delivery key answers 400.
+// Stream Chat delivers each message that a person writes in an agent channel to this path. The body is the message.new event with the app_id of the app where the person wrote the message. The router puts the message in a queue. It answers 200 when the message is in the queue. Then a worker answers the message, as for the message webhook. The router does not queue a message again if the webhook or an earlier delivery brought it.
+//
+// The router does not queue a message.deleted event. It deletes its copies of the message and the copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then Stream delivers the event again.
+//
+// The operation has no authentication because Stream is not a customer. Stream signs each delivery with a private key, as the Standard Webhooks specification says. The router checks the signature with the public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream has the private key.
+//
+// The API secret, a token or the key of an app is not sufficient. On a deployment without a delivery key, the router answers 400.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -72936,7 +73078,9 @@ func (c *ClientWithResponses) ReceiveDLCReportWithResponse(ctx context.Context, 
 
 // ReceiveTelnyxCallWithResponse Receive a Telnyx call
 //
-// Telnyx sends each call to a number on the TeXML application of this router here. The answer tells Telnyx what to do with the call. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each call. The answer dials only the trunk of that number. A deployment without a Telnyx key answers 400. Thus the path never gives trunk credentials to an unsigned request.
+// Telnyx sends each call to a number on the TeXML application of this router to this path. The response contains the instructions for the call. The operation has no authentication because Telnyx is not a customer.
+//
+// The router checks the Ed25519 signature of the account on each call. The router tells Telnyx to dial only the trunk of that number, or to hang up. On a deployment without a Telnyx key, the router answers 400. The router never sends trunk credentials to an unsigned request.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -72951,7 +73095,9 @@ func (c *ClientWithResponses) ReceiveTelnyxCallWithResponse(ctx context.Context,
 
 // ReceiveTelnyxEventWithResponse Receive a Telnyx account event
 //
-// The notification channel of the Telnyx account sends account events here, such as a port-out or a number order. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each event. Then the router logs the event. It counts the event in vendor_account_events_total by its type and level. A deployment without a Telnyx key answers 400. Thus nobody else can increase the count.
+// The notification channel of the Telnyx account sends account events to this path, for example a port-out or a number order. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each event.
+//
+// The router logs the event. It counts the event in vendor_account_events_total by its type and level. On a deployment without a Telnyx key, the router answers 400. A request without a valid signature cannot increase the count.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -72966,7 +73112,9 @@ func (c *ClientWithResponses) ReceiveTelnyxEventWithResponse(ctx context.Context
 
 // ReceiveTwilioCallWithResponse Receive a Twilio call
 //
-// Twilio sends each call to a Twilio number of this router here. The answer tells Twilio what to do with the call. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. The call must name TWILIO_ACCOUNT_SID. Then the call gets the same checks as a Telnyx call. The answer dials only the trunk of that number, or it rejects the call or hangs up. A deployment without a Twilio webhook token or a public URL answers 400. Thus the path never gives trunk credentials to an unsigned request.
+// Twilio sends each call to a Twilio number of this router to this path. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. The call must name TWILIO_ACCOUNT_SID.
+//
+// Then the router does the same checks as for a Telnyx call. The answer contains TwiML. The TwiML dials only the trunk of that number, rejects the call, or hangs up. On a deployment without a Twilio webhook token or a public URL, the router answers 400. The router never sends trunk credentials to an unsigned request.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -72981,7 +73129,11 @@ func (c *ClientWithResponses) ReceiveTwilioCallWithResponse(ctx context.Context,
 
 // ReceiveTwilioEventWithResponse Receive a Twilio account event
 //
-// The Twilio account sends its Monitor alerts (the Debugger webhook) here as form posts. It also sends the callbacks of its usage triggers here. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. Then the router logs the event. It counts the event in vendor_account_events_total by its error code or usage category and level. An alert with a Sid that the router counted in the last hour gets a 204. The router does not count it again. A deployment without a Twilio webhook token or a public URL answers 400. Thus nobody else can increase the count.
+// The Twilio account sends its Monitor alerts (the Debugger webhook) to this path as form posts. It also sends the callbacks of its usage triggers to this path. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path.
+//
+// The router logs the event. It counts the event in vendor_account_events_total by its error code or usage category and level. The router can get an alert with a Sid that it counted in the last hour. It answers 204 to that alert. It does not count the alert again.
+//
+// On a deployment without a Twilio webhook token or a public URL, the router answers 400. A request without a valid signature cannot increase the count.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -74056,7 +74208,9 @@ func (c *ClientWithResponses) ListLimitGrantsWithResponse(ctx context.Context, p
 
 // CreateLimitGrantWithBodyWithResponse Grant a subject a one-time amount past its limits
 //
-// When one of the own limits of the subject is spent, in any interval, the router admits its work on the grant. This continues until the grant is empty, expires or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the own limits of the subject. A limit of a parent, the credit and the spend hard limit of the operator still refuse work. If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that is empty does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
+// When one of the subject's own limits is spent, in any interval, the router admits its work on the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+//
+// If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 //
 // Server-side only: one server-side credential of any app grants for any subject of its organization.
 //
@@ -74073,7 +74227,9 @@ func (c *ClientWithResponses) CreateLimitGrantWithBodyWithResponse(ctx context.C
 
 // CreateLimitGrantWithResponse Grant a subject a one-time amount past its limits
 //
-// When one of the own limits of the subject is spent, in any interval, the router admits its work on the grant. This continues until the grant is empty, expires or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the own limits of the subject. A limit of a parent, the credit and the spend hard limit of the operator still refuse work. If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that is empty does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
+// When one of the subject's own limits is spent, in any interval, the router admits its work on the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+//
+// If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 //
 // Server-side only: one server-side credential of any app grants for any subject of its organization.
 //
@@ -74175,7 +74331,7 @@ func (c *ClientWithResponses) GetLimitUsageWithResponse(ctx context.Context, par
 
 // ResetLimitUsageWithBodyWithResponse Reset a subject's spend for its limits
 //
-// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Thus usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
+// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 //
 // Server-side only: one server-side credential of any app changes every limit of its organization, and a request that is not server-side, reads included, answers 403 server_side_only.
 //
@@ -74192,7 +74348,7 @@ func (c *ClientWithResponses) ResetLimitUsageWithBodyWithResponse(ctx context.Co
 
 // ResetLimitUsageWithResponse Reset a subject's spend for its limits
 //
-// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Thus usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
+// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 //
 // Server-side only: one server-side credential of any app changes every limit of its organization, and a request that is not server-side, reads included, answers 403 server_side_only.
 //
@@ -74464,7 +74620,11 @@ func (c *ClientWithResponses) GetTurnStatsWithResponse(ctx context.Context, para
 
 // ListUsageEventsWithResponse List the usage events
 //
-// Each unit of work that the router recorded for the calling app, newest first. With scope=organization, the list has the work of each app of the organization. app_id narrows it to one app. The order is by the time of the work, then by usage_id. Each event names the user, the work, the quantity and the charge to the organization. Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page, send the filters again with cursor. Work gets to the list after the router sends it to the usage service. Thus the newest work can appear after a short time. If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also read it.
+// Each unit of work that the router recorded for the calling app, newest first. With scope=organization, the list has the work of each app of the organization. Use app_id to narrow the list to one app. The order is by the time of the work, then by usage_id. Each event gives the user, the work, the quantity and the charge to the organization.
+//
+// Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page, send the filters again with cursor. Work gets to the list after the router sends it to the usage service. The newest work can appear after a short delay.
+//
+// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 //
 // Server-side only: a request that is not server-side answers 403 server_side_only.
 //

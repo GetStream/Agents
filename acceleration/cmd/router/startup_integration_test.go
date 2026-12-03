@@ -667,8 +667,8 @@ func (s *RouterStartSuite) TestAStartingRouterAcceptsAnAlertSignedWithTheTwilioT
 	s.Equal(http.StatusUnauthorized, s.postTwilioAlert(settings.Addr, form, other), "a signature of another token")
 }
 
-// A router without a token answers 400 not_configured. Thus the test above fails on the wiring,
-// not on a route that always answers 204.
+// A router without a token answers 400 not_configured. This test finds a wiring fault. A route
+// that always answers 204 does not pass it.
 func (s *RouterStartSuite) TestAStartingRouterWithNoTwilioTokenHasNoTwilioEventsRoute() {
 	settings := s.settings
 	settings.Addr = freeAddress(s.T())

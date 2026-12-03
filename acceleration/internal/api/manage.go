@@ -115,10 +115,13 @@ func staffOperation(operation *huma.Operation) bool {
 }
 
 // requireStaffKey refuses a staff operation without its key with a 401. A customer credential
-// does not change this. The keys are not interchangeable. The key of an app is not a staff key.
-// The activity key gives access only to the operations under activitySecurity. On a deployment
-// without an ops key, an ops operation gets the same 401. Nobody is staff on that deployment. On
-// a deployment without a manage key, a management operation gets a 400 not_configured. Other
+// does not change the answer. The keys are not interchangeable. The key of an app is not a staff
+// key. The activity key gives access only to the operations under activitySecurity.
+//
+// On a deployment without an ops key, an ops operation gets the same 401. Nobody is staff on that
+// deployment.
+//
+// On a deployment without a manage key, a management operation gets a 400 not_configured. Other
 // features that the deployment does not have get the same answer. A management operation with
 // the key must name its actor. ActorFrom and managedBy then give that actor.
 func (s *Server) requireStaffKey() func(huma.Context, func(huma.Context)) {
@@ -215,13 +218,13 @@ func (s *Server) registerManage(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/v1/manage/status",
 		Summary:     "Check a management call gets through",
-		Description: "Gives the actor of the call, as `X-Stream-Actor-Id` and " +
-			"`X-Stream-Actor-Name` name it. It changes nothing. A deployment, or its proxy, uses " +
-			"it to check that the manage key and the actor get to the router.\n\n" +
+		Description: "Returns the actor of the call, as given in `X-Stream-Actor-Id` and " +
+			"`X-Stream-Actor-Name`. The operation changes nothing. A deployment, or its proxy, " +
+			"uses this operation to check that the manage key and the actor get to the router.\n\n" +
 			"Each management call names its actor in `X-Stream-Actor-Id`. The value has 1 to 256 " +
-			"characters of UTF-8 and no control character. If it does not, the router refuses " +
-			"the call with a 400. `X-Stream-Actor-Name` is optional. Send a name that is not " +
-			"printable ASCII, or that has a `%`, percent-encoded as UTF-8. On a deployment with " +
+			"characters of UTF-8 and no control character. If the value does not follow these " +
+			"rules, the router refuses the call with a 400. `X-Stream-Actor-Name` is optional. Send " +
+			"a name that is not printable ASCII, or that has a `%`, percent-encoded as UTF-8. On a deployment with " +
 			"no manage key, each management operation answers 400 `not_configured`.\n\n" +
 			"Stream staff only: it needs the manage key.",
 		Tags:      []string{staffTag},

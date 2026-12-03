@@ -103,10 +103,10 @@ def sync_detailed(
     """Reset a subject's spend for its limits
 
      From now until each window ends, the limits of the subject count only the spend after the reset. The
-    reset does not change the usage records, the credit or the spend hard limit of the operator. Thus
-    usage and invoices still show all the spend. Work that occurs just before the reset can get to the
-    usage records after it. That work counts after the reset, so the router can refuse some seconds of
-    spend in progress. If the subject has no limit, the router answers 409 no_limit.
+    reset does not change the usage records, the credit or the spend hard limit of the operator. Usage
+    and invoices still show all the spend. Work that occurs just before the reset can get to the usage
+    records after it. That work counts after the reset, so the router can refuse some seconds of spend
+    in progress. If the subject has no limit, the router answers 409 no_limit.
 
     Server-side only: one server-side credential of any app changes every limit of its organization, and
     a request that is not server-side, reads included, answers 403 server_side_only.
@@ -142,10 +142,10 @@ def sync(
     """Reset a subject's spend for its limits
 
      From now until each window ends, the limits of the subject count only the spend after the reset. The
-    reset does not change the usage records, the credit or the spend hard limit of the operator. Thus
-    usage and invoices still show all the spend. Work that occurs just before the reset can get to the
-    usage records after it. That work counts after the reset, so the router can refuse some seconds of
-    spend in progress. If the subject has no limit, the router answers 409 no_limit.
+    reset does not change the usage records, the credit or the spend hard limit of the operator. Usage
+    and invoices still show all the spend. Work that occurs just before the reset can get to the usage
+    records after it. That work counts after the reset, so the router can refuse some seconds of spend
+    in progress. If the subject has no limit, the router answers 409 no_limit.
 
     Server-side only: one server-side credential of any app changes every limit of its organization, and
     a request that is not server-side, reads included, answers 403 server_side_only.
@@ -176,10 +176,10 @@ async def asyncio_detailed(
     """Reset a subject's spend for its limits
 
      From now until each window ends, the limits of the subject count only the spend after the reset. The
-    reset does not change the usage records, the credit or the spend hard limit of the operator. Thus
-    usage and invoices still show all the spend. Work that occurs just before the reset can get to the
-    usage records after it. That work counts after the reset, so the router can refuse some seconds of
-    spend in progress. If the subject has no limit, the router answers 409 no_limit.
+    reset does not change the usage records, the credit or the spend hard limit of the operator. Usage
+    and invoices still show all the spend. Work that occurs just before the reset can get to the usage
+    records after it. That work counts after the reset, so the router can refuse some seconds of spend
+    in progress. If the subject has no limit, the router answers 409 no_limit.
 
     Server-side only: one server-side credential of any app changes every limit of its organization, and
     a request that is not server-side, reads included, answers 403 server_side_only.
@@ -213,10 +213,10 @@ async def asyncio(
     """Reset a subject's spend for its limits
 
      From now until each window ends, the limits of the subject count only the spend after the reset. The
-    reset does not change the usage records, the credit or the spend hard limit of the operator. Thus
-    usage and invoices still show all the spend. Work that occurs just before the reset can get to the
-    usage records after it. That work counts after the reset, so the router can refuse some seconds of
-    spend in progress. If the subject has no limit, the router answers 409 no_limit.
+    reset does not change the usage records, the credit or the spend hard limit of the operator. Usage
+    and invoices still show all the spend. Work that occurs just before the reset can get to the usage
+    records after it. That work counts after the reset, so the router can refuse some seconds of spend
+    in progress. If the subject has no limit, the router answers 409 no_limit.
 
     Server-side only: one server-side credential of any app changes every limit of its organization, and
     a request that is not server-side, reads included, answers 403 server_side_only.

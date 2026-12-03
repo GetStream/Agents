@@ -487,10 +487,10 @@ func (s *Server) answerPhoneCall(w http.ResponseWriter, r *http.Request) {
 // callStatusLimit caps a vendor's status post, which is a form of a few hundred bytes.
 const callStatusLimit = 64 << 10
 
-// errNoCallStatus answers a status post for a token that no placed call waits on.
+// errNoCallStatus is the error for a status request with a token that no placed call uses.
 var errNoCallStatus = conflict("that call is not waiting for its status")
 
-// errTelephonyNotConfigured answers a vendor post to a deployment without telephony.
+// errTelephonyNotConfigured is the error for a vendor request to a deployment without telephony.
 var errTelephonyNotConfigured = notConfigured("telephony is not configured")
 
 // receiveCallStatus takes how a placed call ended from the vendor that placed it.
