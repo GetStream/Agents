@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
@@ -481,7 +483,7 @@ func (s *Server) setSessionSettings(ctx context.Context, request *setSessionSett
 		settings.Verbosity = &verbosity
 	}
 	if err := found.SetSettings(ctx, settings); err != nil {
-		return nil, settingsRefused(err)
+		return nil, settingsRefused(ctx, err)
 	}
 	return &setSessionSettingsResponse{Body: sessionOf(ctx, found)}, nil
 }
@@ -490,7 +492,9 @@ func (s *Server) setSessionSettings(ctx context.Context, request *setSessionSett
 // Opening a model reads the customer's model from the database and asks the vendor for a word, so a failure there is the router's and not the caller's.
 // Any other failure means the move itself was refused.
 // A key under the app's data key that cannot be opened gets the same 503 as in refusedRequest.
-func settingsRefused(err error) error {
+func settingsRefused(ctx context.Context, err error) error {
+	failed, cannotAnswer := errors.AsType[*agent.CannotAnswerError](err)
+	_, moneyRefused := moneyError(err)
 	switch {
 	case errors.Is(err, session.ErrCardedToNative):
 		return errCardedSessionToNative
@@ -498,6 +502,9 @@ func settingsRefused(err error) error {
 		return errProviderKeyUnavailable
 	case dependencyFailed(err), errors.Is(err, llmrouter.ErrCustomModelKey):
 		return err
+	case cannotAnswer && !moneyRefused:
+		recordFailure(ctx, err, "")
+		return invalidRequest(fmt.Sprintf("the model %q cannot answer", failed.Target))
 	default:
 		return invalidRequest(err.Error())
 	}

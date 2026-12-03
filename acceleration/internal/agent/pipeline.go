@@ -313,7 +313,7 @@ func (a *Agent) prepare(current, next Settings, native, restart bool) (*prepared
 		// was chosen once and works does not need proving again on every call.
 		if err := answers(a.ctx, rebuilt.llm); err != nil {
 			rebuilt.close()
-			return nil, stack.Wrap(fmt.Errorf("agent: %s cannot answer: %w", next.LLMTarget, err))
+			return nil, stack.Wrap(&CannotAnswerError{Target: next.LLMTarget, Err: err})
 		}
 		return rebuilt, nil
 	}
@@ -336,7 +336,7 @@ func (a *Agent) prepare(current, next Settings, native, restart bool) (*prepared
 				return fail(fmt.Errorf("agent: start llm: %w", err))
 			}
 			if err = answers(a.ctx, prep.llm); err != nil {
-				return fail(fmt.Errorf("agent: %s cannot answer: %w", next.LLMTarget, err))
+				return fail(&CannotAnswerError{Target: next.LLMTarget, Err: err})
 			}
 		}
 		// A text session has no floor to control, so it never opens a flow controller.
@@ -819,6 +819,18 @@ func (a *Agent) startLLM(target string, fallbacks []string) (*llmrouter.Session,
 		LanguageHints: a.options.LanguageHints,
 	})
 }
+
+// CannotAnswerError is a model that failed the test request a change of settings sends it.
+type CannotAnswerError struct {
+	Target string // the LLM target, e.g. "openai/gpt-4.1"
+	Err    error  // the model's failure
+}
+
+func (e *CannotAnswerError) Error() string {
+	return fmt.Sprintf("agent: %s cannot answer: %v", e.Target, e.Err)
+}
+
+func (e *CannotAnswerError) Unwrap() error { return e.Err }
 
 // answers asks the model for one token, so a model that cannot answer is refused while the
 // caller can still be told rather than on the next turn.
