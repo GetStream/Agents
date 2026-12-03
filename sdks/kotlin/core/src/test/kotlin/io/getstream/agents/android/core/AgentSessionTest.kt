@@ -63,7 +63,7 @@ class AgentSessionTest {
     private val router = TestRouter().apply {
         answer = { if (it.path.endsWith("/responses")) Reply(202, ASKED) else Reply(201, SESSION) }
     }
-    private val agents = StreamAgents(url = router.url, customerId = "acme")
+    private val agents = StreamAgents(url = router.url, development = Development("acme"))
     private val deviceZone = deviceZoneId
 
     /** A session on a call, which the router answers creating as it does a voice one. */
@@ -114,15 +114,37 @@ class AgentSessionTest {
     }
 
     @Test
-    fun `the handshake carries the device's headers and no credential in the url`() = runBlocking {
+    fun `a keyed socket's url carries the public key and nothing that proves anybody`() = runBlocking {
+        val keyed = StreamAgents(url = router.url, apiKey = "key-1")
+        keyed.setUser(User("jlahey"), "token-for-jlahey")
+        val chat = keyed.chat()
+
+        val handshake = router.handshakes.single()
+        assertEquals(listOf("key-1"), handshake.query["api_key"])
+        assertEquals(setOf("api_key", "decisions", "resumable", "healthcheck"), handshake.query.keys)
+        assertFalse(handshake.query.values.flatten().any { "token" in it || it == "jlahey" }, handshake.query.toString())
+        assertEquals("token-for-jlahey", handshake.token())
+        assertNull(handshake.header("Authorization"))
+        chat.close()
+        keyed.close()
+    }
+
+    @Test
+    fun `the handshake carries the token in the subprotocol and no credential in the url`() = runBlocking {
         agents.setUser(User("jlahey"), "unused")
         val chat = agents.chat()
 
         val handshake = router.handshakes.single()
         assertEquals("/v1/agents/sessions/s1/events", handshake.path)
-        assertEquals("jwt", handshake.header("Stream-Auth-Type"))
-        assertEquals("acme", handshake.header("X-Customer-Id"))
-        assertEquals("jlahey", handshake.header("X-Stream-User-Id"))
+        val offered = handshake.header("Sec-WebSocket-Protocol").orEmpty().split(",").map { it.trim() }
+        assertEquals("stream-agents.v1", offered.first(), "the router's own subprotocol goes first, which it answers with")
+        assertEquals(2, offered.size)
+        val claims = claims(handshake.token())
+        assertEquals("authenticated", claims.claim("kind"))
+        assertEquals("jlahey", claims.claim("user_id"))
+        assertEquals("acme", claims.claim("app_id"))
+        assertNull(handshake.header("Authorization"), "a browser cannot send it, so no SDK does")
+        for (legacy in listOf("Stream-Auth-Type", "X-Stream-User-Id", "X-Customer-Id")) assertNull(handshake.header(legacy), legacy)
         assertEquals(Backend.CLIENT, handshake.header("X-Stream-Client"))
         assertEquals("stream-agents-kotlin/${SDK_VERSION}", handshake.header("User-Agent"))
         assertEquals(
@@ -188,7 +210,7 @@ class AgentSessionTest {
     @Test
     fun `a question that never left the device is taken back`() = runBlocking {
         val session = agents.sessions.get("s1")
-        val nobodyThere = Backend("http://127.0.0.1:1", customerId = "acme")
+        val nobodyThere = Backend("http://127.0.0.1:1", development = Development("acme"))
         val nobodySignedIn = Backend("http://127.0.0.1:1", apiKey = "key")
         for (backend in listOf(nobodyThere, nobodySignedIn)) {
             val chat = AgentSession(backend, session, emptyList())
@@ -212,7 +234,7 @@ class AgentSessionTest {
         )
         for (failure in failures) {
             val failing = okhttp3.OkHttpClient.Builder().addInterceptor { throw failure }.build()
-            val backend = Backend(router.url, customerId = "acme", okHttpClient = failing)
+            val backend = Backend(router.url, development = Development("acme"), okHttpClient = failing)
             val chat = AgentSession(backend, session, emptyList())
 
             assertFailsWith<AgentsException.Transport> { chat.responses.create("Where is order 1042?") }
@@ -226,7 +248,7 @@ class AgentSessionTest {
     @Test
     fun `a session started on a closed client fails at once`() = runBlocking {
         val session = agents.sessions.get("s1")
-        val backend = Backend(router.url, customerId = "acme")
+        val backend = Backend(router.url, development = Development("acme"))
         backend.http()
         backend.close()
         val chat = AgentSession(backend, session, emptyList())
@@ -242,7 +264,7 @@ class AgentSessionTest {
         val failing = okhttp3.OkHttpClient.Builder()
             .addInterceptor { throw java.net.SocketTimeoutException("timeout") }
             .build()
-        val backend = Backend(router.url, customerId = "acme", okHttpClient = failing)
+        val backend = Backend(router.url, development = Development("acme"), okHttpClient = failing)
         val chat = AgentSession(backend, session, emptyList())
 
         assertFailsWith<AgentsException.Transport> { chat.responses.create("Where is order 1042?") }
@@ -1680,8 +1702,8 @@ class AgentSessionTest {
 
         assertTrue(chat.isConnected.value)
         assertEquals(
-            listOf("Bearer token-1", "Bearer token-2"),
-            router.handshakes.map { it.header("Authorization") },
+            listOf("token-1", "token-2"),
+            router.handshakes.map { it.token() },
         )
         chat.close()
         signedIn.close()
@@ -1704,7 +1726,7 @@ class AgentSessionTest {
         upgrade.complete(Unit)
 
         assertEquals(401, assertIs<AgentsException.Http>(opening.await().exceptionOrNull()).status)
-        assertEquals(listOf("Bearer ada"), router.handshakes.map { it.header("Authorization") })
+        assertEquals(listOf("ada"), router.handshakes.map { it.token() })
         socket.close()
         signedIn.close()
     }
@@ -1852,7 +1874,7 @@ class AgentSessionTest {
 
     @Test
     fun `closing a session never started does not throw with the router out of reach`() = runBlocking {
-        val nobodyThere = Backend("http://127.0.0.1:1", customerId = "acme")
+        val nobodyThere = Backend("http://127.0.0.1:1", development = Development("acme"))
         val chat = AgentSession(nobodyThere, agents.sessions.get("s1"), emptyList())
         val listening = chat.on(AgentEvent.Kind.Heard) {}
 
@@ -1980,7 +2002,7 @@ class AgentSessionTest {
         // OkHttp's message for a connection that ended mid-read names where it was connected to.
         val lost = "unexpected end of stream on ${router.url}/v1/agents/sessions/s1/events"
         val client = okhttp3.OkHttpClient.Builder().socketFactory(EndsSaying(lost)).build()
-        StreamAgents(url = router.url, customerId = "acme", okHttpClient = client).use { own ->
+        StreamAgents(url = router.url, development = Development("acme"), okHttpClient = client).use { own ->
             val chat = own.chat()
             val before = Log.logged.size
 
@@ -1998,7 +2020,7 @@ class AgentSessionTest {
     fun `a session closed with the router out of reach names no host in logcat`() = runBlocking {
         val session = agents.sessions.get("s1")
         val gone = java.net.ServerSocket(0).use { "127.0.0.1:${it.localPort}" }
-        StreamAgents(url = "http://$gone", customerId = "acme").use { offline ->
+        StreamAgents(url = "http://$gone", development = Development("acme")).use { offline ->
             val chat = AgentSession(offline.backend, session, emptyList())
             val before = Log.logged.size
 
@@ -2166,7 +2188,7 @@ class AgentSessionTest {
         router.refuseOnce = true
         router.script.send(Script.Close(1012, "the router is restarting"))
         until { chat.isConnected.value && router.handshakes.size == 3 }
-        assertNotEquals(router.handshakes[1].header("Authorization"), router.handshakes[2].header("Authorization"))
+        assertNotEquals(router.handshakes[1].token(), router.handshakes[2].token())
         assertNull(chat.failure.value)
 
         // Refused again with a fresh one: that is not the token's age.

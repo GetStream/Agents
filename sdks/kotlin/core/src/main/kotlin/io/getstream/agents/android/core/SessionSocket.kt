@@ -246,7 +246,7 @@ internal class SessionSocket(
      * normally, as the caller may only have let go of the session.
      */
     private suspend fun connect(resuming: List<Pair<String, String>>, who: Backend.Identity?): DefaultClientWebSocketSession {
-        val headers = backend.headers(who)
+        val headers = backend.headers(who, socket = true)
         val url = backend.socketUrl("v1", "agents", "sessions", sessionId, "events", query = query + resuming)
         val client = backend.http()
         val dialled = CompletableDeferred<DefaultClientWebSocketSession>()

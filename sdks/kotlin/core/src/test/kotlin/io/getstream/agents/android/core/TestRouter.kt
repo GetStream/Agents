@@ -26,6 +26,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
@@ -36,6 +37,12 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 
 /** A request as it reached the far end. */
 data class Arrived(
@@ -143,7 +150,9 @@ class TestRouter : AutoCloseable {
             }
         }
         routing {
-            webSocket("/v1/agents/sessions/{id}/events") {
+            // Upgraded only when the SDK asks for the router's subprotocol, which it then answers
+            // with, as the router does: a handshake without it falls through and is answered 404.
+            webSocket("/v1/agents/sessions/{id}/events", protocol = Backend.PROTOCOL) {
                 val reading = launch {
                     try {
                         for (frame in incoming) {
@@ -284,6 +293,28 @@ class TestRouter : AutoCloseable {
         }
     }
 }
+
+/**
+ * The token a request carried as `Authorization: Bearer`, or a handshake as the `stream-auth.`
+ * subprotocol, or null when it carried none.
+ */
+fun Arrived.token(): String? =
+    header("Authorization")?.removePrefix("Bearer ")
+        ?: header("Sec-WebSocket-Protocol")?.split(",")?.map { it.trim() }
+            ?.firstOrNull { it.startsWith("stream-auth.") }?.removePrefix("stream-auth.")
+
+/** The claims of a development router's token, which is unsigned: `alg` is `none` and the signature empty. */
+fun claims(token: String?): JsonObject {
+    val parts = assertNotNull(token, "no token was sent").split(".")
+    assertEquals(3, parts.size, "a token is three segments")
+    assertEquals("", parts[2], "a development token carries no signature")
+    fun decode(segment: String) = Json.parseToJsonElement(Base64.getUrlDecoder().decode(segment).decodeToString()).jsonObject
+    assertEquals("none", decode(parts[0])["alg"]?.jsonPrimitive?.content)
+    return decode(parts[1])
+}
+
+/** A claim of [claims] as text, or null when it is not there. */
+fun JsonObject.claim(name: String): String? = get(name)?.jsonPrimitive?.content
 
 /** Waits until the condition holds, so a test waits for what happens rather than for a fixed time. */
 suspend fun until(seconds: Int = 5, done: suspend () -> Boolean) {

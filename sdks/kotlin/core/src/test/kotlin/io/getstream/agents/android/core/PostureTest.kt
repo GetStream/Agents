@@ -64,7 +64,7 @@ private fun clientAccessible(): List<Pair<String, Regex>> {
  */
 class PostureTest {
     private val router = TestRouter()
-    private val agents = StreamAgents(url = router.url, customerId = "acme")
+    private val agents = StreamAgents(url = router.url, development = Development("acme"))
 
     @AfterTest
     fun stop() {
@@ -128,7 +128,7 @@ class PostureTest {
             accessible.none { (method, path) -> method == arrived.method && path.matches(arrived.path) }
         }
         assertEquals(emptyList(), refused.map { "${it.method} ${it.path}" }, "server-side only")
-        assertTrue(router.requests.all { it.header("Stream-Auth-Type") == "jwt" })
+        assertTrue(router.requests.all { claims(it.token()).claim("kind") != "server" }, "a device never names itself a backend")
     }
 }
 
@@ -144,7 +144,7 @@ class KeyedRouterPostureTest {
     private val secret = System.getenv("INTEGRATION_ROUTER_SECRET").orEmpty()
     private val agents = StreamAgents(url = url, apiKey = key).apply {
         val id = "kotlin-device-${UUID.randomUUID()}"
-        setUser(User(id), sign("""{"user_id":"$id","exp":${System.currentTimeMillis() / 1000 + 3600}}"""))
+        setUser(User(id), sign("""{"kind":"authenticated","user_id":"$id","exp":${System.currentTimeMillis() / 1000 + 3600}}"""))
     }
 
     @AfterTest

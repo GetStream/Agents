@@ -27,7 +27,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
+import okio.ByteString.Companion.encodeUtf8
 
 /**
  * Somebody a device is acting for, as Stream knows them.
@@ -66,13 +69,49 @@ public data class StreamCredentials(
 internal const val REDACTED: String = "[redacted]"
 
 /**
+ * A router run for development, with `ROUTER_AUTH_MODE=noauth` and `DEVELOPMENT=true`, which
+ * verifies nothing and takes who a request is from as the request says.
+ *
+ * Against one, every request and socket names [appId], [organizationId] when there is one, and
+ * the user set, in an unsigned token this SDK writes itself: the token [Backend.setUser] is given
+ * is not read, and nothing is signed. Never point one at a router anybody else can reach.
+ */
+public data class Development(
+    /** The app the router files every request under. */
+    val appId: String,
+    /** The organization that app belongs to, or empty to leave it to the router. */
+    val organizationId: String = "",
+) {
+    init {
+        if (appId.isEmpty()) throw AgentsException.Configuration("a development router needs the app's id")
+    }
+
+    /**
+     * The unsigned token naming [who], or nobody: `alg` is `none` and the signature empty, which a
+     * development router takes as it is and any other refuses. A guest is named one, so the
+     * router holds them to what a guest may do; nobody is anonymous.
+     */
+    internal fun token(who: Backend.Identity?): String {
+        val claims = buildJsonObject {
+            put("kind", if (who == null) "anonymous" else if (who.guest) "guest" else "authenticated")
+            who?.let { put("user_id", it.user.id) }
+            put("app_id", appId)
+            if (organizationId.isNotEmpty()) put("organization_id", organizationId)
+        }
+        return segment("""{"alg":"none","typ":"JWT"}""") + "." + segment(claims.toString()) + "."
+    }
+
+    private fun segment(json: String): String = json.encodeUtf8().base64Url().trimEnd('=')
+}
+
+/**
  * Where the router is and who is asking.
  *
- * A phone holds no secret worth having, so there is no API secret here. A router with nothing
- * in front of it is reached by [customerId]; a deployment verifying tokens is reached by
- * [apiKey] and the token [setUser] is given, which the app's own backend minted. Beside a
- * customer id the key is Stream's alone: the router is still reached by customer id, and the key
- * is what Chat and Video connect with.
+ * A phone holds no secret worth having, so there is no API secret here. A router is reached by
+ * [apiKey] and the token [setUser] is given, which the app's own backend minted; a router run for
+ * [development] verifies nothing and is told who is asking instead. Beside a development router
+ * the key is Stream's alone: the router is not sent it, and the key is what Chat and Video
+ * connect with.
  *
  * The key, user and token are the one identity for the router, Stream Chat and Stream Video.
  * Nothing connects when the user is set; each Stream client is built the first time a session
@@ -84,8 +123,8 @@ internal const val REDACTED: String = "[redacted]"
  */
 public class Backend(
     url: String = DEFAULT_URL,
-    /** The customer a router with nothing in front of it is reached by, or empty. */
-    public val customerId: String = "",
+    /** A router run for development, which is told who is asking rather than shown, or null. */
+    public val development: Development? = null,
     /** The app's public Stream key, or empty. Never a secret: a device holds none. */
     public val apiKey: String = "",
     okHttpClient: OkHttpClient? = null,
@@ -102,6 +141,15 @@ public class Backend(
         private val REGION = Regex("[a-z]+-[a-z]+[0-9]+")
 
         internal const val CLIENT_HEADER: String = "X-Stream-Client"
+
+        /** The header a socket's handshake carries its token in, since a browser can set no other. */
+        internal const val PROTOCOL_HEADER: String = "Sec-WebSocket-Protocol"
+
+        /** The subprotocol a socket asks for, which the router answers with. */
+        internal const val PROTOCOL: String = "stream-agents.v1"
+
+        /** What the token follows in the subprotocol it travels in. */
+        internal const val TOKEN_PROTOCOL: String = "stream-auth."
 
         /**
          * This SDK and its release, then the device it runs on in the fields Stream's Android SDKs
@@ -252,8 +300,8 @@ public class Backend(
     /**
      * Says who this device is acting for, and how to prove it.
      *
-     * Against a router reached by customer id the token is not read, and the user id is what
-     * names the end user; behind a verifying deployment the token is the whole of it.
+     * Against a [development] router the token is not read, and the user id is what names the
+     * end user; any other router is shown the token, which is the whole of it.
      *
      * Another user than the one set disconnects the Stream Chat and Video clients built for the
      * last one, which would go on receiving what was theirs, and detaches every session still
@@ -264,11 +312,15 @@ public class Backend(
      * all of it.
      */
     public fun setUser(user: User, token: TokenProvider) {
-        if (user.id.isEmpty()) throw AgentsException.Configuration("a user needs an id")
+        set(Identity(user, token))
+    }
+
+    private fun set(who: Identity) {
+        if (who.user.id.isEmpty()) throw AgentsException.Configuration("a user needs an id")
         val left = synchronized(built) {
-            val changed = identity?.user?.id != user.id
+            val changed = identity?.user?.id != who.user.id
             if (changed) letGo()
-            identity = Identity(user, token)
+            identity = who
             cached = null
             changed
         }
@@ -286,7 +338,7 @@ public class Backend(
      * minted; one from anywhere else keeps the token it came with.
      */
     public fun setUser(guest: Guest) {
-        setUser(User(guest.id, guest.name), tokenFor(guest))
+        set(Identity(User(guest.id, guest.name), tokenFor(guest), guest = true))
     }
 
     /**
@@ -500,13 +552,14 @@ public class Backend(
     }
 
     /**
-     * The headers every request and every socket handshake carries.
+     * The headers every request carries, or with [socket] every socket handshake.
      *
-     * `Stream-Auth-Type: jwt` says this caller is somebody's device rather than their backend.
-     * It is what makes the router refuse the paths that configure an agent, and it is sent
-     * even to a router with nothing in front of it, which would otherwise take the caller for
-     * a backend. The key travels in the query instead, where both Stream's proxy and the router
-     * read it.
+     * The token is the whole of who is asking: what kind of caller, which user and which app are
+     * claims in it, which the router reads and a gateway in front of it signs again. A request
+     * carries it as `Authorization: Bearer`; a handshake as the subprotocol
+     * `stream-auth.<token>`, after `stream-agents.v1`, which is the one place a browser can put
+     * it, and so where every SDK does. The key travels in the query instead, where both Stream's
+     * gateway and the router read it.
      *
      * `X-Stream-Client` names this SDK and its release, which the router counts its requests
      * under, and `User-Agent` names them again for its request log.
@@ -514,38 +567,32 @@ public class Backend(
      * [who] is whom they are for: whoever is set now, or the one a request read before its first
      * attempt, which its retry goes as too.
      */
-    internal suspend fun headers(who: Identity? = identity): Map<String, String> {
-        val headers = linkedMapOf(
-            "Stream-Auth-Type" to "jwt",
-            CLIENT_HEADER to CLIENT,
-            "User-Agent" to USER_AGENT,
-        )
-        if (customerId.isNotEmpty()) {
-            headers["X-Customer-Id"] = customerId
-            if (who != null) headers["X-Stream-User-Id"] = who.user.id
-            return headers
+    internal suspend fun headers(who: Identity? = identity, socket: Boolean = false): Map<String, String> {
+        val token = development?.token(who) ?: run {
+            if (apiKey.isEmpty()) {
+                throw AgentsException.Configuration("pass an apiKey and call setUser, or a development router")
+            }
+            if (who == null) {
+                throw AgentsException.Configuration(
+                    "an api key needs a user token to go with it; call setUser first",
+                )
+            }
+            token(who)
         }
-        if (apiKey.isEmpty()) {
-            throw AgentsException.Configuration("pass a customerId, or an apiKey and setUser")
+        return linkedMapOf(CLIENT_HEADER to CLIENT, "User-Agent" to USER_AGENT).apply {
+            if (socket) put(PROTOCOL_HEADER, "$PROTOCOL, $TOKEN_PROTOCOL$token") else put("Authorization", "Bearer $token")
         }
-        if (who == null) {
-            throw AgentsException.Configuration(
-                "an api key needs a user token to go with it; call setUser first",
-            )
-        }
-        headers["Authorization"] = "Bearer ${token(who)}"
-        return headers
     }
 
     /**
      * Whether this device holds the app's key and nobody to act for yet, or acts for a guest it
-     * has a store for, which is how a guest is asked for: `Stream-Auth-Type: anonymous` and no
-     * token. A guest's own token is not sent, since renewing it is what the request is for once
-     * it has expired, and the refresh secret is the proof.
+     * has a store for, which is how a guest is asked for: the key and no token. A guest's own
+     * token is not sent, since renewing it is what the request is for once it has expired, and the
+     * refresh secret is the proof. A [development] router is always told who is asking instead.
      */
     internal val anonymous: Boolean
         get() {
-            if (customerId.isNotEmpty() || apiKey.isEmpty()) return false
+            if (development != null || apiKey.isEmpty()) return false
             val who = identity ?: return true
             return guestStores.containsKey(who.user.id)
         }
@@ -579,7 +626,7 @@ public class Backend(
         // Decided now, for a guest with a store, rather than from whoever is set when the token
         // is renewed: this is asked holding the token lock, and a user set meanwhile would make
         // the renewal ask for that user's token, waiting on the lock it holds, for good.
-        val anonymously = customerId.isEmpty() && apiKey.isNotEmpty()
+        val anonymously = development == null && apiKey.isNotEmpty()
         // The token handed out last, null until the first is: asked again, it is the one refused.
         val handed = AtomicReference<String?>(null)
         return TokenProvider {
@@ -620,7 +667,7 @@ public class Backend(
             // request is tried again with, and asking again would renew a guest twice.
             if (held == null || cached?.token == held) cached = null
         }
-        return customerId.isEmpty() && apiKey.isNotEmpty() && identity != null
+        return development == null && apiKey.isNotEmpty() && identity != null
     }
 
     /**
@@ -637,7 +684,7 @@ public class Backend(
         }
         return URLBuilder(url).apply {
             appendPathSegments(segments.toList(), encodeSlash = true)
-            if (customerId.isEmpty() && apiKey.isNotEmpty()) parameters.append("api_key", apiKey)
+            if (development == null && apiKey.isNotEmpty()) parameters.append("api_key", apiKey)
             query.forEach { (name, value) -> parameters.append(name, value) }
         }.buildString()
     }
@@ -645,9 +692,8 @@ public class Backend(
     /**
      * The socket URL for a path under the router.
      *
-     * The token goes in the handshake's headers rather than the query string, which a phone
-     * can do and a browser cannot: a token in a URL ends up in every log that URL passes
-     * through.
+     * The token goes in the handshake's subprotocol rather than the query string: a token in a
+     * URL ends up in every log that URL passes through.
      */
     internal fun socketUrl(vararg segments: String, query: List<Pair<String, String>>): String =
         URLBuilder(url(*segments, query = query)).apply {
@@ -680,8 +726,8 @@ public class Backend(
         }
     }
 
-    /** A user and their token provider, as [setUser] was given them. */
-    internal class Identity(val user: User, val token: TokenProvider)
+    /** A user and their token provider, as [setUser] was given them, and whether they are a guest. */
+    internal class Identity(val user: User, val token: TokenProvider, val guest: Boolean = false)
 
     /** A token, and whom it was fetched for. */
     private class Held(val who: Identity, val token: String)

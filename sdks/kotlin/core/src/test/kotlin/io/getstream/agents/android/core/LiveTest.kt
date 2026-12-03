@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.first
  * The Kotlin answer to `@pytest.mark.integration`: skipped unless `VISION_AGENTS_URL` is set, so
  * the ordinary test run stays offline and fast.
  *
- *     VISION_AGENTS_URL=http://localhost:8080 VISION_AGENTS_CUSTOMER_ID=examples ./gradlew :core:testDebugUnitTest
+ *     VISION_AGENTS_URL=http://localhost:8080 VISION_AGENTS_APP_ID=examples ./gradlew :core:testDebugUnitTest
  *
  * `VISION_AGENTS_AGENT` names an agent config to talk to; without one the router's defaults answer.
  */
@@ -28,7 +28,7 @@ import kotlinx.coroutines.flow.first
 class LiveTest {
     private val agents = StreamAgents(
         url = System.getenv("VISION_AGENTS_URL"),
-        customerId = System.getenv("VISION_AGENTS_CUSTOMER_ID") ?: "acme",
+        development = Development(System.getenv("VISION_AGENTS_APP_ID") ?: "acme"),
     )
     private val options = SessionOptions(agent = System.getenv("VISION_AGENTS_AGENT")?.ifEmpty { null })
 

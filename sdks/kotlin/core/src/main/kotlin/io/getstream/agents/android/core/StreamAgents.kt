@@ -8,7 +8,7 @@ import okhttp3.OkHttpClient
  *
  * Two lines get a conversation going:
  *
- *     val agents = StreamAgents(url = "https://your-router", customerId = "acme")
+ *     val agents = StreamAgents(apiKey = "your-stream-key").apply { setUser(user, tokenProvider) }
  *     val chat = agents.agent("docs").sessions.create()
  *
  * Opening a conversation, reading back its turns, going back to one of them, branching off and
@@ -35,11 +35,11 @@ public class StreamAgents(
     /** A client on a [Backend] built from these. See [Backend], and the primary constructor for [context]. */
     public constructor(
         url: String = Backend.DEFAULT_URL,
-        customerId: String = "",
+        development: Development? = null,
         apiKey: String = "",
         okHttpClient: OkHttpClient? = null,
         context: Context? = null,
-    ) : this(Backend(url, customerId, apiKey, okHttpClient), context)
+    ) : this(Backend(url, development, apiKey, okHttpClient), context)
 
     init {
         if (context != null) backend.appContext = context.applicationContext ?: context
@@ -132,8 +132,8 @@ public class StreamAgents(
      * second one with an empty history. Once its token expires it comes back with the refresh
      * secret the store keeps beside it, which works once; a store that lost it, or holds one
      * already spent, gets a new guest. Pass it to [setUser] to act as them. With no user set it
-     * is asked for anonymously, which a router must admit; one that does not is answered with a
-     * guest your backend mints instead. Moving a guest's
+     * is asked for with the app's key and no token; a deployment that mints no guest for a device,
+     * as Stream's hosted gateway does not yet, is answered with a guest your backend mints instead. Moving a guest's
      * conversations onto the account they turn out to be is server-side only: it is the backend
      * that just authenticated them that knows which guest they were.
      */

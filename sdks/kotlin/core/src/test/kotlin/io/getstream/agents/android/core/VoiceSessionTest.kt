@@ -32,7 +32,7 @@ private const val VOICE_SESSION = """{"id":"s1","call_id":"s1","call_type":"agen
  */
 class VoiceSessionTest {
     private val router = TestRouter().apply { answer = { Reply(200, VOICE_SESSION) } }
-    private val agents = StreamAgents(url = router.url, customerId = "acme", apiKey = "key")
+    private val agents = StreamAgents(url = router.url, development = Development("acme"), apiKey = "key")
     private val gate = TokenGate()
 
     /** Where the joins run, so one held at the gate holds its own job rather than the test. */

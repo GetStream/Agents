@@ -188,14 +188,14 @@ class StreamClientsTest {
     fun `refuses without a Stream key or a user`() = runTest {
         assertFailsWith<AgentsException.Configuration> { Backend(apiKey = "key").streamCredentials() }
 
-        val local = Backend(url = "http://localhost:8080", customerId = "acme")
+        val local = Backend(url = "http://localhost:8080", development = Development("acme"))
         local.setUser(User("john"), "token")
         assertFailsWith<AgentsException.Configuration> { local.streamCredentials() }
     }
 
     @Test
-    fun `beside a customer id the key is Stream's`() = runTest {
-        val local = Backend(url = "http://localhost:8080", customerId = "acme", apiKey = "stream-key")
+    fun `beside a development router the key is Stream's`() = runTest {
+        val local = Backend(url = "http://localhost:8080", development = Development("acme"), apiKey = "stream-key")
         local.setUser(User("john"), "token-for-john")
 
         assertEquals(StreamCredentials("stream-key", User("john"), "token-for-john"), local.streamCredentials())
