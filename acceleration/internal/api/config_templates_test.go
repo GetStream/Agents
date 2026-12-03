@@ -170,6 +170,17 @@ func (s *ConfigsSuite) TestTheConnectorNotTheAliasDecidesWhereTemplatesAreAllowe
 		value(s.read(created.Id).Connectors)[0].Templates)
 }
 
+// TestATemplateListedTwiceIsRefused catches the same name and language stored twice, which tools
+// and events already refuse. The same name in another language is a different template.
+func (s *ConfigsSuite) TestATemplateListedTwiceIsRefused() {
+	s.refusedEverywhere(sessionWhatsApp(orderConfirmation, map[string]any{"name": "appointment_reminder", "language": "en"}, orderConfirmation),
+		`connector binding "whatsapp" lists template "jaspers_market_order_confirmation_v1" in language "en_US" twice`)
+
+	otherLanguage := map[string]any{"name": "jaspers_market_order_confirmation_v1", "language": "pt_BR"}
+	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{sessionWhatsApp(orderConfirmation, otherLanguage)}})
+	s.Len(value(s.read(created.Id).Connectors)[0].Templates, 2)
+}
+
 // TestAnEmptyTemplatesListIsStoredAsNone catches the connector rule refusing a list that names
 // nothing, which a client may send for every binding: it is read back as no templates at all.
 func (s *ConfigsSuite) TestAnEmptyTemplatesListIsStoredAsNone() {

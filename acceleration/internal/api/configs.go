@@ -927,6 +927,13 @@ func connectorBindingsComplaint(bindings *[]AgentConnectorBinding) (string, bool
 			return fmt.Sprintf("connector binding %q is to connector %q, and only a binding of connector %q can "+
 				"have templates: remove templates from it", alias, binding.ConnectorId, whatsAppConnector), false
 		}
+		templates := make(map[WhatsAppTemplate]bool, len(binding.Templates))
+		for _, template := range binding.Templates {
+			if templates[template] {
+				return fmt.Sprintf("connector binding %q lists template %q in language %q twice", alias, template.Name, template.Language), false
+			}
+			templates[template] = true
+		}
 	}
 	return "", true
 }
@@ -1147,8 +1154,8 @@ func storedBindings(bindings []AgentConnectorBinding) []store.ConnectorBinding {
 	return stored
 }
 
-// storedTemplates is the templates a caller listed on a binding, as a config stores them, or
-// nil for none, so a binding without templates is stored as it was before they existed.
+// storedTemplates copies the templates a caller listed on a binding into the stored type. It returns
+// nil when there are none, so a binding without templates is stored as before.
 func storedTemplates(templates []WhatsAppTemplate) []store.WhatsAppTemplate {
 	var stored []store.WhatsAppTemplate
 	for _, template := range templates {
@@ -2519,15 +2526,14 @@ type AgentConnectorBinding struct {
 	Templates       []WhatsAppTemplate       `json:"templates,omitempty" maxItems:"32" nullable:"false" doc:"The approved WhatsApp message templates that the agent may send through this binding. Only a binding of the whatsapp connector can have templates. If you do not send it, the agent can send no template."`
 }
 
-// WhatsAppTemplate is one approved WhatsApp message template a binding allows. Meta's rules for
-// both fields are on https://developers.facebook.com/docs/whatsapp/business-management-api/message-templates:
-// a name is at most 512 lowercase letters, digits and underscores. Every language code on
-// .../message-templates/supported-languages is two or three lowercase letters, with an optional
-// _ and a two-letter region in capitals, such as en, fil or en_US.
+// WhatsAppTemplate is one approved WhatsApp message template a binding allows. Meta's rules are at
+// https://developers.facebook.com/docs/whatsapp/business-management-api/message-templates: a name
+// is at most 512 lowercase letters, digits and underscores, and a language code is two or three
+// lowercase letters with an optional region, such as en, fil or en_US.
 //
-// A binding lists at most 32 templates (the maxItems on templates), since the agent is shown every
-// template it may send and a long list makes every turn's prompt longer. Meta allows 250 templates
-// on an account, or 6,000 once the business is verified. The 32 is a choice and was not measured.
+// A binding lists at most 32 templates, since the agent is shown every template it may send and a
+// long list makes every turn's prompt longer. Meta allows 250 per account (6,000 once the business
+// is verified), so the 32 is our own choice and was not measured.
 type WhatsAppTemplate struct {
 	Name     string `json:"name" maxLength:"512" pattern:"^[a-z0-9_]+$" patternDescription:"lowercase letters, digits and _, such as appointment_reminder" doc:"The name of the template in WhatsApp Manager, such as appointment_reminder."`
 	Language string `json:"language" pattern:"^[a-z]{2,3}(_[A-Z]{2})?$" patternDescription:"a language code such as en or en_US" doc:"The language code of the template's approved translation, such as en_US."`
