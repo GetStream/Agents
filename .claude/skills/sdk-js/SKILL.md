@@ -246,7 +246,7 @@ sends `skills: []` and turns delegation off. Both live on the agent config, writ
 ## A backend rule the caller cannot guess gets a function, not a doc note
 
 Holding a text conversation is the example. The channel is the backend's to name, so a
-conversation is carried on by the id of the session it was held in: `sessions.resume(id)` reads
+conversation is carried on by the id of the session it was held in: `sessions.attach(id)` reads
 the session and watches it, rather than a create naming a channel. When a rule like this turns
 up, add the function here instead of explaining it downstream.
 

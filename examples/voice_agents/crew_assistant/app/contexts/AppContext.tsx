@@ -177,7 +177,7 @@ const selector = ({ messages, session }: ChatState) => ({
 // Carries a conversation on, or creates one, with the phone's tools declared on it.
 const openSession: OpenAgentSession = (sessionId) =>
   sessionId
-    ? agentSessions().resume(sessionId, { tools: deviceTools.sessionTools() })
+    ? agentSessions().attach(sessionId, { tools: deviceTools.sessionTools() })
     : agentSessions().create({
         return_url: SIGN_IN_RETURN_URL,
         tools: deviceTools.sessionTools(),

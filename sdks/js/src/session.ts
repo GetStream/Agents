@@ -198,7 +198,7 @@ export interface SessionOptions {
    * While it is away, the `connection` of `session.state` says so, and `events()`, the state and
    * the calls waiting for approval carry on. Once it is back the router sends what was missed. A
    * session whose socket could not come back within `windowMs` ends, and is carried on with
-   * `sessions.resume(id)`, which `AgentChat` does by itself.
+   * `sessions.attach(id)`, which `AgentChat` does by itself.
    */
   reconnect?: false | ReconnectOptions;
 }
@@ -207,13 +207,16 @@ export interface SessionOptions {
  * How to carry a conversation on. The tools given are declared to the router in place of the
  * ones it was opened with, as on a fork.
  */
-export interface ResumeOptions extends SessionOptions {
+export interface AttachOptions extends SessionOptions {
   /**
    * How long the model waits for one of your tools, in milliseconds, in place of what the
    * conversation ran with. Left out, it keeps that, also after it ended. Zero is 30 seconds.
    */
   tool_timeout_ms?: number;
 }
+
+/** @deprecated `AttachOptions`, which this was called before `sessions.resume` became `sessions.attach`. */
+export type ResumeOptions = AttachOptions;
 
 /** What to change about a conversation while continuing it. */
 export interface ForkOptions
@@ -348,13 +351,24 @@ export class Session {
    * The router takes one answer per call, so one that did arrive is ignored.
    */
   private readonly answers = new Map<string, { frames: Frame[]; sentOn: Socket | undefined }>();
-  /** The Stream Chat channel and the video call, each opened on first use. */
+  /**
+   * The Stream Chat channel and the video call, each opened on first use, and the peers'
+   * generation each was opened in: once the client lets its Stream clients go, they open again.
+   */
   private chatPeer: Promise<SessionChat> | undefined;
+  private chatPeerAt = 0;
+  private videoPeerAt = 0;
   /**
    * Who was signed in on the client when the session opened, or the empty string for a client
    * that named nobody, such as a backend's. Their signing out lets go of the session.
    */
   private readonly openedAs: string;
+  /**
+   * Whether the session was on a call when it opened: a restart ends only such a call
+   * (`restartEndedCall`). One moved onto a call since keeps the rules of one in writing, as on
+   * Swift and Kotlin.
+   */
+  private readonly openedOnCall: boolean;
   /** How many requests about the session were asked, and which of them was last applied. */
   private askedAbout = 0;
   private describedFrom = 0;
@@ -471,16 +485,20 @@ export class Session {
       },
       () => this.branching(),
     );
+    this.openedOnCall = Boolean(created.call_id);
     this.voice = new Voice(
       client,
       created.id,
       () => this.describing(),
       (on) => this.onCallSettled(on),
-      Boolean(created.call_id),
+      this.openedOnCall,
+      () => this.fold.state.isOnCall,
     );
     this.openedAs = client.backend.userId;
-    // Only a session opened as somebody has anybody to sign out, and the client holds it weakly.
-    this.unfollowUser = this.openedAs ? client.onUser(this.userFollower) : () => undefined;
+    // Opened as nobody, as a local router allows, it is let go of once somebody signs in: they
+    // do not inherit it. A backend never calls setUser, so its sessions are never let go of this
+    // way. The client holds it weakly.
+    this.unfollowUser = client.onUser(this.userFollower);
     this.finished = socket ? this.watch() : Promise.resolve();
   }
 
@@ -586,7 +604,7 @@ export class Session {
    * runs: the model is told the person declined, and the call's step shows `summary`.
    *
    * A call this session was not asked on its own socket, such as one shown from the channel
-   * after `sessions.resume` or a restart, is answered when `call` says what the conversation
+   * after `sessions.attach` or a restart, is answered when `call` says what the conversation
    * shows of it, which `AgentChat.decide` reads for you: an allowed call of one of this
    * session's tools then runs here. Without `call`, such a call is left alone, so answering
    * twice does nothing; the router ignores an answer that reaches no waiting call. If the answer
@@ -816,7 +834,7 @@ export class Session {
   /**
    * Dials the socket now rather than once the wait before the next try is out: a Retry button's,
    * while the state's `connection` is `reconnecting`. Does nothing otherwise. A session whose socket is
-   * `disconnected` is over here, and is carried on with `sessions.resume(id)`.
+   * `disconnected` is over here, and is carried on with `sessions.attach(id)`.
    */
   reconnect(): void {
     this.hurry?.();
@@ -1062,9 +1080,11 @@ export class Session {
     if (this.notTheirs()) {
       return Promise.reject(this.noLongerTheirs());
     }
-    if (!this.chatPeer) {
+    const { generation } = this.client.peers;
+    if (!this.chatPeer || this.chatPeerAt !== generation) {
       const opening = this.openChat();
       this.chatPeer = opening;
+      this.chatPeerAt = generation;
       // A failure is not kept: the next call tries again, since what failed may have been the
       // network, or a `setUser` that had not happened yet.
       opening.catch(() => {
@@ -1088,9 +1108,11 @@ export class Session {
     if (this.notTheirs()) {
       return Promise.reject(this.noLongerTheirs());
     }
-    if (!this.videoPeer) {
+    const { generation } = this.client.peers;
+    if (!this.videoPeer || this.videoPeerAt !== generation) {
       const opening = this.openVideo();
       this.videoPeer = opening;
+      this.videoPeerAt = generation;
       // Not kept when it fails, for the same reason as chat's, and so a failed join can be tried again.
       opening.catch(() => {
         if (this.videoPeer === opening) {
@@ -1182,9 +1204,15 @@ export class Session {
   }
 
   private noLongerTheirs(): ConfigurationError {
+    if (this.openedAs === "") {
+      return new ConfigurationError(
+        "this session was opened before anybody signed in, so it is nobody's to carry on: open " +
+          "the conversation again as whoever is signed in now",
+      );
+    }
     return new ConfigurationError(
       `this session was opened as ${this.openedAs}, who has since signed out: carry the ` +
-        "conversation on with sessions.resume(id) as whoever is signed in now",
+        "conversation on with sessions.attach(id) as whoever is signed in now",
     );
   }
 
@@ -1292,9 +1320,11 @@ export class Session {
           ended = { kind: "disconnected", reason: "closed" };
           break;
         }
-        // Closed by the router on purpose, which is how it says the conversation is over.
+        // Closed by the router on purpose, which is how it says the conversation is over. So is a
+        // call it took off on its way down (1012): neither keeps the drop as a failure, so a call
+        // on this device is left rather than kept for a socket that may come back.
         if (!dropped || !this.redials(socket)) {
-          ended = { kind: "disconnected", reason: "ended", ...(dropped ? { cause: dropped } : {}) };
+          ended = { kind: "disconnected", reason: "ended", ...(dropped && !this.restartEndedCall(socket) ? { cause: dropped } : {}) };
           break;
         }
         const next = await this.redial(dropped);
@@ -1394,7 +1424,7 @@ export class Session {
       if (onCall) {
         const gone = await lookUp();
         if (gone) {
-          return { kind: "disconnected", reason: gone, cause };
+          return confirmedGone(gone, cause);
         }
         if (stopping.aborted) {
           break;
@@ -1428,7 +1458,7 @@ export class Session {
         // is looked up before its next dial anyway.
         const gone = onCall ? undefined : await lookUp();
         if (gone) {
-          return { kind: "disconnected", reason: gone, cause };
+          return confirmedGone(gone, cause);
         }
       } finally {
         late.clear();
@@ -1467,7 +1497,9 @@ export class Session {
       if (cause instanceof RouterError && cause.status === 404) {
         return "ended";
       }
-      if (cause instanceof RouterError && (cause.status === 401 || cause.status === 403)) {
+      // Any other refusal is final too: asked again, the router would answer the same. Not a
+      // timeout (408) or too many requests (429), which the next look-up may well get past.
+      if (cause instanceof RouterError && cause.status >= 400 && cause.status < 500 && cause.status !== 408 && cause.status !== 429) {
         return "refused";
       }
       return undefined;
@@ -1624,6 +1656,7 @@ export class Session {
       // Newer than the answer to any request asked so far, whenever that arrives.
       this.onCallAsOf = this.askedAbout;
       this.onCallFrames += 1;
+      this.voice.heard(message["on_call"]);
     }
     if (message.type === "tool_call.finished" || message.type === "tool_ran") {
       // The call is settled: nothing more needs saying about it. Not `tool_result_ignored` or
@@ -1899,9 +1932,8 @@ export class Session {
   /**
    * Whether `socket`, once closed, is dialled again: it dropped rather than closed, the session
    * may reconnect, and this side did not stop watching. Not a reader so far behind that dialling
-   * again would only fall behind again, nor a call the router stopped on its way down (1012): it
-   * took the agent off the call, and a session dialled again on the next router is reopened in
-   * writing, without it.
+   * again would only fall behind again, nor a call the router stopped on its way down
+   * (`restartEndedCall`).
    */
   private redials(socket: Socket): boolean {
     const dropped = socket.closedBy;
@@ -1912,8 +1944,19 @@ export class Session {
       this.letGo !== "closed" &&
       !this.unwatching.signal.aborted &&
       code !== 4009 &&
-      !(code === 1012 && this.fold.state.isOnCall)
+      !this.restartEndedCall(socket)
     );
+  }
+
+  /**
+   * Whether `socket` was closed by a router going down (1012) on a call the session opened on:
+   * it took the agent off the call, and dialled again it would be reopened in writing, without
+   * it. A chat moved onto a call since is carried on in writing, as on Swift and Kotlin, and so
+   * is one whose call has stopped.
+   */
+  private restartEndedCall(socket: Socket): boolean {
+    const dropped = socket.closedBy;
+    return dropped instanceof SocketClosedError && dropped.code === 1012 && this.openedOnCall && this.fold.state.isOnCall;
   }
 
   /**
@@ -2248,7 +2291,13 @@ export class Voice {
   private readonly sessionId: string;
   private readonly describing: () => (session: Schemas["Session"]) => void;
   private readonly settled: (on: boolean) => Promise<void>;
+  private readonly onCall: () => boolean;
   private putOn: boolean;
+  /**
+   * `start()` was asked and its own `joined` with `on_call` has not been read yet: a `joined`
+   * saying the agent left, read meanwhile, was sent before the router put it on, and is no news.
+   */
+  private joining = false;
 
   /**
    * `describing`, asked as each change goes, takes the session as the router answered it, and
@@ -2260,8 +2309,10 @@ export class Voice {
     describing: () => (session: Schemas["Session"]) => void,
     settled: (on: boolean) => Promise<void> = async () => undefined,
     openedOnCall = false,
+    onCall: () => boolean = () => false,
   ) {
     this.putOn = openedOnCall;
+    this.onCall = onCall;
     this.client = client;
     this.sessionId = sessionId;
     this.describing = describing;
@@ -2278,6 +2329,18 @@ export class Voice {
     return this.putOn;
   }
 
+  /**
+   * @internal A `joined` said whether the agent is on the call. Taken off it, here or elsewhere,
+   * this client no longer put it there: a call started again is the starter's to end.
+   */
+  heard(onCall: boolean): void {
+    if (onCall) {
+      this.joining = false;
+    } else if (!this.joining) {
+      this.putOn = false;
+    }
+  }
+
 
   /**
    * Has the agent join the call and carry the conversation on there. Already on does nothing.
@@ -2285,9 +2348,17 @@ export class Voice {
    */
   async start(): Promise<Schemas["Session"]> {
     const answered = this.describing();
-    const started = await this.client.post("/v1/agents/sessions/{id}/voice", {
-      path: { id: this.sessionId },
-    });
+    // Already on, the router sends no `joined` for this.
+    this.joining = !this.onCall();
+    let started: Schemas["Session"];
+    try {
+      started = await this.client.post("/v1/agents/sessions/{id}/voice", {
+        path: { id: this.sessionId },
+      });
+    } catch (cause) {
+      this.joining = false;
+      throw cause;
+    }
     answered(started);
     this.putOn = true;
     await this.settled(Boolean(started.call_id));
@@ -2302,6 +2373,7 @@ export class Voice {
     });
     answered(stopped);
     this.putOn = false;
+    this.joining = false;
     await this.settled(Boolean(stopped.call_id));
     return stopped;
   }
@@ -2496,4 +2568,13 @@ export function eventOf(frame: Frame): SessionEvent {
         }
       : {}),
   };
+}
+
+/**
+ * Where a call looked up after a drop ended up. One the router says has ended is over, not
+ * lost: the drop that came before is no failure, and a device on its call leaves it. One it
+ * refused keeps the drop, since the conversation may well go on for somebody allowed to watch.
+ */
+function confirmedGone(gone: "ended" | "refused", cause: Error): Disconnected {
+  return gone === "ended" ? { kind: "disconnected", reason: "ended" } : { kind: "disconnected", reason: gone, cause };
 }
