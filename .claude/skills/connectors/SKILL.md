@@ -207,7 +207,9 @@ templates on a binding of any other connector and on a session binding with 400
 connection has no `waba_id` with 400 `invalid_request` (`unboundConnectors`).
 In agent.yaml it is `templates:` on a connector entry that also names its `connection:` (Go SDK).
 A session on a WhatsApp thread gets the tool `send_whatsapp_template` when the binding of the
-thread's line lists templates (`session/whatsapp_template_tool.go`). The model names a listed
+thread's line lists templates (`session/whatsapp_template_tool.go`). When the router cannot read
+the line's templates as the session opens, the session opens without the tool and logs a warning.
+The model names a listed
 template and gives its variables. The channel bridge reads the template from Meta, fills it and sends it to the
 person, after the opt-out and sandbox checks a reply passes (`channelbridge/template.go`).
 Only a template in the `UTILITY` category is sent: Meta reports the refusals of a marketing template (a person who stopped
