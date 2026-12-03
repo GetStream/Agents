@@ -84,7 +84,7 @@ func Find(answer []byte, name, language string) (Template, error) {
 		}
 	}
 	return Template{}, stack.Wrap(refuse("the template %q in language %q does not exist on this WhatsApp account: "+
-		"check its name and language", name, language))
+		"check its name and language", cut(name), cut(language)))
 }
 
 // slot is one parameter the template needs: the key the agent gives its value under, and the
@@ -186,6 +186,9 @@ func (t Template) check(slots []slot, variables map[string]string) *Refusal {
 	var missing, extra []string
 	needed := map[string]bool{}
 	for _, s := range slots {
+		if needed[s.key] {
+			continue
+		}
 		needed[s.key] = true
 		if variables[s.key] == "" {
 			missing = append(missing, braced(s.key))
@@ -210,8 +213,13 @@ func (t Template) check(slots []slot, variables map[string]string) *Refusal {
 }
 
 func braced(key string) string {
-	if runes := []rune(key); len(runes) > shownValueLimit {
-		key = string(runes[:shownValueLimit])
+	return "{{" + cut(key) + "}}"
+}
+
+// cut shortens a value the model made up to shownValueLimit characters.
+func cut(value string) string {
+	if runes := []rune(value); len(runes) > shownValueLimit {
+		return string(runes[:shownValueLimit])
 	}
-	return "{{" + key + "}}"
+	return value
 }

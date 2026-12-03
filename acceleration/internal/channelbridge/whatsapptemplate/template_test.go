@@ -102,6 +102,13 @@ func (s *TemplateSuite) TestAnEmptyValueIsRefusedAsMissing() {
 		s.refused(s.orderConfirmation(), map[string]string{"1": "Kanat", "2": "", "3": "tomorrow"}))
 }
 
+func (s *TemplateSuite) TestARepeatedPlaceholderIsListedOnce() {
+	answer := []byte(`{"data":[{"name":"twice","language":"en_US","status":"APPROVED","components":[` +
+		`{"type":"BODY","text":"Hi {{1}}, yes {{1}}"}]}]}`)
+	s.Equal(`the variables do not match the template "twice": give a value for {{1}}`,
+		s.refused(s.find(answer, "twice", "en_US"), nil))
+}
+
 func (s *TemplateSuite) TestAnExtraVariableIsRefusedNamingIt() {
 	s.Equal(`the variables do not match the template "jaspers_market_order_confirmation_v1": remove {{4}}, {{name}}`,
 		s.refused(s.orderConfirmation(),
@@ -219,6 +226,14 @@ func (s *TemplateSuite) TestATemplateNotOnTheAccountIsRefusedNamingIt() {
 		`account: check its name and language`, refusal.Error())
 }
 
+func (s *TemplateSuite) TestALongNameIsCutInTheNotFoundRefusal() {
+	_, err := Find(s.testWABA, strings.Repeat("é", 300), strings.Repeat("ü", 300))
+	refusal, ok := errors.AsType[*Refusal](err)
+	s.Require().True(ok, "want a refusal, got %v", err)
+	s.Equal(`the template "`+strings.Repeat("é", 200)+`" in language "`+strings.Repeat("ü", 200)+
+		`" does not exist on this WhatsApp account: check its name and language`, refusal.Error())
+}
+
 func (s *TemplateSuite) TestAnAnswerWithNoTemplatesFindsNone() {
 	for _, answer := range []string{`{}`, `null`, `{"data": null}`, `{"data": []}`} {
 		_, err := Find([]byte(answer), "hello_world", "en_US")
@@ -257,6 +272,18 @@ func (s *TemplateSuite) TestAnImageHeaderIsRefused() {
 func (s *TemplateSuite) TestAVideoHeaderIsRefused() {
 	t := s.find(s.madeUp, "video_welcome", "en_US")
 	s.Contains(s.refused(t, map[string]string{"1": "Kanat"}), `has a header of type "VIDEO"`)
+}
+
+func (s *TemplateSuite) TestADocumentHeaderIsRefused() {
+	answer := []byte(`{"data":[{"name":"invoice","language":"en_US","status":"APPROVED","components":[` +
+		`{"type":"HEADER","format":"DOCUMENT"},{"type":"BODY","text":"Your invoice {{1}}."}]}]}`)
+	s.Contains(s.refused(s.find(answer, "invoice", "en_US"), map[string]string{"1": "42"}), `has a header of type "DOCUMENT"`)
+}
+
+func (s *TemplateSuite) TestAGIFHeaderIsRefused() {
+	answer := []byte(`{"data":[{"name":"clip","language":"en_US","status":"APPROVED","components":[` +
+		`{"type":"HEADER","format":"GIF"},{"type":"BODY","text":"Hi {{1}}."}]}]}`)
+	s.Contains(s.refused(s.find(answer, "clip", "en_US"), map[string]string{"1": "Kanat"}), `has a header of type "GIF"`)
 }
 
 func (s *TemplateSuite) TestALocationHeaderIsRefused() {
