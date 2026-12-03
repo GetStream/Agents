@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
@@ -127,6 +128,8 @@ func RefusedRequest(err error) error {
 		return apierr.ErrUnknownSession
 	case errors.Is(err, conversation.ErrAlreadyOpen):
 		return apierr.Conflict(err.Error())
+	case errors.Is(err, agent.ErrNoVideo):
+		return errNoVideo
 	case session.CallerMistake(err):
 		return apierr.InvalidRequest(err.Error())
 	}
@@ -168,6 +171,11 @@ var ErrUnkept = apierr.NotConfigured("a session that is not incognito cannot be 
 // ErrSessionNotConfigured is the answer for session.ErrNotConfigured, whose text names a
 // setting of the deployment, so the router logs it and the caller does not read it.
 var ErrSessionNotConfigured = apierr.NotConfigured("this deployment is not set up for this session")
+
+// errNoVideo is the answer for a join that Stream refused because the call's app has no video,
+// whose text is Stream's own, so the router logs it and the caller does not read it.
+var errNoVideo = apierr.InvalidRequest("the Stream app of the call has no video").
+	Because("Stream refused the agent's join: the call's app has no video")
 
 // unkeptAnswer is the answer for a session refused because the deployment's Stream app is
 // missing or refuses its keys: a setting of the deployment rather than anything in the

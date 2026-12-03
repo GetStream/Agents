@@ -263,7 +263,7 @@ func videoOff(err error) bool {
 }
 
 // noVideo is a join refused for an account or a server that runs no video. It reads as the
-// refusal it wraps, so the answer a caller gets keeps Stream's words, and it is agent.ErrNoVideo.
+// refusal it wraps, for the log, and it is agent.ErrNoVideo.
 type noVideo struct{ error }
 
 func (noVideo) Is(target error) bool { return target == agent.ErrNoVideo }
