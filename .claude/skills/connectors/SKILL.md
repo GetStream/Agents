@@ -198,7 +198,7 @@ the user and sends the call only on yes. In text the router does not ask: the ca
 must wait for `tool_approval` before it runs the tool.
 
 A fixed binding of the `whatsapp` connector may list `templates`, the approved WhatsApp message
-templates the agent may send, each as `{name, language}` the way WhatsApp Manager shows them:
+templates the agent may send (utility templates only, as below), each as `{name, language}` the way WhatsApp Manager shows them:
 `[{name: "appointment_reminder", language: "en_US"}]`. A name is lowercase letters, digits and
 `_`, a language a Meta code such as `en` or `en_US`, and a binding holds at most 32. The binding
 names the line's own connection, and that connection must have a `waba_id`. The router refuses

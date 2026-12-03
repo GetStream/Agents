@@ -123,8 +123,10 @@ type ConnectorBinding struct {
 	// session. The app's and the organization's policies can shorten it.
 	OutputRetention options.Retention `json:"output_retention,omitempty"`
 	// Templates are the approved WhatsApp message templates the agent may send through a
-	// binding of the whatsapp connector. The field is JSON inside agent_configs.connectors, so
-	// an older router drops it and the binding allows no template.
+	// binding of the whatsapp connector. The agent sends utility templates only: a listed template
+	// of another category, such as marketing, is stored here and refused when the agent tries to
+	// send it. The field is JSON inside agent_configs.connectors, so an older router drops it and
+	// the binding allows no template.
 	Templates []WhatsAppTemplate `json:"templates,omitempty"`
 }
 
