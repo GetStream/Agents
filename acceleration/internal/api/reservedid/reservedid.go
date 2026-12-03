@@ -24,7 +24,7 @@ const Prefix = "!"
 // storing a reserved id on its own writes, but not the token the router signs locally or the
 // call it joins, so the router checks them where they come in.
 func Refuse(field, userID string) (apierr.APIError, bool) {
-	if Is(userID) {
+	if is(userID) {
 		return apierr.InvalidRequest(field + " " + message), true
 	}
 	return apierr.APIError{}, false
@@ -32,15 +32,15 @@ func Refuse(field, userID string) (apierr.APIError, bool) {
 
 const message = "may not start with " + Prefix + ": Stream keeps those user ids for itself"
 
-// Is reports whether userID is one Stream keeps for itself.
-func Is(userID string) bool {
+// is reports whether userID is one Stream keeps for itself.
+func is(userID string) bool {
 	return strings.HasPrefix(strings.TrimSpace(userID), Prefix)
 }
 
 // Problem is Refuse for a Resolve: what is wrong with the user id
 // the request names at field, or nil.
 func Problem(prefix *huma.PathBuffer, field, userID string) *huma.ErrorDetail {
-	if !Is(userID) {
+	if !is(userID) {
 		return nil
 	}
 	return fielderr.Invalid(prefix, field, message, userID)
@@ -57,7 +57,7 @@ func RefuseActingFor(ctx context.Context, endpoint string) (apierr.APIError, boo
 	if !reqctx.ServerSideFrom(ctx) {
 		return apierr.APIError{}, false
 	}
-	return RefuseNewly(ctx, endpoint, "the user acted for ("+auth.UserHeader+" or ?"+auth.UserParam+"=)",
+	return refuseNewly(ctx, endpoint, "the user acted for ("+auth.UserHeader+" or ?"+auth.UserParam+"=)",
 		reqctx.CallerFrom(ctx).UserID)
 }
 
@@ -69,9 +69,9 @@ var Switch = transitional.Switch{
 	Env:  "ROUTER_SECURITY_CHA7277_RESERVED_USER_IDS",
 }
 
-// RefuseNewly is Refuse for the places Switch covers: a
+// refuseNewly is Refuse for the places Switch covers: a
 // reserved id is counted, and refused only while the switch is on.
-func RefuseNewly(ctx context.Context, endpoint, field, userID string) (apierr.APIError, bool) {
+func refuseNewly(ctx context.Context, endpoint, field, userID string) (apierr.APIError, bool) {
 	failure, refused := Refuse(field, userID)
 	if !refused || !Applies(ctx, endpoint) {
 		return apierr.APIError{}, false
