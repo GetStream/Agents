@@ -286,8 +286,6 @@ public final class io/getstream/agents/android/core/AgentSession {
 	public final fun on-skeonWc (Ljava/lang/String;Lkotlin/jvm/functions/Function2;)Lkotlinx/coroutines/Job;
 	public final fun pin (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun removeTool (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public final fun say (Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public static synthetic fun say$default (Lio/getstream/agents/android/core/AgentSession;Ljava/lang/String;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun start (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun startVoice (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun stopVoice (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;

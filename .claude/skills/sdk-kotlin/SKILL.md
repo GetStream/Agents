@@ -122,6 +122,9 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   as JavaScript's `Tools.failure`. A hook that throws is answered with only "`<name>` failed".
   The camera's "nothing recent" is the SDK's own words and goes out as the output, not as a failure.
 - `interrupt` is a socket command. The REST `interruptSession` is not client-accessible.
+- There is no `say` (AND-2111): the router refuses it from an end user's device with
+  `server_side_only`, and this SDK runs only on one, so it could never work. Do not add it back;
+  a backend sends `say`.
 
 ## State
 
