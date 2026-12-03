@@ -308,6 +308,13 @@ func (s *StreamsSuite) TestAFailureThatIsNotUTF8IsSentAsTextThatIs() {
 	s.Equal("provider said \uFFFD and stopped", reason, "a run of bad bytes is one replacement")
 }
 
+// The 123-byte ceiling falls inside the second byte of a two-byte character.
+func (s *StreamsSuite) TestAFailureLongerThanACloseFrameIsCutBetweenCharacters() {
+	reason := closeReason(strings.Repeat("n", maxCloseReason-1) + "é" + "tail")
+
+	s.Equal(strings.Repeat("n", maxCloseReason-1), reason)
+}
+
 func (s *StreamsSuite) TestACallerThatNeverAnswersTheCloseIsHungUpOn() {
 	listening := s.start("/v1/stt/stream", frame{"target": "nobody/x"})
 	// Never answers the close: the router's wait for it has to end on its own, in about

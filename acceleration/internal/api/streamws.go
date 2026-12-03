@@ -23,6 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocrrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/searchrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -1435,9 +1436,5 @@ func closeReason(message string) string {
 	if len(message) <= maxCloseReason {
 		return message
 	}
-	cut := maxCloseReason
-	for !utf8.RuneStart(message[cut]) {
-		cut--
-	}
-	return message[:cut]
+	return quote.CutAtRune(message, maxCloseReason)
 }
