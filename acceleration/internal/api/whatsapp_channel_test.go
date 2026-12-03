@@ -1177,6 +1177,9 @@ type fakeMeta struct {
 	// lostAnswers is how many of the next template sends the fake takes but answers 200 with no
 	// message id, as a send whose answer from Meta was lost.
 	lostAnswers int
+	// dropAnswers is how many of the next template sends the fake takes but then closes the
+	// connection on, as a send whose answer never arrived.
+	dropAnswers int
 }
 
 // metaRefusal is an answer in which Meta refuses a send: its status and body.
@@ -1360,6 +1363,19 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if lost {
 		_, _ = w.Write([]byte(`{"messaging_product": "whatsapp"}`))
+		return
+	}
+	f.mu.Lock()
+	drop := sent.Type == "template" && f.dropAnswers > 0
+	if drop {
+		f.dropAnswers--
+	}
+	f.mu.Unlock()
+	if drop {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{

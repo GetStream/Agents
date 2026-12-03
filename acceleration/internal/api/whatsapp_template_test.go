@@ -203,6 +203,26 @@ func (s *WhatsAppChannelSuite) TestATemplateWhoseAnswerWasLostIsNotSentAgainInAL
 	s.toldTheModel(anotherTemplate)
 }
 
+// A template whose connection dropped after the POST is not sent again in a later round: Meta may
+// have taken and billed it. Defect caught: a transport error of the POST counted as "not sent", so
+// the model's retry sends a second template.
+func (s *WhatsAppChannelSuite) TestATemplateWhoseConnectionDroppedIsNotSentAgainInALaterRound() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.meta.mu.Lock()
+	s.meta.dropAnswers = 1
+	s.meta.mu.Unlock()
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+	s.schedulingScript.planRound(llm.ToolCall{ID: store.NewID(), Name: "send_whatsapp_template", Arguments: orderCall(orderVariables)})
+
+	s.templateTurn(unit, "16505551234", 2)
+
+	s.Never(func() bool { return len(s.meta.sent()) > 2 }, dropped, 20*time.Millisecond, "the template and the reply")
+	s.Len(s.templatesSent(), 1)
+	s.toldTheModel(anotherTemplate)
+}
+
 // A call that waited in the same round for a send whose answer was lost sends nothing. Defect
 // caught: the waiting call finding no mark and sending a second template at once.
 func (s *WhatsAppChannelSuite) TestATemplateWhoseAnswerWasLostIsNotSentAgainByACallOfTheSameRound() {
