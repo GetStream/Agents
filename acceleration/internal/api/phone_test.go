@@ -790,7 +790,7 @@ func (s *CallStatusSuite) askedFor(customerID, id string) string {
 // refusesToEnd checks that other answered an ask as no such call, said why, and still holds id.
 func (s *CallStatusSuite) refusesToEnd(answer *node.ForwardResponse, logged *lockedLog, sessions *session.Manager, id string) {
 	s.Equal(int32(http.StatusNotFound), answer.GetStatus(), "body: %s", answer.GetBody())
-	s.Contains(string(answer.GetBody()), `"code":"`+codeCallNotFound+`"`)
+	s.Contains(string(answer.GetBody()), `"code":"not_found"`)
 	s.Contains(logged.String(), "refused a peer's ask to end a session")
 	s.Never(func() bool { return !sessions.Running(s.customerID(), id) }, time.Second, 50*time.Millisecond,
 		"the session was ended")

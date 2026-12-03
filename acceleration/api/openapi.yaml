@@ -13764,7 +13764,7 @@ paths:
   /v1/agents/calls/{id}/tokens:
     get:
       deprecated: true
-      description: 'Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens, which answers the same for a session held in writing or on a call. An unknown id is answered here as call_not_found rather than session_not_found.'
+      description: 'Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens. It answers the same for a session held in writing or on a call. An unknown id is a 404 `not_found`.'
       operationId: getCallTokens
       parameters:
         - description: The resource, as returned when it was created.
@@ -23172,7 +23172,7 @@ paths:
   /v1/manage/price-lists/changes/{name}:
     get:
       description: |-
-        The change with the entries it wrote. A name nobody made is a 404 `price_change_not_found`.
+        The change with the entries it wrote. A name nobody made is a 404 `not_found`.
 
         Stream staff only: it needs the manage key, and names its actor in `X-Stream-Actor-Id`. On a deployment with no database it answers 400 `not_configured`.
       operationId: getPriceChange

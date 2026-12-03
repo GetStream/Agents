@@ -9,13 +9,11 @@ import (
 // Codes a failure is told apart by when its type alone does not say enough. Other codes of
 // this kind are still in internal/api.
 const (
-	codeMissingCustomer     = "missing_customer"
-	CodeNotConfigured       = "not_configured"
-	CodeAgentConfigNotFound = "agent_config_not_found"
-	CodeSessionNotFound     = "session_not_found"
-	CodeInvalidTimezone     = "invalid_timezone"
-	CodeCallUnanswered      = "call_unanswered"
-	codeToolNotConfigured   = "tool_not_configured"
+	codeMissingCustomer   = "missing_customer"
+	CodeNotConfigured     = "not_configured"
+	CodeInvalidTimezone   = "invalid_timezone"
+	CodeCallUnanswered    = "call_unanswered"
+	codeToolNotConfigured = "tool_not_configured"
 	// Admission's refusals about money.
 	CodeAccountSuspended    = "account_suspended"
 	CodeInsufficientCredits = "insufficient_credits"

@@ -67,8 +67,6 @@ func (s *APIErrSuite) TestEveryCodeIsSentAsTheStringClientsBranchOn() {
 	for want, code := range map[string]string{
 		"missing_customer":        codeMissingCustomer,
 		"not_configured":          CodeNotConfigured,
-		"agent_config_not_found":  CodeAgentConfigNotFound,
-		"session_not_found":       CodeSessionNotFound,
 		"invalid_timezone":        CodeInvalidTimezone,
 		"call_unanswered":         CodeCallUnanswered,
 		"tool_not_configured":     codeToolNotConfigured,

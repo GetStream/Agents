@@ -13787,7 +13787,7 @@ type ClientInterface interface {
 
 	// GetCallTokens What a call's models read and wrote, and what their prompts were made of
 	//
-	// Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens, which answers the same for a session held in writing or on a call. An unknown id is answered here as call_not_found rather than session_not_found.
+	// Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens. It answers the same for a session held in writing or on a call. An unknown id is a 404 `not_found`.
 	//
 	// Corresponds with GET /v1/agents/calls/{id}/tokens (the `GetCallTokens` operationId).
 	//
@@ -17303,7 +17303,7 @@ func (c *Client) CreateCallToken(ctx context.Context, id string, body CreateCall
 
 // GetCallTokens What a call's models read and wrote, and what their prompts were made of
 //
-// Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens, which answers the same for a session held in writing or on a call. An unknown id is answered here as call_not_found rather than session_not_found.
+// Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens. It answers the same for a session held in writing or on a call. An unknown id is a 404 `not_found`.
 //
 // Corresponds with GET /v1/agents/calls/{id}/tokens (the `GetCallTokens` operationId).
 // Deprecated: this operation has been marked as deprecated upstream, but no `x-deprecated-reason` was set
@@ -37246,7 +37246,7 @@ type ClientWithResponsesInterface interface {
 
 	// GetCallTokensWithResponse What a call's models read and wrote, and what their prompts were made of
 	//
-	// Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens, which answers the same for a session held in writing or on a call. An unknown id is answered here as call_not_found rather than session_not_found.
+	// Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens. It answers the same for a session held in writing or on a call. An unknown id is a 404 `not_found`.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -68872,7 +68872,7 @@ func (c *ClientWithResponses) CreateCallTokenWithResponse(ctx context.Context, i
 
 // GetCallTokensWithResponse What a call's models read and wrote, and what their prompts were made of
 //
-// Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens, which answers the same for a session held in writing or on a call. An unknown id is answered here as call_not_found rather than session_not_found.
+// Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens. It answers the same for a session held in writing or on a call. An unknown id is a 404 `not_found`.
 //
 // Returns a wrapper object for the known response body format(s).
 //

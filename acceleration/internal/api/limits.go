@@ -25,13 +25,11 @@ const (
 	codeLimitExists      = "limit_exists"
 	codeNoLimit          = "no_limit"
 	codeUseTeam          = "use_team"
-	codeLimitNotFound    = "limit_not_found"
 )
 
 var (
-	errNoLimits    = notConfigured("spend limits are not available: no database configured")
-	errNoSuchLimit = APIError{Type: ErrorTypeNotFound, Code: codeLimitNotFound,
-		Message: "there is no such limit in the organization"}
+	errNoLimits           = notConfigured("spend limits are not available: no database configured")
+	errNoSuchLimit        = notFound("there is no such limit in the organization")
 	errManageOrganization = invalidRequest("a management call on limits names its organization in organization_id")
 	// errNoSuchApp answers another organization's app as it answers an app that does not
 	// exist, so the answer says nothing of whose it is.

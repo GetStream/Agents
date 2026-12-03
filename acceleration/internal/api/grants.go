@@ -20,12 +20,11 @@ import (
 const (
 	codeInvalidExpiry  = "invalid_expiry"
 	codeTooManyGrants  = "too_many_grants"
-	codeGrantNotFound  = "grant_not_found"
 	longestGrant       = 366 * 24 * time.Hour
 	grantReasonMaximum = 500
 )
 
-var errNoSuchGrant = APIError{Type: ErrorTypeNotFound, Code: codeGrantNotFound, Message: "there is no such grant in the organization"}
+var errNoSuchGrant = notFound("there is no such grant in the organization")
 
 // LimitGrantState is where a grant stands.
 type LimitGrantState string
