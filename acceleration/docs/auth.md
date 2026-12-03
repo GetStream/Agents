@@ -51,11 +51,11 @@ sequenceDiagram
     participant R as Agents Router (api_key)
     participant DB as Global Postgres (api_keys)
 
-    C->>R: HTTP: ?api_key=vak_... + Authorization: Bearer <HS256 JWT><br/>WS: ?api_key=vak_... + Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.<JWT>
+    C->>R: HTTP: ?api_key=vak_... + Authorization: Bearer HS256-JWT<br/>WS: ?api_key=vak_... + Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.JWT
     R->>DB: Look up key ID (check not revoked/expired)
     DB-->>R: organization_id, app_id, levels, secret_sealed
-    R->>R: Unseal secret via KEK & verify HS256 + exp
-    R->>R: Enforce app levels (NoAnonymous/NoGuest) & route access
+    R->>R: Unseal secret via KEK and verify HS256 + exp
+    R->>R: Enforce app levels (NoAnonymous/NoGuest) and route access
     R-->>C: 200 OK / 101 Switching Protocols
 ```
 
@@ -69,10 +69,10 @@ sequenceDiagram
     participant P as Auth Proxy (Public Edge)
     participant R as Agents Router (Private Network, proxy)
 
-    C->>P: Client auth (cookie / IdP JWT / ?api_key= + SDK JWT)<br/>WS: Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.<client_jwt>
+    C->>P: Client auth (cookie / IdP JWT / ?api_key= + SDK JWT)<br/>WS: Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.CLIENT_JWT
     P->>P: Verify caller, strip untrusted headers, resolve org/app/kind/user
     P->>P: Mint short-lived HS256 JWT (kid from ROUTER_AUTH_SIGNING_KEYS)
-    P->>R: HTTP or WS Upgrade: Authorization: Bearer <proxy_jwt><br/>(?api_key= preserved for usage attribution; stream-auth.* stripped)
+    P->>R: HTTP or WS Upgrade: Authorization: Bearer PROXY_JWT<br/>(?api_key= kept for usage attribution, stream-auth.* stripped)
     R->>R: Verify HS256 + exp against ROUTER_AUTH_SIGNING_KEYS
     R-->>P: Response / WS stream
     P-->>C: Response / WS stream
@@ -110,8 +110,8 @@ sequenceDiagram
     participant Op as Operator / Gateway / CI
     participant R as Agents Router (/v1/manage/*)
 
-    Op->>R: Authorization: Bearer <HS256 JWT><br/>Header: {alg: HS256, kid: k1}<br/>Claims: {scope: manage|activity:read, iat, exp, actor_id, actor_name}
-    R->>R: Look up kid in ROUTER_AUTH_MANAGE_KEYS & verify HS256 + iat + exp
+    Op->>R: Authorization: Bearer HS256-JWT<br/>Header: {alg: HS256, kid: k1}<br/>Claims: {scope: manage or activity:read, iat, exp, actor_id, actor_name}
+    R->>R: Look up kid in ROUTER_AUTH_MANAGE_KEYS and verify HS256 + iat + exp
     R->>R: Check scope matches endpoint group
     R-->>Op: 200 OK (audit log records actor_id, actor_name, kid)
 ```
