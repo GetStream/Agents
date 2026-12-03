@@ -681,6 +681,13 @@ func (s *STTRouterSuite) TestTheAudioFloorIsStreamedAtByNameAndReachedByNoShortc
 		s.Require().NoErrorf(err, "hints %v", hints)
 		s.Equal(audiofloor.DefaultModel, served)
 	}
+	var listed []string
+	for _, provider := range router.Providers(s.ctx) {
+		if provider.Config.Name() == "stream/chorus-asr" {
+			listed = provider.Config.Languages
+		}
+	}
+	s.Equal([]string{"en"}, listed, "stream/chorus-asr is listed for English in the provider catalog")
 	for alias := range router.Config().Aliases {
 		candidates, err := router.Resolve(s.ctx, alias, nil)
 		s.Require().NoErrorf(err, "alias %s", alias)

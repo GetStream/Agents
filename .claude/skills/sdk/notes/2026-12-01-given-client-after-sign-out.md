@@ -9,9 +9,9 @@ What the others need:
 - **Swift**: done. `chat()` and `VoiceSession.join()` both go through
   `Backend.check(_:connectedAs:opening:)`, which refuses a client connected as anybody once no
   user is set.
-- **Kotlin**: `AgentSession.open` in `Chat.kt` (`connected != null && user != null`) and the
-  video check in `VoiceSession.kt` (`user != null &&`) do the same. Kotlin's `adopt` already
-  refuses an unhanded client when no user is set.
+- **Kotlin**: done. `AgentSession.open` in `Chat.kt` and `VoiceSession.client()` both go through
+  `Backend.checkConnectedAs(client, connected, what)`, which refuses a client connected as anybody
+  once no user is set. Kotlin's `adopt` already refused an unhanded client when no user is set.
 - **JavaScript**: done, with one deviation. `StreamPeers.sameUser` (`sdks/js/src/stream.ts`)
   compares the app's client with the user set, and refuses one still connected once somebody
   signed out and nobody else signed in. An app that never calls `setUser`, which only a local
