@@ -65,7 +65,7 @@ func TestABackendActingForAReservedUserIdOpensNoSession(t *testing.T) {
 	failure, refused := refuseSessionRequest(actingFor("!anon"), CreateSessionRequest{})
 
 	require.True(t, refused)
-	require.Contains(t, failure.Message, "may not start with !")
+	require.Equal(t, "the user acted for (X-Stream-User-Id or ?user_id=) may not start with !: Stream keeps those user ids for itself", failure.Message)
 }
 
 func TestABackendActingForAnOrdinaryUserIdOpensASession(t *testing.T) {
