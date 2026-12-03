@@ -203,7 +203,10 @@ the retry cannot send it as the new user; the token held
 
 A log line names no host or URL. `warn` takes no throwable, since logcat would print its stack
 trace and OkHttp's messages in it name the router's host and port; what failed goes in as
-`described(e)`, its type, an `Http`'s status and request id, or a `Configuration`'s own sentence.
+`described(e)`: an `Http`'s status and request id; the type alone for a `Transport`, an
+`IOException` or anything either caused, whose message can name the host; otherwise the type and
+its message, so an app's own handler or `TokenProvider` failure says what it was. An anonymous
+class is named by the nearest type it extends that has a name.
 
 `Http` is read by one function, `refusal` in `Requests.kt`, for a request and a refused socket
 handshake alike: `reason` is the envelope's `message`, beside `type`, `code` and `docUrl` as

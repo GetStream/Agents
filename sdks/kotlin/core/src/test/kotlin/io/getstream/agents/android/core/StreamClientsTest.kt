@@ -103,6 +103,30 @@ class StreamClientsTest {
         assertEquals(null, said.throwable, "a throwable prints its stack trace, and its causes' messages with it")
     }
 
+    /**
+     * What the app's own code threw keeps its message, which is the app's; a failure to reach the
+     * network, or one it caused, is its type alone, since OkHttp's message names the host.
+     */
+    @Test
+    fun `a failure is logged with its message unless the network failed under it`() {
+        val connecting = java.net.ConnectException("Failed to connect to /10.0.2.2:8080")
+
+        assertEquals("IllegalStateException: no account for this user", described(IllegalStateException("no account for this user")))
+        assertEquals("Configuration: pass the new guest to setUser", described(AgentsException.Configuration("pass the new guest to setUser")))
+        assertEquals("Transport", described(AgentsException.Transport(connecting)))
+        assertEquals("ConnectException", described(connecting))
+        assertEquals("RuntimeException", described(RuntimeException(connecting.toString(), connecting)))
+        assertEquals("HTTP 500, request r1", described(AgentsException.Http(500, "boom", requestId = "r1")))
+        assertEquals("IllegalStateException", described(IllegalStateException()))
+    }
+
+    @Test
+    fun `an anonymous exception is named by the type it extends`() {
+        val anonymous = object : IllegalArgumentException("the card was declined") {}
+
+        assertEquals("IllegalArgumentException: the card was declined", described(anonymous))
+    }
+
     @Test
     fun `the token is asked for once, and again only on a refresh`() = runTest {
         val asked = AtomicInteger()
@@ -347,7 +371,7 @@ class StreamClientsTest {
         val said = Log.logged.drop(before).filter { it.tag == "StreamAgents" }
         assertEquals(
             setOf(
-                Log.Entry(Log.WARN, "StreamAgents", "a Stream client could not be disconnected (CancellationException)", null),
+                Log.Entry(Log.WARN, "StreamAgents", "a Stream client could not be disconnected (CancellationException: the socket was already gone)", null),
                 Log.Entry(Log.WARN, "StreamAgents", "a Stream client could not be disconnected (IOException)", null),
             ),
             said.toSet(),

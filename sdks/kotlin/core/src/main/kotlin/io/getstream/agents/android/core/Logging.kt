@@ -22,14 +22,33 @@ internal fun info(message: String) {
 }
 
 /**
- * What [error] is written to logcat as: its type, with what this SDK said of it where that names
- * nothing of the network. A refusal is its status and the request id support asks for, since the
- * router's reason is its own text; a configuration error is the SDK's own sentence. Anything else
- * is its type alone, since its message, a transport failure's above all, can name the router's
- * host.
+ * What [error] is written to logcat as: its type, and its message where that names nothing of the
+ * network. A refusal is its status and the request id support asks for, since the router's reason
+ * is its own text. A failure to reach anything, a [AgentsException.Transport] or an `IOException`
+ * such as OkHttp's, or one caused by either, is its type alone: its message can name the router's
+ * host and port. Anything else, such as what an `on(...)` handler or the app's `TokenProvider`
+ * threw, keeps its message, which is the app's own.
  */
-internal fun described(error: Throwable): String = when (error) {
-    is AgentsException.Http -> "HTTP ${error.status}" + error.requestId?.let { ", request $it" }.orEmpty()
-    is AgentsException.Configuration -> "${error::class.java.simpleName}: ${error.message}"
-    else -> error::class.java.simpleName
+internal fun described(error: Throwable): String = when {
+    error is AgentsException.Http -> "HTTP ${error.status}" + error.requestId?.let { ", request $it" }.orEmpty()
+    error.reachedForTheNetwork() || error.message.isNullOrEmpty() -> named(error)
+    else -> "${named(error)}: ${error.message}"
 }
+
+/** Whether this, or what caused it, is a failure to reach something over the network. */
+private fun Throwable.reachedForTheNetwork(): Boolean =
+    generateSequence(this) { it.cause.takeUnless { cause -> cause === it } }
+        .take(MAX_CAUSES)
+        .any { it is AgentsException.Transport || it is java.io.IOException }
+
+/**
+ * [error]'s type, or for an anonymous class, which has no name, the nearest type it extends that
+ * has one. Under R8 it is whatever name the app's rules keep.
+ */
+private fun named(error: Throwable): String =
+    generateSequence<Class<*>>(error.javaClass) { it.superclass }
+        .map { it.simpleName }
+        .firstOrNull { it.isNotEmpty() } ?: "an exception"
+
+/** How far down a chain of causes is looked, which a cause that loops back would make endless. */
+private const val MAX_CAUSES = 16
