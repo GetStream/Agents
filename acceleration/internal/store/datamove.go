@@ -982,9 +982,14 @@ func (s *Store) importRow(ctx context.Context, db bun.IDB, customerID, table str
 	// concurrent write did not already replace. It is read in the FROM, so before the row is written.
 	// The lock is the one the upsert takes, which a child row being inserted does not wait on.
 	if cachedByID(table) {
-		locked, through = fmt.Sprintf("WITH was AS (SELECT (SELECT to_jsonb(h) FROM %s AS h"+
-			" WHERE h.id::text = ?::jsonb ->> 'id' AND h.customer_id = ? FOR NO KEY UPDATE) AS prior) ", spec.name), "was, "
-		args = append([]any{string(row), customerID}, args...)
+		// The row's id is sent on its own, since the rest of the row can be as large as an import line.
+		id, err := keyOf(table, []string{"id"}, row)
+		if err != nil {
+			return err
+		}
+		locked, through = fmt.Sprintf("WITH was AS (SELECT (SELECT %s FROM %s AS h"+
+			" WHERE h.id::text = ?::jsonb ->> 'id' AND h.customer_id = ? FOR NO KEY UPDATE) AS prior) ", cachedRow(table, "h"), spec.name), "was, "
+		args = append([]any{string(id), customerID}, args...)
 		returning = " RETURNING (SELECT prior FROM was), " + cachedRow(table, spec.name)
 	}
 
@@ -1112,9 +1117,18 @@ var ErrAnotherCustomersRow = errors.New("a row with this key belongs to another 
 // rowKey names an imported row by its table and the values of its primary key, as
 // agent_configs:{"id":"config-1"}.
 func rowKey(table string, keys []string, row json.RawMessage) (string, error) {
+	key, err := keyOf(table, keys, row)
+	if err != nil {
+		return "", err
+	}
+	return table + ":" + string(key), nil
+}
+
+// keyOf is the object of an imported row's values of keys, as {"id":"config-1"}.
+func keyOf(table string, keys []string, row json.RawMessage) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(row, &fields); err != nil {
-		return "", invalidImport(fmt.Errorf("store: import %s: %w", table, err))
+		return nil, invalidImport(fmt.Errorf("store: import %s: %w", table, err))
 	}
 	key := make(map[string]json.RawMessage, len(keys))
 	for _, column := range keys {
@@ -1122,9 +1136,9 @@ func rowKey(table string, keys []string, row json.RawMessage) (string, error) {
 	}
 	encoded, err := json.Marshal(key)
 	if err != nil {
-		return "", stack.Wrap(err)
+		return nil, stack.Wrap(err)
 	}
-	return table + ":" + string(encoded), nil
+	return encoded, nil
 }
 
 // cachedByID is whether a moved table's rows are cached by their id and something else they
@@ -1139,15 +1153,20 @@ func readCached(table string) bool {
 	return cachedByID(table) || table == "policies" || table == "users"
 }
 
-// cachedRow is a row of a cachedByID table, as relation names it in a write, in the form cachedKeys
-// reads. A voice's carries the providers of its bindings, whose ids are cached under the voice
-// (VoiceBindings.GetReady) and read only while it is not deleted.
+// cachedRow is the part of a row of a cachedByID table, as relation names it in a write, that
+// cachedKeys reads. It leaves the rest of the row out, since an agent config's instructions can be
+// as large as an import line and would come back from Postgres twice for nothing. A voice's carries
+// the providers of its bindings, whose ids are cached under the voice (VoiceBindings.GetReady) and
+// read only while it is not deleted.
 func cachedRow(table, relation string) string {
-	if table != "voices" {
-		return "to_jsonb(" + relation + ")"
+	switch table {
+	case "skills":
+		return fmt.Sprintf("jsonb_build_object('config_id', %s.config_id)", relation)
+	case "voices":
+		return fmt.Sprintf("jsonb_build_object('id', %[1]s.id, 'name', %[1]s.name, 'binding_providers',"+
+			" ARRAY(SELECT vb.provider FROM voice_bindings AS vb WHERE vb.voice_id = %[1]s.id))", relation)
 	}
-	return fmt.Sprintf("to_jsonb(%[1]s) || jsonb_build_object('binding_providers',"+
-		" ARRAY(SELECT vb.provider FROM voice_bindings AS vb WHERE vb.voice_id = %[1]s.id))", relation)
+	return fmt.Sprintf("jsonb_build_object('id', %[1]s.id, 'name', %[1]s.name)", relation)
 }
 
 // cachedKeys are the cached values a row of a moved table, as row reads under customerID, is read
