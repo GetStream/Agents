@@ -243,9 +243,11 @@ public class Backend(
 
     /**
      * Whom a retry of a request first sent as [who] goes as: [who] set again with a new token is
-     * still them, and goes with it; anybody else set since is not, and it goes as [who].
+     * still them, and goes with it. Null once anybody else is set, or nobody: the retry is not
+     * sent, and its first refusal stands, since a token for [who] would come from the provider
+     * of a user signed out, which for a guest with a store renews the guest who left.
      */
-    internal fun againAs(who: Identity?): Identity? = identity?.takeIf { it.user.id == who?.user?.id } ?: who
+    internal fun againAs(who: Identity?): Identity? = identity?.takeIf { it.user.id == who?.user?.id }
 
     /**
      * Says who this device is acting for, and how to prove it.

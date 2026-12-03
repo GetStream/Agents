@@ -246,12 +246,14 @@ class VisionAgentsTest {
 
     /**
      * Another user set after the refusal was checked, as the retry is about to go out, with their
-     * token already held: the retry is built from the user read before the first attempt.
+     * token already held: the retry is not sent, and the provider of the user signed out is not
+     * asked again, which for a guest with a store would renew the guest who left.
      */
     @Test
-    fun `a request retried as another user signs in goes as the user it was sent for`() = runTest {
+    fun `a request refused as another user signs in before its retry is not retried`() = runTest {
         val keyed = StreamAgents(url = router.url, apiKey = "key-1")
-        keyed.setUser(User("ada")) { "ada" }
+        val adaAsked = AtomicInteger()
+        keyed.setUser(User("ada")) { adaAsked.incrementAndGet(); "ada" }
         router.answer = {
             if (it.header("Authorization") == "Bearer ada" && router.requests.size == 1) {
                 Reply(401, envelope("authentication", "unauthenticated", "expired"))
@@ -260,14 +262,18 @@ class VisionAgentsTest {
             }
         }
 
-        keyed.backend.send<Unit>(HttpMethod.Get, listOf("v1", "agents", "sessions"), null, leaving = { sending ->
-            if (!sending) {
-                keyed.setUser(User("bob")) { "bob" }
-                runBlocking { keyed.backend.headers() }
-            }
-        })
+        val refused = assertFailsWith<AgentsException.Http> {
+            keyed.backend.send<Unit>(HttpMethod.Get, listOf("v1", "agents", "sessions"), null, leaving = { sending ->
+                if (!sending) {
+                    keyed.setUser(User("bob")) { "bob" }
+                    runBlocking { keyed.backend.headers() }
+                }
+            })
+        }
 
-        assertEquals(listOf("Bearer ada", "Bearer ada"), router.requests.map { it.header("Authorization") })
+        assertEquals(401, refused.status)
+        assertEquals(1, adaAsked.get())
+        assertEquals(listOf("Bearer ada"), router.requests.map { it.header("Authorization") })
         keyed.close()
     }
 

@@ -198,7 +198,9 @@ only while the user set is the one it was sent for (`expireToken(refused, sentFo
 written for one user is never sent again as the next. The `Identity` is read once (`acting`) and
 both attempts' `headers(who)` are built from it (the retry from the same user set again with a new
 token, `againAs`), as are `SessionSocket.open`'s two dials, so a `setUser` between the check and
-the retry cannot send it as the new user; the token held
+the retry cannot send it as the new user. `againAs` is null once another user, or none, is set,
+and the first 401 (or socket refusal) stands: no provider of a user signed out is asked, which
+for a guest with a store would renew the guest who left. The token held
 (`cached`) is kept with whom it was fetched for, and another user's is never used.
 
 A log line names no host or URL. `warn` takes no throwable, since logcat would print its stack

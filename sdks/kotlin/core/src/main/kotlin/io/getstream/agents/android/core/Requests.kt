@@ -72,7 +72,10 @@ internal suspend fun <T> Backend.send(
     }
     if (response.status.value == 401 && expireToken(response.call.request.headers[HttpHeaders.Authorization].orEmpty(), who?.user?.id)) {
         leaving(false)
-        response = attempt(method, path, query, body, anonymously, once, leaving, againAs(who))
+        // Checked again as the retry goes out: a user set since the refusal was checked leaves it
+        // the answer, rather than a token asked of the user signed out.
+        val again = againAs(who)
+        if (again != null) response = attempt(method, path, query, body, anonymously, once, leaving, again)
     }
 
     val text = try {

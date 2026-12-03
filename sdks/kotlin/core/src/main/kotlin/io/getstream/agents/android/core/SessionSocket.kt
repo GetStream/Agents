@@ -122,7 +122,8 @@ internal class SessionSocket(
                 // a socket closed meanwhile is not dialled again, and nor is one whose user was
                 // replaced, which would follow their conversation as somebody else.
                 if (e.status != 401 || phase.get() == Phase.Closed || !backend.expireToken(null, who?.user?.id)) throw e
-                connect(resuming, backend.againAs(who))
+                // Checked again as it is dialled: a user set since leaves the refusal the answer.
+                connect(resuming, backend.againAs(who) ?: throw e)
             }
         } catch (e: Throwable) {
             // Nothing was opened, so it can be opened again, unless it was closed meanwhile.
