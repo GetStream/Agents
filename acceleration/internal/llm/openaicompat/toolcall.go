@@ -22,9 +22,10 @@ const (
 	gemmaQuote    = `<|"|>`
 )
 
-// maxToolNameLen is the longest tool name a model is offered: Anthropic caps a name at 128 characters, and a connector
-// tool is offered as <alias>__<name> up to that cap (connectors/core/http_tools.go, httpToolName). A name streamed past
-// it with no brace is not a tool call.
+// maxToolNameLen is the longest tool name a model is offered. Anthropic caps a name at 128 characters
+// (https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools), and a connector tool is offered as
+// <alias>__<name> up to that cap (httpToolName in connectors/core/http_tools.go). Text that runs longer than this
+// before its brace is not a tool name.
 const maxToolNameLen = 128
 
 // toolCallPrefixes are what a call written as text starts with, ahead of the tool's name.
