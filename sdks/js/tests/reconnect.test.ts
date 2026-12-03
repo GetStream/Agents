@@ -264,7 +264,7 @@ describe("Session reconnecting", () => {
       router.refuseSockets(() => true);
       router.serve("GET", "/v1/agents/sessions/sess_1", {
         status,
-        body: { error: { message: "no", type: "not_found", code: "session_not_found" } },
+        body: { error: { message: "no", type: "not_found", code: "not_found" } },
       });
       first.socket.terminate();
       await session.wait();

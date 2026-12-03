@@ -116,6 +116,22 @@ describe("production hardening", () => {
     assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
   });
 
+  it("does not take a proxy's 404 for the router having stopped the session", async () => {
+    const session = await Session.open(api, {}, { watch: false });
+    router.serve("POST", "/v1/agents/sessions/session-1/stop", {
+      status: 404,
+      headers: { "Content-Type": "text/html" },
+      text: "<html>not found</html>\n",
+    });
+    await assert.rejects(() => session.close(), (cause: unknown) => {
+      assert.ok(cause instanceof RouterError);
+      assert.equal(cause.status, 404);
+      assert.equal(cause.code, undefined);
+      return true;
+    });
+    assert.equal(isLive(session.state.getLatestValue()), true);
+  });
+
   it("refuses two hosted clients whose tool names would select the wrong implementation", () => {
     const first = new Client({ url: router.url, customerId: "local" });
     const second = new Client({ url: router.url, customerId: "local" });

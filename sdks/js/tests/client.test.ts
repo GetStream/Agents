@@ -183,8 +183,8 @@ describe("Client", () => {
         error: {
           message: "no agent config called john",
           type: "not_found",
-          code: "agent_config_not_found",
-          doc_url: "https://getstream.io/agents/docs/api/errors/#agent_config_not_found",
+          code: "not_found",
+          doc_url: "https://getstream.io/agents/docs/api/errors/#not_found",
         },
       },
     });
@@ -195,11 +195,11 @@ describe("Client", () => {
         assert.ok(raised instanceof RouterError);
         assert.equal(raised.status, 404);
         assert.equal(raised.type, "not_found");
-        assert.equal(raised.code, "agent_config_not_found");
+        assert.equal(raised.code, "not_found");
         assert.equal(raised.message, "no agent config called john");
         assert.equal(
           raised.docUrl,
-          "https://getstream.io/agents/docs/api/errors/#agent_config_not_found",
+          "https://getstream.io/agents/docs/api/errors/#not_found",
         );
         assert.equal(raised.requestId, "req_8f2c");
         return true;

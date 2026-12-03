@@ -2017,7 +2017,7 @@ void main() {
       const withdrawing = 'DELETE /v1/agents/sessions/s1/tools/reserve_table';
       const forking = 'POST /v1/agents/sessions/s1/fork';
       final taken = Answer(409, errorJson('conflict', 'tool_exists', 'reserve_table is taken'));
-      final noTool = Answer(404, errorJson('not_found', 'tool_not_found', 'no such tool'));
+      final noTool = Answer(404, errorJson('not_found', 'not_found', 'no such tool'));
       final now = AgentTool(name: 'now', description: 'The time.', run: (_) async => 'noon');
 
       /// How many calls of `reserve_table` were run here, counted as each starts rather than
