@@ -255,9 +255,11 @@ const (
 func atTestRate(options *egress.Options) { options.BodyRate, options.BodyGrace = testRate, testGrace }
 
 // trickle sends c's request in a tunnel of credential's, as stop does, but leaves 10,000 bytes of a sized body unsent
-// and then sends one byte every bodyWait/3, so no read waits the body timeout for a byte. A large body sends less at
-// once, so it is still kept or streamed; a check's small one declares more. A chunked body sends each byte as a chunk
-// of its own; one with a trailer sends the trailer's next byte instead. It stops once a write fails.
+// and then sends 100 bytes every bodyWait/3, 1000 bytes a second: above the proxy's default rate and below testRate, so
+// no read waits the body timeout for a byte and the body is cut off only because the proxy keeps the rate it was
+// given. A large body sends less at once, so it is still kept or streamed; a check's small one declares more. A
+// chunked body sends each piece as a chunk of its own; one with a trailer sends the trailer's next bytes instead. It
+// stops once a write fails.
 func (s *ProxySuite) trickle(credential string, c bodyRead) *tls.Conn {
 	if c.declared > 10_000 {
 		c.sent = c.sent[:min(len(c.sent), c.declared-10_000)]
@@ -265,12 +267,12 @@ func (s *ProxySuite) trickle(credential string, c bodyRead) *tls.Conn {
 		c.declared = len(c.sent) + 10_000
 	}
 	conn := s.stop(credential, c)
-	piece := "x"
+	piece := strings.Repeat("x", 100)
 	switch {
 	case c.after != "":
-		piece = "a"
+		piece = strings.Repeat("a", 100)
 	case c.declared < 0:
-		piece = "1\r\nx\r\n"
+		piece = "64\r\n" + piece + "\r\n"
 	}
 	done := make(chan struct{})
 	s.T().Cleanup(func() { close(done) })
@@ -289,8 +291,8 @@ func (s *ProxySuite) trickle(credential string, c bodyRead) *tls.Conn {
 	return conn
 }
 
-// TestABodyThatTricklesInIsCutOff: a body that sends one byte every 100 ms, each sooner than the body timeout, falls
-// behind the rate. On every path that reads a body it gets a 408 that says so and closes the tunnel, after the grace
+// TestABodyThatTricklesInIsCutOff: a body that sends 100 bytes every 100 ms, each piece sooner than the body timeout,
+// falls behind testRate, and keeps above the default rate, so only the rate in Options cuts it off. On every path that reads a body it gets a 408 that says so and closes the tunnel, after the grace
 // and within the body timeout and a few bytes more, and the tunnel is given back. One cut off before the forward
 // reaches no host and is counted as denied_request; one cut off as it streamed is counted under its decision, token.
 // On the base (477f66396) no such body got an answer before the test's 5 s deadline.
