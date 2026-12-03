@@ -373,6 +373,29 @@ func (t toolTold) Unwrap() error { return t.err }
 // match, a read because what it read may no longer be so, a write because it may have been
 // undone or used up by the call in between.
 func answeredSinceCaller(history []llm.Message, call llm.ToolCall, connected []string) (string, bool) {
+	earlier, _, repeated := repeatedResult(history, call, connected)
+	return earlier, repeated
+}
+
+// answeredBefore is answeredSinceCaller over the agent's history. A repeat of a result handed
+// back in a restored history (RestoreHistory) is handed back too: its result is that result's
+// words under the new call's id, run in no session this agent can tell the tools of, so it is
+// no more a source of a number to transfer to than the result it repeats (CHA-7533,
+// Options.CallersTool, which is where the CHA-7261 switch decides whether that counts).
+func (a *Agent) answeredBefore(call llm.ToolCall) (string, bool) {
+	earlier, id, repeated := repeatedResult(harness.WithoutNotes(a.History()), call, a.connected())
+	if repeated && call.ID != "" {
+		a.mu.Lock()
+		if a.handedBack[id] {
+			a.handedBack[call.ID] = true
+		}
+		a.mu.Unlock()
+	}
+	return earlier, repeated
+}
+
+// repeatedResult is answeredSinceCaller with the id of the call whose result it returns.
+func repeatedResult(history []llm.Message, call llm.ToolCall, connected []string) (string, string, bool) {
 	same := func(other llm.ToolCall) bool {
 		return other.Name == call.Name && fillsIn(other.Arguments, call.Arguments)
 	}
@@ -386,16 +409,16 @@ func answeredSinceCaller(history []llm.Message, call llm.ToolCall, connected []s
 			if slices.ContainsFunc(history[j].ToolCalls, func(asked llm.ToolCall) bool {
 				return asked.ID == history[i].ToolCallID && same(asked)
 			}) {
-				return history[i].Content, true
+				return history[i].Content, history[i].ToolCallID, true
 			}
 		}
 		// A call is taken as a change unless its name says it only reads, which can only
 		// cost a call that was not needed.
 		if changedState(history, i) {
-			return "", false
+			return "", "", false
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 // routerStatuses are the statuses only the router answers a connector call it held back with
@@ -703,7 +726,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	} else if requested.Call.Name == confirmTool && a.offersConfirm() {
 		ran = true
 		parts, confirmed, err = a.confirm(ctx, requested.Call)
-	} else if earlier, repeated := answeredSinceCaller(harness.WithoutNotes(a.History()), requested.Call, a.connected()); repeated {
+	} else if earlier, repeated := a.answeredBefore(requested.Call); repeated {
 		parts = llm.TextParts(alreadyCalled + earlier)
 	} else if refused, again := refusedBefore(harness.WithoutNotes(a.History()), requested.Call); again {
 		parts = llm.TextParts(alreadyRefused + refused + tryOtherValues)

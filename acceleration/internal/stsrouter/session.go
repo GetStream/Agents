@@ -444,12 +444,12 @@ func (s *Session) observe(event sts.Event) bool {
 			// A reply cut off before the vendor counted it: the vendor's next count includes
 			// what the caller said meanwhile, and if none comes the session's last row bills
 			// it, so it is carried rather than billed here. The vendor bills the audio it sent
-			// too, so a reply estimated for want of a count carries its own speech, unless a
-			// count since, of a later reply, already took it in.
+			// too, so a reply settled without a count carries its own speech, unless a count
+			// since, of a later reply, already took it in.
 			audioMs, carried = 0, true
 			s.mu.Lock()
 			s.heardMs += heardMs
-			if typed.Usage.Estimated && typed.Generation > s.countedGeneration {
+			if typed.Generation > s.countedGeneration {
 				s.heardMs += typed.AudioDurationMs
 			}
 			s.mu.Unlock()

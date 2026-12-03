@@ -158,7 +158,7 @@ func (s *CustomSuite) TestAnHTTPConnectorOfAnotherShapeIsRefused() {
 		"no base URL":      {func(c *CustomConnector) { c.BaseURL = "" }, `endpoints.http: "" does not start with https://`},
 		"a plain http URL": {func(c *CustomConnector) { c.BaseURL = "http://api.weather.example/v1" }, `endpoints.http: "http://api.weather.example/v1" does not start with https://`},
 		"a tool that breaks a rule": {func(c *CustomConnector) { c.Tools[1].ReadOnly = true },
-			`sources[0].http_tools[1].read_only: a read-only tool must be GET or HEAD, and "create_alert" is POST`},
+			`tool_sources[0].http_tools[1].read_only: a read-only tool must be GET or HEAD, and "create_alert" is POST`},
 	} {
 		custom := httpCustom()
 		test.change(&custom)
@@ -171,12 +171,12 @@ func (s *CustomSuite) TestAnHTTPConnectorOfAnotherShapeIsRefused() {
 // manifest says is refused, as for an MCP one.
 func (s *CustomSuite) TestAnHTTPManifestWithMoreThanACustomConnectorSetsIsRefused() {
 	for name, change := range map[string]func(m *Manifest){
-		"a source header": func(m *Manifest) { m.Sources[0].Headers = map[string]string{"X-Api-Version": "2"} },
+		"a source header": func(m *Manifest) { m.ToolSources[0].Headers = map[string]string{"X-Api-Version": "2"} },
 		"needs_scopes": func(m *Manifest) {
-			m.Sources[0].Tools = []ToolRule{{Name: "get_forecast", NeedsScopes: []string{"read"}}}
+			m.ToolSources[0].Tools = []ToolRule{{Name: "get_forecast", NeedsScopes: []string{"read"}}}
 		},
 		"an mcp source too": func(m *Manifest) {
-			m.Sources = append(m.Sources, SourceRule{Kind: SourceKindMCP, Endpoint: SourceKindHTTP})
+			m.ToolSources = append(m.ToolSources, SourceRule{Kind: SourceKindMCP, Endpoint: SourceKindHTTP})
 		},
 		"another endpoint": func(m *Manifest) { m.Endpoints["api_base"] = "https://api.weather.example" },
 		"a hook":           func(m *Manifest) { m.Hooks = map[string]HookName{HookAfterToken: "weather.check"} },

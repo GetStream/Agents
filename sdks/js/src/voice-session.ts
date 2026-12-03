@@ -67,7 +67,8 @@ export type VoiceState = {
  * `state` is the call as one value, to follow with `subscribeWithSelector`, or in React:
  *
  * ```ts
- * const { call, isMuted, status } = useVoiceState(voice, ({ call, isMuted, status }) => ({ call, isMuted, status }));
+ * const shown = ({ call, isMuted, status }: VoiceState) => ({ call, isMuted, status });
+ * const { call, isMuted, status } = useStateStore(voice.state, shown);
  * ```
  */
 export class VoiceSession {

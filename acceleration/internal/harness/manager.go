@@ -800,7 +800,7 @@ func (m *manager) ran(running *task, call llm.ToolCall) string {
 		}
 		content, err := bundled(running.bundle, arguments.Path)
 		if err != nil {
-			return err.Error()
+			return ToolFailure(err)
 		}
 		return content
 	}

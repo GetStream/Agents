@@ -148,7 +148,7 @@ name: CRM
 endpoints:
   mcp: https://crm.example/mcp
 schemes: [bearer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))

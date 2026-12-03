@@ -2,13 +2,22 @@
 
 ## Breaking Changes
 
+- JavaScript SDK: from `/react`, `useSessionState`, `useAgentChatState`, `useVoiceState` and `useDispatchState` are gone, for `useStateStore(session.state, selector)` of the same entry, which reads any `state`. It is now the hook of `@stream-io/state-store/react-bindings`: it needs `use-sync-external-store` installed and a selector declared outside the component or memoised, and a component using it, `useAgentChatSessionState`, `useToolCall` or `useTurnToolCalls` throws in a server render.
 - JavaScript SDK: `sessions.resume(id, options)` is `sessions.attach(id, options)`, and `Agent.resume` is `Agent.attach`, the name Swift and Kotlin give it; their options are `AttachOptions`, with `ResumeOptions` kept as a deprecated alias. They do what `resume` did: an ended conversation is carried on with the tools and `tool_timeout_ms` given, and a live one is followed as it is.
+- JavaScript SDK: `session.say()` throws a `ConfigurationError` on a client without the API secret, such as a page, since the router refuses words a device puts in the agent's mouth on the socket and over HTTP alike (#2381). From a page it said nothing before and left the session showing a failure.
+- Kotlin SDK: `chat()`, `channelState()` and `VoiceSession.join()` refuse a Stream Chat or Video client the app handed over with `use` that is still connected as somebody once no user is set, as after `clearUser()`, with `AgentsException.Configuration`; it used to be used as it was, so the conversation was opened and the call joined as the user who signed out. A handed-over client connected as another user than the one set was already refused. An app that hands over its own client and never calls `setUser`, which only a router reached by customer id allows, must call it now (#2908).
+- Kotlin SDK: `AgentSession.say()` is removed. The router refuses `say` from an end user's device (`server_side_only`), so it never worked from the SDK; send `say` from your backend instead (#2934).
 
 ## New Features
 
 ### JavaScript: public API names follow Swift and Kotlin
 
 `RouterError.isServerSideOnly` says the router refused a path or field only a backend may send (403 `server_side_only`), as Swift's `AgentsError.isServerSideOnly` and Kotlin's `AgentsException.isServerSideOnly` do; another 403, such as a suspended account, is not. The README's snooze example counts 15 minutes from the task's pending `next_run_at` rather than from now, which the router refuses with `interval_too_short` when the run is further off, and it says to rename `Message`, `User`, `Call` and `RequestOptions` on import in an app that also imports them from `stream-chat` or `@stream-io/video-client`. `Branching`, the type the public `Responses` constructor takes, is exported; an app still reads a session's turns from `session.responses`.
+
+### JavaScript: attach without starting, and a dispatch frame the router dropped
+
+- **`sessions.attach(id, { start: false })`** (and `Agent.attach`) returns the session as soon as the router has read it, and `session.start()` declares the `tools` and `tool_timeout_ms` given to it and opens its socket, as Swift's `start: false` and Dart's do. A page can show the conversation's channel while the router carries on one that ended, which takes it a few seconds. A socket that cannot be opened rejects `start()` and leaves `state.connection` `disconnected`, reason `unwatched`, with the error as its `cause`; `start()` tries again. One whose `close()` fails before it started ends as `detached`, as a watched one does.
+- **`dispatch.state.refusal`** is the router's last word that it dropped a frame the worker sent, such as one over 5 MiB (`payload_too_large`), where it was ignored before. Go logs the same frame as a warning.
 
 ## Bug Fixes
 
@@ -27,6 +36,13 @@
 - **`AgentChat` leaves, not ends, a conversation whose call another device stopped and started again.** `voice.startedHere` is cleared by a `joined` saying the agent left the call, except one read after this page's own `start()` and before the router's `joined` for it.
 - **A look-up refused with any 4xx but 408 and 429 stops the dialling**, not only 401, 403 and 404 (Kotlin #2872).
 - **A new question clears `failure`**, as on Swift, Kotlin and Dart (Kotlin #2872).
+
+### JavaScript: what the router's changes since 2026-11-20 ask of it
+
+- **An agent.yaml with `prompt_cache_ttl`** syncs, and sends it, as Go's does (#2536). JavaScript refused the file as declaring something an agent does not have.
+- **A tool call waiting for approval on an incognito session is shown to the person signed in** (`target_user_id`), as Kotlin and Dart do, rather than to `Session.user_id`, the name the agent joined the call as.
+- **The scheduled-task docs say what a device may do**: move a run only to or past the one still to come (400 `interval_too_short` otherwise, #2516), and retry a 409 `task_changed` after reading the task again. The example no longer snoozes 15 minutes from now.
+- **The `SessionEvent` docs list every frame the router sends**, `tool_result_ignored`, `tool_approval_ignored`, `reasoning_delta`, `said`, `tool_held`, `models_changed`, `connector_unavailable`, `connector_scope_required` and `command_stopped` among them.
 
 # v0.8.0
 

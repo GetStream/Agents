@@ -35,7 +35,7 @@ client:
 # scopes_supported is undefined»). The prototype asked for none either ([proto]:60-66).
 # No identity, capture or refresh policy: neither [mcp] nor [as] documents a token response,
 # token lifetimes or rotation. # unverified
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read, from «Available tools» in [mcp] (opened again 2026-11-05; 72
