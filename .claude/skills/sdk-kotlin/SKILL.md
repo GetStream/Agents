@@ -85,7 +85,11 @@ session and its request builders are coroutine-native; bare OkHttp is callbacks.
   attempt is made until `ON_START`, which wakes the wait. A socket that opens in the background
   with the grace over is let go at once (`letGoIfAway`). A session moved onto a call
   (`session.callId` not empty) keeps its socket and may reopen it in the background; the network
-  going still lets it go. A process already in the background when the watch starts (the
+  going still lets it go. That reads only what this device last heard from a request: whether the
+  agent is on the call is `Conversation.isOnCall` (`AgentSession.isOnCall`), seeded from
+  `session.callId` and then following `joined`'s `on_call`, sent each time voice starts or stops
+  on any device. An answer to `startVoice`, `stopVoice` or `update` sent before a `joined` the
+  socket read since does not undo it (`onCallReports`, counted per `joined` that says). A process already in the background when the watch starts (the
   observer is added while `ProcessLifecycleOwner` is below `STARTED`, so no `ON_STOP` comes) is
   taken as away: `Recovery.Signal.Watching(appStarted = false)` decides `TimeGrace`, as `ON_STOP`
   does, and the grace timer starts. The watch stops on `close()`, `detach()`, the socket stopping, and
@@ -160,7 +164,17 @@ frames with no network; most new event handling belongs there.
   and completes when the turn writes text or UI, calls a tool, answers or is cut off, and is timed
   from when the turn was asked or went on (a private `resumedAt`, counted in equality as
   `uiWritten` is); a `TurnStep.ToolCall` holds its call's latest state as `call`. A turn is
-  `isDone` on `responded` with no `pending_work`, or `interrupted`. An incognito session has no
+  `isDone` on `responded` with no `pending_work`, or `interrupted`. A `responded` with
+  `pending_work` keeps its reply open (a private `owed` set) and the state `Responding` (unless
+  skills are working), so an indicator stays on while its tools run or a call waits for the
+  person. The reply ends when the turn that carries it on begins, once a call of it was stopped
+  (cancelled without `rejected_at`; a declined call is answered by the model) and none is still
+  running or waiting, or when the model fails writing it; one in that state at its `responded`
+  is never owed. A `responding` for a turn an early delta or tool call already started adds no
+  turn but still ends the owed replies; one that came again for a turn already done ends nothing. An `error` in `llm`, or naming no part, ends every open reply and
+  leaves somebody talking `Listening`; one in `sts`, `stt`, `tts` or a tool ends nothing.
+  `left` ends the conversation and owes nothing more. A reported `failure` lasts until the person
+  asks again or a `responding` begins. An incognito session has no
   channel, so `chat()` throws: `AgentSession.turnMessages` (`TurnMessage.messages`) is the
   conversation in the channel's shape, one reply per question, steps as `type to fields` for
   `AIMessagePart.parts`, rounds numbered across the reply, a call in `approvals` as

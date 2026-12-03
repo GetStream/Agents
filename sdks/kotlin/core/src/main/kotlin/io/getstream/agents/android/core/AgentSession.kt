@@ -202,7 +202,8 @@ public class AgentSession internal constructor(
     private var closing = false
     private val lifecycle = Any()
 
-    private val state = MutableStateFlow(Conversation())
+    /** Seeded with whether the session was opened on its call, which `joined` then follows. */
+    private val state = MutableStateFlow(Conversation().onCall(session.callId.isNotEmpty()))
     private val connected = MutableStateFlow(false)
     private val stoppedBy = MutableStateFlow<AgentsException?>(null)
     /** Whether this has stopped following the conversation, which one never started has not. */
@@ -230,6 +231,13 @@ public class AgentSession internal constructor(
 
     /** The transcript and what the agent is doing. */
     public val conversation: StateFlow<Conversation> = state.asStateFlow()
+
+    /**
+     * Whether the agent is on the session's call: voice started here or on another device, and not
+     * stopped since. [session]'s `callId` says only what this device last heard from a request.
+     * Observe it as [conversation]'s [Conversation.isOnCall].
+     */
+    public val isOnCall: Boolean get() = state.value.isOnCall
 
     /**
      * Whether the socket is carrying the conversation. False while a socket that
@@ -470,10 +478,16 @@ public class AgentSession internal constructor(
     }
 
     /** Puts the agent on the session's call, `agent:<session id>`. See [Sessions.startVoice]. */
-    public suspend fun startVoice(): Session = Sessions(backend).startVoice(session.id).also { session = it }
+    public suspend fun startVoice(): Session {
+        val reports = state.value.onCallReports
+        return took(Sessions(backend).startVoice(session.id), askedAfter = reports)
+    }
 
     /** Takes the agent off the call and carries on in writing. See [Sessions.stopVoice]. */
-    public suspend fun stopVoice(): Session = Sessions(backend).stopVoice(session.id).also { session = it }
+    public suspend fun stopVoice(): Session {
+        val reports = state.value.onCallReports
+        return took(Sessions(backend).stopVoice(session.id), askedAfter = reports)
+    }
 
     /** Renames this conversation or relabels it, and returns it as it now is. See [Sessions.update]. */
     public suspend fun update(
@@ -481,7 +495,21 @@ public class AgentSession internal constructor(
         description: String? = null,
         custom: JsonObject? = null,
         pinned: Boolean? = null,
-    ): Session = Sessions(backend).update(session.id, title, description, custom, pinned).also { session = it }
+    ): Session {
+        val reports = state.value.onCallReports
+        return took(Sessions(backend).update(session.id, title, description, custom, pinned), askedAfter = reports)
+    }
+
+    /**
+     * Holds [answer], the session as the router answered a request sent when the socket had said
+     * [askedAfter] times whether the agent is on the call, and what it says of the call, unless a
+     * `joined` read since says so more lately.
+     */
+    private fun took(answer: Session, askedAfter: Int): Session {
+        session = answer
+        state.update { it.onCall(it.isOnCall(answering = answer.callId, askedAfter = askedAfter)) }
+        return answer
+    }
 
     /** Pins this conversation, and returns it with its [Session.pinnedAt]. See [Sessions.pin]. */
     public suspend fun pin(): Session = update(pinned = true)
@@ -766,8 +794,32 @@ public class AgentSession internal constructor(
         if (resumed && !reconnected) return
         if (resumed) info("session ${session.id}: resumed, complete=${!event.missedSome}")
         apply(event)
+        if (resumed && event.missedSome) readOnCall()
         // Before the frames after it, which answer the question if it is asked.
         if (resumed) askAgain(event)
+    }
+
+    /**
+     * Reads the session again after a socket resumed without some of the frames it missed, one of
+     * which may have been a `joined` saying voice stopped or started on another device, and takes
+     * from it whether the agent is on the call, unless a `joined` read since says so more lately.
+     * Not read, as with no network, it stays as it was until the next `joined`.
+     */
+    private fun readOnCall() {
+        val reports = state.value.onCallReports
+        synchronized(lifecycle) {
+            if (closing) return
+            scope.launch {
+                val now = try {
+                    Sessions(backend).get(session.id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return@launch
+                }
+                state.update { it.onCall(it.isOnCall(answering = now.callId, askedAfter = reports)) }
+            }
+        }
     }
 
     /**

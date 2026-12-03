@@ -283,6 +283,7 @@ public final class io/getstream/agents/android/core/AgentSession {
 	public final fun interrupt (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun interrupt$default (Lio/getstream/agents/android/core/AgentSession;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun isConnected ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun isOnCall ()Z
 	public final fun on-skeonWc (Ljava/lang/String;Lkotlin/jvm/functions/Function2;)Lkotlinx/coroutines/Job;
 	public final fun pin (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun removeTool (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -457,6 +458,7 @@ public final class io/getstream/agents/android/core/Conversation {
 	public final fun getState ()Lio/getstream/agents/android/core/Conversation$State;
 	public final fun getTurns ()Ljava/util/List;
 	public fun hashCode ()I
+	public final fun isOnCall ()Z
 	public final fun reduce (Lio/getstream/agents/android/core/AgentEvent;Lkotlin/time/Instant;)Lio/getstream/agents/android/core/Conversation;
 	public static synthetic fun reduce$default (Lio/getstream/agents/android/core/Conversation;Lio/getstream/agents/android/core/AgentEvent;Lkotlin/time/Instant;ILjava/lang/Object;)Lio/getstream/agents/android/core/Conversation;
 	public final fun said (Ljava/lang/String;Lkotlin/time/Instant;)Lio/getstream/agents/android/core/Conversation;
