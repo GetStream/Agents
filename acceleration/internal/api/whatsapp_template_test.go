@@ -1,0 +1,466 @@
+//go:build integration
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+)
+
+// confirmationTemplate is the test WABA's template with three body variables and a text header
+// with none (whatsapptemplate's testdata/test_waba.json).
+var confirmationTemplate = store.WhatsAppTemplate{Name: "jaspers_market_order_confirmation_v1", Language: "en_US"}
+
+// orderCall is a send_whatsapp_template call for confirmationTemplate with variables.
+func orderCall(variables map[string]string) string {
+	raw, err := json.Marshal(map[string]any{"name": confirmationTemplate.Name, "language": confirmationTemplate.Language, "variables": variables})
+	if err != nil {
+		panic(err)
+	}
+	return string(raw)
+}
+
+// templateLine connects a second business number of the test's customer with waba, when not
+// empty, binds the test's agent to it with templates, and has the agent answer with the
+// scheduling model, whose tool calls the test queues. It returns the number's phone_number_id.
+func (s *WhatsAppChannelSuite) templateLine(waba string, templates ...store.WhatsAppTemplate) string {
+	unit, connection := s.connectNumber(waba)
+	s.config.Connectors[0].Connection.ConnectionID = connection
+	s.config.Connectors[0].Templates = templates
+	s.schedulingModelOn(&s.config)
+	return unit
+}
+
+// connectNumber connects a new business number of the test's customer with waba, when not
+// empty, and returns its phone_number_id and the connection's id.
+func (s *WhatsAppChannelSuite) connectNumber(waba string) (unit, connection string) {
+	unit = s.digits()
+	inputs := []string{"phone_number_id", unit}
+	if waba != "" {
+		inputs = append(inputs, "waba_id", waba)
+	}
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		appOwned("whatsapp", inputs...), &created))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
+		map[string]any{"expected_revision": created.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &created))
+	return unit, created.ID
+}
+
+// testWABATemplates are the templates of the test WABA, as Meta listed them.
+func (s *WhatsAppChannelSuite) testWABATemplates() []map[string]any {
+	raw, err := os.ReadFile("../channelbridge/whatsapptemplate/testdata/test_waba.json")
+	s.Require().NoError(err)
+	var answer struct {
+		Data []map[string]any `json:"data"`
+	}
+	s.Require().NoError(json.Unmarshal(raw, &answer))
+	return answer.Data
+}
+
+// templateTurn has person write to the number unit and waits until the agent's reply ends the
+// turn, after any template the turn sent: count messages in all reach the test's Meta.
+func (s *WhatsAppChannelSuite) templateTurn(unit, person string, count int) string {
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(unit, person, "Please confirm my order")))
+	channel := s.threadChannel(person)
+	s.written(channel, 1)
+	s.took(count)
+	s.threadTurnIsFree(channel)
+	return channel
+}
+
+// templatesSent are the template messages the test's Meta took.
+func (s *WhatsAppChannelSuite) templatesSent() []metaMessage {
+	var templates []metaMessage
+	for _, message := range s.meta.sent() {
+		if message.kind == "template" {
+			templates = append(templates, message.withoutAuthorization())
+		}
+	}
+	return templates
+}
+
+// The tool reads the template by name and language with the line's token, fills its three body
+// variables and sends it to the person's number in E.164 from the line's number. The model is
+// told the id Meta gave the message.
+func (s *WhatsAppChannelSuite) TestTheAgentSendsAnApprovedTemplateWithItsVariables() {
+	waba, person := s.digits(), "16505551234"
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, person, 2)
+
+	sent := s.templatesSent()
+	s.Require().Len(sent, 1)
+	s.Equal(unit, sent[0].unit)
+	s.Equal("+"+person, sent[0].to)
+	s.JSONEq(`{"name": "jaspers_market_order_confirmation_v1", "language": {"code": "en_US"}, "components": [
+		{"type": "body", "parameters": [{"type": "text", "text": "Kanat"}, {"type": "text", "text": "1234"}, {"type": "text", "text": "tomorrow"}]}]}`,
+		sent[0].template)
+	s.Equal([]url.Values{{"name": {confirmationTemplate.Name}, "language": {"en_US"}, "fields": {"name,language,status,category,components"}}},
+		s.meta.reads())
+	s.toldTheModel(`"message_id":"wamid.sent"`)
+}
+
+// A call with two of the template's three variables sends nothing, and the model is told which
+// one to give.
+func (s *WhatsAppChannelSuite) TestACallMissingAVariableSendsNothingAndNamesIt() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234"}))
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("give a value for {{3}}")
+	s.Empty(s.templatesSent())
+}
+
+// A template the line's binding does not list is refused before Meta is asked about it, even
+// one the account has.
+func (s *WhatsAppChannelSuite) TestATemplateTheLineDoesNotListIsRefusedBeforeMeta() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.planTool("send_whatsapp_template", `{"name": "hello_world", "language": "en_US"}`)
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("this template is not allowed on this line")
+	s.Empty(s.meta.reads())
+	s.Empty(s.templatesSent())
+}
+
+// The same template in another language than the one listed is not allowed either.
+func (s *WhatsAppChannelSuite) TestATemplateInALanguageTheLineDoesNotListIsRefused() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.planTool("send_whatsapp_template", `{"name": "jaspers_market_order_confirmation_v1", "language": "en_GB", "variables": {"1": "a", "2": "b", "3": "c"}}`)
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("this template is not allowed on this line")
+	s.Empty(s.meta.reads())
+}
+
+// Meta's name filter also answers the templates whose names only contain the name, so the
+// template asked for can be on a later page: the tool follows paging.next to it.
+func (s *WhatsAppChannelSuite) TestATemplatePastTheFirstPageIsFound() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	var wanted, others []map[string]any
+	for _, template := range s.testWABATemplates() {
+		if template["name"] == confirmationTemplate.Name {
+			wanted = append(wanted, template)
+		} else {
+			others = append(others, template)
+		}
+	}
+	s.meta.templates[waba] = [][]map[string]any{others[:2], others[2:], wanted}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, "16505551234", 2)
+
+	s.Len(s.templatesSent(), 1)
+	s.Len(s.meta.reads(), 3)
+	s.Equal("2", s.meta.reads()[2].Get("after"))
+}
+
+// A template on no page is refused as not existing on the account, after the last page.
+func (s *WhatsAppChannelSuite) TestATemplateOnNoPageIsRefusedAsMissing() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()[:1], s.testWABATemplates()[:1]}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("does not exist on this WhatsApp account")
+	s.Len(s.meta.reads(), 2)
+	s.Empty(s.templatesSent())
+}
+
+// A paging.next on another host is not followed, since the line's token would go with it.
+func (s *WhatsAppChannelSuite) TestAPageOnAnotherHostIsNotFollowed() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()[:1], s.testWABATemplates()}
+	s.meta.pagingHost = "graph.facebook.com.example"
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("the tool failed")
+	s.Len(s.meta.reads(), 1)
+	s.Empty(s.templatesSent())
+}
+
+// Meta's refusal of a send reaches the model as the text for its code. Meta's own message is
+// logged with the code for the operator and never told to the model.
+func (s *WhatsAppChannelSuite) TestMetasRefusalIsToldByItsCodeAndLoggedWithItsMessage() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.meta.refusal = &metaRefusal{status: http.StatusBadRequest,
+		body: `{"error": {"message": "(#131049) synthetic meta text", "type": "OAuthException", "code": 131049, "error_data": {"details": "synthetic details"}}}`}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("do not send it again for 24 hours")
+	s.False(s.heardAny("synthetic meta text", "synthetic details"))
+	s.Contains(s.logged.String(), "synthetic meta text")
+	s.Contains(s.logged.String(), "code=131049")
+	s.Empty(s.templatesSent())
+}
+
+// heardAny reports whether any scheduling model was sent text holding one of needles.
+func (s *WhatsAppChannelSuite) heardAny(needles ...string) bool {
+	s.scheduledMu.Lock()
+	defer s.scheduledMu.Unlock()
+	for _, model := range s.scheduled {
+		for _, needle := range needles {
+			if model.heard(needle) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// The control: a line whose binding lists no templates, or whose connection has no waba_id, is
+// offered what it was before the tool. The expected list is a probe of these turns on the base
+// (0a61afa2e).
+func (s *WhatsAppChannelSuite) TestALineWithoutTemplatesOrAWABAIsNotOfferedTheTool() {
+	unit := s.templateLine(s.digits())
+	s.templateTurn(unit, "16505551234", 1)
+	s.Equal([]string{}, s.everyToolOffered())
+
+	unit = s.templateLine("", confirmationTemplate)
+	// A binding that names no connection matches no line, even one that cannot send templates.
+	s.config.Connectors = append(s.config.Connectors, store.ConnectorBinding{Name: "whatsapp_session", ConnectorID: "whatsapp",
+		Connection: store.ConnectionBinding{Type: "session"}, Templates: []store.WhatsAppTemplate{confirmationTemplate}})
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
+	s.templateTurn(unit, "16505551235", 2)
+	s.Equal([]string{}, s.everyToolOffered())
+}
+
+// The tool is offered on a line with templates and a waba_id, and its description lists them.
+func (s *WhatsAppChannelSuite) TestALineWithTemplatesAndAWABAIsOfferedTheToolWithThem() {
+	unit := s.templateLine(s.digits(), confirmationTemplate)
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.Equal([]string{"send_whatsapp_template"}, s.everyToolOffered())
+	s.toldTheTool("send_whatsapp_template", "jaspers_market_order_confirmation_v1 (en_US)")
+}
+
+// A config that binds two WhatsApp lines offers on each thread the templates of its own line
+// only: a line whose binding lists none gets no tool.
+func (s *WhatsAppChannelSuite) TestTheTemplatesOfAnotherLineAreNotOffered() {
+	unit := s.templateLine(s.digits())
+	_, other := s.connectNumber(s.digits())
+	s.config.Connectors = append(s.config.Connectors, store.ConnectorBinding{
+		Name: "whatsapp_other", ConnectorID: "whatsapp", Templates: []store.WhatsAppTemplate{confirmationTemplate},
+		Connection: store.ConnectionBinding{Type: "fixed", ConnectionID: other},
+	})
+	s.schedulingModelOn(&s.config)
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.Equal([]string{}, s.everyToolOffered())
+}
+
+// toldTheTool fails unless a scheduling model was offered the tool called name with a description
+// holding needle.
+func (s *WhatsAppChannelSuite) toldTheTool(name, needle string) {
+	s.scheduledMu.Lock()
+	defer s.scheduledMu.Unlock()
+	for _, model := range s.scheduled {
+		model.mu.Lock()
+		asked := slices.Clone(model.asked)
+		model.mu.Unlock()
+		for _, params := range asked {
+			for _, tool := range params.Tools {
+				if tool.Name == name && strings.Contains(tool.Description, needle) {
+					return
+				}
+			}
+		}
+	}
+	s.Failf("not offered", "no model was offered %s with %q in its description", name, needle)
+}
+
+// A person who opted out of WhatsApp gets no template, and the model is told not to write to them.
+func (s *WhatsAppChannelSuite) TestAPersonWhoOptedOutGetsNoTemplate() {
+	waba, person := s.digits(), "16505551234"
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	channel := s.templateTurn(unit, person, 1)
+	s.Require().NoError(s.store.OptOuts.Insert(context.Background(), &store.OptOut{
+		CustomerID: s.customerID(), Recipient: "+" + person, Channel: "whatsapp", Source: "api",
+	}))
+
+	_, err := s.bridge.(*channelbridge.Bridge).SendTemplate(context.Background(), s.customerID(), channel,
+		confirmationTemplate.Name, confirmationTemplate.Language, map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"})
+
+	s.True(errors.Is(err, harness.ErrCorrectable), "%v", err)
+	s.Contains(err.Error(), "the person opted out of WhatsApp messages from this business")
+	s.Empty(s.meta.reads())
+	s.Empty(s.templatesSent())
+}
+
+// A person the sandbox does not list gets no template, as they get no reply.
+func (s *WhatsAppChannelSuite) TestAPersonTheSandboxHoldsBackGetsNoTemplate() {
+	s.holdSandbox(dlc.Sandbox{Enabled: true, Recipients: 2, MessagesPerDay: 30})
+	waba, person := s.digits(), "16505551234"
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(unit, person, "Hi")))
+	channel := s.threadChannel(person)
+	s.settled()
+
+	_, err := s.bridge.(*channelbridge.Bridge).SendTemplate(context.Background(), s.customerID(), channel,
+		confirmationTemplate.Name, confirmationTemplate.Language, map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"})
+
+	s.True(errors.Is(err, harness.ErrCorrectable), "%v", err)
+	s.Contains(err.Error(), "this WhatsApp line cannot send to this person now")
+	s.Empty(s.meta.reads())
+	s.Empty(s.templatesSent())
+}
+
+// A template the person gets counts against the sandbox's daily limit, as a reply does.
+func (s *WhatsAppChannelSuite) TestATemplateCountsAsAMessageOfTheDay() {
+	s.holdSandbox(dlc.Sandbox{Enabled: true, Recipients: 2, MessagesPerDay: 30})
+	waba, person := s.digits(), "16505551234"
+	s.Require().NoError(s.store.SandboxRecipients.Replace(context.Background(), s.customerID(), []string{"+" + person}))
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, person, 2)
+
+	s.Len(s.templatesSent(), 1)
+	usage, err := s.gate.Usage(context.Background(), s.customerID())
+	s.Require().NoError(err)
+	s.Equal(int64(2), usage.Messages, "the template and the reply after it")
+}
+
+// The bridge sends a template only to a thread of the customer that asks, and only on a line
+// that names its WABA; neither is a refusal the model can act on.
+func (s *WhatsAppChannelSuite) TestATemplateIsSentOnlyOnTheCustomersLineWithAWABA() {
+	waba, person := s.digits(), "16505551234"
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	channel := s.templateTurn(unit, person, 1)
+	bridge := s.bridge.(*channelbridge.Bridge)
+	variables := map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}
+
+	_, err := bridge.SendTemplate(context.Background(), "another-customer", channel, confirmationTemplate.Name, confirmationTemplate.Language, variables)
+	s.Error(err)
+	s.False(errors.Is(err, harness.ErrCorrectable))
+
+	plain, connection := s.connectNumber("")
+	s.config.Connectors = append(s.config.Connectors, store.ConnectorBinding{Name: "whatsapp_plain", ConnectorID: "whatsapp",
+		Connection: store.ConnectionBinding{Type: "fixed", ConnectionID: connection}})
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(plain, "16505550002", "Hi")))
+	without := s.threadChannel("16505550002")
+	s.took(2)
+	_, err = bridge.SendTemplate(context.Background(), s.customerID(), without, confirmationTemplate.Name, confirmationTemplate.Language, variables)
+	s.Error(err)
+	s.False(errors.Is(err, harness.ErrCorrectable))
+
+	s.Empty(s.meta.reads())
+	s.Empty(s.meta.got(), "nothing else was asked of Graph either")
+	s.Empty(s.templatesSent())
+}
+
+// A send Meta answers with no error code, or with no message id, is the router's failure. The
+// model is told only that the tool failed.
+func (s *WhatsAppChannelSuite) TestASendMetaAnswersWithoutACodeOrAnIDFails() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	for i, refusal := range []metaRefusal{{status: http.StatusBadGateway, body: "<html>Bad Gateway</html>"}, {status: http.StatusOK, body: `{"messages": []}`}} {
+		s.meta.mu.Lock()
+		s.meta.refusal = &refusal
+		s.meta.mu.Unlock()
+		s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": strconv.Itoa(i)}))
+
+		s.templateTurn(unit, "1650555123"+strconv.Itoa(i), i+1)
+
+		s.toldTheModel("That did not work: the tool failed")
+	}
+	s.Empty(s.templatesSent())
+}
+
+// Meta's refusal to list the templates reaches the model as the text for its code, as a refused
+// send does.
+func (s *WhatsAppChannelSuite) TestARefusedReadIsToldByItsCode() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.readRefusal = &metaRefusal{status: http.StatusBadRequest, body: `{"error": {"message": "synthetic limit", "code": 80007}}`}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("WhatsApp could not send the template now: try again in a few minutes")
+	s.Empty(s.templatesSent())
+}
+
+// The tool reads at most 10 pages of templates, so an account that keeps answering pages does not
+// keep the turn.
+func (s *WhatsAppChannelSuite) TestTheToolReadsAtMostTenPages() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	for range 12 {
+		s.meta.templates[waba] = append(s.meta.templates[waba], s.testWABATemplates()[:1])
+	}
+	s.planTool("send_whatsapp_template", orderCall(map[string]string{"1": "Kanat", "2": "1234", "3": "tomorrow"}))
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("That did not work: the tool failed")
+	s.Len(s.meta.reads(), 10)
+}
+
+// Arguments the tool cannot read, such as a variable sent as a number, are refused for the model
+// to send again, and nothing reaches Meta.
+func (s *WhatsAppChannelSuite) TestArgumentsOfTheWrongTypeAreRefused() {
+	waba := s.digits()
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.planTool("send_whatsapp_template", `{"name": "jaspers_market_order_confirmation_v1", "language": "en_US", "variables": {"1": 5}}`)
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.toldTheModel("the arguments are not JSON with name, language and variables as strings")
+	s.Empty(s.meta.reads())
+}
+
+// The other tools of a session with the template tool still run: a task is scheduled on a line
+// that sends templates.
+func (s *WhatsAppChannelSuite) TestALineWithTemplatesStillSchedules() {
+	unit := s.templateLine(s.digits(), confirmationTemplate)
+	s.schedulingOn(&s.config)
+	s.planTool("schedule_task", stretchInTwoHours)
+
+	s.templateTurn(unit, "16505551234", 1)
+
+	s.customersTasks(1)
+	s.Contains(s.everyToolOffered(), "send_whatsapp_template")
+}

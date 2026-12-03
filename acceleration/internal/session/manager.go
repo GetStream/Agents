@@ -242,7 +242,9 @@ type Manager struct {
 	// kickScheduler wakes the scheduled-task worker after a scheduling tool
 	// makes or changes a task (SetSchedulerKick); nil where no worker runs.
 	kickScheduler func()
-	closed        bool
+	// templates sends a WhatsApp thread's templates (SetWhatsAppTemplates); nil offers none.
+	templates WhatsAppTemplates
+	closed    bool
 	// stopping is set as Shutdown starts.
 	stopping atomic.Bool
 	// closing counts the sessions taken off the map whose Close has not returned. They are
@@ -822,6 +824,15 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		scheduling.approvals.changed = created.trackToolCall
 		scheduling.approvals.wait = m.options.Connectors.ApprovalWait
 		created.scheduling = scheduling
+	}
+	templates, offered, err := m.templateRunner(ctx, spec, tools)
+	if err != nil {
+		return nil, stack.Wrap(err)
+	}
+	if templates != nil {
+		tools = append(tools, offered...)
+		templates.next = runner
+		runner = templates
 	}
 	// The dispatcher goes in front, so the names it opened are its own whatever else the
 	// session offers.

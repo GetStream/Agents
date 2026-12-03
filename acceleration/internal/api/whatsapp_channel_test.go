@@ -4,6 +4,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -18,6 +19,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1160,6 +1162,21 @@ type fakeMeta struct {
 	// media is what the test's Graph serves for each media id, and gets the GETs it was sent.
 	media map[string]metaMedia
 	gets  []metaGet
+	// templates are the pages of templates the test's Graph lists for each WABA id, and
+	// templateReads the query of each read of them. pagingHost is the host each page's
+	// paging.next names, graph.facebook.com when empty.
+	templates     map[string][][]map[string]any
+	templateReads []url.Values
+	pagingHost    string
+	// refusal, when set, is how the test's Graph answers a template's send: the message is not
+	// taken. readRefusal, when set, is how it answers a read of the templates.
+	refusal, readRefusal *metaRefusal
+}
+
+// metaRefusal is an answer in which Meta refuses a send: its status and body.
+type metaRefusal struct {
+	status int
+	body   string
 }
 
 // metaMedia is one photo the fake's Graph serves (media): its lookup, GET /v25.0/{media id},
@@ -1262,6 +1279,8 @@ func (f *fakeMeta) saw(r *http.Request, id string) (metaMedia, bool) {
 // metaMessage is one message the fake took.
 type metaMessage struct {
 	unit, to, kind, text string
+	// template is the template object of a template message, as JSON.
+	template string
 	// authorization is the header it was sent with. Compare it with ==, never print it.
 	authorization string
 }
@@ -1277,9 +1296,10 @@ func (m metaMessage) withoutAuthorization() metaMessage {
 const metaTokenPrefix = "synthetic-meta-token-"
 
 func newFakeMeta(t *testing.T) *fakeMeta {
-	meta := &fakeMeta{t: t, media: map[string]metaMedia{}}
+	meta := &fakeMeta{t: t, media: map[string]metaMedia{}, templates: map[string][][]map[string]any{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v25.0/{unit}/messages", meta.send)
+	mux.HandleFunc("GET /v25.0/{waba}/message_templates", meta.listTemplates)
 	mux.HandleFunc("GET /v25.0/{media}", meta.lookup)
 	// Every host the bridge dials reaches this server (channelProvider), so a file on another
 	// host is served here too, and recorded.
@@ -1298,9 +1318,11 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 		Text             struct {
 			Body string `json:"body"`
 		} `json:"text"`
+		Template json.RawMessage `json:"template"`
 	}
+	// [send] posts the body with «-H 'Content-Type: application/json'».
 	if err := json.NewDecoder(r.Body).Decode(&sent); err != nil || sent.MessagingProduct != "whatsapp" ||
-		sent.RecipientType != "individual" || sent.To == "" {
+		sent.RecipientType != "individual" || sent.To == "" || r.Header.Get("Content-Type") != "application/json" {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -1309,8 +1331,15 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(header, "Bearer "+metaTokenPrefix) && header != f.authorization {
 		f.t.Errorf("Meta took a send with another test's token: a reply outlived its test")
 	}
+	if refusal := f.refusal; refusal != nil && sent.Type == "template" {
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(refusal.status)
+		_, _ = w.Write([]byte(refusal.body))
+		return
+	}
 	f.messages = append(f.messages, metaMessage{unit: r.PathValue("unit"), to: sent.To, kind: sent.Type, text: sent.Text.Body,
-		authorization: header})
+		template: string(sent.Template), authorization: header})
 	f.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -1318,6 +1347,47 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 		"contacts":          []map[string]any{{"input": sent.To, "wa_id": sent.To}},
 		"messages":          []map[string]any{{"id": "wamid.sent"}},
 	})
+}
+
+// listTemplates answers GET /v25.0/{waba}/message_templates as Graph does
+// (https://developers.facebook.com/docs/graph-api/reference/whats-app-business-account/message_templates/),
+// to the test's token only: the page the query's after names, the first when none, with a
+// paging.next to the page after it, if there is one (https://developers.facebook.com/docs/graph-api/results).
+// It filters nothing, so a test lists what Meta's name filter would answer.
+func (f *fakeMeta) listTemplates(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	authorized := r.Header.Get("Authorization") == f.authorization
+	f.templateReads = append(f.templateReads, r.URL.Query())
+	pages, host, refusal := f.templates[r.PathValue("waba")], cmp.Or(f.pagingHost, "graph.facebook.com"), f.readRefusal
+	f.mu.Unlock()
+	if !authorized {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if refusal != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(refusal.status)
+		_, _ = w.Write([]byte(refusal.body))
+		return
+	}
+	page, _ := strconv.Atoi(r.URL.Query().Get("after"))
+	answer := map[string]any{"data": []map[string]any{}}
+	if page < len(pages) {
+		answer["data"] = pages[page]
+	}
+	if page+1 < len(pages) {
+		next := url.Values{"after": {strconv.Itoa(page + 1)}}
+		answer["paging"] = map[string]any{"next": "https://" + host + r.URL.Path + "?" + next.Encode()}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(answer)
+}
+
+// reads is the query of every read of the templates, in order.
+func (f *fakeMeta) reads() []url.Values {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.templateReads)
 }
 
 func (f *fakeMeta) sent() []metaMessage {

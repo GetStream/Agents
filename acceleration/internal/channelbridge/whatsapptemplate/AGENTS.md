@@ -2,7 +2,8 @@
 
 Fills an approved WhatsApp message template with the agent's variables and builds the body that
 sends it through Meta's Cloud API. It makes no request and reads no store: the caller reads the
-template from Meta and sends the body. Its caller is the `send_whatsapp_template` tool.
+template from Meta and sends the body. Its caller is the channel bridge's `SendTemplate`
+(`../template.go`), which the `send_whatsapp_template` tool calls.
 
 ## Flow
 

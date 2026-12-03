@@ -1,0 +1,264 @@
+package channelbridge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/whatsapptemplate"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+)
+
+// wabaInput is the whatsapp.yaml input that names the WhatsApp Business Account (WABA) a
+// connection's number belongs to. The account holds the number's message templates.
+const wabaInput = "waba_id"
+
+// templatesURL is where a WABA's message templates are listed: «GET
+// /<WHATSAPP_BUSINESS_ACCOUNT_ID>/message_templates»
+// (https://developers.facebook.com/docs/graph-api/reference/whats-app-business-account/message_templates/).
+// It uses v25.0, the version whatsapp.yaml's reply URL posts to.
+const templatesURL = "https://graph.facebook.com/v25.0/%s/message_templates"
+
+// templatesHost is the only host the token goes to when the bridge follows Meta's paging.next.
+const templatesHost = "graph.facebook.com"
+
+// templateFields are the template fields whatsapptemplate.Find reads.
+const templateFields = "name,language,status,category,components"
+
+// maxTemplatePages bounds how many pages of templates one call reads. Meta's name filter matches
+// part of a name: a probe of v25.0 on December 3, 2026 asked for name=jaspers_market and got four
+// templates. So the template asked for can be on a later page. The bound of 10 is our choice.
+const maxTemplatePages = 10
+
+// TemplateConnection is the connection of a WhatsApp thread channel when that connection can send
+// templates, because it names its WhatsApp Business Account (waba_id). It is empty for any other
+// thread, and for a connection made without waba_id.
+func (b *Bridge) TemplateConnection(ctx context.Context, customerID, channelID string) (string, error) {
+	thread, err := b.customersThread(ctx, customerID, channelID)
+	if err != nil || thread.ConnectorID != "whatsapp" {
+		return "", err
+	}
+	connection, err := b.store.ConnectorConnections.Get(ctx, thread.CustomerID, thread.ConnectionID)
+	if err != nil || connection.Inputs[wabaInput] == "" {
+		return "", err
+	}
+	return connection.ID, nil
+}
+
+// SendTemplate sends an approved WhatsApp template to the person of a thread channel and returns
+// the id Meta gave the message. The template is read from Meta by name and language and filled
+// with variables (whatsapptemplate). It passes the checks a reply passes (refusesReply), so a person
+// who opted out gets nothing. A refusal the model can act on is harness.Correctable, and Meta's own
+// error text goes only to the log. It does not check Meta's 24-hour window, since a template is the
+// one message WhatsApp delivers past it.
+func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, language string, variables map[string]string) (string, error) {
+	thread, err := b.customersThread(ctx, customerID, channelID)
+	if err != nil {
+		return "", err
+	}
+	if thread.ConnectorID != "whatsapp" {
+		return "", stack.Wrap(fmt.Errorf("channelbridge: %s is a %s thread, not a WhatsApp one", channelID, thread.ConnectorID))
+	}
+	if err := b.refusesReply(ctx, thread); err != nil {
+		return "", templateHeldBack(err)
+	}
+	connection, scheme, resolved, err := b.connectionOf(ctx, thread)
+	if err != nil {
+		return "", err
+	}
+	waba := connection.Inputs[wabaInput]
+	if waba == "" {
+		return "", stack.Wrap(fmt.Errorf("channelbridge: connection %s has no %s to read templates from", connection.ID, wabaInput))
+	}
+	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
+	client := b.transports.Client(ref, scheme)
+	template, err := b.readTemplate(ctx, client, thread, waba, name, language)
+	if err != nil {
+		return "", err
+	}
+	to, err := b.replyTo(ctx, thread)
+	if err != nil {
+		return "", err
+	}
+	message, err := template.Fill(variables, to)
+	if err != nil {
+		return "", correctable(err)
+	}
+	// The template goes where the manifest posts a reply, POST /{phone_number_id}/messages; only
+	// the body differs.
+	target, _, err := resolved.Reply(core.ReplyValues{ProviderUnitID: thread.ProviderUnitID, ThreadParts: thread.ThreadParts})
+	if err != nil {
+		return "", err
+	}
+	body, err := json.Marshal(message)
+	if err != nil {
+		return "", stack.Wrap(err)
+	}
+	response, answer, err := b.metaRequest(ctx, client, http.MethodPost, target, body)
+	if err != nil {
+		return "", err
+	}
+	if response.StatusCode < 200 || response.StatusCode > 299 {
+		b.refused(ctx, ref, scheme, response, answer)
+		return "", b.metaRefusal(thread, "send", response, answer)
+	}
+	// Meta answers a message it took with its id in messages[].id
+	// (https://developers.facebook.com/docs/whatsapp/cloud-api/guides/send-messages).
+	var sent struct {
+		Messages []struct {
+			ID string `json:"id"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(answer, &sent); err != nil || len(sent.Messages) == 0 || sent.Messages[0].ID == "" {
+		return "", stack.Wrap(fmt.Errorf("channelbridge: whatsapp answered a template with %d and no message id", response.StatusCode))
+	}
+	b.sent(thread)
+	b.logger.Info("sent a WhatsApp template", "app_id", thread.CustomerID, "connection", connection.ID, "channel", thread.ChannelID,
+		"template", template.Name, "language", template.Language)
+	return sent.Messages[0].ID, nil
+}
+
+// customersThread is the thread of channelID, which must be customerID's.
+func (b *Bridge) customersThread(ctx context.Context, customerID, channelID string) (store.ChannelThread, error) {
+	thread, err := b.store.ChannelThreads.Get(ctx, channelID)
+	if err != nil {
+		return store.ChannelThread{}, err
+	}
+	if thread.CustomerID != customerID {
+		return store.ChannelThread{}, stack.Wrap(fmt.Errorf("channelbridge: %s is another customer's thread channel", channelID))
+	}
+	return thread, nil
+}
+
+// readTemplate reads the template called name in language from the WABA's templates, page by page
+// (paging.next, https://developers.facebook.com/docs/graph-api/results), since the name filter
+// also answers templates whose names only contain name.
+func (b *Bridge) readTemplate(ctx context.Context, client *http.Client, thread store.ChannelThread, waba, name, language string) (whatsapptemplate.Template, error) {
+	query := url.Values{"name": {name}, "language": {language}, "fields": {templateFields}}
+	next := fmt.Sprintf(templatesURL, url.PathEscape(waba)) + "?" + query.Encode()
+	for range maxTemplatePages {
+		response, answer, err := b.metaRequest(ctx, client, http.MethodGet, next, nil)
+		if err != nil {
+			return whatsapptemplate.Template{}, err
+		}
+		if response.StatusCode < 200 || response.StatusCode > 299 {
+			return whatsapptemplate.Template{}, b.metaRefusal(thread, "read", response, answer)
+		}
+		template, err := whatsapptemplate.Find(answer, name, language)
+		var missing *whatsapptemplate.Refusal
+		if !errors.As(err, &missing) {
+			return template, err
+		}
+		next, err = nextPage(answer)
+		if err != nil {
+			return whatsapptemplate.Template{}, err
+		}
+		if next == "" {
+			return whatsapptemplate.Template{}, correctable(missing)
+		}
+	}
+	return whatsapptemplate.Template{}, stack.Wrap(fmt.Errorf("channelbridge: template %q in %q is not in the first %d pages of the account's templates",
+		name, language, maxTemplatePages))
+}
+
+// nextPage is the URL of the page after answer, or "" on the last page. Meta writes it as a whole
+// URL, and the token goes with it, so only Graph's own host over HTTPS is followed.
+func nextPage(answer []byte) (string, error) {
+	var page struct {
+		Paging struct {
+			Next string `json:"next"`
+		} `json:"paging"`
+	}
+	if err := json.Unmarshal(answer, &page); err != nil {
+		return "", stack.Wrap(fmt.Errorf("channelbridge: read message_templates paging: %w", err))
+	}
+	if page.Paging.Next == "" {
+		return "", nil
+	}
+	next, err := url.Parse(page.Paging.Next)
+	if err != nil || next.Scheme != "https" || next.Host != templatesHost {
+		return "", stack.Wrap(errors.New("channelbridge: message_templates paging.next is not a Graph API URL"))
+	}
+	return next.String(), nil
+}
+
+// metaRequest sends one request to Meta and reads its answer, up to maxAnswerBytes.
+func (b *Bridge) metaRequest(ctx context.Context, client *http.Client, method, target string, body []byte) (*http.Response, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
+	if err != nil {
+		return nil, nil, stack.Wrap(err)
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, nil, stack.Wrap(err)
+	}
+	defer response.Body.Close() //nolint:errcheck // the answer has been read
+	answer, err := io.ReadAll(io.LimitReader(response.Body, maxAnswerBytes))
+	if err != nil {
+		return nil, nil, stack.Wrap(err)
+	}
+	return response, answer, nil
+}
+
+// metaRefusal is what the model is told of an answer in which Meta refused to read or send a
+// template. Meta's error code picks the text (whatsapptemplate.SendFailure). Meta's own message
+// is logged for the operator, never told to the model. An answer with no code is the router's
+// failure.
+func (b *Bridge) metaRefusal(thread store.ChannelThread, step string, response *http.Response, answer []byte) error {
+	// Meta's error answer: {"error": {"message", "type", "code", "error_data": {"details"}}}
+	// (https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes).
+	var refused struct {
+		Error struct {
+			Code      int    `json:"code"`
+			Message   string `json:"message"`
+			ErrorData struct {
+				Details string `json:"details"`
+			} `json:"error_data"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(answer, &refused) != nil || refused.Error.Code == 0 {
+		return stack.Wrap(fmt.Errorf("channelbridge: whatsapp answered a template %s with %d and no error code", step, response.StatusCode))
+	}
+	b.logger.Warn("WhatsApp refused a template", "step", step, "app_id", thread.CustomerID, "connection", thread.ConnectionID,
+		"channel", thread.ChannelID, "status", response.StatusCode, "code", refused.Error.Code,
+		"meta_message", refused.Error.Message, "meta_details", refused.Error.ErrorData.Details)
+	return harness.Correctable(errors.New(whatsapptemplate.SendFailure(refused.Error.Code).Message))
+}
+
+// templateHeldBack is what the model is told when refusesReply keeps a template from the person.
+// A store that failed is the router's failure.
+func templateHeldBack(err error) error {
+	switch {
+	case errors.Is(err, ErrOptedOut):
+		return harness.Correctable(errors.New("the person opted out of WhatsApp messages from this business: " +
+			"do not send them anything on WhatsApp"))
+	case errors.Is(err, ErrHeldBack), errors.Is(err, dlc.ErrUnpaid):
+		return harness.Correctable(errors.New("this WhatsApp line cannot send to this person now: " +
+			"do not send this template again in this conversation"))
+	}
+	return err
+}
+
+// correctable marks a whatsapptemplate refusal for the model to read. Any other error stays the
+// router's.
+func correctable(err error) error {
+	var refusal *whatsapptemplate.Refusal
+	if errors.As(err, &refusal) {
+		return harness.Correctable(err)
+	}
+	return err
+}
