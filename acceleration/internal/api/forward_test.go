@@ -357,6 +357,34 @@ func (s *ForwardedSessionSuite) TestASessionRequestIsRefusedInTimeWhenTheDirecto
 	s.Contains(answered, errDirectorySlow.Message)
 }
 
+// The same while another read of the directory, which has no limit, dials the connection this one
+// waits for: the Redis client has every caller wait for that dial, whatever their own context says.
+func (s *ForwardedSessionSuite) TestASessionRequestIsRefusedInTimeWhileAnotherReadDialsTheHungDirectory() {
+	proxy, hung, asOtherNode := s.nodeOverProxiedDirectory(s.other, nil)
+	proxy.hung.Store(true)
+	proxy.stop()
+	proxy.down.Store(false)
+	reading, stop := context.WithCancel(s.T().Context())
+	defer stop()
+	var others sync.WaitGroup
+	others.Go(func() { _, _ = asOtherNode.Node(reading, "another-customer", "no-session") })
+	s.Require().Eventually(func() bool {
+		proxy.mu.Lock()
+		defer proxy.mu.Unlock()
+		return len(proxy.conns) > 0
+	}, settleFor, time.Millisecond, "nothing dials the directory")
+
+	started := time.Now()
+	status, answered := s.sent(s.serverClient.on(hung), http.MethodGet, "/v1/agents/sessions/"+s.utils.uuid(), nil)
+
+	s.Less(time.Since(started), 1500*time.Millisecond)
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(answered, errDirectorySlow.Message)
+	stop()
+	proxy.stop()
+	others.Wait()
+}
+
 // The same for an answer to a call held for approval, which names a conversation.
 func (s *ForwardedSessionSuite) TestAnApprovalIsRefusedInTimeWhenTheDirectoryHangs() {
 	proxy, hung, _ := s.nodeOverProxiedDirectory(s.other, nil)
