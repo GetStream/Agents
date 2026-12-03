@@ -538,4 +538,10 @@ func (s *SpecSuite) TestAReopenKeepsTheRowsTagsAndFillsTheLimitWithTheConfigsInK
 	spec = Spec{Tags: routing.Tags{"config00": "c", "config01": "c"}}
 	spec.KeepTags(store.AgentSession{Tags: map[string]string{"row": "r"}})
 	s.Equal(routing.Tags{"config00": "c", "config01": "c", "row": "r"}, spec.Tags)
+
+	// A project the row keeps is merged into the tags later, so its slot stays free.
+	spec = Spec{Tags: config, ProjectTag: "support"}
+	spec.KeepTags(store.AgentSession{Tags: map[string]string{"row": "r"}})
+	s.Len(spec.Tags, routing.TagLimit-1)
+	s.NotContains(spec.Tags, projectTag)
 }

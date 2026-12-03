@@ -781,14 +781,19 @@ func (s Spec) ownTags() routing.Tags {
 
 // KeepTags puts the tags a session's row keeps over the ones its config has now. The config's
 // other tags fill only the room routing.TagLimit leaves, in key order, so a config edited since
-// the session opened cannot get its reopen refused.
+// the session opened cannot get its reopen refused. Call it after KeepProject: Normalize merges
+// the project into the tags, so its slot is held back.
 func (s *Spec) KeepTags(row store.AgentSession) {
 	if len(row.Tags) == 0 {
 		return
 	}
 	tags := routing.Tags(maps.Clone(row.Tags))
+	limit := routing.TagLimit
+	if _, named := tags[projectTag]; s.ProjectTag != "" && !named {
+		limit--
+	}
 	for _, key := range slices.Sorted(maps.Keys(s.Tags)) {
-		if _, kept := tags[key]; !kept && len(tags) < routing.TagLimit {
+		if _, kept := tags[key]; !kept && len(tags) < limit {
 			tags[key] = s.Tags[key]
 		}
 	}
