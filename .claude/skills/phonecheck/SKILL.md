@@ -84,10 +84,11 @@ the `phone` CLI for numbers. Write `<scratchpad>/router-auth.py` once:
 ```python
 import base64, hashlib, hmac, json, os, sys, time
 
-if len(sys.argv) > 1:  # local router in noauth: the header names the customer
-    print(f'header = "X-Customer-Id: {sys.argv[1]}"')
-    sys.exit()
 b64 = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+if len(sys.argv) > 1:  # local router in noauth: an unsigned token names the app
+    unsigned = b64(b'{"typ":"JWT"}') + "." + b64(json.dumps({"kind": "server", "app_id": sys.argv[1]}).encode())
+    print(f'header = "Authorization: Bearer {unsigned}."')
+    sys.exit()
 now = int(time.time())
 head = b64(b'{"alg":"HS256","typ":"JWT"}')
 claims = b64(json.dumps({"server": True, "iat": now, "exp": now + 600}).encode())
