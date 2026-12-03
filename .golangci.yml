@@ -1,6 +1,7 @@
 version: "2"
 
-# CI's "Lint" step in .github/workflows/ci-go.yml runs this for every Go module. Turn a linter
+# CI's "Lint" step in .github/workflows/ci-go.yml runs this for every Go module CI vets, not
+# the examples/ modules. Turn a linter
 # on only once the code is clean of it, so the step stays a failure nobody learns to ignore.
 linters:
   default: none
