@@ -24,7 +24,8 @@ id: linear_app
 # A new revision for any change to what this file says; see AGENTS.md. 2 (AI-2082) adds sandbox,
 # so code in a session's sandbox reads Linear's GraphQL API with the connection's token. 3 lists
 # the tools that only read.
-revision: 3
+# 4 renames sources to tool_sources.
+revision: 4
 name: Linear (own OAuth app)
 category: Project management
 description: Search issues and projects, read workspace context, update work, and call Linear's GraphQL API with your own Linear OAuth app.
@@ -77,7 +78,7 @@ refresh:
 rate_limit:
   # [rate]: an OAuth App's requests are limited «per User (or App User)», 5,000 an hour.
   per: user
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read: linear.yaml's read_only_tools (revision 3), which come from the

@@ -1021,7 +1021,7 @@ func (s *ConnectorsSuite) TestACustomHTTPConnectorIsStoredAndItsAPIIsNeverShown(
 			"latitude":  {Type: "number", Description: "Degrees north.", Required: true},
 			"longitude": {Type: "number", Description: "Degrees east.", Required: true},
 			"current":   {Type: "string"},
-		}}}}}, stored.Manifest.Sources)
+		}}}}}, stored.Manifest.ToolSources)
 	for _, path := range []string{"/v1/agents/connectors/" + id, "/v1/agents/connectors?limit=200&q=" + id} {
 		status, raw := s.serverClient.call(http.MethodGet, path, nil)
 		s.Require().Equal(http.StatusOK, status)
@@ -1285,7 +1285,7 @@ func (s *ConnectorsSuite) TestAConnectorShowsItsSourceKindAndNoAddress() {
 	}
 	listed := map[string][]ConnectorSource{}
 	for _, item := range s.list("").Items {
-		listed[item.ID] = item.Sources
+		listed[item.ID] = item.ToolSources
 	}
 	s.Equal([]ConnectorSource{{Kind: "http"}}, listed[httpID])
 	s.Equal([]ConnectorSource{{Kind: "mcp"}}, listed[mcpID])

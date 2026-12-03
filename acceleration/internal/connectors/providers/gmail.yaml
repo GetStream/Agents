@@ -25,7 +25,8 @@ id: gmail
 # false, which revision 1 was stored without (refresh.rotating became a pointer). 3 asks for
 # gmail.compose and gives the REST API as api_base, so a backend can send mail through the
 # connection proxy, which the MCP server cannot ([mcp]). 4 lists the tools that only read.
-revision: 4
+# 5 renames sources to tool_sources.
+revision: 5
 # [plugin]
 name: Gmail
 category: Communication
@@ -85,7 +86,7 @@ refresh:
 rate_limit:
   # Per OAuth app: row 7.
   per: app
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read, from the tool list at

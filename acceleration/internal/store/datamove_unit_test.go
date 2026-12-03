@@ -39,7 +39,8 @@ func (s *ImportableDefinitionSuite) TestAnHTTPConnectorAndAnMCPOneAreKept() {
 		s.Require().NoError(err)
 		var kept map[string]json.RawMessage
 		s.Require().NoError(json.Unmarshal(row, &kept))
-		s.JSONEq(manifest, string(kept["manifest"]))
+		// An export from a router before tool_sources is written under the new name.
+		s.JSONEq(strings.Replace(manifest, `"sources":`, `"tool_sources":`, 1), string(kept["manifest"]))
 	}
 }
 

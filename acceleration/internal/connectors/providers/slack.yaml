@@ -20,7 +20,8 @@ id: slack
 # block that reads tokens_revoked and app_uninstalled. 5 captures user_id from $.user_id,
 # where the live token response has it. 6 marks 1 to 4 broken. 7 lists the tools that only
 # read.
-revision: 7
+# 8 renames sources to tool_sources.
+revision: 8
 # Revisions 1 to 4 captured user_id at $.authed_user.id. The live oauth.v2.user.access
 # response (token rotation on) has user_id at the top and no authed_user: router log
 # «capture user_id: token_response has no $.authed_user.id» on 2026-10-08, and the shape the
@@ -131,7 +132,7 @@ refresh:
 rate_limit:
   # Per workspace: row 5, which is the tenant here.
   per: tenant
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read. [mcp] describes the tools without naming them; Slack's audit

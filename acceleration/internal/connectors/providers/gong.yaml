@@ -16,7 +16,8 @@
 id: gong
 # A new revision for any change to what this file says; see AGENTS.md. 2 renames
 # client.policy to client.registration. 3 lists the tools that only read.
-revision: 3
+# 4 renames sources to tool_sources.
+revision: 4
 # [proto]:86-88
 name: Gong
 category: Revenue
@@ -51,7 +52,7 @@ scopes:
 # lifetimes or rotation. # unverified
 # [setup]'s personal and shared authorization are set on the integration in Gong, not in the
 # request (docs/connector-design.md:149 at cf62af0d).
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read: the three [about] (opened again 2026-11-05) names under «MCP

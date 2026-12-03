@@ -15,7 +15,8 @@
 id: calcom
 # A new revision for any change to what this file says; see AGENTS.md. 2 renames
 # client.policy to client.registration. 3 lists the tools that only read.
-revision: 3
+# 4 renames sources to tool_sources.
+revision: 4
 # [proto]:61-63
 name: Cal.com
 category: Scheduling
@@ -35,7 +36,7 @@ client:
 # scopes_supported is undefined»). The prototype asked for none either ([proto]:60-66).
 # No identity, capture or refresh policy: neither [mcp] nor [as] documents a token response,
 # token lifetimes or rotation. # unverified
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read, from «Available tools» in [mcp] (opened again 2026-11-05; 72

@@ -20,7 +20,8 @@ id: salesforce
 # A new revision for any change to what this file says; see AGENTS.md. 2 renames
 # client.policy to client.registration; 3 adds oauth2_client_credentials and
 # refresh.access_ttl.
-revision: 3
+# 4 renames sources to tool_sources.
+revision: 4
 # [proto]:96-98
 name: Salesforce
 category: Customers
@@ -119,6 +120,6 @@ refresh:
 rate_limit:
   # Per org: row 16 of «Axes where providers differ», here the tenant.
   per: tenant
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp

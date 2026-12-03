@@ -21,7 +21,8 @@ id: google_calendar
 # A new revision for any change to what this file says; see AGENTS.md. 2 stores rotating:
 # false, which revision 1 was stored without (refresh.rotating became a pointer). 3 lists the
 # tools that only read.
-revision: 3
+# 4 renames sources to tool_sources.
+revision: 4
 # [plugin]
 name: Google Calendar
 category: Scheduling
@@ -91,7 +92,7 @@ refresh:
 rate_limit:
   # Quota per Cloud project, that is per OAuth app: row 7.
   per: app
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read, from the tool list at

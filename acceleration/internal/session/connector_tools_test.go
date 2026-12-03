@@ -391,7 +391,7 @@ func (s *AttachConnectorsSuite) TestAGrantedToolTheProviderNoLongerListsIsNotLef
 // fails with a reason that names that, not a provider that stopped offering it.
 func (s *AttachConnectorsSuite) TestAGrantedToolTheConnectorLeavesOutSaysSo() {
 	s.connectorID = "custom_crm_scoped"
-	scoped := strings.Replace(s.crmManifest(s.connectorID, 1), "sources:",
+	scoped := strings.Replace(s.crmManifest(s.connectorID, 1), "tool_sources:",
 		"scopes:\n  list: [read]\nsources:", 1) + "    tools:\n      - name: whoami\n        needs_scopes: [write]\n"
 	manifest, err := core.ParseManifest([]byte(scoped))
 	s.Require().NoError(err)

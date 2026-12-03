@@ -11,7 +11,8 @@
 id: linear
 # A new revision for any change to what this file says; see AGENTS.md. 2 renames
 # client.policy to client.registration. 3 lists the tools that only read.
-revision: 3
+# 4 renames sources to tool_sources.
+revision: 4
 # [proto]:68-70
 name: Linear
 category: Project management
@@ -57,7 +58,7 @@ refresh:
 rate_limit:
   # Per user: row 16. No vendor page behind it. # unverified
   per: user
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read. Linear's page ([mcp], opened 2026-11-04) names no tools, so

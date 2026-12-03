@@ -42,7 +42,9 @@ func (s *CustomSuite) json(m Manifest) string {
 }
 
 // The JSON an MCP connector is stored as, and what AsCustom gives back for it, are what the base
-// (8af123d92) gave: each expected string below is the output of a probe run there.
+// (8af123d92) gave: each expected string below is the output of a probe run there. The one
+// change since is the name tool_sources, and JSON stored with the old name still reads as the
+// same manifest.
 func (s *CustomSuite) TestAnMCPConnectorIsStoredAsBeforeHTTPConnectors() {
 	for name, test := range map[string]struct {
 		custom CustomConnector
@@ -58,7 +60,10 @@ func (s *CustomSuite) TestAnMCPConnectorIsStoredAsBeforeHTTPConnectors() {
 	} {
 		m, err := CustomManifest(test.custom)
 		s.Require().NoError(err, name)
-		s.Equal(test.stored, s.json(m), name)
+		s.Equal(strings.Replace(test.stored, `"sources":`, `"tool_sources":`, 1), s.json(m), name)
+		var stored Manifest
+		s.Require().NoError(json.Unmarshal([]byte(test.stored), &stored), name)
+		s.Equal(m, stored, name)
 
 		m.Revision = 3
 		back, err := m.AsCustom("custom_acme")
@@ -96,7 +101,7 @@ func (s *CustomSuite) TestAnHTTPConnectorIsStoredAsOneHTTPSourceAtItsBaseURL() {
 
 	s.Require().NoError(err)
 	s.JSONEq(`{"id":"custom_weather","revision":1,"name":"Weather","endpoints":{"http":"https://api.weather.example/v1"},
-		"schemes":["api_key"],"sources":[{"kind":"http","endpoint":"http","http_tools":[
+		"schemes":["api_key"],"tool_sources":[{"kind":"http","endpoint":"http","http_tools":[
 		  {"name":"get_forecast","description":"The forecast for a city.","method":"GET","path":"/forecast/{city}","read_only":true,
 		   "parameters":{"city":{"type":"string","description":"The city.","required":true},"days":{"type":"integer"}}},
 		  {"name":"create_alert","description":"The forecast for a city.","method":"POST","path":"/alerts",
@@ -158,7 +163,7 @@ func (s *CustomSuite) TestAnHTTPConnectorOfAnotherShapeIsRefused() {
 		"no base URL":      {func(c *CustomConnector) { c.BaseURL = "" }, `endpoints.http: "" does not start with https://`},
 		"a plain http URL": {func(c *CustomConnector) { c.BaseURL = "http://api.weather.example/v1" }, `endpoints.http: "http://api.weather.example/v1" does not start with https://`},
 		"a tool that breaks a rule": {func(c *CustomConnector) { c.Tools[1].ReadOnly = true },
-			`sources[0].http_tools[1].read_only: a read-only tool must be GET or HEAD, and "create_alert" is POST`},
+			`tool_sources[0].http_tools[1].read_only: a read-only tool must be GET or HEAD, and "create_alert" is POST`},
 	} {
 		custom := httpCustom()
 		test.change(&custom)
@@ -171,12 +176,12 @@ func (s *CustomSuite) TestAnHTTPConnectorOfAnotherShapeIsRefused() {
 // manifest says is refused, as for an MCP one.
 func (s *CustomSuite) TestAnHTTPManifestWithMoreThanACustomConnectorSetsIsRefused() {
 	for name, change := range map[string]func(m *Manifest){
-		"a source header": func(m *Manifest) { m.Sources[0].Headers = map[string]string{"X-Api-Version": "2"} },
+		"a source header": func(m *Manifest) { m.ToolSources[0].Headers = map[string]string{"X-Api-Version": "2"} },
 		"needs_scopes": func(m *Manifest) {
-			m.Sources[0].Tools = []ToolRule{{Name: "get_forecast", NeedsScopes: []string{"read"}}}
+			m.ToolSources[0].Tools = []ToolRule{{Name: "get_forecast", NeedsScopes: []string{"read"}}}
 		},
 		"an mcp source too": func(m *Manifest) {
-			m.Sources = append(m.Sources, SourceRule{Kind: SourceKindMCP, Endpoint: SourceKindHTTP})
+			m.ToolSources = append(m.ToolSources, SourceRule{Kind: SourceKindMCP, Endpoint: SourceKindHTTP})
 		},
 		"another endpoint": func(m *Manifest) { m.Endpoints["api_base"] = "https://api.weather.example" },
 		"a hook":           func(m *Manifest) { m.Hooks = map[string]HookName{HookAfterToken: "weather.check"} },

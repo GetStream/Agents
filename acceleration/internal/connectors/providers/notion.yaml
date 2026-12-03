@@ -24,7 +24,8 @@
 id: notion
 # A new revision for any change to what this file says; see AGENTS.md. 2 lists the tools that
 # only read.
-revision: 2
+# 3 renames sources to tool_sources.
+revision: 3
 name: Notion
 # The catalog's existing category for Google Docs and Google Drive (google_docs.yaml,
 # google_drive.yaml).
@@ -73,7 +74,7 @@ refresh:
   # consent, which this field cannot say.
   refresh_ttl: 720h
 # No rate_limit: neither [mcp], [start] nor [client] documents one. # unverified
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read, from the «complete list of Notion MCP tools» in

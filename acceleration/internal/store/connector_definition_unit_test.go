@@ -29,13 +29,13 @@ endpoints:
 schemes: [oauth2_code, test_key, test_mtls]
 scopes:
   list: [read, write]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `
 
 // acmeReformatted says what acmeManifest says at the same revision, written differently:
-// comments, key order, block lists and quotes.
+// comments, key order, block lists, quotes and the old name of tool_sources.
 const acmeReformatted = `
 # The same connector, written by somebody else.
 name: "Acme"
@@ -141,6 +141,31 @@ func TestTheBaseBuiltInsMarshalAsTheyWereStored(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Equal(t, string(bytes.TrimSpace(want)), string(got), "%s marshals to other bytes than it was stored with", id)
+	}
+}
+
+// The built-ins stored before the rename hold their tool sources under sources: testdata/builtins_before_tool_sources
+// is what testdata/builtins held at 8db8cb031. Each still reads as the manifest its file says now, apart from the
+// revision the rename took, so a connection pinned to one of them reads what it read before.
+func TestABuiltInStoredUnderTheOldNameSourcesReadsAsItsFile(t *testing.T) {
+	stored, err := filepath.Glob(filepath.Join("testdata", "builtins_before_tool_sources", "*.json"))
+	require.NoError(t, err)
+	require.Len(t, stored, 8)
+	for _, path := range stored {
+		id := strings.TrimSuffix(filepath.Base(path), ".json")
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		var old core.Manifest
+		require.NoError(t, json.Unmarshal(raw, &old), id)
+		file, err := fs.ReadFile(providers.FS, id+".yaml")
+		require.NoError(t, err)
+		current := parsed(t, string(file))
+
+		require.Equal(t, current.ToolSources, old.ToolSources, id)
+		same, err := sameManifest(old, current)
+		require.NoError(t, err)
+		require.True(t, same, id)
+		require.True(t, old.ReadsAsConnection(current), id)
 	}
 }
 

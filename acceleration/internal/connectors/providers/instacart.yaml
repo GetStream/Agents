@@ -11,7 +11,8 @@
 # tools/call without one answers «Authorization header is required».
 id: instacart
 # A new revision for any change to what this file says; see AGENTS.md.
-revision: 1
+# 2 renames sources to tool_sources.
+revision: 2
 name: Instacart
 category: Commerce
 description: Turn recipes and grocery lists into Instacart pages a person opens to shop.
@@ -23,6 +24,6 @@ endpoints:
 # «Bearer Token»: the bearer scheme (RFC 6750 section 2.1). A Developer Platform API key
 # has no OAuth client, scopes or refresh, and names no account.
 schemes: [bearer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp

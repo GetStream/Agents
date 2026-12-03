@@ -19,7 +19,8 @@
 id: calendly
 # A new revision for any change to what this file says; see AGENTS.md. 2 renames
 # client.policy to client.registration. 3 lists the tools that only read.
-revision: 3
+# 4 renames sources to tool_sources.
+revision: 4
 # [proto]:46-48
 name: Calendly
 category: Scheduling
@@ -71,7 +72,7 @@ refresh:
   # [rotate]. «Access Tokens expire after 2 hours»: [token]. # unverified for MCP clients
   rotating: true
   access_ttl: 2h
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read, from «Calendly MCP: Supported Tools»

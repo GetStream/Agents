@@ -16,7 +16,8 @@
 id: hubspot
 # A new revision for any change to what this file says; see AGENTS.md. 2 lists the tools that
 # only read.
-revision: 2
+# 3 renames sources to tool_sources.
+revision: 3
 # [plugin]
 name: HubSpot
 category: Customers
@@ -52,7 +53,7 @@ client:
 # No identity, capture or refresh policy: «OAuth access tokens expire after a set period»
 # ([setup]) and nothing more. # unverified
 # So refresh.rotating is left unset, which is unknown.
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read, from «Available tools» in [setup] (opened again 2026-11-05; 32

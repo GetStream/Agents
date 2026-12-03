@@ -18,7 +18,8 @@
 id: sentry
 # A new revision for any change to what this file says; see AGENTS.md. 2 lists the tools that
 # only read.
-revision: 2
+# 3 renames sources to tool_sources.
+revision: 3
 # [plugin]
 name: Sentry
 category: Engineering
@@ -41,7 +42,7 @@ client:
 # No identity, capture or refresh policy: neither [mcp] nor [as] documents a token response,
 # token lifetimes or rotation. # unverified
 # So refresh.rotating is left unset, which is unknown.
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read. [mcp] names none, so the names are from the server's source,
