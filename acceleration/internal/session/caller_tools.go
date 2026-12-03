@@ -37,7 +37,7 @@ func (s *Session) AddTools(ctx context.Context, tools []harness.Tool) error {
 		next := slices.Clone(declared)
 		for _, tool := range tools {
 			if slices.ContainsFunc(next, named(tool.Name)) {
-				return nil, stack.Wrap(fmt.Errorf("%w: %s", ErrCallerHasTool, tool.Name))
+				return nil, stack.Wrap(fmt.Errorf("%w: %s", ErrCallerHasTool, harness.NameInMessage(tool.Name)))
 			}
 			next = append(next, tool)
 		}
@@ -84,7 +84,7 @@ func (s *Session) changeTools(ctx context.Context, change func([]harness.Tool) (
 	}
 	for _, tool := range next {
 		if slices.ContainsFunc(s.otherTools, named(tool.Name)) {
-			return stack.Wrap(fmt.Errorf("%w: %s", ErrToolTaken, tool.Name))
+			return stack.Wrap(fmt.Errorf("%w: %s", ErrToolTaken, harness.NameInMessage(tool.Name)))
 		}
 	}
 	if err := s.current().SetTools(ctx, s.offering(next), func() {

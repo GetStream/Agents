@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -265,6 +266,99 @@ func (s *SessionToolsSuite) TestAToolTheCallerAlreadyHasIsNotAddedAgain() {
 		}
 	}
 	s.Equal([]string{"find an order by its number"}, descriptions)
+}
+
+// refusedToolNameLimit is the most of a caller's tool name an error repeats, as errors.md says.
+const refusedToolNameLimit = 200
+
+// aLongToolName is a tool name far past what an answer should repeat, and its start: the part
+// an answer may carry.
+func aLongToolName() (name, kept string) {
+	name = "tool_" + strings.Repeat("n", 4000)
+	return name, name[:refusedToolNameLimit]
+}
+
+// A guest can send a tool name of any length, so the answer that refuses the tool repeats
+// only the start of it.
+func (s *SessionToolsSuite) TestASessionRefusedForAToolWithALongNameRepeatsOnlyTheStartOfIt() {
+	name, kept := aLongToolName()
+	for label, tools := range map[string][]SessionTool{
+		"no description": {{Name: name}},
+		"declared twice": {{Name: name, Description: "one"}, {Name: name, Description: "two"}},
+	} {
+		request := textSession(nil)
+		request.Tools = &tools
+
+		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", request)
+
+		s.Equal(http.StatusBadRequest, status, label)
+		s.Contains(string(body), kept, label)
+		s.NotContains(string(body), kept+"n", label)
+		s.Less(len(body), 1000, label)
+	}
+}
+
+// A short name is told whole, in the words the answer always had.
+func (s *SessionToolsSuite) TestASessionRefusedForAShortToolNameSaysItWhole() {
+	request := textSession(nil)
+	request.Tools = &[]SessionTool{{Name: "book_flight"}}
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", request)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(string(body), "tool book_flight has no description, so the model would never know when to use it")
+}
+
+func (s *SessionToolsSuite) TestToolsGivenToARunningSessionAreRefusedWithOnlyTheStartOfALongName() {
+	name, kept := aLongToolName()
+	opened := s.serverClient.createSession(textSession(nil))
+	s.Require().Equal(http.StatusNoContent,
+		s.addTools(s.serverClient, opened.Id, SessionTool{Name: name, Description: "first"}))
+
+	for label, tools := range map[string][]SessionTool{
+		"no description":          {{Name: name + "x"}},
+		"declared twice together": {{Name: name + "y", Description: "one"}, {Name: name + "y", Description: "two"}},
+		"already the caller's":    {{Name: name, Description: "again"}},
+	} {
+		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
+			AddSessionToolsRequest{Tools: tools})
+
+		s.GreaterOrEqual(status, http.StatusBadRequest, label)
+		s.Less(status, http.StatusInternalServerError, label)
+		s.Contains(string(body), kept, label)
+		s.NotContains(string(body), kept+"nn", label)
+		s.Less(len(body), 1000, label)
+	}
+}
+
+func (s *SessionToolsSuite) TestAShortNameOfAToolTheCallerAlreadyHasIsToldWhole() {
+	opened := s.serverClient.createSession(textSession(nil))
+	s.Require().Equal(http.StatusNoContent, s.addTools(s.serverClient, opened.Id, s.lookupOrder()))
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
+		AddSessionToolsRequest{Tools: []SessionTool{s.lookupOrder()}})
+
+	s.Equal(http.StatusConflict, status)
+	s.Contains(string(body), "the session's caller already has a tool by that name: "+lookupOrder)
+}
+
+func (s *SessionToolsSuite) TestAToolNamedAsAWorkersWithALongNameIsRefusedWithOnlyTheStartOfIt() {
+	name, kept := aLongToolName()
+	agent := "agent-" + s.utils.uuid()
+	s.await(s.serverClient.opens("/v1/dispatch"), "ready")
+	s.Require().NoError(s.dispatch.Host(s.dispatch.Workers(s.customerID())[0], agent,
+		[]dispatch.Tool{{Name: name, Description: "Read SDK source"}}, time.Minute))
+	request := textSession(nil)
+	request.AgentId = &agent
+	opened := s.serverClient.createSession(request)
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
+		AddSessionToolsRequest{Tools: []SessionTool{{Name: name, Description: "mine"}}})
+
+	s.Equal(http.StatusConflict, status)
+	s.Contains(string(body), kept)
+	s.NotContains(string(body), kept+"n")
+	s.Less(len(body), 1000)
 }
 
 func (s *SessionToolsSuite) TestANameAWorkerHostsCannotBeTheCallersTool() {

@@ -5,6 +5,7 @@ package api
 import (
 	"crypto/rand"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -58,6 +59,22 @@ func (s *ToolOutputRetentionSuite) TestASessionDeclaringAToolNoGroupNamesIsRefus
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, "no tool group of the agent's config names the tool: cancel_order")
+}
+
+func (s *ToolOutputRetentionSuite) TestASessionDeclaringAToolWithALongNameNoGroupNamesRepeatsOnlyTheStartOfIt() {
+	config := s.createConfig(map[string]any{"name": "orders", "llm": "tooling/tool-model", "tools": []any{
+		map[string]any{"name": "orders", "tools": []any{lookupOrder}},
+	}})
+	name := "tool_" + strings.Repeat("n", 4000)
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", map[string]any{
+		"config_id": config.Id,
+		"tools":     []any{map[string]any{"name": name, "description": "cancel an order"}},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "no tool group of the agent's config names the tool: "+name[:200]+":")
+	s.Less(len(failure), 1000)
 }
 
 func (s *ToolOutputRetentionSuite) TestWithoutARetentionAToolsOutputIsRecordedWhole() {

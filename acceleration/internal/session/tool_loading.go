@@ -57,12 +57,13 @@ func (l toolLoading) grouped(name string) bool {
 	return named
 }
 
-// ungrouped are the names among tools the session may not offer.
+// ungrouped are the names among tools the session may not offer, each cut as a message may
+// repeat it.
 func (l toolLoading) ungrouped(tools []harness.Tool) []string {
 	var names []string
 	for _, tool := range tools {
 		if !l.grouped(tool.Name) {
-			names = append(names, tool.Name)
+			names = append(names, harness.NameInMessage(tool.Name))
 		}
 	}
 	return names
