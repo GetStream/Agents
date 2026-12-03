@@ -1,3 +1,12 @@
+## Upcoming
+
+🐞 Fixed
+
+- `Conversation` - a question typed on a call showed twice when the reply to it, or to an earlier
+  one, began before the router heard it back, and the same words typed twice showed three times.
+  Each now shows once. A question that carries what the person did in a card is still the one
+  they typed, and one answered in writing is not taken for the same words said later on a call.
+
 ## 0.8.0
 
 Released with the repository's v0.8.0.
@@ -188,10 +197,6 @@ Released with the repository's v0.8.0.
 - Once the token expired, the Stream Chat and Video clients the SDK built each renewed it, the
   second throwing away the token the first had just been handed. The second now takes it, so an
   expiry costs one renewal (for a guest, one refresh secret) rather than two.
-- `Conversation` - a question typed on a call showed twice when the reply to it, or to an earlier
-  one, began before the router heard it back, and the same words typed twice showed three times.
-  Each now shows once. A question that carries what the person did in a card is still the one
-  they typed, and one answered in writing is not taken for the same words said later on a call.
 
 ## 0.7.0
 
