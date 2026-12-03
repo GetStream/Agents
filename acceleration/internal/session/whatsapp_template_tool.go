@@ -46,7 +46,8 @@ func (m *Manager) templateRunner(ctx context.Context, spec Spec, offered []harne
 	m.mu.Lock()
 	templates := m.templates
 	m.mu.Unlock()
-	// A WhatsApp thread's delivery is named after its connector (api.personalThreads).
+	// ThreadDelivery holds the connector id of the thread's connector (see api.personalThreads), so
+	// this is true only on a WhatsApp thread.
 	if templates == nil || spec.ThreadDelivery != store.WhatsAppConnector || spec.ThreadChannel == "" ||
 		slices.ContainsFunc(offered, func(tool harness.Tool) bool { return tool.Name == SendTemplateTool }) {
 		return nil, nil, nil
