@@ -1,3 +1,45 @@
+## Upcoming
+
+💥 Breaking
+
+- `StreamAgents.attach` is now `Sessions.attach`: `agents.sessions.attach(id, tools:, start:)`.
+- `Sessions.stop(id)` is now `Sessions.close(id)`. It still stops the session, and
+  `AgentSession.close()` still closes one held here.
+- `AgentSession.fork` returns the new `Session` rather than an unstarted `AgentSession`, and
+  no longer waits for a change of tools under way. Follow the fork with
+  `agents.sessions.attach(fork.id, tools:)`, passing this session's tools to answer their
+  calls.
+- `Session.incognito` is now `Session.isIncognito`. `SessionOptions.incognito` and
+  `ForkOptions.incognito` keep their names.
+- `Backend.forgetGuest` is `@internal`: sign a guest out with `agents.forgetGuest(store)`.
+- `Conversation.withoutTurn` and `Conversation.withState` are `@internal`: the SDK keeps
+  `session.conversation` up to date, so read it rather than deriving one.
+- `Sessions.query` and `search` take a `SessionFilter` rather than a map:
+  `filter: SessionFilter.or([SessionFilter.projectId('a'), SessionFilter.projectId('b')])`.
+  `SessionFilter` has `projectId`, `projectIdIn`, `agent`, `and` and `or`. Search words with
+  `search(text, filter:)`, which sets the text beside the filter: a filter can no longer hold
+  `text`.
+- `SessionSort` is built from `SessionSort.lastMessageAt({ascending})` and `SessionSort.pinned`
+  rather than a field name: `SessionSort(field: 'pinned')` is `SessionSort.pinned`, and
+  `SessionSort(field: 'last_message_at', direction: 1)` is
+  `SessionSort.lastMessageAt(ascending: true)`. Its `field` and `direction` are `@internal`, and
+  a sort the router refuses, such as `review_score` or `relevance`, can no longer be written.
+- `TokenProvider` is no longer exported: `setUser(user, token:)` takes a
+  `Future<String> Function()`, written as a closure as before. `stream_video` exports a
+  `TokenProvider` class, which an app naming the type had to hide.
+- `Command` and its cases (`InterruptCommand`, `ToolResultCommand`, `ToolApprovalCommand`,
+  `CloseCommand`) and `SessionSocket` are no longer exported, and `Backend.socketUri` is
+  `@internal`: follow a session with `AgentSession`, whose `interrupt`, `decide`, `decideShown`,
+  `declineLogin` and `close` send them. `stream_chat` exports a `Command` of its own.
+- `LiveValueController` is no longer exported: state is read through `LiveValue`, and only the
+  SDK writes it.
+- `AgentSession.say` is removed. The router refuses `say` from a user's, a guest's or an
+  anonymous device: it speaks nothing and sends an `error` event. Have your backend make the
+  agent say something (`POST /v1/agents/sessions/{id}/say`); `interrupt()` still stops what the
+  agent is saying.
+- `mergeOpenUIStatements` is private: `Turn.ui` holds a reply's OpenUI program with its
+  patches already merged.
+
 ## 0.8.0
 
 Released with the repository's v0.8.0.
@@ -24,8 +66,8 @@ Released with the repository's v0.8.0.
   `sessionId` names the session.
 - The constructors of `AgentSession`, `Sessions`, `ScheduledTasks` and `SearchRouter`, and
   `Backend`'s `headers`, `requestUri`, `give`, `shared`, `disconnectStream` and `anonymous`,
-  are `@internal`. Open sessions with `sessions.create`, `chat`, `voice` and `sessions.attach`,
-  and hand Stream clients over with `useChat` and `useVideo`.
+  are `@internal`. Open sessions with `sessions.create`, `chat`, `voice` and `attach`, and hand
+  Stream clients over with `useChat` and `useVideo`.
 - `Backend.token` is private: the token provider is still passed as `token:`, and
   `streamCredentials()` hands over a fetched token.
 - `Sessions.agent` is private: it is the name passed to `agents.agent(name)`.
@@ -98,49 +140,12 @@ Released with the repository's v0.8.0.
   speech-to-speech session, or the retry of a request id already taken), and it used to read
   every turn in the session as that one's. Read `items()` with no id for the whole session, or
   follow `session.events()`.
-- `StreamAgents.attach` is now `Sessions.attach`: `agents.sessions.attach(id, tools:, start:)`.
-- `Sessions.stop(id)` is now `Sessions.close(id)`. It still stops the session, and
-  `AgentSession.close()` still closes one held here.
-- `AgentSession.fork` returns the new `Session` rather than an unstarted `AgentSession`, and
-  no longer waits for a change of tools under way. Follow the fork with
-  `agents.sessions.attach(fork.id, tools:)`, passing this session's tools to answer their
-  calls.
-- `Session.incognito` is now `Session.isIncognito`. `SessionOptions.incognito` and
-  `ForkOptions.incognito` keep their names.
-- `Backend.forgetGuest` is `@internal`: sign a guest out with `agents.forgetGuest(store)`.
-- `Conversation.withoutTurn` and `Conversation.withState` are `@internal`: the SDK keeps
-  `session.conversation` up to date, so read it rather than deriving one.
-- `Sessions.query` and `search` take a `SessionFilter` rather than a map:
-  `filter: SessionFilter.or([SessionFilter.projectId('a'), SessionFilter.projectId('b')])`.
-  `SessionFilter` has `projectId`, `projectIdIn`, `agent`, `and` and `or`. Search words with
-  `search(text, filter:)`, which sets the text beside the filter: a filter can no longer hold
-  `text`.
-- `SessionSort` is built from `SessionSort.lastMessageAt({ascending})` and `SessionSort.pinned`
-  rather than a field name: `SessionSort(field: 'pinned')` is `SessionSort.pinned`, and
-  `SessionSort(field: 'last_message_at', direction: 1)` is
-  `SessionSort.lastMessageAt(ascending: true)`. Its `field` and `direction` are `@internal`, and
-  a sort the router refuses, such as `review_score` or `relevance`, can no longer be written.
-- `TokenProvider` is no longer exported: `setUser(user, token:)` takes a
-  `Future<String> Function()`, written as a closure as before. `stream_video` exports a
-  `TokenProvider` class, which an app naming the type had to hide.
-- `Command` and its cases (`InterruptCommand`, `ToolResultCommand`, `ToolApprovalCommand`,
-  `CloseCommand`) and `SessionSocket` are no longer exported, and `Backend.socketUri` is
-  `@internal`: follow a session with `AgentSession`, whose `interrupt`, `decide`, `decideShown`,
-  `declineLogin` and `close` send them. `stream_chat` exports a `Command` of its own.
-- `LiveValueController` is no longer exported: state is read through `LiveValue`, and only the
-  SDK writes it.
-- `AgentSession.say` is removed. The router refuses `say` from a user's, a guest's or an
-  anonymous device: it speaks nothing and sends an `error` event. Have your backend make the
-  agent say something (`POST /v1/agents/sessions/{id}/say`); `interrupt()` still stops what the
-  agent is saying.
-- `mergeOpenUIStatements` is private: `Turn.ui` holds a reply's OpenUI program with its
-  patches already merged.
 
 🔄 Changed
 
 - `session.start()` - a socket the router refused leaves the session as it was: the conversation
   does not end, `connection` stays not started with no `failure`, `events()` listeners stay, and
-  calling `start()` again tries again. `interrupt` and the other commands throw a
+  calling `start()` again tries again. `say`, `interrupt` and the other commands throw a
   `StateError` meanwhile, as before `start()`, where they threw a `SocketClosedException`.
   Before, it ended the conversation and every later `start()` threw the same error. A refused
   socket is dialled once more with a fresh token before `start()` throws, since an expired token
@@ -181,15 +186,16 @@ Released with the repository's v0.8.0.
 - `ToolCall.run` - whether this device is the one to run a tool call; every watcher of a session
   is sent every call.
 - `ImageDetail` - how closely the model looks at an `AgentImage`: `auto`, `low` or `high`.
-- `sessions.attach(sessionId, start: false)` - returns before the socket opens, so a screen can
+- `agents.attach(sessionId, start: false)` - returns before the socket opens, so a screen can
   show the conversation's channel meanwhile; `session.start()` then opens it.
 - `SessionOptions.watch` - false opens a session with no socket and no tools declared; turns go
-  through `responses.create`, and `interrupt`, `events` and `addTools` throw a
+  through `responses.create`, and `say`, `interrupt`, `events` and `addTools` throw a
   `StateError` saying so.
 - `session.detach()` - closes this device's socket and leaves the session running, for a
   screen following a conversation something else holds.
 - `StreamAgents.scheduledTasks` - list, change, pause, resume and delete the user's scheduled tasks.
 - `session.interrupt(requestId:)` - stops only the reply answering that request.
+- `session.say(text, interrupt: true)` - stops what the agent is saying first.
 - `session.addTools` and `session.removeTool` - change a running session's tools.
 - `AgentTool.typed` - a tool whose arguments its `fromJson` reads into a class of yours.
 - `ToolCallState.displayTitle` and `title` - what a call is doing: its latest progress update
