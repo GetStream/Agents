@@ -3,12 +3,14 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -99,10 +101,10 @@ func (s *WhatsAppChannelSuite) TestTheToolDoesNotWaitLongForMeta() {
 	s.NotContains(s.toolDescriptions("send_whatsapp_template")[0], `body "`)
 }
 
-// Two sends within templateTTL read Meta's template list once: the read for the tool's
-// description serves the first turn's send and the second turn. Defect caught: no cache, so every
-// session and every send reads Meta against the account's rate limit.
-func (s *WhatsAppChannelSuite) TestTwoSendsWithinTheTTLReadTheTemplateOnce() {
+// A send reads its template from Meta and the description of the next turn does not: the
+// description uses the cache, and the send never does. Defect caught: no cache, so every session
+// reads Meta against the account's rate limit.
+func (s *WhatsAppChannelSuite) TestEachSendReadsItsTemplateAndTheNextDescriptionDoesNot() {
 	waba, person := s.digits(), "16505551234"
 	unit := s.templateLine(waba, confirmationTemplate)
 	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
@@ -113,26 +115,44 @@ func (s *WhatsAppChannelSuite) TestTwoSendsWithinTheTTLReadTheTemplateOnce() {
 	s.nextTurn(unit, person, 4)
 
 	s.Len(s.templatesSent(), 2)
-	s.Equal([]url.Values{confirmationRead}, s.meta.reads())
+	s.Equal([]url.Values{confirmationRead, confirmationRead, confirmationRead}, s.meta.reads(),
+		"the first description and each send read the template")
 }
 
-// A template Meta paused after the bridge read it is still refused: Meta's answer to the send
-// decides, and the next call reads the paused status from Meta and sends nothing. Defect caught:
-// the cached APPROVED template trusted after Meta refused it, so every later call posts it again.
-func (s *WhatsAppChannelSuite) TestAPausedTemplateIsStillRefused() {
+// The template a send read is kept for the next description, even when that description could
+// not read it itself. Defect caught: a send that does not refresh the cache, so a line whose
+// description read failed keeps reading Meta on every turn.
+func (s *WhatsAppChannelSuite) TestASendKeepsItsTemplateForTheNextDescription() {
+	waba, person := s.digits(), "16505551234"
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.meta.readRefusal = &metaRefusal{status: http.StatusBadRequest, body: `{"error": {"message": "synthetic limit", "code": 80007}}`}
+	channel := s.templateTurn(unit, person, 1)
+	s.meta.mu.Lock()
+	s.meta.readRefusal = nil
+	s.meta.mu.Unlock()
+	_, err := s.bridge.(*channelbridge.Bridge).SendTemplate(context.Background(), s.customerID(), channel,
+		confirmationTemplate.Name, confirmationTemplate.Language, orderVariables)
+	s.Require().NoError(err)
+	s.Require().Len(s.meta.reads(), 2)
+
+	s.nextTurn(unit, person, 3)
+
+	s.Len(s.meta.reads(), 2, "the second description used the template the send read")
+	s.toldTheTool("send_whatsapp_template", `- jaspers_market_order_confirmation_v1 (en_US), header "Order confirmed"`)
+}
+
+// A template Meta paused after the tool's description read it is refused before it is posted:
+// the send reads its status from Meta. Defect caught: a send that trusts the cached APPROVED
+// status and leaves it to Meta to refuse.
+func (s *WhatsAppChannelSuite) TestATemplatePausedAfterTheDescriptionIsRefusedBeforeItIsPosted() {
 	waba, person := s.digits(), "16505551234"
 	unit := s.templateLine(waba, confirmationTemplate)
 	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
 	s.planTool("send_whatsapp_template", orderCall(orderVariables))
 	s.templateTurn(unit, person, 2)
-	paused := s.testWABATemplates()
-	for _, template := range paused {
-		if template["name"] == confirmationTemplate.Name {
-			template["status"] = "PAUSED"
-		}
-	}
+	s.listConfirmationWith(waba, "status", "PAUSED")
 	s.meta.mu.Lock()
-	s.meta.templates[waba] = [][]map[string]any{paused}
 	// Meta refuses a paused template with 132015 (support/error-codes).
 	s.meta.refusal = &metaRefusal{status: http.StatusBadRequest, body: `{"error": {"message": "synthetic pause", "code": 132015}}`}
 	s.meta.mu.Unlock()
@@ -140,15 +160,40 @@ func (s *WhatsAppChannelSuite) TestAPausedTemplateIsStillRefused() {
 
 	s.nextTurn(unit, person, 3)
 
-	s.toldTheModel("the template is paused on WhatsApp")
-	s.Equal([]url.Values{confirmationRead}, s.meta.reads(), "the refused send used the template read in the first turn")
+	s.toldTheModel(`has the status "PAUSED"`)
+	s.Len(s.templatesSent(), 1)
+}
+
+// A template Meta moved to MARKETING after the tool's description read it is not sent. Meta still
+// accepts the send, so only a fresh read shows the new category. Defect caught: a send that trusts
+// the cached UTILITY category and sends a marketing template.
+func (s *WhatsAppChannelSuite) TestATemplateMovedToMarketingAfterTheDescriptionIsNotSent() {
+	waba, person := s.digits(), "16505551234"
+	unit := s.templateLine(waba, confirmationTemplate)
+	s.meta.templates[waba] = [][]map[string]any{s.testWABATemplates()}
+	s.planTool("send_whatsapp_template", orderCall(orderVariables))
+	s.templateTurn(unit, person, 2)
+	s.listConfirmationWith(waba, "category", "MARKETING")
 	s.planTool("send_whatsapp_template", orderCall(orderVariables))
 
-	s.nextTurn(unit, person, 4)
+	s.nextTurn(unit, person, 3)
 
-	s.toldTheModel(`has the status "PAUSED"`)
-	s.Len(s.meta.reads(), 3, "the tool's description and the send read the template again")
+	s.toldTheModel("is a marketing template")
 	s.Len(s.templatesSent(), 1)
+}
+
+// listConfirmationWith has the test's Meta list confirmationTemplate in waba with field set to
+// value.
+func (s *WhatsAppChannelSuite) listConfirmationWith(waba, field, value string) {
+	changed := s.testWABATemplates()
+	for _, template := range changed {
+		if template["name"] == confirmationTemplate.Name {
+			template[field] = value
+		}
+	}
+	s.meta.mu.Lock()
+	defer s.meta.mu.Unlock()
+	s.meta.templates[waba] = [][]map[string]any{changed}
 }
 
 // A template one line read is not used for another line, even one naming the same WABA: the

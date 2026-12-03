@@ -12,8 +12,9 @@ import (
 // A session opens on every turn of a thread, and Meta allows 5000 reads of message_templates an
 // hour per app and active WABA, 200 for a WABA with no registered number
 // (https://developers.facebook.com/docs/graph-api/overview/rate-limiting/). Five minutes is our
-// choice: a line then reads each of its templates at most 12 times an hour on each router. A
-// template Meta pauses within the five minutes is still refused, since Meta refuses the send.
+// choice: a line then reads each of its templates at most 12 times an hour on each router. Only the
+// tool's description uses the cache. A send reads its template from Meta, so a template Meta paused
+// or moved to another category within the five minutes is refused.
 const templateTTL = 5 * time.Minute
 
 // maxCachedTemplates bounds how many templates one router keeps. It is our choice: a binding lists
@@ -93,11 +94,4 @@ func (c *templateCache) makeRoom(now time.Time) {
 		delete(c.entries, key)
 		return
 	}
-}
-
-// drop forgets the template under key.
-func (c *templateCache) drop(key templateKey) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.entries, key)
 }

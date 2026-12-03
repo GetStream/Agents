@@ -78,21 +78,6 @@ func (s *TemplateCacheSuite) TestATemplateThatIsNotApprovedIsNotKept() {
 	s.False(found)
 }
 
-// A dropped template is read again. Defect caught: drop leaving the entry, so a template Meta
-// refused is sent from the cache again.
-func (s *TemplateCacheSuite) TestADroppedTemplateIsReadAgain() {
-	cache := newTemplateCache()
-	cache.put(cacheKey("c1"), approvedTemplate)
-	cache.put(cacheKey("c2"), approvedTemplate)
-
-	cache.drop(cacheKey("c1"))
-
-	_, found := cache.get(cacheKey("c1"))
-	s.False(found)
-	_, found = cache.get(cacheKey("c2"))
-	s.True(found, "only the dropped template is forgotten")
-}
-
 // A full cache holds maxCachedTemplates and still keeps the newest template. Defect caught: a
 // cache that grows with every connection the router serves.
 func (s *TemplateCacheSuite) TestAFullCacheStaysAtItsBound() {

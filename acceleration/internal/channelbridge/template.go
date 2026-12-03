@@ -170,11 +170,14 @@ func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, 
 	}
 	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
 	client := b.transports.Client(ref, scheme)
-	key := templateKey{connection: ref, waba: waba, name: name, language: language}
-	template, err := b.template(ctx, client, thread, key)
+	// The send reads the template from Meta, never from the cache, because Meta still sends a
+	// template it moved to MARKETING after the tool's description read it. The answer refreshes the
+	// cache, so the next description reads nothing.
+	template, err := b.readTemplate(ctx, client, thread, waba, name, language)
 	if err != nil {
 		return "", err
 	}
+	b.templateCache.put(templateKey{connection: ref, waba: waba, name: name, language: language}, template)
 	to, err := b.replyTo(ctx, thread)
 	if err != nil {
 		return "", err
@@ -195,9 +198,6 @@ func (b *Bridge) SendTemplate(ctx context.Context, customerID, channelID, name, 
 	}
 	id, err := b.postTemplate(ctx, client, thread, ref, scheme, target, body)
 	if errors.Is(err, harness.ErrCorrectable) {
-		// Meta's answer to the send decides, not the cache: a template Meta paused or deleted since
-		// it was read is refused here, and the next call reads its status again.
-		b.templateCache.drop(key)
 		return "", err
 	}
 	// Only Meta's refusal says the template was not sent. After any other failure Meta may have

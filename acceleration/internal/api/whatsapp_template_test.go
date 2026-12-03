@@ -113,7 +113,7 @@ func (s *WhatsAppChannelSuite) TestTheAgentSendsAnApprovedTemplateWithItsVariabl
 	s.JSONEq(`{"name": "jaspers_market_order_confirmation_v1", "language": {"code": "en_US"}, "components": [
 		{"type": "body", "parameters": [{"type": "text", "text": "Kanat"}, {"type": "text", "text": "1234"}, {"type": "text", "text": "tomorrow"}]}]}`,
 		sent[0].template)
-	s.Equal([]url.Values{confirmationRead}, s.meta.reads(), "the send used the template the tool's description read")
+	s.Equal([]url.Values{confirmationRead, confirmationRead}, s.meta.reads(), "the tool's description and the send each read the template")
 	s.toldTheModel(`"message_id":"wamid.sent"`)
 }
 
@@ -349,8 +349,8 @@ func (s *WhatsAppChannelSuite) TestATemplatePastTheFirstPageIsFound() {
 	s.templateTurn(unit, "16505551234", 2)
 
 	s.Len(s.templatesSent(), 1)
-	s.Len(s.meta.reads(), 3)
-	s.Equal("2", s.meta.reads()[2].Get("after"))
+	s.Len(s.meta.reads(), 6, "the tool's description and the send each read three pages")
+	s.Equal("2", s.meta.reads()[5].Get("after"))
 }
 
 // A template on no page is refused as not existing on the account, after the last page.
