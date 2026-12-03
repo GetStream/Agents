@@ -268,6 +268,36 @@ describe("sessions", () => {
       await held.close();
     });
 
+    it("stops one whose resume is under way only once the resume has answered", async () => {
+      let answer: () => void = () => undefined;
+      const answered = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      router.serve("POST", "/v1/agents/sessions/session-4/resume", async () => {
+        await answered;
+        return { body: session({ id: "session-4", conversation_id: "agent:support-4", state: "live" }) };
+      });
+      const tools = new Tools().register({ name: "lookup_order", description: "Finds an order", run: () => "found" });
+      const held = await api.agent("docs").sessions.attach("session-4", { tools, start: false });
+
+      const starting = held.start();
+      starting.catch(() => undefined);
+      while (router.requestsTo("POST", "/v1/agents/sessions/session-4/resume").length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      const closing = held.close();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(router.requestsTo("POST", "/v1/agents/sessions/session-4/stop").length, 0, "not before the resume lands");
+
+      answer();
+      await closing;
+      assert.equal(router.requestsTo("POST", "/v1/agents/sessions/session-4/stop").length, 1);
+      // The socket may open before the stop is answered, and closes with the session.
+      await starting.catch(() => undefined);
+      await held.wait();
+      assert.equal(held.state.getLatestValue().connection.kind, "disconnected");
+    });
+
     it("ends one never started as let go of when close fails, rather than leaving wait() on a live one", async () => {
       router.serve("POST", "/v1/agents/sessions/session-4/stop", {
         status: 500,

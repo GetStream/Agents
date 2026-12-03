@@ -445,6 +445,8 @@ export class Session {
   private starting: Promise<void> | undefined;
   /** What `start()` sends the resume POST with before it dials, for `attach` with tools. */
   private resume: Schemas["ResumeSessionRequest"] | undefined;
+  /** That resume POST while it is under way, which a `close()` waits for before it stops. */
+  private resuming: Promise<unknown> | undefined;
   /**
    * How this side let go of the session, which its socket ending then says: `detached`, by
    * `detach`, which ends nothing but this client's socket; `signed_out`, the person it was
@@ -650,11 +652,18 @@ export class Session {
     try {
       const resume = this.resume;
       if (resume) {
-        const resumed = await this.client.post("/v1/agents/sessions/{id}/resume", {
+        const resuming = this.client.post("/v1/agents/sessions/{id}/resume", {
           path: { id: this.id },
           body: resume,
           signal: this.unwatching.signal,
         });
+        this.resuming = resuming;
+        let resumed: Schemas["Session"];
+        try {
+          resumed = await resuming;
+        } finally {
+          this.resuming = undefined;
+        }
         // Taken once: a dial that fails after it is tried again without carrying it on twice.
         this.resume = undefined;
         if (!this.unwatching.signal.aborted && !this.ended) {
@@ -1362,6 +1371,9 @@ export class Session {
     // A question being asked again would otherwise reach the router after the stop, and carry
     // on the conversation that was just ended.
     await this.letAskingAgainLand();
+    // A resume under way carries the conversation on once it lands: a stop sent before it would
+    // find nothing running, be taken as closed, and leave it going with nobody watching.
+    await this.resuming?.catch(() => undefined);
     // A socket that went quiet may be gone without a word, and a close written into it would
     // never arrive: the router is told over HTTP instead.
     if (this.socket && this.writable(this.socket)) {
