@@ -44,7 +44,22 @@ var (
 	stopWords  = []string{"STOP", "STOPALL", "STOP ALL", "END", "UNSUBSCRIBE", "CANCEL", "QUIT", "REVOKE", "OPT OUT"}
 	startWords = []string{"START", "UNSTOP"}
 	helpWords  = []string{"HELP"}
+	// tapStopWords are the stop words a tap on a template's button opts out with. A template
+	// may well have a button labelled «Cancel», «End» or «Quit» for its own purpose, such as
+	// cancelling an appointment, and a person who taps it wants that, not to leave the line. A
+	// label that is plainly an opt-out still is one: Meta's own example label is «Unsubscribe»
+	// (whatsapp.yaml, [button]).
+	tapStopWords = []string{"STOP", "UNSUBSCRIBE", "OPT OUT"}
 )
+
+// stopWordsOf is the stop words message opts out with: tapStopWords for a tap on a button,
+// else stopWords.
+func stopWordsOf(message core.InboundMessage) []string {
+	if tap := episodeSources[message.ConnectorID].tap; tap != nil && tap(message) {
+		return tapStopWords
+	}
+	return stopWords
+}
 
 // What a keyword is answered with when the line's 10DLC use case says nothing
 // (store.UseCases.GetForNumber: the use case its number is assigned to, else the customer's
@@ -79,7 +94,7 @@ func (b *Bridge) keyword(ctx context.Context, thread store.ChannelThread, queued
 		return false, nil
 	}
 	word := keywordOf(message.Text)
-	stop, start, help := slices.Contains(stopWords, word), slices.Contains(startWords, word), slices.Contains(helpWords, word)
+	stop, start, help := slices.Contains(stopWordsOf(message), word), slices.Contains(startWords, word), slices.Contains(helpWords, word)
 	if !stop && !start && !help {
 		optedOut, err := b.store.OptOuts.OptedOut(ctx, thread.CustomerID, source.recipientOf(message.AuthorID), channel)
 		if err != nil {
@@ -174,7 +189,7 @@ func (b *Bridge) keyword(ctx context.Context, thread store.ChannelThread, queued
 // opt-out must be honoured (CTIA 5.1.3, FCC 47 CFR 64.1200(a)(10)), so a store that keeps
 // failing delays the record, never drops it.
 func optsOut(message core.InboundMessage) bool {
-	return episodeSources[message.ConnectorID].optOuts != "" && slices.Contains(stopWords, keywordOf(message.Text))
+	return episodeSources[message.ConnectorID].optOuts != "" && slices.Contains(stopWordsOf(message), keywordOf(message.Text))
 }
 
 // telnyxAnswered is whether Telnyx answered a keyword itself: «When a user sends an opt-in,
@@ -195,6 +210,37 @@ func telnyxAnswered(raw []byte) bool {
 		} `json:"data"`
 	}
 	return json.Unmarshal(raw, &event) == nil && event.Data.Payload.AutoresponseType != ""
+}
+
+// whatsAppTap is whether a WhatsApp message is a tap on a quick-reply button of a template:
+// «"type": "button"» in Meta's button webhook reference (whatsapp.yaml, [button]). The message
+// is the one in its raw delivery with its id, since a delivery may batch several.
+func whatsAppTap(message core.InboundMessage) bool {
+	var event struct {
+		Entry []struct {
+			Changes []struct {
+				Value struct {
+					Messages []struct {
+						ID   string `json:"id"`
+						Type string `json:"type"`
+					} `json:"messages"`
+				} `json:"value"`
+			} `json:"changes"`
+		} `json:"entry"`
+	}
+	if json.Unmarshal(message.Raw, &event) != nil {
+		return false
+	}
+	for _, entry := range event.Entry {
+		for _, change := range entry.Changes {
+			for _, read := range change.Value.Messages {
+				if read.ID == message.ProviderMessageID {
+					return read.Type == "button"
+				}
+			}
+		}
+	}
+	return false
 }
 
 // detached is ctx without its cancellation, bounded by queueTimeout, for the transaction that

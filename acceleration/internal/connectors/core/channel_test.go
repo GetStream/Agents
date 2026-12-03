@@ -757,6 +757,33 @@ func (s *ChannelSuite) TestAlsoIsCheckedWhenTheManifestIsParsed() {
 	s.NoError(err)
 }
 
+// A kind that requires an input is read on every connection, and says which input it requires,
+// so only a connection with a value for it takes the message; a text message, read by match,
+// requires none. A requires that names no input of the manifest is refused when it is parsed.
+// Defect caught: a tap on a template's button taken on a line that sends no templates.
+func (s *ChannelSuite) TestAnAlsoKindThatRequiresAnInputIsTakenOnlyByAConnectionWithIt() {
+	inputs := "inputs:\n  - name: account\n    pattern: \"[0-9]+\"\n    optional: true\n"
+	m, err := ParseManifest(minimal(inputs + strings.Replace(baseChannel, "text: $.text", captioned+"\n        requires: account", 1)))
+	s.Require().NoError(err)
+
+	read, err := m.Channel.Read(m.ID, []byte(`{"chat":"c","from":"u","id":"1","type":"image","image":{"caption":"Is this chipped?"}}`))
+	s.Require().NoError(err)
+	s.Require().Len(read.Messages, 1)
+	photo := read.Messages[0]
+	s.Equal("Is this chipped?", photo.Text)
+	s.True(photo.TakenBy(map[string]string{"account": "1"}))
+	s.False(photo.TakenBy(map[string]string{}))
+	s.False(photo.TakenBy(map[string]string{"account": ""}))
+
+	read, err = m.Channel.Read(m.ID, []byte(`{"chat":"c","from":"u","id":"2","type":"text","text":"hi"}`))
+	s.Require().NoError(err)
+	s.Require().Len(read.Messages, 1)
+	s.True(read.Messages[0].TakenBy(map[string]string{}))
+
+	_, err = ParseManifest(minimal(inputs + strings.Replace(baseChannel, "text: $.text", captioned+"\n        requires: other", 1)))
+	s.ErrorContains(err, `channel.messages.also[0].requires: "other" is not one of the manifest's inputs`)
+}
+
 func (s *ChannelSuite) TestABlockWithOnlyAlsoIsNotZero() {
 	s.False(MessageRule{Also: []MessageKind{{Match: map[string]string{"$.type": "image"}, Text: "$.image.caption"}}}.IsZero())
 }

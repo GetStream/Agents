@@ -6,8 +6,8 @@
 # system-user access token. STOP, START and HELP are kept from the agent by the bridge
 # (channelbridge.keywords): Meta answers none of them itself. Text messages, and the caption of
 # a photo, a video or a document as its text (revision 2), and a photo itself, with or without
-# a caption (revision 3); replies past the 24-hour window (approved templates) and Meta's Tech
-# Provider with Embedded Signup are later tickets.
+# a caption (revision 3), and a tap on a quick-reply button of a template (revision 4); Meta's
+# Tech Provider with Embedded Signup is a later ticket.
 # internal/channels/whatsapp.go is where it started.
 # Meta's pages, opened October 8, 2026:
 #   [hooks]    https://developers.facebook.com/docs/graph-api/webhooks/getting-started
@@ -21,13 +21,15 @@
 #   [media]    https://developers.facebook.com/docs/whatsapp/cloud-api/reference/media
 # Opened December 3, 2026:
 #   [templates] https://developers.facebook.com/docs/graph-api/reference/whats-app-business-account/message_templates/
+#   [button]   https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/button
 id: whatsapp
 # A new revision for any change to what this file says; see AGENTS.md.
 # Revision 2 (AI-2133): a photo, a video and a document with a caption are read, with the
 # caption as their text (also).
 # Revision 3 (AI-2740): a photo's file is read too, by its id (also[0].media, media_lookup), so
 # a photo without a caption is read as well.
-# Revision 4 (AI-4559): an optional waba_id input.
+# Revision 4 (AI-4559): an optional waba_id input, and a tap on a quick-reply button is read,
+# with the button's text as its text (AI-4589).
 revision: 4
 name: WhatsApp
 category: Communication
@@ -78,8 +80,9 @@ channel:
     # entry[].changes[].value.messages[]. Statuses sit in value.statuses[], so each skips
     # them.
     each: $.entry[*].changes[*].value.messages[*]
-    # [payload]: «"type": "text"». Other media, reactions, buttons and the rest are not read: a
-    # reply to a button only follows a template or interactive message the bridge never sends.
+    # [payload]: «"type": "text"». Audio, stickers, reactions, locations, interactive replies and
+    # the rest are not read. The bridge sends no interactive message, so no interactive reply
+    # can answer one of its messages.
     match:
       $.entry[*].changes[*].value.messages[*].type: text
     # [image]: a photo is «"type": "image"» with «"image": {"caption": "Taj Mahal", "mime_type",
@@ -108,6 +111,19 @@ channel:
       - match:
           $.entry[*].changes[*].value.messages[*].type: document
         text: $.entry[*].changes[*].value.messages[*].document.caption
+      # [button]: a tap on a quick-reply button of a template arrives as «"type": "button"»
+      # with «"button": {"payload", "text"}», text being the «Quick-reply button label text»
+      # («Unsubscribe» in the example). The label is what the person read and chose, so it is
+      # their message, as if they had typed it, and a label such as «Unsubscribe» is the
+      # opt-out keyword. The payload is not read, since the bridge sends templates without
+      # one and [button]'s syntax gives it as the label text too. Only a connection with a
+      # waba_id sends templates, so a tap on a connection without one answers a template the
+      # customer's own backend sent: the bridge drops it, and it goes to the customer's
+      # destinations of unhandled events, as before the tap was read.
+      - match:
+          $.entry[*].changes[*].value.messages[*].type: button
+        text: $.entry[*].changes[*].value.messages[*].button.text
+        requires: waba_id
     # [media], «Get media URL»: GET /<MEDIA_ID> with the access token answers url, mime_type,
     # sha256, file_size and id; «Media URLs expire after 5 minutes», so the file is downloaded
     # right after; «Media IDs in webhooks expire after 7 days». «Download media»: a GET of that
