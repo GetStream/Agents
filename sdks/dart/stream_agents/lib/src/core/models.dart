@@ -1,37 +1,38 @@
 import 'tools.dart';
 
-/// Whether the agent is still in the conversation.
-enum SessionState {
-  live,
-  ended,
-
-  /// A state this SDK has never heard of.
-  unknown,
+/// Whether the agent is still in the conversation, as the router names it.
+///
+/// A state the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const SessionState(String _) implements String {
+  static const live = SessionState('live');
+  static const ended = SessionState('ended');
 }
 
-/// How a session hears and speaks.
-enum SessionMode {
+/// How a session hears and speaks, as the router names it.
+///
+/// A mode the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`. It is empty when the router reported
+/// none.
+extension type const SessionMode(String _) implements String {
   /// A transcriber, a conversation model and a voice.
-  cascade,
+  static const cascade = SessionMode('cascade');
 
   /// One speech-to-speech model.
-  native,
+  static const native = SessionMode('native');
 
   /// In writing.
-  text,
-
-  /// A mode this SDK has never heard of, or none reported.
-  unknown,
+  static const text = SessionMode('text');
 }
 
-/// How the user took part.
-enum SessionModality {
-  text,
-  voice,
-  video,
-
-  /// A modality this SDK has never heard of.
-  unknown,
+/// How the user took part, as the router names it.
+///
+/// A modality the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const SessionModality(String _) implements String {
+  static const text = SessionModality('text');
+  static const voice = SessionModality('voice');
+  static const video = SessionModality('video');
 }
 
 /// A running or finished conversation.
@@ -39,14 +40,14 @@ final class Session {
   const Session({
     required this.id,
     required this.createdAt,
+    required this.modality,
     this.callId = '',
     this.callType = '',
     this.userId = '',
     this.agentId = '',
     this.isText = false,
+    this.mode = const SessionMode(''),
     this.state = SessionState.live,
-    this.mode = SessionMode.unknown,
-    this.modality = SessionModality.unknown,
     this.agent = '',
     this.configId = '',
     this.conversationId = '',
@@ -194,20 +195,24 @@ final class Session {
   ]);
 
   @override
-  String toString() => 'Session($id, ${state.name})';
+  String toString() => 'Session($id, $state)';
 }
 
-/// How answering one turn ended.
-enum ResponseStatus {
-  running,
-  completed,
-  failed,
+/// How answering one turn ended, as the router names it.
+///
+/// A status the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const AgentResponseStatus(String _) implements String {
+  static const running = AgentResponseStatus('running');
+  static const completed = AgentResponseStatus('completed');
+  static const failed = AgentResponseStatus('failed');
 
   /// Interrupted by the caller, which is not a failure: what was said still counts.
-  cancelled,
+  static const cancelled = AgentResponseStatus('cancelled');
 
-  /// A status this SDK has never heard of.
-  unknown,
+  /// Refused by the prompt injection screen. A rewind or a fork carries what it asked forward
+  /// as withheld.
+  static const refused = AgentResponseStatus('refused');
 }
 
 /// One turn of a session as the router wrote it down: what was asked, and how answering it
@@ -219,8 +224,8 @@ final class AgentResponse {
     required this.id,
     required this.sessionId,
     required this.createdAt,
+    required this.status,
     this.said = '',
-    this.status = ResponseStatus.unknown,
     this.error = '',
     this.finishedAt,
   });
@@ -230,7 +235,7 @@ final class AgentResponse {
 
   /// What the person asked. Empty for a turn the agent started on its own, like a greeting.
   final String said;
-  final ResponseStatus status;
+  final AgentResponseStatus status;
 
   /// What went wrong, for a failed turn.
   final String error;
@@ -252,21 +257,21 @@ final class AgentResponse {
   int get hashCode => Object.hash(id, sessionId, said, status, error, createdAt, finishedAt);
 
   @override
-  String toString() => 'AgentResponse($id, ${status.name})';
+  String toString() => 'AgentResponse($id, $status)';
 }
 
-/// What one step of a turn was.
-enum ItemKind {
-  said,
-  thought,
-  toolCall,
-  toolResult,
-  answer,
-  blocked,
-  error,
-
-  /// A kind this SDK has never heard of.
-  unknown,
+/// What one step of a turn was, as the router names it.
+///
+/// A kind the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const ResponseItemKind(String _) implements String {
+  static const said = ResponseItemKind('said');
+  static const thought = ResponseItemKind('thought');
+  static const toolCall = ResponseItemKind('tool_call');
+  static const toolResult = ResponseItemKind('tool_result');
+  static const answer = ResponseItemKind('answer');
+  static const blocked = ResponseItemKind('blocked');
+  static const error = ResponseItemKind('error');
 }
 
 /// One thing that happened inside a turn, in the order it happened.
@@ -277,8 +282,7 @@ final class ResponseItem {
     required this.responseId,
     required this.ordinal,
     required this.at,
-    this.kind = ItemKind.unknown,
-    this.type = '',
+    required this.kind,
     this.text = '',
     this.toolName = '',
     this.payload = const {},
@@ -289,10 +293,7 @@ final class ResponseItem {
 
   /// The position within the response.
   final int ordinal;
-  final ItemKind kind;
-
-  /// The router's own name for the kind, which is all there is for an unknown one.
-  final String type;
+  final ResponseItemKind kind;
   final String text;
   final String toolName;
 
@@ -301,7 +302,7 @@ final class ResponseItem {
   final DateTime at;
 
   @override
-  String toString() => 'ResponseItem($responseId#$ordinal, $type)';
+  String toString() => 'ResponseItem($responseId#$ordinal, $kind)';
 }
 
 /// Somebody talking to an agent before signing up.
@@ -569,7 +570,7 @@ final class ListPage<T> {
   final String? nextCursor;
 }
 
-/// Which of this user's tasks to list. Null leaves a filter out.
+/// Which of this user's tasks to list. Null or empty leaves a filter out.
 final class ScheduledTaskQuery {
   const ScheduledTaskQuery({this.state, this.configId, this.sessionId, this.limit, this.cursor});
 
@@ -596,17 +597,17 @@ final class ScheduledTask {
     required this.id,
     required this.createdAt,
     required this.updatedAt,
+    required this.state,
+    required this.createdBy,
     this.title = '',
     this.instructions = '',
     this.schedule = const ScheduledTaskSchedule(),
     this.deliverTo = const [],
     this.quietHours,
-    this.state = ScheduledTaskState.unknown,
     this.nextRunAt,
     this.upcoming = const [],
     this.lastRunAt,
     this.consecutiveFailures = 0,
-    this.createdBy = ScheduledTaskCreatedBy.unknown,
     this.sessionId = '',
     this.configId = '',
     this.custom = const {},
@@ -695,36 +696,36 @@ final class ScheduledTask {
   ]);
 
   @override
-  String toString() => 'ScheduledTask($id, ${state.name})';
+  String toString() => 'ScheduledTask($id, $state)';
 }
 
-/// Whether a task will come due.
-enum ScheduledTaskState {
-  active,
-  paused,
+/// Whether a task will come due, as the router names it.
+///
+/// A state the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const ScheduledTaskState(String _) implements String {
+  static const active = ScheduledTaskState('active');
+  static const paused = ScheduledTaskState('paused');
 
   /// A one-shot that ran, or a repeat past its end.
-  completed,
+  static const completed = ScheduledTaskState('completed');
 
   /// A one-shot whose occurrence failed, or a repeat paused after five failed occurrences in a
   /// row, a run that failed with `already_called` not counting. `ScheduledTasks.resume` clears
   /// it.
-  failed,
-
-  /// A state this SDK has never heard of.
-  unknown,
+  static const failed = ScheduledTaskState('failed');
 }
 
-/// Who made a task.
-enum ScheduledTaskCreatedBy {
+/// Who made a task, as the router names it.
+///
+/// A maker the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const ScheduledTaskCreatedBy(String _) implements String {
   /// The model, in a conversation.
-  agent,
+  static const agent = ScheduledTaskCreatedBy('agent');
 
   /// The app's backend.
-  api,
-
-  /// A maker this SDK has never heard of.
-  unknown,
+  static const api = ScheduledTaskCreatedBy('api');
 }
 
 /// When a task comes due. On a change, exactly one of [at] and [after] is given.
@@ -830,9 +831,9 @@ final class ScheduledTaskRun {
   const ScheduledTaskRun({
     required this.id,
     required this.scheduledFor,
+    required this.trigger,
+    required this.state,
     this.taskId = '',
-    this.trigger = ScheduledTaskRunTrigger.unknown,
-    this.state = ScheduledTaskRunState.unknown,
     this.deliveredTo = '',
     this.sessionId = '',
     this.attempts = 0,
@@ -892,33 +893,33 @@ final class ScheduledTaskRun {
   );
 
   @override
-  String toString() => 'ScheduledTaskRun($id, ${state.name})';
+  String toString() => 'ScheduledTaskRun($id, $state)';
 }
 
-/// What set a run going.
-enum ScheduledTaskRunTrigger {
+/// What set a run going, as the router names it.
+///
+/// A trigger the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const ScheduledTaskRunTrigger(String _) implements String {
   /// It came due.
-  schedule,
+  static const schedule = ScheduledTaskRunTrigger('schedule');
 
   /// It was run by hand.
-  manual,
-
-  /// A trigger this SDK has never heard of.
-  unknown,
+  static const manual = ScheduledTaskRunTrigger('manual');
 }
 
-/// How a run went.
-enum ScheduledTaskRunState {
+/// How a run went, as the router names it.
+///
+/// A state the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const ScheduledTaskRunState(String _) implements String {
   /// Retries included.
-  running,
-  delivered,
-  failed,
+  static const running = ScheduledTaskRunState('running');
+  static const delivered = ScheduledTaskRunState('delivered');
+  static const failed = ScheduledTaskRunState('failed');
 
   /// Too late to be worth delivering, or due while the task was paused.
-  missed,
-
-  /// A state this SDK has never heard of.
-  unknown,
+  static const missed = ScheduledTaskRunState('missed');
 }
 
 /// Whether two values decoded from JSON hold the same thing, maps and lists compared by what

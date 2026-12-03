@@ -61,6 +61,43 @@
 - `responses.create` - a question whose guest token could not be renewed, so that it throws a
   `GuestRenewalException`, is taken back out of the conversation, as a token the app's provider
   could not give already was. It stayed before.
+- `AgentEventKind`, `ToolCallStatus`, `SessionState`, `SessionMode`, `SessionModality`,
+  `AgentResponseStatus`, `ResponseItemKind`, `ScheduledTaskState`, `ScheduledTaskCreatedBy`,
+  `ScheduledTaskRunTrigger` and `ScheduledTaskRunState` are extension types that implement
+  `String` rather than enums: each value is the router's name for it. A value the router added
+  after this SDK shipped keeps its name, where it used to read as `unknown` (an event kind as
+  null). Everything a Dart enum has is gone: `unknown`, `values` (and so `values.byName`),
+  `name`, `index`, a `switch` with no `default` compiling as exhaustive, and passing one where
+  an `Enum` is taken (`EnumName`, `Enum.compareByIndex`). `wire` on `AgentEventKind` and
+  `ToolCallStatus` is gone too. Compare with the constants
+  (`status == AgentResponseStatus.completed`), use the value itself as a `String` where its name
+  is wanted (`'${session.state}'` for `session.state.name`), and give a `switch` over one a
+  `default` case.
+- `ResponseStatus` is now `AgentResponseStatus`, and `ItemKind` is now `ResponseItemKind`, after
+  the types they belong to (`AgentResponse.status`, `ResponseItem.kind`).
+- `AgentEvent.kind` is never null: an event with no constant has `AgentEventKind(type)`. Where
+  `kind == null` picked out events the SDK had no name for, compare `kind` with the kinds handled.
+- `ResponseItem.type` is removed: `item.kind` is the same string.
+- `AgentResponse.status`, `ResponseItem.kind`, `Session.modality`, `ScheduledTask.state` and
+  `createdBy`, and `ScheduledTaskRun.trigger` and `state` are required by their constructors,
+  which defaulted them to `unknown`. `Session.mode` defaults to `SessionMode('')`, none reported.
+
+🔄 Changed
+
+- `scheduledTasks.list` sends whatever state `ScheduledTaskQuery.state` names, one with no
+  constant included, and leaves an empty one out. It used to throw an `ArgumentError` for
+  `ScheduledTaskState.unknown`. A router that does not know the state refuses it with a
+  `RouterException`.
+
+✅ Added
+
+- `AgentEventKind.said`, `speaking`, `modelCall`, `toolApprovalIgnored`, `toolResultIgnored`,
+  `connectorUnavailable`, `resumed` and `healthcheck` - name frames the router already sends,
+  which `kind` used to read as null.
+- `AgentResponseStatus.refused` - a turn the prompt injection screen refused, which used to read
+  as `unknown`.
+- `AgentEventKind(name)` and the other open types' constructors - name a value with no constant,
+  such as `chat.on(const AgentEventKind('added_later'), handler)`.
 
 ## 0.8.0
 

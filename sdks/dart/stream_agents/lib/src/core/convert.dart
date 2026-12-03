@@ -13,9 +13,9 @@ Session sessionOf(api.Session wire) => Session(
   userId: wire.userId,
   agentId: wire.agentId,
   isText: wire.text ?? false,
-  state: _named(SessionState.values, wire.state, SessionState.unknown),
-  mode: _named(SessionMode.values, wire.mode, SessionMode.unknown),
-  modality: _named(SessionModality.values, wire.modality, SessionModality.unknown),
+  state: SessionState(wire.state),
+  mode: SessionMode(wire.mode ?? ''),
+  modality: SessionModality(wire.modality),
   agent: wire.agent ?? '',
   configId: wire.configId ?? '',
   conversationId: wire.conversationId ?? '',
@@ -42,7 +42,7 @@ AgentResponse responseOf(api.AgentResponse wire) => AgentResponse(
   id: wire.id,
   sessionId: wire.sessionId,
   said: wire.said ?? '',
-  status: _named(ResponseStatus.values, wire.status, ResponseStatus.unknown),
+  status: AgentResponseStatus(wire.status),
   error: wire.error ?? '',
   createdAt: wire.createdAt,
   finishedAt: wire.finishedAt,
@@ -51,17 +51,7 @@ AgentResponse responseOf(api.AgentResponse wire) => AgentResponse(
 ResponseItem itemOf(api.AgentResponseItem wire) => ResponseItem(
   responseId: wire.responseId,
   ordinal: wire.ordinal,
-  kind: switch (wire.kind) {
-    'said' => ItemKind.said,
-    'thought' => ItemKind.thought,
-    'tool_call' => ItemKind.toolCall,
-    'tool_result' => ItemKind.toolResult,
-    'answer' => ItemKind.answer,
-    'blocked' => ItemKind.blocked,
-    'error' => ItemKind.error,
-    _ => ItemKind.unknown,
-  },
-  type: wire.kind,
+  kind: ResponseItemKind(wire.kind),
   text: wire.text ?? '',
   toolName: wire.toolName ?? '',
   payload: wire.payload ?? const {},
@@ -152,15 +142,6 @@ List<api.ImageSource>? imagesOf(List<AgentImage> images) => images.isEmpty
 /// A name the caller left empty, which means the same as leaving it out.
 String? _set(String? value) => value == null || value.isEmpty ? null : value;
 
-T _named<T extends Enum>(List<T> values, String? wire, T fallback) {
-  for (final value in values) {
-    if (value.name == wire) {
-      return value;
-    }
-  }
-  return fallback;
-}
-
 ScheduledTask scheduledTaskOf(api.ScheduledTask wire) => ScheduledTask(
   id: wire.id,
   title: wire.title,
@@ -178,12 +159,12 @@ ScheduledTask scheduledTaskOf(api.ScheduledTask wire) => ScheduledTask(
     null => null,
     final hours => ScheduledTaskQuietHours(start: hours.start, end: hours.end),
   },
-  state: _named(ScheduledTaskState.values, wire.state, ScheduledTaskState.unknown),
+  state: ScheduledTaskState(wire.state),
   nextRunAt: _dateOrNull(wire.nextRunAt, 'ScheduledTask.next_run_at'),
   upcoming: [for (final at in wire.upcoming) _date(at, 'ScheduledTask.upcoming')],
   lastRunAt: _dateOrNull(wire.lastRunAt, 'ScheduledTask.last_run_at'),
   consecutiveFailures: wire.consecutiveFailures,
-  createdBy: _named(ScheduledTaskCreatedBy.values, wire.createdBy, ScheduledTaskCreatedBy.unknown),
+  createdBy: ScheduledTaskCreatedBy(wire.createdBy),
   sessionId: wire.sessionId,
   configId: wire.configId,
   custom: wire.custom ?? const {},
@@ -195,8 +176,8 @@ ScheduledTaskRun scheduledTaskRunOf(api.ScheduledTaskRun wire) => ScheduledTaskR
   id: wire.id,
   taskId: wire.taskId,
   scheduledFor: _date(wire.scheduledFor, 'ScheduledTaskRun.scheduled_for'),
-  trigger: _named(ScheduledTaskRunTrigger.values, wire.trigger, ScheduledTaskRunTrigger.unknown),
-  state: _named(ScheduledTaskRunState.values, wire.state, ScheduledTaskRunState.unknown),
+  trigger: ScheduledTaskRunTrigger(wire.trigger),
+  state: ScheduledTaskRunState(wire.state),
   deliveredTo: wire.deliveredTo,
   sessionId: wire.sessionId,
   attempts: wire.attempts,

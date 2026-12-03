@@ -171,7 +171,7 @@ void main() {
       final client = http.Client();
       addTearDown(client.close);
       final chat = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
         backend: agents.backend,
         sessions: Sessions(
           api.Operations(HttpWire(agents.backend, client, answering: _shortLimit)),
@@ -191,7 +191,7 @@ void main() {
       final unreachable = StreamAgents(url: Uri.parse('http://127.0.0.1:1'), customerId: 'acme');
       addTearDown(unreachable.close);
       final chat = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
         backend: unreachable.backend,
         sessions: unreachable.sessions,
       );
@@ -212,7 +212,7 @@ void main() {
       );
       addTearDown(tls.close);
       final chat = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
         backend: tls.backend,
         sessions: tls.sessions,
       );
@@ -236,7 +236,7 @@ void main() {
         customerId: 'acme',
       );
       final chat = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
         backend: stalled,
         sessions: Sessions(
           api.Operations(HttpWire(stalled, client, answering: _shortLimit)),
@@ -260,7 +260,7 @@ void main() {
       final slowNetwork = _LateClient();
       addTearDown(slowNetwork.close);
       final chat = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
         backend: agents.backend,
         sessions: Sessions(
           api.Operations(HttpWire(agents.backend, slowNetwork, answering: _shortLimit)),
@@ -281,7 +281,7 @@ void main() {
     test('a question asked once its client was closed is taken back', () async {
       final closed = StreamAgents(url: router.url, customerId: 'acme')..close();
       final chat = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
         backend: closed.backend,
         sessions: closed.sessions,
       );
@@ -299,7 +299,7 @@ void main() {
         ..setUser(const StreamUser(id: 'ada'), token: () async => throw StateError('signed out'));
       addTearDown(keyed.close);
       final chat = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
         backend: keyed.backend,
         sessions: keyed.sessions,
       );
@@ -373,7 +373,7 @@ void main() {
         ..setUser(const StreamUser(id: 'ada'), token: () async => (await guests.guestUser()).token);
       addTearDown(keyed.close);
       final chat = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
         backend: keyed.backend,
         sessions: keyed.sessions,
       );
@@ -394,7 +394,7 @@ void main() {
         ..setUser(const StreamUser(id: 'ada'), token: () async => (await guests.guestUser()).token);
       addTearDown(keyed.close);
       final chat = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
         backend: keyed.backend,
         sessions: keyed.sessions,
       );
@@ -415,7 +415,7 @@ void main() {
         ..setUser(const StreamUser(id: 'ada'), token: () async => (await guests.guestUser()).token);
       addTearDown(keyed.close);
       final chat = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
         backend: keyed.backend,
         sessions: keyed.sessions,
       );
@@ -435,7 +435,7 @@ void main() {
       final copied = StreamAgents(url: router.url, customerId: 'acme', httpClient: copying);
       addTearDown(copied.close);
       final chat = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
         backend: copied.backend,
         sessions: copied.sessions,
       );
@@ -459,7 +459,7 @@ void main() {
       final decoded = StreamAgents(url: router.url, customerId: 'acme', httpClient: decoding);
       addTearDown(decoded.close);
       final chat = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
         backend: decoded.backend,
         sessions: decoded.sessions,
       );
@@ -486,7 +486,7 @@ void main() {
         );
       addTearDown(keyed.close);
       final chat = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
         backend: keyed.backend,
         sessions: keyed.sessions,
       );
@@ -1410,7 +1410,7 @@ void main() {
 
       test('a call on a session that names no agent is refused, and nothing is sent', () async {
         final chat = AgentSession(
-          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
           backend: agents.backend,
           sessions: agents.sessions,
         );
@@ -2439,10 +2439,23 @@ void main() {
       await chat.close();
     });
 
+    test('a handler given to on() hears an event no constant names', () async {
+      final chat = await agents.chat();
+      final socket = await router.socket();
+      final heard = <String>[];
+      chat.on(const AgentEventKind('added_later'), (event) => heard.add(event['note'] as String));
+
+      socket.send('{"type":"added_later","note":"hello"}');
+
+      await until(() => heard.isNotEmpty);
+      expect(heard, ['hello']);
+      await chat.close();
+    });
+
     test('a handler given to on() gets every event however far behind it was', () async {
       final chat = await agents.chat();
       final socket = await router.socket();
-      final kinds = <AgentEventKind?>[];
+      final kinds = <AgentEventKind>[];
       final handled = chat.on(AgentEventKind.responseDelta, (event) => kinds.add(event.kind))
         ..pause();
 
@@ -2589,7 +2602,7 @@ void main() {
         final hanging = StreamAgents(url: router.url, apiKey: 'key')
           ..setUser(const StreamUser(id: 'ada'), token: () => Completer<String>().future);
         final chat = AgentSession(
-          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
           backend: hanging.backend,
           sessions: hanging.sessions,
         );
@@ -2609,7 +2622,7 @@ void main() {
         ..setUser(const StreamUser(id: 'ada'), token: () => throw TypeError());
       addTearDown(keyed.close);
       final chat = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
         backend: keyed.backend,
         sessions: keyed.sessions,
       );
@@ -2624,7 +2637,7 @@ void main() {
         ..answer('POST /v1/agents/sessions/s1/stop', const Answer(204))
         ..hold('POST /v1/agents/sessions/s1/stop', answered.future);
       final chat = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026)),
+        Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
         backend: agents.backend,
         sessions: agents.sessions,
       );
@@ -2724,7 +2737,7 @@ void main() {
         final upgrade = Completer<void>();
         router.holdUpgrades = upgrade.future;
         final chat = AgentSession(
-          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
           backend: agents.backend,
           sessions: agents.sessions,
         );
@@ -2750,7 +2763,7 @@ void main() {
 
       setUp(() {
         chat = AgentSession(
-          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
           backend: agents.backend,
           sessions: agents.sessions,
         );
@@ -2785,7 +2798,7 @@ void main() {
           ..setUser(StreamUser(id: 'ada'), token: () => token.future);
         addTearDown(keyed.close);
         final held = AgentSession(
-          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
           backend: keyed.backend,
           sessions: keyed.sessions,
         );
@@ -2848,7 +2861,7 @@ void main() {
         final unreachable = StreamAgents(url: Uri.parse('http://127.0.0.1:9'), customerId: 'acme');
         addTearDown(unreachable.close);
         final held = AgentSession(
-          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
           backend: unreachable.backend,
           sessions: unreachable.sessions,
         );
@@ -2862,7 +2875,7 @@ void main() {
           ..setUser(const StreamUser(id: 'ada'), token: () async => 'token-${++minted}');
         addTearDown(unreachable.close);
         final held = AgentSession(
-          Session(id: 's1', createdAt: DateTime.utc(2026)),
+          Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
           backend: unreachable.backend,
           sessions: unreachable.sessions,
         );
@@ -2898,7 +2911,7 @@ void main() {
             ..setUser(const StreamUser(id: 'ada'), token: () async => 'token-${++minted}');
           addTearDown(keyed.close);
           held = AgentSession(
-            Session(id: 's1', createdAt: DateTime.utc(2026)),
+            Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
             backend: keyed.backend,
             sessions: keyed.sessions,
           );
@@ -2940,7 +2953,7 @@ void main() {
             );
           addTearDown(keyed.close);
           held = AgentSession(
-            Session(id: 's1', createdAt: DateTime.utc(2026)),
+            Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
             backend: keyed.backend,
             sessions: keyed.sessions,
           );
@@ -2986,7 +2999,7 @@ void main() {
             );
           addTearDown(keyed.close);
           held = AgentSession(
-            Session(id: 's1', createdAt: DateTime.utc(2026)),
+            Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),
             backend: keyed.backend,
             sessions: keyed.sessions,
           );

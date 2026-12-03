@@ -18,18 +18,14 @@ final class ScheduledTasks {
 
   /// One page of this user's tasks, newest first, the ones their backend made included.
   ///
-  /// Pass the page's [ListPage.nextCursor] as [ScheduledTaskQuery.cursor] for the next one. A
-  /// [ScheduledTaskQuery.state] of [ScheduledTaskState.unknown] is an [ArgumentError].
+  /// Pass the page's [ListPage.nextCursor] as [ScheduledTaskQuery.cursor] for the next one.
   Future<ListPage<ScheduledTask>> list([
     ScheduledTaskQuery query = const ScheduledTaskQuery(),
   ]) async {
-    if (query.state == ScheduledTaskState.unknown) {
-      throw ArgumentError.value(query.state, 'query.state', 'an unknown state cannot be asked for');
-    }
     final page = await _operations.listScheduledTasks(
       limit: query.limit,
       cursor: _named(query.cursor),
-      state: query.state?.name,
+      state: _named(query.state),
       configId: _named(query.configId),
       sessionId: _named(query.sessionId),
     );

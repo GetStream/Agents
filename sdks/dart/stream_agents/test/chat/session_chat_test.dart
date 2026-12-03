@@ -10,7 +10,12 @@ void main() {
 
   AgentSession sessionOf(StreamAgents agents, {String conversationId = 'messaging:s1'}) =>
       AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026), conversationId: conversationId),
+        Session(
+          id: 's1',
+          createdAt: DateTime.utc(2026),
+          modality: SessionModality.text,
+          conversationId: conversationId,
+        ),
         backend: agents.backend,
         sessions: agents.sessions,
       );
@@ -103,7 +108,12 @@ void main() {
 
     setUp(() {
       session = AgentSession(
-        Session(id: 's1', createdAt: DateTime.utc(2026), agentId: 'a1'),
+        Session(
+          id: 's1',
+          createdAt: DateTime.utc(2026),
+          modality: SessionModality.text,
+          agentId: 'a1',
+        ),
         backend: agents.backend,
         sessions: agents.sessions,
       );
