@@ -364,12 +364,22 @@ public class Conversation private constructor(
 
             // The question it answers: one heard back already, or else one typed here that the
             // router never hears back, which a line said later in the same words is not. It is the
-            // turn that carries on the replies still owed their work, which are done with.
-            AgentEvent.Kind.Responding ->
-                owed.filter { it != event.turnId }
-                    .fold(answering(event.string("prompt"))) { conversation, turnId -> conversation.ended(turnId, at) }
-                    .let { it.copy(turns = it.turns + Turn(event.turnId, Turn.Speaker.Agent, "", at), state = State.Responding) }
-                    .resumed(event.turnId, at)
+            // turn that carries on the replies still owed their work, which are done with. A turn an
+            // early frame already started, or a `responding` delivered again, is the one there: a
+            // second copy would split the reply, and it carries nothing on.
+            AgentEvent.Kind.Responding -> {
+                val answered = answering(event.string("prompt"))
+                val begun = turns.lastOrNull { it.id == event.turnId && it.isAgent }
+                when {
+                    begun == null ->
+                        owed.filter { it != event.turnId }
+                            .fold(answered) { conversation, turnId -> conversation.ended(turnId, at) }
+                            .let { it.copy(turns = it.turns + Turn(event.turnId, Turn.Speaker.Agent, "", at), state = State.Responding) }
+                            .resumed(event.turnId, at)
+                    begun.isDone -> answered
+                    else -> answered.copy(state = State.Responding).resumed(event.turnId, at)
+                }
+            }
 
             // Writing ends the round of thinking under way, and the next one is timed from here.
             AgentEvent.Kind.ResponseDelta ->

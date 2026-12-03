@@ -374,6 +374,50 @@ class ConversationTest {
     }
 
     /**
+     * A `responding` for a turn already here, delivered again or after an early frame started the
+     * turn, is that turn: no second copy, and no reply still owed is carried on by it.
+     */
+    @Test
+    fun `a responding delivered again keeps one turn and leaves what is owed`() {
+        val conversation = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment.","time_to_first_token_ms":0}""",
+            """{"type":"responding","turn_id":"t2","prompt":""}""",
+            """{"type":"response_delta","turn_id":"t2","text":"Booked"}""",
+            """{"type":"responding","turn_id":"t2","prompt":""}""",
+            """{"type":"response_delta","turn_id":"t2","text":"."}""",
+        )
+
+        assertEquals(listOf("t1", "t2"), conversation.turns.map { it.id })
+        assertEquals("Booked.", conversation.turns.last().text)
+
+        val owing = Conversation().after(
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment.","time_to_first_token_ms":0}""",
+            """{"type":"responding","turn_id":"t1"}""",
+        )
+        assertEquals(1, owing.turns.size)
+        assertEquals(false, owing.turns.single().isDone, "still owed its work")
+        assertEquals(Conversation.State.Responding, owing.state)
+    }
+
+    @Test
+    fun `a responding after early thinking began the turn keeps one turn`() {
+        val conversation = Conversation().after(
+            """{"type":"reasoning_delta","turn_id":"t1","text":"Hmm"}""",
+            """{"type":"responding","turn_id":"t1"}""",
+            """{"type":"response_delta","turn_id":"t1","text":"Two meetings"}""",
+            """{"pending_work":false,"type":"responded","turn_id":"t1","text":"Two meetings.","time_to_first_token_ms":0}""",
+        )
+
+        val turn = conversation.turns.single()
+        assertEquals("Two meetings.", turn.text)
+        assertTrue(turn.isDone)
+        assertEquals(1, turn.steps.size)
+        assertEquals(Conversation.State.Idle, conversation.state)
+    }
+
+    /**
      * The model failing ends a reply still owed its work, since nothing more of it comes, and the
      * agent is no longer on it. Another part failing, such as a call's hearing, ends nothing.
      */
