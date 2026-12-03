@@ -773,7 +773,7 @@ func (r *Requests) RenameUser(ctx context.Context, appID, userID, replacement st
 		return 0, nil
 	}
 	db := r.store.shard
-	limit := currentWriteBatch()
+	limit := r.store.currentWriteBatch()
 	var renamed int64
 	for _, left := range []*bun.SelectQuery{
 		db.NewSelect().Model((*Request)(nil)).Column("id").

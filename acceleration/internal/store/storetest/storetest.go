@@ -17,7 +17,7 @@ func allTemplate(ctx context.Context, baseDSN string, dirtyTracked bool) (string
 		suffix = "tpl_alld2_" + store.MigrationHash()
 	}
 	return testenv.EnsureTemplate(ctx, baseDSN, suffix, func(tplDSN string) error {
-		db, err := store.Open(tplDSN)
+		db, err := store.OpenShards(store.Options{DSN: tplDSN, MaxOpenConns: 2, MaxLockConns: 1})
 		if err != nil {
 			return err
 		}
@@ -32,15 +32,34 @@ func allTemplate(ctx context.Context, baseDSN string, dirtyTracked bool) (string
 	})
 }
 
-func shardedTemplates(ctx context.Context, baseDSN string, dirtyTracked bool) (globalTpl, shardTpl string, err error) {
-	gSuffix := "tpl_g_" + store.MigrationHash()
+func shardTemplate(ctx context.Context, baseDSN string, dirtyTracked bool) (string, error) {
 	sSuffix := "tpl_s_" + store.MigrationHash()
 	if dirtyTracked {
-		gSuffix = "tpl_gd2_" + store.MigrationHash()
 		sSuffix = "tpl_sd2_" + store.MigrationHash()
 	}
+	return testenv.EnsureTemplate(ctx, baseDSN, sSuffix, func(tplDSN string) error {
+		db, err := store.OpenShards(store.Options{DSN: tplDSN, MaxOpenConns: 2, MaxLockConns: 1})
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		if err := db.MigrateShard(ctx); err != nil {
+			return err
+		}
+		if dirtyTracked {
+			return testenv.EnableDirtyTracking(ctx, db.ShardDB().DB)
+		}
+		return nil
+	})
+}
+
+func shardedTemplates(ctx context.Context, baseDSN string, dirtyTracked bool) (globalTpl, shardTpl string, err error) {
+	gSuffix := "tpl_g_" + store.MigrationHash()
+	if dirtyTracked {
+		gSuffix = "tpl_gd2_" + store.MigrationHash()
+	}
 	globalTpl, err = testenv.EnsureTemplate(ctx, baseDSN, gSuffix, func(tplDSN string) error {
-		db, err := store.Open(tplDSN)
+		db, err := store.OpenShards(store.Options{DSN: tplDSN, MaxOpenConns: 2, MaxLockConns: 1})
 		if err != nil {
 			return err
 		}
@@ -56,20 +75,7 @@ func shardedTemplates(ctx context.Context, baseDSN string, dirtyTracked bool) (g
 	if err != nil {
 		return "", "", err
 	}
-	shardTpl, err = testenv.EnsureTemplate(ctx, baseDSN, sSuffix, func(tplDSN string) error {
-		db, err := store.Open(tplDSN)
-		if err != nil {
-			return err
-		}
-		defer db.Close()
-		if err := db.MigrateShard(ctx); err != nil {
-			return err
-		}
-		if dirtyTracked {
-			return testenv.EnableDirtyTracking(ctx, db.ShardDB().DB)
-		}
-		return nil
-	})
+	shardTpl, err = shardTemplate(ctx, baseDSN, dirtyTracked)
 	return globalTpl, shardTpl, err
 }
 
@@ -77,6 +83,16 @@ func shardedTemplates(ctx context.Context, baseDSN string, dirtyTracked bool) (g
 // it does not yet exist.
 func MigratedDatabase(ctx context.Context, baseDSN, name string) (string, error) {
 	tpl, err := allTemplate(ctx, baseDSN, false)
+	if err != nil {
+		return "", err
+	}
+	return testenv.CloneDatabase(ctx, baseDSN, name, tpl, false)
+}
+
+// MigratedShardDatabase returns a shard-only database named after name, cloned from a
+// pre-migrated shard template if it does not yet exist.
+func MigratedShardDatabase(ctx context.Context, baseDSN, name string) (string, error) {
+	tpl, err := shardTemplate(ctx, baseDSN, false)
 	if err != nil {
 		return "", err
 	}

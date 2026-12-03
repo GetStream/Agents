@@ -2648,7 +2648,7 @@ func (s *Store) PruneDataChanges(ctx context.Context, retention time.Duration) (
 	// how far the pruning got.
 	var removed int64
 	for {
-		limit := currentWriteBatch()
+		limit := s.currentWriteBatch()
 		var batch int64
 		err = s.global.QueryRowContext(ctx, `
 WITH pruned AS (

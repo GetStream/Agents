@@ -68,7 +68,7 @@ func (r *OpenLegs) elsewhere(ctx context.Context, organization string) (int, err
 		return 0, nil
 	}
 	client := r.store.cache.Client()
-	fields, err := client.Do(ctx, client.B().Hgetall().Key(openLegsKey(organization)).Build()).AsStrMap()
+	fields, err := client.Do(ctx, client.B().Hgetall().Key(r.store.redisKey(openLegsKey(organization))).Build()).AsStrMap()
 	if err != nil {
 		return 0, stack.Wrap(fmt.Errorf("store: open legs of other shards: %w", err))
 	}
@@ -99,7 +99,7 @@ func (r *OpenLegs) place(ctx context.Context, organization string, own, limit in
 	}
 	now := time.Now()
 	placed, err := placeOpenLeg.Exec(ctx, r.store.cache.Client(),
-		[]string{openLegsKey(organization), openLegsShardKey(r.store.ShardName())},
+		[]string{r.store.redisKey(openLegsKey(organization)), r.store.redisKey(openLegsShardKey(r.store.ShardName()))},
 		[]string{r.store.ShardName(), strconv.Itoa(own), strconv.Itoa(limit), strconv.FormatInt(now.Unix(), 10),
 			strconv.FormatInt(now.Add(-openLegsStale).Unix(), 10), organization}).AsInt64()
 	if err != nil {
@@ -111,7 +111,7 @@ func (r *OpenLegs) place(ctx context.Context, organization string, own, limit in
 // write sets this shard's count of the organization's open legs.
 func (r *OpenLegs) write(ctx context.Context, organization string, own int) error {
 	client := r.store.cache.Client()
-	key, held := openLegsKey(organization), openLegsShardKey(r.store.ShardName())
+	key, held := r.store.redisKey(openLegsKey(organization)), r.store.redisKey(openLegsShardKey(r.store.ShardName()))
 	var err error
 	if own == 0 {
 		for _, answer := range client.DoMulti(ctx,
@@ -141,7 +141,7 @@ func (r *OpenLegs) Heal(ctx context.Context, ringingSince time.Time) error {
 		return nil
 	}
 	client := r.store.cache.Client()
-	held, err := client.Do(ctx, client.B().Smembers().Key(openLegsShardKey(r.store.ShardName())).Build()).AsStrSlice()
+	held, err := client.Do(ctx, client.B().Smembers().Key(r.store.redisKey(openLegsShardKey(r.store.ShardName()))).Build()).AsStrSlice()
 	if err != nil {
 		return stack.Wrap(fmt.Errorf("store: organizations with open legs: %w", err))
 	}

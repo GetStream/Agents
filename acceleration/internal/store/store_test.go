@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -39,11 +40,15 @@ type StoreSuite struct {
 	// and countRedis.
 	queries    queryCount
 	roundTrips roundTrips
-	// redisDB isolates this suite's Redis keys from parallel suites, and dirtyTracked uses
-	// _test_meta.dirty instead of deleting every table before each test.
-	redisDB      int
+	// redisPrefix isolates this suite's Redis keys on database 0 from parallel suites and
+	// packages, and dirtyTracked uses _test_meta.dirty instead of deleting every table.
+	redisPrefix  string
 	workerName   string
 	dirtyTracked bool
+}
+
+func newRedisPrefix(tag string) string {
+	return "st:" + tag + ":" + rand.Text()[:10] + ":"
 }
 
 // insertRequest writes one request as the writer does, through InsertMany, giving it a usage
@@ -64,7 +69,7 @@ func TestStoreSuite(t *testing.T) {
 	}
 	t.Parallel()
 	testenv.RunParallelSuite(t, 4, func(worker int) *StoreSuite {
-		return &StoreSuite{redisDB: 1 + worker, workerName: fmt.Sprintf("w%d", worker)}
+		return &StoreSuite{redisPrefix: newRedisPrefix(fmt.Sprintf("w%d", worker)), workerName: fmt.Sprintf("w%d", worker)}
 	})
 }
 
@@ -84,7 +89,7 @@ func TestShardedStoreSuite(t *testing.T) {
 	}
 	t.Parallel()
 	testenv.RunParallelSuite(t, 4, func(worker int) *ShardedStoreSuite {
-		return &ShardedStoreSuite{StoreSuite: StoreSuite{redisDB: 5 + worker, workerName: fmt.Sprintf("sw%d", worker)}}
+		return &ShardedStoreSuite{StoreSuite: StoreSuite{redisPrefix: newRedisPrefix(fmt.Sprintf("sw%d", worker)), workerName: fmt.Sprintf("sw%d", worker)}}
 	})
 }
 
@@ -221,6 +226,7 @@ func (s *StoreSuite) replica() *Store {
 
 func (s *StoreSuite) TearDownSuite() {
 	if s.store != nil {
+		s.forgetRedis()
 		s.Require().NoError(s.store.Close())
 	}
 }
@@ -305,9 +311,13 @@ func (s *StoreSuite) warm(db *bun.DB) {
 
 // checkTrimmed checks each of store's pools on its own: it keeps the connections a test opened,
 // SetupTest closes them past keptIdle, and the pool keeps up to its size again. One pool at a
-// time and trimmed before the next, so the test holds at most the largest pool open and not every
-// pool of every store at once: CI's Postgres keeps the default max_connections of 100 (AI-3960).
+// time and trimmed before the next, and serialized across parallel store suites (trimCheckMu),
+// so at most one 40-connection warm runs at a time even on a Postgres with max_connections=100.
+var trimCheckMu sync.Mutex
+
 func (s *StoreSuite) checkTrimmed(store *Store, setup func()) {
+	trimCheckMu.Lock()
+	defer trimCheckMu.Unlock()
 	for _, db := range []*bun.DB{store.global, store.shard, store.locks} {
 		size := db.Stats().MaxOpenConnections
 		s.warm(db)
@@ -1025,15 +1035,11 @@ func (s *StoreSuite) TestALimitTheDSNSetsIsKeptOverTheDefault() {
 	}
 }
 
-var writeBatchMu sync.Mutex
-
-// inSmallBatches makes every batched prune and rename take one row per statement for the
-// test, so a backlog of a few rows is more than one statement's worth.
+// inSmallBatches makes every batched prune and rename on this suite's store take one row per
+// statement for the test, so a backlog of a few rows is more than one statement's worth.
 func (s *StoreSuite) inSmallBatches() {
-	writeBatchMu.Lock()
-	kept := writeBatch.Swap(1)
+	kept := s.store.writeBatch.Swap(1)
 	s.T().Cleanup(func() {
-		writeBatch.Store(kept)
-		writeBatchMu.Unlock()
+		s.store.writeBatch.Store(kept)
 	})
 }

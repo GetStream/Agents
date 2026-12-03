@@ -6589,12 +6589,8 @@ func (s *StoreSuite) TestAnExportStatementOutlastsTheServingStatementLimit() {
 }
 
 func (s *DataMoveSuite) TestABacklogOfChangesIsPrunedWhole() {
-	writeBatchMu.Lock()
-	kept := writeBatch.Swap(1)
-	s.T().Cleanup(func() {
-		writeBatch.Store(kept)
-		writeBatchMu.Unlock()
-	})
+	kept := s.source.writeBatch.Swap(1)
+	s.T().Cleanup(func() { s.source.writeBatch.Store(kept) })
 	s.TestPruningDropsWhatNobodyCanResumeFrom()
 }
 
@@ -6612,12 +6608,6 @@ func (c cutAfterFirstPrune) AfterQuery(_ context.Context, event *bun.QueryEvent)
 }
 
 func (s *DataMoveSuite) TestAPruneCutShortAfterOneBatchHasDroppedTheLowestChangeAndSaidSo() {
-	writeBatchMu.Lock()
-	kept := writeBatch.Swap(1)
-	s.T().Cleanup(func() {
-		writeBatch.Store(kept)
-		writeBatchMu.Unlock()
-	})
 	s.capture("acme")
 	for _, name := range []string{"one", "two", "three"} {
 		s.seedAgentConfig(s.source, "acme", name)
@@ -6637,6 +6627,7 @@ func (s *DataMoveSuite) TestAPruneCutShortAfterOneBatchHasDroppedTheLowestChange
 	pruning, err := Open(parsed.String())
 	s.Require().NoError(err)
 	defer pruning.Close()
+	pruning.writeBatch.Store(1)
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	pruning.GlobalDB().AddQueryHook(cutAfterFirstPrune{cancel: cancel})

@@ -33,12 +33,12 @@ type ServingRoleSuite struct {
 
 func TestServingRoleSuite(t *testing.T) {
 	t.Parallel()
-	suite.Run(t, &ServingRoleSuite{paths: StoreSuite{redisDB: 9}})
+	suite.Run(t, &ServingRoleSuite{paths: StoreSuite{redisPrefix: newRedisPrefix("srv")}})
 }
 
 func TestShardedServingRoleSuite(t *testing.T) {
 	t.Parallel()
-	suite.Run(t, &ServingRoleSuite{sharded: true, paths: StoreSuite{redisDB: 10}})
+	suite.Run(t, &ServingRoleSuite{sharded: true, paths: StoreSuite{redisPrefix: newRedisPrefix("srvs")}})
 }
 
 func (s *ServingRoleSuite) dbName(name string) string {

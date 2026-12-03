@@ -623,6 +623,11 @@ func (s *ForgetUserSuite) holdFirstDial() {
 		}
 	}()
 	s.settings.Redis.Addr = listener.Addr().String()
+	// When the usage mirror shares Redis database 0 with the router, keep both URLs on the same
+	// endpoint so forgetRedis deduplicates them instead of scanning database 0 twice.
+	if usagetest.RedisDB == 0 {
+		s.settings.Usage.RedisURL = "redis://" + listener.Addr().String() + "/0"
+	}
 }
 
 func (s *ForgetUserSuite) TestARunWhoseRedisDialStallsIsRunAgain() {

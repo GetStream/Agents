@@ -67,9 +67,10 @@ func awaitConfiguredRedis() {
 	redisAwaited = address
 }
 
-// loadDotEnv loads the nearest .env at or above the working directory. A test runs with
-// the working directory set to its own package, so the file is looked for upwards rather
-// than beside it.
+// loadDotEnv loads the nearest .env at or above the working directory, stopping at the
+// repository root (.git or go.work) so a personal .env higher up (such as $HOME/.env) is never
+// silently pulled into test runs. A test runs with the working directory set to its own package,
+// so the file is looked for upwards rather than beside it.
 //
 // A missing file is not a failure: every suite already skips itself on the credentials it
 // needs, which says the same thing in a better place. A file that cannot be parsed is
@@ -79,7 +80,10 @@ func loadDotEnv() {
 	if err != nil {
 		return
 	}
+	loadDotEnvFrom(dir)
+}
 
+func loadDotEnvFrom(dir string) {
 	for {
 		path := filepath.Join(dir, ".env")
 		if _, err := os.Stat(path); err == nil {
@@ -90,6 +94,9 @@ func loadDotEnv() {
 			}
 			return
 		}
+		if isRepoRoot(dir) {
+			return
+		}
 
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -97,6 +104,15 @@ func loadDotEnv() {
 		}
 		dir = parent
 	}
+}
+
+func isRepoRoot(dir string) bool {
+	for _, marker := range []string{".git", "go.work"} {
+		if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // Database is a database of one suite's own, created if this is the first run against it.

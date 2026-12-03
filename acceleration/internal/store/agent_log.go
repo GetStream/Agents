@@ -483,7 +483,7 @@ func (r *AgentLogs) DeleteUser(ctx context.Context, appID, userID string) (int64
 	db := r.store.shard
 	var deleted int64
 	for {
-		limit := currentWriteBatch()
+		limit := r.store.currentWriteBatch()
 		batch := db.NewSelect().Model((*AgentLog)(nil)).Column("id").
 			Where("customer_id = ? AND user_id = ?", appID, userID).Limit(limit)
 		result, err := db.NewDelete().Model((*AgentLog)(nil)).Where("customer_id = ? AND id IN (?)", appID, batch).Exec(ctx)

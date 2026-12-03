@@ -25,27 +25,21 @@ func (s *StoreSuite) redis() Redis {
 	return s.redisAt(os.Getenv(redisAddressVar))
 }
 
-// redisAt points at address on the suite's own Redis database.
+// redisAt points at address under the suite's own Redis key prefix.
 func (s *StoreSuite) redisAt(address string) Redis {
-	return Redis{Address: address, selectDB: s.redisDB}
+	return Redis{Address: address, KeyPrefix: s.redisPrefix}
 }
 
 // forgetRedis deletes every key the store keeps, so a row cached by one test is not read by
-// the next after SetupTest deleted it. When the suite owns its own Redis database, one Lua
-// script clears every key except rueidisaside's own client marker (deleting the marker forces
-// rueidisaside to recreate it on the next call, inflating Redis trip counts).
-const forgetOtherKeysScript = `
-local keys = redis.call('KEYS', '*')
-local del = {}
-for i = 1, #keys do
-  if string.sub(keys[i], 1, #ARGV[1]) ~= ARGV[1] then
-    del[#del+1] = keys[i]
-  end
+// the next after SetupTest deleted it. When the suite has its own key prefix, one Lua script
+// clears only keys under that prefix, leaving other parallel suites, packages, and
+// rueidisaside's own client marker untouched.
+const forgetPrefixKeysScript = `
+local keys = redis.call('KEYS', ARGV[1])
+for i = 1, #keys, 500 do
+  redis.call('UNLINK', unpack(keys, i, math.min(i + 499, #keys)))
 end
-if #del > 0 then
-  redis.call('UNLINK', unpack(del))
-end
-return #del
+return #keys
 `
 
 func (s *StoreSuite) forgetRedis() {
@@ -53,8 +47,8 @@ func (s *StoreSuite) forgetRedis() {
 		return
 	}
 	client := s.store.cache.Client()
-	if s.redisDB > 0 {
-		s.Require().NoError(client.Do(s.ctx, client.B().Eval().Script(forgetOtherKeysScript).Numkeys(0).Arg(rueidisaside.PlaceholderPrefix).Build()).Error())
+	if s.redisPrefix != "" {
+		s.Require().NoError(client.Do(s.ctx, client.B().Eval().Script(forgetPrefixKeysScript).Numkeys(0).Arg(s.redisPrefix+"*").Build()).Error())
 		if s.store.Users != nil {
 			s.store.Users.seen.Clear()
 		}

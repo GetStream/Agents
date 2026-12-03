@@ -496,14 +496,14 @@ const ActivityKeepDays = 400
 // Prune deletes the activity rows of the UTC days more than ActivityKeepDays before now's, and
 // returns how many it deleted.
 func (r *Activities) Prune(ctx context.Context, now time.Time) (int, error) {
-	return pruneDays(ctx, r.store.global, "customer_activity", now)
+	return r.store.pruneDays(ctx, r.store.global, "customer_activity", now)
 }
 
 // pruneDays deletes the rows of table whose day is more than ActivityKeepDays before now's UTC
 // day, and returns how many it deleted.
-func pruneDays(ctx context.Context, db bun.IDB, table string, now time.Time) (int, error) {
+func (s *Store) pruneDays(ctx context.Context, db bun.IDB, table string, now time.Time) (int, error) {
 	before := now.UTC().AddDate(0, 0, -ActivityKeepDays).Format(time.DateOnly)
-	deleted, err := deleteInBatches(ctx, db, table, "day < ?::date", before)
+	deleted, err := s.deleteInBatches(ctx, db, table, "day < ?::date", before)
 	if err != nil {
 		return int(deleted), stack.Wrap(fmt.Errorf("store: prune %s: %w", table, err))
 	}
