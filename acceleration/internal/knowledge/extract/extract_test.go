@@ -2241,6 +2241,37 @@ func (s *ExtractSuite) TestTheTablesOfADocumentMayBeAsLongAsTheBudgetAndNoLonger
 	s.requireReason(err, TooLarge)
 }
 
+// rowsJustUnderTheBudget is how many rows under a header of paddedWidth cells make the least
+// length counted before writing fit the budget, while the table as written is a little longer.
+const rowsJustUnderTheBudget = (maxDocumentTables+1)/(3*paddedWidth+2) - 2
+
+// readAllocation reads a Word document and returns what the read allocated and its error.
+func (s *ExtractSuite) readAllocation(data []byte) (uint64, error) {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err := s.extractor.Extract(context.Background(), "tables.docx", data)
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc, err
+}
+
+// A table refused while it is written spends nothing of the budget, so once one is refused the
+// tables after it are not written at all: the work does not grow with their number.
+func (s *ExtractSuite) TestTablesAfterARefusedTableAreNotWritten() {
+	table := paddedRows(paddedWidth, rowsJustUnderTheBudget, nil)
+	one, err := s.readAllocation(s.wordTables(table))
+	s.requireReason(err, TooLarge)
+
+	tables := make([][][]string, 8)
+	for i := range tables {
+		tables[i] = table
+	}
+	eight, err := s.readAllocation(s.wordTables(tables...))
+
+	s.requireReason(err, TooLarge)
+	s.Less(eight, 2*one)
+}
+
 // tokensThroughTable is how many XML tokens a part holds up to and with the end of its first
 // table, the element named end. Its reader asks for the deadline once before each token.
 func (s *ExtractSuite) tokensThroughTable(data []byte, part, end string) int {

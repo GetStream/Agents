@@ -168,6 +168,9 @@ func (w *writer) endTable() {
 		return
 	}
 	w.listing = false
+	if w.err != nil {
+		return
+	}
 	text, err := tableWithin(w.ctx, rows, w.left)
 	if err != nil {
 		w.err = err
