@@ -48,8 +48,9 @@ func (d *depthTokens) Token() (xml.Token, error) {
 	}
 	token, err := d.raw.RawToken()
 	if d.guard.err != nil {
-		// The guard's error is returned, since the decoder may report it as the syntax error of a
-		// character the guard cut.
+		// Return the guard's error, not the decoder's: the guard cut the input, and the decoder may
+		// report the cut as a syntax error, such as "invalid UTF-8" when the cut splits a two-byte
+		// character.
 		return nil, d.guard.err
 	}
 	switch token.(type) {

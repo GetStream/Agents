@@ -386,9 +386,9 @@ func (c *cellCount) part(file *zip.File, counts *tally, read func(*xml.Decoder) 
 	return tokens.err
 }
 
-// overLimit is a document past one of the limits the count checks: its size, elements, nesting,
-// runs, or the length or attributes of a tag. Workbooks reach all of them, Word and OpenDocument
-// files only the nesting and the length or attributes of a tag.
+// overLimit is the error for a document that went past a limit, which callers report as too large.
+// A workbook can pass any limit (size, elements, cells, nesting, runs, tag length, attributes). A
+// Word or OpenDocument file can pass only the nesting, tag length and attributes limits.
 type overLimit struct{ error }
 
 // limitedTokens hands a part's tokens to the decoder and stops after the first element that passes
@@ -669,16 +669,17 @@ func (s *sharedString) length() int {
 	return n
 }
 
-// maxTagBytes is the longest one tag of a workbook, Word or OpenDocument part may be, in bytes.
-// encoding/xml reads a tag whole, its name and every attribute, before anything can check it, and
-// excelize reads a workbook's tags again. The longest tags a spreadsheet program writes, such as a
-// data connection's settings, are a few kilobytes.
+// maxTagBytes is the longest a single tag of a workbook, Word or OpenDocument part may be, in bytes.
+// encoding/xml reads a whole tag, its name and every attribute, into memory before anything can
+// check it, so one huge tag costs far more memory than its size. excelize reads a workbook's tags a
+// second time, so the tag is decoded twice. The longest tags real programs write, such as a data
+// connection's settings, are a few kilobytes.
 const maxTagBytes = 1 << 20
 
 // maxAttributes is the most attributes one element of a workbook, Word or OpenDocument part may have,
-// namespace declarations included. encoding/xml builds a value for every attribute of a tag and keeps
-// each namespace an element declares while it is open, so this bounds both to maxXMLDepth times
-// maxAttributes. The elements Excel, Word and LibreOffice write have a few dozen at most.
+// namespace declarations included. encoding/xml allocates a value for every attribute and keeps each
+// declared namespace while the element is open, so memory grows with maxXMLDepth times maxAttributes.
+// The elements Excel, Word and LibreOffice write have a few dozen attributes at most.
 const maxAttributes = 256
 
 // tagGuard passes a part's bytes to the decoder and returns an overLimit error at the first tag
