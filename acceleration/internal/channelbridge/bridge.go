@@ -1138,8 +1138,8 @@ func (b *Bridge) send(ctx context.Context, thread store.ChannelThread, text stri
 	return nil
 }
 
-// connectionOf is the connection a thread's messages leave through, the scheme that puts its
-// credential on them, and its manifest resolved with its inputs.
+// connectionOf loads the connection a thread's messages leave through, the auth scheme that puts
+// its credential on them, and the connector's manifest with the connection's inputs filled in.
 func (b *Bridge) connectionOf(ctx context.Context, thread store.ChannelThread) (store.ConnectorConnection, core.Scheme, core.ResolvedManifest, error) {
 	connection, err := b.store.ConnectorConnections.Get(ctx, thread.CustomerID, thread.ConnectionID)
 	if err != nil {

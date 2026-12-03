@@ -41,10 +41,10 @@ func (m *Manager) SetWhatsAppTemplates(templates WhatsAppTemplates) {
 	m.templates = templates
 }
 
-// templateRunner builds the runner of send_whatsapp_template for a session, and the tool, or nil
-// when the session does not get it. A session gets it on a WhatsApp thread of one person when the
-// config's whatsapp binding of the thread's connection lists templates, and that connection names
-// its WhatsApp Business Account. A caller that declared a tool with this name keeps theirs.
+// templateRunner returns the runner and the tool for send_whatsapp_template, or nil when this
+// session does not get the tool. A session gets it on a WhatsApp thread with one person, when the
+// config's whatsapp binding for the thread's connection lists templates and that connection has a
+// WhatsApp Business Account (waba_id). A tool the caller declared with the same name wins.
 func (m *Manager) templateRunner(ctx context.Context, spec Spec, offered []harness.Tool) (*templateRunner, []harness.Tool, error) {
 	m.mu.Lock()
 	templates := m.templates
