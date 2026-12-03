@@ -367,7 +367,7 @@ func (c *cellCount) part(file *zip.File, counts *tally, read func(*xml.Decoder) 
 		return err
 	}
 	defer r.Close()
-	tokens := &limitedTokens{guard: newTagGuard(r), counts: counts, tick: c.tick, nesting: nesting{what: "workbook", writer: "a spreadsheet program"}}
+	tokens := &limitedTokens{guard: newTagGuard(r, "workbook", "a spreadsheet program"), counts: counts, tick: c.tick, nesting: nesting{what: "workbook", writer: "a spreadsheet program"}}
 	tokens.raw = xml.NewDecoder(tokens.guard)
 	tokens.raw.CharsetReader = func(label string, input io.Reader) (io.Reader, error) {
 		// The decoder reads the decoded text from here on, so a new guard reads that text: a byte in
@@ -377,7 +377,7 @@ func (c *cellCount) part(file *zip.File, counts *tally, read func(*xml.Decoder) 
 		if err != nil {
 			return nil, err
 		}
-		tokens.guard = newTagGuard(decoded)
+		tokens.guard = newTagGuard(decoded, "workbook", "a spreadsheet program")
 		return tokens.guard, nil
 	}
 	if err := read(xml.NewTokenDecoder(tokens)); err != nil {
@@ -388,7 +388,7 @@ func (c *cellCount) part(file *zip.File, counts *tally, read func(*xml.Decoder) 
 
 // overLimit is a document past one of the limits the count checks: its size, elements, nesting,
 // runs, or the length or attributes of a tag. Workbooks reach all of them, Word and OpenDocument
-// files only the nesting.
+// files only the nesting and the length or attributes of a tag.
 type overLimit struct{ error }
 
 // limitedTokens hands a part's tokens to the decoder and stops after the first element that passes
@@ -669,16 +669,16 @@ func (s *sharedString) length() int {
 	return n
 }
 
-// maxTagBytes is the longest one tag of a workbook part may be, in bytes. encoding/xml reads a tag
-// whole, its name and every attribute, before anything can check it, and excelize reads it again.
-// The longest tags a spreadsheet program writes, such as a data connection's settings, are a few
-// kilobytes.
+// maxTagBytes is the longest one tag of a workbook, Word or OpenDocument part may be, in bytes.
+// encoding/xml reads a tag whole, its name and every attribute, before anything can check it, and
+// excelize reads a workbook's tags again. The longest tags a spreadsheet program writes, such as a
+// data connection's settings, are a few kilobytes.
 const maxTagBytes = 1 << 20
 
-// maxAttributes is the most attributes one element of a workbook part may have, namespace
-// declarations included. encoding/xml builds a value for every attribute of a tag and keeps each
+// maxAttributes is the most attributes one element of a workbook, Word or OpenDocument part may have,
+// namespace declarations included. encoding/xml builds a value for every attribute of a tag and keeps each
 // namespace an element declares while it is open, so this bounds both to maxXMLDepth times
-// maxAttributes. The elements Excel and LibreOffice write have a few dozen at most.
+// maxAttributes. The elements Excel, Word and LibreOffice write have a few dozen at most.
 const maxAttributes = 256
 
 // tagGuard passes a part's bytes to the decoder and returns an overLimit error at the first tag
@@ -692,6 +692,9 @@ const maxAttributes = 256
 // look like a tag.
 type tagGuard struct {
 	r *bufio.Reader
+	// what names the file in the error message, such as "workbook", and writer the program that
+	// writes such files, such as "a spreadsheet program".
+	what, writer string
 	// off is set when the decoder switches to another guard that reads the decoded text.
 	off bool
 	// state is the part of the XML that the last byte read belongs to.
@@ -730,8 +733,8 @@ const (
 	inDeclaredComment            // <!-- inside a declaration
 )
 
-func newTagGuard(r io.Reader) *tagGuard {
-	return &tagGuard{r: bufio.NewReader(r)}
+func newTagGuard(r io.Reader, what, writer string) *tagGuard {
+	return &tagGuard{r: bufio.NewReader(r), what: what, writer: writer}
 }
 
 // Read lets a charset reader read the part directly once the guard is off.
@@ -767,9 +770,9 @@ func (g *tagGuard) ReadByte() (byte, error) {
 	g.lex(b)
 	switch {
 	case g.bytes > maxTagBytes:
-		g.err = overLimit{fmt.Errorf("the workbook has an XML tag of more than %d bytes, longer than a spreadsheet program writes one", maxTagBytes)}
+		g.err = overLimit{fmt.Errorf("the %s has an XML tag of more than %d bytes, longer than %s writes one", g.what, maxTagBytes, g.writer)}
 	case g.attributes > maxAttributes:
-		g.err = overLimit{fmt.Errorf("the workbook has an XML element of more than %d attributes, more than a spreadsheet program writes", maxAttributes)}
+		g.err = overLimit{fmt.Errorf("the %s has an XML element of more than %d attributes, more than %s writes", g.what, maxAttributes, g.writer)}
 	}
 	if g.err != nil {
 		return 0, g.err

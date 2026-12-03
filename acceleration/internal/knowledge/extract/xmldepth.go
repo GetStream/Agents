@@ -32,9 +32,11 @@ func (n *nesting) leave() {
 
 // depthTokens counts the nesting of a part before the XML decoder sees it, and stops at the first
 // element nested deeper than maxXMLDepth. It reads raw tokens, which keep no stack of open
-// elements, so no stack grows past the limit.
+// elements, so no stack grows past the limit. It also stops at the first tag that guard refuses.
 type depthTokens struct {
 	raw *xml.Decoder
+	// guard checks the tags of the part before the decoder reads them.
+	guard *tagGuard
 	nesting
 	// err is the first error, kept so that a reader that goes on after it is refused again.
 	err error
@@ -45,6 +47,11 @@ func (d *depthTokens) Token() (xml.Token, error) {
 		return nil, d.err
 	}
 	token, err := d.raw.RawToken()
+	if d.guard.err != nil {
+		// Keep this error: the decoder may report it as the syntax error of a character it cut.
+		d.err = d.guard.err
+		return nil, d.err
+	}
 	switch token.(type) {
 	case xml.StartElement:
 		if d.err = d.enter(); d.err != nil {
@@ -57,7 +64,14 @@ func (d *depthTokens) Token() (xml.Token, error) {
 }
 
 // newDocumentDecoder reads a part of a Word or OpenDocument file as XML. A part nested deeper than
-// maxXMLDepth fails with an overLimit error, which unreadable and xmlFailure report as too large.
+// maxXMLDepth, or with a tag past maxTagBytes or maxAttributes, fails with an overLimit error, which
+// unreadable and xmlFailure report as too large.
 func newDocumentDecoder(part []byte) *xml.Decoder {
-	return xml.NewTokenDecoder(&depthTokens{raw: xml.NewDecoder(bytes.NewReader(part)), nesting: nesting{what: "document", writer: "a word processor"}})
+	return xml.NewTokenDecoder(documentTokens(part))
+}
+
+// documentTokens are the raw tokens of a part of a Word or OpenDocument file, counted and guarded.
+func documentTokens(part []byte) *depthTokens {
+	guard := newTagGuard(bytes.NewReader(part), "document", "a word processor")
+	return &depthTokens{raw: xml.NewDecoder(guard), guard: guard, nesting: nesting{what: "document", writer: "a word processor"}}
 }
