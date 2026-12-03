@@ -636,10 +636,13 @@ func (s *Server) streamSTS(
 	writing.Add(1)
 	go func() {
 		defer writing.Done()
+		var unwritable error
 		for event := range session.Events() {
 			updates.heard(event)
-			if err := writeSTS(out, event); err != nil {
-				return
+			// After a failed write the events are still read and dropped, because the session
+			// bills each reply as it passes it on and stops at the first one nobody takes.
+			if unwritable == nil {
+				unwritable = writeSTS(out, event)
 			}
 		}
 	}()
