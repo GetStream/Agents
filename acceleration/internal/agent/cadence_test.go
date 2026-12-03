@@ -628,6 +628,41 @@ func (s *CadenceSuite) TestAFinalEndingOnDigitsStillWaitsForThemToGrow() {
 	}
 }
 
+// Live call 01a23c60: when an earlier utterance is waiting on a cadence retry (e.g. a stray
+// backchannel that got "wait") and the caller starts speaking a newer utterance whose words
+// arrive via Glimpsed, the stale retry timer is deferred rather than repeatedly asking the
+// flow controller about the old utterance while the caller is talking.
+func (s *CadenceSuite) TestGlimpsedNewerUtteranceDefersStaleRetry() {
+	patient := newCadence(400*time.Millisecond, 120*time.Millisecond, time.Second, slog.New(slog.DiscardHandler))
+	s.T().Cleanup(patient.Close)
+	alice := stt.Participant{ID: "alice"}
+
+	patient.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 2, Text: "mm. Yeah.", Floor: true})
+	first := <-patient.Ready()
+	s.Equal("mm. Yeah.", first.Text)
+	s.True(patient.Retry(first.ID, 120*time.Millisecond))
+
+	// Caller begins speaking utterance 3: interims arrive every 50ms for 250ms (> retry).
+	for range 5 {
+		time.Sleep(50 * time.Millisecond)
+		patient.Speaking(alice.ID, 3)
+		select {
+		case stale := <-patient.Ready():
+			s.FailNowf("stale retry fired while caller was speaking utterance 3", "got %+v", stale)
+		default:
+		}
+	}
+
+	// Once utterance 3's final arrives, cadence delivers it cleanly.
+	patient.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 3, Text: "Okay. Stop. Tell me about octopuses.", Floor: true})
+	select {
+	case next := <-patient.Ready():
+		s.Contains(next.Text, "Tell me about octopuses.")
+	case <-time.After(time.Second):
+		s.Fail("utterance 3 was never delivered")
+	}
+}
+
 func (s *CadenceSuite) TestWaitingRetriesUnchangedWords() {
 	alice := stt.Participant{ID: "alice"}
 	s.cadence.Observe(stt.Transcript{

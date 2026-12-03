@@ -363,6 +363,21 @@ func (c *cadence) Retry(candidateID string, again time.Duration) bool {
 	return c.resolve(candidateID, true, again)
 }
 
+// Speaking defers a pending retry timer for participant when the transcriber reports
+// active speech on a newer utterance (Glimpsed), so stale words from an earlier utterance
+// are not retried repeatedly while the caller is actively speaking a new turn.
+func (c *cadence) Speaking(participantID string, utterance int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	current := c.speakers[participantID]
+	if current == nil || current.timer == nil || current.candidateID != "" {
+		return
+	}
+	if utterance != 0 && utterance != current.utterance {
+		c.scheduleLocked(current, c.retry)
+	}
+}
+
 func (c *cadence) resolve(candidateID string, wait bool, again time.Duration) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
